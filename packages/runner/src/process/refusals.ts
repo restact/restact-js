@@ -1,0 +1,737 @@
+// The refusal catalogue of the process executor (ADR 0024 section 4) and the text each refusal gives an operator.
+// Host side only: the child never loads this module. A value or a raw line can come from a host file or a shell, so it
+// goes through escapeAndCut and can never add a line that reads like Fix:, Opt-out: or Docs:.
+import { escapeAndCut } from "../stubs.ts";
+import { MIB } from "./options.ts";
+
+export const DOCS_PAGE = "docs/process-executor.md";
+
+const CODES = [
+  "not-linux",
+  "mem-available",
+  "host-pid-namespace",
+  "host-file-unreadable",
+  "path-chars",
+  "cgroup-pids",
+  "cgroup-oom-group",
+  "reach-self-signal",
+  "reach-self-environ",
+  "reach-dev-null-write",
+  "reach-self-proc-owner",
+  "reach-mountinfo-read",
+  "reach-package-read",
+  "reach-nspid-self",
+  "reach-root-mount",
+  "reach-pidns-read",
+  "reach-cap-prm",
+  "reach-no-new-privs",
+  "reach-core-pattern",
+  "reach-dev-null-owner",
+  "reach-host-signal",
+  "reach-host-environ",
+  "reach-helper-signal",
+  "reach-helper-environ",
+  "reach-package-append",
+  "reach-path-symlink",
+  "reach-package-mount",
+  "reach-path-writable",
+  "reach-owned-mount",
+  "reach-secret-readable",
+  "shell-ulimit",
+  "shell-limits",
+  "shell-cd",
+  "shell-usage",
+  "canary-start",
+  "task-limit",
+  "canary-hello",
+  "canary-breach",
+  "canary-timeout",
+  "proof-control",
+  "proof-memory-low",
+  "proof-memory-unlimited",
+  "proof-canary-lost",
+  "proof-identity",
+  "proof-end",
+  "proof-descriptors",
+  "proof-environment",
+  "proof-limits",
+] as const;
+
+export type RefusalCode = (typeof CODES)[number];
+export const REFUSAL_CODES: readonly RefusalCode[] = Object.freeze([...CODES]);
+
+type Scalar = string | number | bigint;
+type YesNo = "yes" | "no";
+// The values each code's text reads, under the keys the limit shell and the reach checks use. A fit* key is the one
+// optional kind: the Fix shows the figure when a precondition computed it.
+type ValuesByCode = {
+  "not-linux": { platform: Scalar };
+  "mem-available": { memAvailable: Scalar; limit: Scalar; needed: Scalar };
+  "host-pid-namespace": { nspid: Scalar; hostPid: Scalar };
+  "host-file-unreadable": { path: Scalar; reason: Scalar };
+  "path-chars": { path: Scalar };
+  "cgroup-pids": {
+    cgroup: Scalar;
+    pidsMax: Scalar;
+    pidsCurrent: Scalar;
+    maxProcesses: Scalar;
+    taskLimit: Scalar;
+    needed: Scalar;
+    fitMaxProcesses?: Scalar;
+    fitTaskLimit?: Scalar;
+  };
+  "cgroup-oom-group": {
+    cgroup: Scalar;
+    oomGroup: Scalar;
+    worstCase: Scalar;
+    maxQueuedBytes: Scalar;
+    memAvailable: Scalar;
+    room: Scalar;
+    maxProcesses: Scalar;
+    memoryLimitBytes: Scalar;
+    fitMaxProcesses?: Scalar;
+    fitMemoryLimitBytes?: Scalar;
+  };
+  "reach-self-signal": { control: Scalar };
+  "reach-self-environ": { control: Scalar };
+  "reach-dev-null-write": { control: Scalar; path: Scalar };
+  "reach-self-proc-owner": { control: Scalar; path: Scalar };
+  "reach-mountinfo-read": { control: Scalar; path: Scalar };
+  "reach-package-read": { control: Scalar; file: Scalar };
+  "reach-nspid-self": { control: Scalar };
+  "reach-root-mount": { control: Scalar; path: Scalar };
+  "reach-pidns-read": { control: Scalar; path: Scalar };
+  "reach-cap-prm": { cap: Scalar };
+  "reach-no-new-privs": Record<string, never>;
+  "reach-core-pattern": { path: Scalar };
+  "reach-dev-null-owner": { path: Scalar; uid: Scalar };
+  "reach-host-signal": { control: Scalar; pid: Scalar };
+  "reach-host-environ": { control: Scalar; pid: Scalar };
+  "reach-helper-signal": { control: Scalar; pid: Scalar };
+  "reach-helper-environ": { control: Scalar; pid: Scalar };
+  "reach-package-append": { file: Scalar };
+  "reach-path-symlink": { path: Scalar };
+  "reach-package-mount": { path: Scalar };
+  "reach-path-writable": { path: Scalar };
+  "reach-owned-mount": { path: Scalar };
+  "reach-secret-readable": { path: Scalar };
+  "shell-ulimit": { limit: Scalar; value: Scalar };
+  "shell-limits": { limit: Scalar; want: Scalar; soft: Scalar; hard: Scalar };
+  "shell-cd": Record<string, never>;
+  "shell-usage": { reason: Scalar };
+  "canary-start": { status: Scalar; step: Scalar };
+  "task-limit": { taskLimit: Scalar; status: Scalar; ownUserNamespace: YesNo };
+  "canary-hello": { reason: Scalar };
+  "canary-breach": { probe: Scalar; fault: Scalar };
+  "canary-timeout": { probe: Scalar; step: Scalar; waitMs: Scalar };
+  "proof-control": { reached: Scalar; controlBytes: Scalar; died: YesNo };
+  "proof-memory-low": { reached: Scalar; bandLow: Scalar; bandHigh: Scalar };
+  "proof-memory-unlimited": { reached: Scalar; stop: Scalar; limit: Scalar };
+  "proof-canary-lost": { canary: Scalar; status: Scalar };
+  "proof-identity": { id: Scalar; matches: Scalar; nspid: Scalar };
+  "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
+  "proof-descriptors": { descriptor: Scalar };
+  "proof-environment": { count: Scalar; names: Scalar };
+  "proof-limits": { limit: Scalar; wanted: Scalar; soft: Scalar; hard: Scalar };
+};
+
+export type Refusal = {
+  [C in RefusalCode]: Readonly<{ code: C; values: Readonly<ValuesByCode[C]>; raw?: string }>;
+}[RefusalCode];
+
+type OptOut = "none" | "general" | "launcher" | "privilege";
+type Entry<V> = {
+  cause: (v: V) => string;
+  // undefined is "Fix: none known that keeps containment."
+  fix: ((v: V) => string) | undefined;
+  optOut: OptOut;
+};
+
+// A value a text reads. A missing key, or one that is not a string, number or bigint, throws: a text never says
+// "unknown", and an object's toString never runs here.
+function scalar(v: object, key: string): Scalar {
+  const x = Object.hasOwn(v, key) ? (v as Record<string, unknown>)[key] : undefined;
+  if (typeof x !== "string" && typeof x !== "number" && typeof x !== "bigint") {
+    throw new TypeError("restact: the refusal has no usable value " + JSON.stringify(key));
+  }
+  return x;
+}
+// A string goes through escapeAndCut (quoted); a number or bigint is decimal digits and cannot hold a line break.
+function show(x: Scalar): string {
+  return typeof x === "string" ? escapeAndCut(x).line : String(x);
+}
+function val<V extends object>(v: V, key: keyof V & string): string {
+  return show(scalar(v, key));
+}
+function yes<V extends object>(v: V, key: keyof V & string): boolean {
+  const x = scalar(v, key);
+  if (x !== "yes" && x !== "no") {
+    throw new TypeError(
+      "restact: the refusal value " + JSON.stringify(key) + ' must be "yes" or "no"',
+    );
+  }
+  return x === "yes";
+}
+const byteText = (x: Scalar): string =>
+  typeof x === "string"
+    ? escapeAndCut(x).line
+    : typeof x === "number"
+      ? String(x) + " bytes (" + String(Math.round((x / MIB) * 10) / 10) + " MiB)"
+      : String(x) + " bytes";
+// A byte count with its MiB, one decimal at most.
+function bytes<V extends object>(v: V, key: keyof V & string): string {
+  return byteText(scalar(v, key));
+}
+// The largest figure that fits, which a precondition adds under a fit* key when it has computed it.
+function fit<V extends object>(v: V, key: keyof V & string, what: string, asBytes = false): string {
+  if (!Object.hasOwn(v, key) || (v as Record<string, unknown>)[key] === undefined) return "";
+  const x = scalar(v, key);
+  return " (" + what + " " + (asBytes ? byteText(x) : show(x)) + " fits)";
+}
+
+// ADR 0024 "Threat model" and ruling 21: the cost of the opt-out, one text for every code that offers it, plus a
+// sentence on the codes whose cause makes it worse.
+const COST_BASE =
+  "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
+const COST_ROOT =
+  "Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).";
+const COST_NO_WRAPPER = "With no `launcher` the children have no wrapper and no task limit.";
+
+const REACH_FIX =
+  "the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files";
+const PRIVILEGE_FIX =
+  "use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset";
+const UID_FIX = "run the host as a uid of its own (a service with `User=`) or use the uid preset";
+const ESCAPE_FIX =
+  "run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset";
+const HELPER_FIX =
+  "let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset";
+const WRITE_FIX =
+  "make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; " +
+  "in the uid preset, use files the slot uid neither owns nor can write";
+const ULIMIT_FIX =
+  "use a /bin/sh whose ulimit sets -d, -t, -c, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
+  "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)";
+const SHELL_LIMITS_FIX =
+  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do";
+const PROOF_LIMITS_FIX =
+  "use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back";
+const HELLO_FIX =
+  "reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, " +
+  "and a launcher must pass descriptors 0 to 2 byte for byte";
+
+// The cause of a failed reach control: the shell's own check came out wrong.
+function control<V extends { control: Scalar }>(v: V, what: string): string {
+  return "the control " + val(v, "control") + " failed: " + what;
+}
+// The cause of a reach attempt that worked: the child got somewhere it must not.
+function attempt<V extends { control: Scalar }>(v: V, what: string): string {
+  return "the attempt " + val(v, "control") + " worked: " + what;
+}
+
+const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
+  "not-linux": {
+    cause: (v) =>
+      "process.platform is " + val(v, "platform") + ", and the process pool runs on Linux only",
+    fix: () => "run the pool on Linux; on macOS, createPool serves local testing",
+    optOut: "none",
+  },
+  "mem-available": {
+    cause: (v) =>
+      "MemAvailable is " +
+      bytes(v, "memAvailable") +
+      ", below 2.5 times memoryLimitBytes " +
+      bytes(v, "limit") +
+      ", which is " +
+      bytes(v, "needed"),
+    fix: () =>
+      "free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB",
+    optOut: "none",
+  },
+  "host-pid-namespace": {
+    cause: (v) =>
+      "the NSpid line of /proc/self/status reads " +
+      val(v, "nspid") +
+      ", where the host's own pid " +
+      val(v, "hostPid") +
+      " has to be its only entry",
+    fix: () =>
+      "give the host a /proc of its own pid namespace; do not bind a parent's /proc into the container",
+    optOut: "none",
+  },
+  "host-file-unreadable": {
+    cause: (v) => "the host cannot read " + val(v, "path") + ": " + val(v, "reason"),
+    fix: (v) =>
+      scalar(v, "reason") === "malformed"
+        ? "the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text"
+        : "let the host's uid read that file",
+    optOut: "none",
+  },
+  "path-chars": {
+    cause: (v) => val(v, "path") + " holds white space or a backslash",
+    fix: () =>
+      "install Node and the package under paths without white space or a backslash, since the limit shell matches mountinfo as text",
+    optOut: "general",
+  },
+  "cgroup-pids": {
+    cause: (v) =>
+      "the cgroup " +
+      val(v, "cgroup") +
+      " allows " +
+      val(v, "pidsMax") +
+      " pids and holds " +
+      val(v, "pidsCurrent") +
+      ", and maxProcesses " +
+      val(v, "maxProcesses") +
+      " times (taskLimit " +
+      val(v, "taskLimit") +
+      " + 1) needs " +
+      val(v, "needed"),
+    fix: (v) =>
+      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses" +
+      fit(v, "fitMaxProcesses", "at most") +
+      " or taskLimit" +
+      fit(v, "fitTaskLimit", "at most"),
+    optOut: "launcher",
+  },
+  "cgroup-oom-group": {
+    cause: (v) =>
+      "the cgroup " +
+      val(v, "cgroup") +
+      " has memory.oom.group " +
+      val(v, "oomGroup") +
+      ", so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses " +
+      val(v, "maxProcesses") +
+      " times memoryLimitBytes " +
+      bytes(v, "memoryLimitBytes") +
+      " plus 64 MiB each, plus maxQueuedBytes " +
+      bytes(v, "maxQueuedBytes") +
+      ", is " +
+      bytes(v, "worstCase") +
+      ", more than the smaller of MemAvailable, " +
+      bytes(v, "memAvailable") +
+      ", and the room that memory.max leaves, " +
+      bytes(v, "room"),
+    fix: (v) =>
+      "use a host cgroup with memory.oom.group 0 (the kubelet's `singleProcessOOMKill: true`); failing that, lower maxProcesses" +
+      fit(v, "fitMaxProcesses", "at most") +
+      " or memoryLimitBytes" +
+      fit(v, "fitMemoryLimitBytes", "at most", true),
+    optOut: "none",
+  },
+  "reach-self-signal": {
+    cause: (v) => control(v, "signal 0 to the shell's own pid did not succeed"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-self-environ": {
+    cause: (v) => control(v, "the shell could not read the environ of its own pid"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-dev-null-write": {
+    cause: (v) => control(v, "the shell could not open " + val(v, "path") + " to write"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-self-proc-owner": {
+    cause: (v) => control(v, "the shell does not own " + val(v, "path") + ", its own /proc entry"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-mountinfo-read": {
+    cause: (v) => control(v, "the shell could not read " + val(v, "path")),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-package-read": {
+    cause: (v) =>
+      control(v, "the shell could not open the package file " + val(v, "file") + " to read"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-nspid-self": {
+    cause: (v) =>
+      control(v, "the NSpid line of /proc/self/status is not the shell's own pid alone"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-root-mount": {
+    cause: (v) =>
+      control(v, "the mount id of a descriptor open on " + val(v, "path") + " is not in mountinfo"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-pidns-read": {
+    cause: (v) => control(v, "the link " + val(v, "path") + " did not read as pid:[N]"),
+    fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-cap-prm": {
+    cause: (v) =>
+      "the child holds capabilities: its CapPrm is " +
+      val(v, "cap") +
+      ", where all zeros are required",
+    fix: () => PRIVILEGE_FIX,
+    optOut: "privilege",
+  },
+  "reach-no-new-privs": {
+    cause: () => "the child can gain privileges: its NoNewPrivs flag is not 1",
+    fix: () => PRIVILEGE_FIX,
+    optOut: "privilege",
+  },
+  "reach-core-pattern": {
+    cause: (v) => "the child could open " + val(v, "path") + " to append",
+    fix: () => UID_FIX,
+    optOut: "privilege",
+  },
+  "reach-dev-null-owner": {
+    cause: (v) =>
+      "the child owns " +
+      val(v, "path") +
+      ": it runs as uid " +
+      val(v, "uid") +
+      ", the uid that owns the machine's device nodes",
+    fix: () => UID_FIX,
+    optOut: "privilege",
+  },
+  "reach-host-signal": {
+    cause: (v) => attempt(v, "signal 0 reached the host's pid " + val(v, "pid")),
+    fix: () => ESCAPE_FIX,
+    optOut: "general",
+  },
+  "reach-host-environ": {
+    cause: (v) =>
+      attempt(v, "the child opened the environ of the host's pid " + val(v, "pid") + " to read"),
+    fix: () => ESCAPE_FIX,
+    optOut: "general",
+  },
+  "reach-helper-signal": {
+    cause: (v) => attempt(v, "signal 0 reached the helper's pid " + val(v, "pid")),
+    fix: () => HELPER_FIX,
+    optOut: "general",
+  },
+  "reach-helper-environ": {
+    cause: (v) =>
+      attempt(v, "the child opened the environ of the helper's pid " + val(v, "pid") + " to read"),
+    fix: () => HELPER_FIX,
+    optOut: "general",
+  },
+  "reach-package-append": {
+    cause: (v) => "the child could open the package file " + val(v, "file") + " to append",
+    fix: () => WRITE_FIX,
+    optOut: "general",
+  },
+  "reach-path-symlink": {
+    cause: (v) =>
+      val(v, "path") +
+      " is a symbolic link, so the child can reach the package or Node by another name",
+    fix: () =>
+      "install Node and the package where no tested path is a symbolic link (a package file, the root, Node or a directory above them): the shell refuses every link, wherever it points",
+    optOut: "general",
+  },
+  "reach-package-mount": {
+    cause: (v) => "a mount point lies inside the package root at " + val(v, "path"),
+    fix: () =>
+      "remove the mount inside the package root, or install the package where nothing is mounted inside it: the shell refuses such a mount, read-only too",
+    optOut: "general",
+  },
+  "reach-path-writable": {
+    cause: (v) =>
+      "the child can write " + val(v, "path") + ", which holds or leads to the package or Node",
+    fix: () => WRITE_FIX,
+    optOut: "general",
+  },
+  "reach-owned-mount": {
+    cause: (v) =>
+      "the child owns " +
+      val(v, "path") +
+      ", which has no read-only mount of its own, or its device has a writable mount",
+    fix: () => WRITE_FIX,
+    optOut: "general",
+  },
+  "reach-secret-readable": {
+    cause: (v) =>
+      "the child could open " +
+      val(v, "path") +
+      ", a file under /run/secrets or /var/run/secrets, to read",
+    fix: () =>
+      "make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked",
+    optOut: "general",
+  },
+  "shell-ulimit": {
+    cause: (v) =>
+      "the limit shell could not set the " + val(v, "limit") + " limit to " + val(v, "value"),
+    fix: () => ULIMIT_FIX,
+    optOut: "none",
+  },
+  "shell-limits": {
+    cause: (v) =>
+      "the limit shell's /proc/self/limits shows " +
+      val(v, "limit") +
+      " at soft " +
+      val(v, "soft") +
+      " and hard " +
+      val(v, "hard") +
+      ", where " +
+      val(v, "want") +
+      " was set",
+    fix: () => SHELL_LIMITS_FIX,
+    optOut: "none",
+  },
+  "shell-cd": {
+    cause: () => "the limit shell could not change directory to /",
+    fix: () => "the launcher must provide / as a directory the child can enter",
+    optOut: "none",
+  },
+  "shell-usage": {
+    cause: (v) =>
+      "the limit shell refused its own arguments (" +
+      val(v, "reason") +
+      "), which is an internal fault: report it with this text",
+    fix: undefined,
+    optOut: "none",
+  },
+  "canary-start": {
+    cause: (v) =>
+      "the first child ended before its hello: " + val(v, "status") + " at step " + val(v, "step"),
+    fix: () =>
+      "the launcher must provide /bin/sh, /usr/bin/env, readlink, Node and the package; the child's stderr follows in the Raw line when it wrote any",
+    optOut: "none",
+  },
+  "task-limit": {
+    cause: (v) =>
+      "Node did not run under a taskLimit of " +
+      val(v, "taskLimit") +
+      ": the child ended with " +
+      val(v, "status") +
+      ", and the host has " +
+      (yes(v, "ownUserNamespace") ? "a" : "no") +
+      " user namespace of its own",
+    fix: () =>
+      "raise taskLimit, up to 1024; without a user namespace of its own, another container on this kernel may use the same uids and share the count",
+    optOut: "launcher",
+  },
+  "canary-hello": {
+    cause: (v) => "the child's hello was refused: " + val(v, "reason"),
+    fix: () => HELLO_FIX,
+    optOut: "none",
+  },
+  "canary-breach": {
+    cause: (v) =>
+      "the child broke the protocol on the probe " + val(v, "probe") + ": " + val(v, "fault"),
+    fix: () => HELLO_FIX,
+    optOut: "none",
+  },
+  "canary-timeout": {
+    cause: (v) =>
+      "the child did not answer the probe " +
+      val(v, "probe") +
+      " at step " +
+      val(v, "step") +
+      " within " +
+      val(v, "waitMs") +
+      " ms",
+    fix: () => "use a host with CPU to spare at startup",
+    optOut: "none",
+  },
+  "proof-control": {
+    cause: (v) =>
+      "the control child, with no data limit, reached " +
+      bytes(v, "reached") +
+      " where it had to reach 1.25 times the limit, " +
+      bytes(v, "controlBytes") +
+      "; it " +
+      (yes(v, "died") ? "died" : "did not die"),
+    fix: () =>
+      "leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes",
+    optOut: "none",
+  },
+  "proof-memory-low": {
+    cause: (v) =>
+      "a canary stopped growing at " +
+      bytes(v, "reached") +
+      ", below the band of 0.5 to 1 times the limit, " +
+      bytes(v, "bandLow") +
+      " to " +
+      bytes(v, "bandHigh"),
+    fix: () =>
+      "find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher",
+    optOut: "none",
+  },
+  "proof-memory-unlimited": {
+    cause: (v) =>
+      "a canary reached " +
+      bytes(v, "reached") +
+      " and was stopped at " +
+      bytes(v, "stop") +
+      ", above the limit of " +
+      bytes(v, "limit") +
+      ", so no data limit held",
+    fix: () =>
+      "use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last",
+    optOut: "none",
+  },
+  "proof-canary-lost": {
+    cause: (v) =>
+      "the canary " +
+      val(v, "canary") +
+      " ended with " +
+      val(v, "status") +
+      " while another held its memory",
+    fix: () =>
+      "one cgroup around every child with less than two limits of room ends them together: raise its memory.max or lower memoryLimitBytes",
+    optOut: "none",
+  },
+  "proof-identity": {
+    cause: (v) =>
+      "the host found " +
+      val(v, "matches") +
+      " processes for the child " +
+      val(v, "id") +
+      " in its own /proc, where one is needed, and the child's NSpid line reads " +
+      val(v, "nspid"),
+    fix: () =>
+      "run the children in the host's pid namespace or one below it, under a /proc the host reads",
+    optOut: "none",
+  },
+  "proof-end": {
+    cause: (v) =>
+      "the process " +
+      val(v, "pid") +
+      " was not ended within " +
+      val(v, "waitMs") +
+      " ms: the check " +
+      val(v, "check") +
+      " failed",
+    fix: () =>
+      "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
+    optOut: "none",
+  },
+  "proof-descriptors": {
+    cause: (v) =>
+      "the child reports descriptor " +
+      val(v, "descriptor") +
+      " open, where only descriptors 0 to 2 may be open",
+    fix: () =>
+      "use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child",
+    optOut: "none",
+  },
+  "proof-environment": {
+    cause: (v) =>
+      "the child's environment holds " +
+      val(v, "count") +
+      " names (" +
+      val(v, "names") +
+      "), where none is allowed",
+    fix: () => "use a launcher that runs nothing between env -i and Node",
+    optOut: "none",
+  },
+  "proof-limits": {
+    cause: (v) =>
+      "the child's /proc/self/limits shows " +
+      val(v, "limit") +
+      " at soft " +
+      val(v, "soft") +
+      " and hard " +
+      val(v, "hard") +
+      ", where " +
+      val(v, "wanted") +
+      " was set",
+    fix: () => PROOF_LIMITS_FIX,
+    optOut: "none",
+  },
+};
+
+// The opt-out that clears a cause. With an operator's argv, `uncontained: true` still enforces the privilege floor,
+// so the privilege codes name the form that skips the launcher too (ADR 0024 section 4, ruling 16).
+const OPT_OUT_KIND: Record<Exclude<OptOut, "none">, string> = {
+  general: "`uncontained: true`",
+  launcher: "`uncontained: true` with no `launcher`",
+  privilege: "`uncontained: true` with no `launcher` or a preset",
+};
+const ROOT_HOST: readonly RefusalCode[] = ["reach-core-pattern", "reach-dev-null-owner"];
+const NO_WRAPPER: readonly RefusalCode[] = ["cgroup-pids", "task-limit"];
+function optOutLine(code: RefusalCode, o: OptOut): string {
+  if (o === "none") return "Opt-out: none clears this.";
+  return (
+    "Opt-out: " +
+    OPT_OUT_KIND[o] +
+    ". Its cost: " +
+    COST_BASE +
+    (ROOT_HOST.includes(code) ? " " + COST_ROOT : "") +
+    (NO_WRAPPER.includes(code) ? " " + COST_NO_WRAPPER : "")
+  );
+}
+
+// A code outside the catalogue (an inherited name included) is refused before any text is built.
+function entryOf(code: unknown): Entry<Record<string, Scalar>> {
+  if (typeof code !== "string" || !Object.hasOwn(ENTRIES, code)) {
+    throw new TypeError("restact: not a refusal code");
+  }
+  // Each entry takes its own code's values; here the code and the values were checked together by the Refusal type.
+  return ENTRIES[code as RefusalCode] as unknown as Entry<Record<string, Scalar>>;
+}
+
+export function refusalText(r: Refusal): string {
+  const e = entryOf(r.code);
+  if (typeof r.values !== "object" || r.values === null) {
+    throw new TypeError("restact: a refusal needs its values object");
+  }
+  const lines = [
+    "restact: the process pool did not start (" + r.code + ").",
+    "Cause: " + e.cause(r.values) + ".",
+    e.fix === undefined
+      ? "Fix: none known that keeps containment."
+      : "Fix: " + e.fix(r.values) + ".",
+    optOutLine(r.code, e.optOut),
+    "Docs: " + DOCS_PAGE + "#" + r.code,
+  ];
+  if (r.raw !== undefined) lines.push("Raw: " + escapeAndCut(r.raw).line);
+  return lines.join("\n");
+}
+
+// The error holds its own frozen copies, so a later write to the caller's objects cannot change what it reports.
+const frozenCopy = (rs: readonly Refusal[]): readonly Refusal[] =>
+  Object.freeze(
+    rs.map((r) => Object.freeze({ ...r, values: Object.freeze({ ...r.values }) }) as Refusal),
+  );
+
+export class ProcessPoolRefusedError extends Error {
+  readonly code: RefusalCode;
+  readonly refusals: readonly Refusal[];
+  constructor(refusals: readonly Refusal[], message: string) {
+    super(message);
+    const first = refusals[0];
+    if (first === undefined) throw new TypeError("restact: a refusal is required");
+    this.name = "ProcessPoolRefusedError";
+    this.code = first.code;
+    this.refusals = frozenCopy(refusals);
+  }
+}
+
+// A message shows at most this many refusals; the error's refusals array holds all of them.
+const MAX_BLOCKS = 16;
+
+// One rejection for every refusal found, in the catalogue's order. A single refusal is its own text.
+export function refuse(rs: readonly Refusal[]): ProcessPoolRefusedError {
+  if (rs.length === 0) throw new TypeError("restact: a refusal is required");
+  for (const r of rs) entryOf(r.code);
+  const order = (r: Refusal) => REFUSAL_CODES.indexOf(r.code);
+  const sorted = [...rs].sort((a, b) => order(a) - order(b));
+  const first = sorted[0] as Refusal;
+  if (sorted.length === 1) return new ProcessPoolRefusedError(sorted, refusalText(first));
+  const shown = sorted.slice(0, MAX_BLOCKS);
+  const blocks = shown.map((r) => refusalText(r).split("\n").slice(1).join("\n"));
+  const more = sorted.length - shown.length;
+  const header =
+    "restact: the process pool did not start: " + String(sorted.length) + " preconditions failed.";
+  const tail =
+    more > 0
+      ? "\n\nand " +
+        String(more) +
+        (more === 1 ? " more refusal" : " more refusals") +
+        " of the same start."
+      : "";
+  return new ProcessPoolRefusedError(sorted, header + "\n" + blocks.join("\n\n") + tail);
+}

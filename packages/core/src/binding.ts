@@ -52,6 +52,7 @@ const fullAuthority = new WeakSet<Principal>();
 export const markFullAuthority = (principal: Principal): void => {
   fullAuthority.add(principal);
 };
+export const isFullAuthority = (principal: Principal): boolean => fullAuthority.has(principal);
 
 // Keyed by core as well as principal: one principal object can meet two cores with different predicates.
 const decided = new WeakMap<object, WeakMap<Principal, boolean>>();

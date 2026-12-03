@@ -8,6 +8,8 @@ the installed jco (`jco parse`, `jco embed`, `jco new`); `node build.ts` rebuild
 fixture's world is `src/<world>.wit`. `wit/deps/` holds `wasi:random@0.2.12` and a stand-in
 `wasi:sockets/tcp@0.2.12` (one function, enough for the runner to see the import name).
 
+The `wit/rest-act.wit` copy also carries `object.set-subject` and `object.set-subject-at` (the `subject-writer` fixture imports them); the other fixtures' bytes do not change with it.
+
 Every component exports `invoke(payload) -> result<payload, invocation-error>` and imports `rest-act:plugin/types`.
 
 ## probe
@@ -37,6 +39,10 @@ The probe's allocator traps with `unreachable` when a grow is refused, so a resu
 
 Imports `object`. Calls `get` with the whole input as the property name and returns the value's text, or an
 empty payload when the property is absent.
+
+## subject-writer
+
+Imports `object` and calls `set-subject` or `set-subject-at`, the functions of the `object-set-subject` token. The first input byte picks the call and the rest is the name: byte 0 is `set-subject(name)`, byte 1 is `set-subject-at("/x/y", name)`. An `ok` returns `ok`; an `err` is returned as it came. The core refuses it at deploy unless `object-set-subject` is advertised.
 
 ## bytes
 

@@ -91,7 +91,7 @@ What exists: the runner (Node in process and pool; Deno, Bun and workerd in proc
 on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
 verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner has
 `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, including as HTTP verbs, in mode `0x03`), an MCP endpoint
-(`mcp-facet`) when `createCore` gets `mcp`, the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
+(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
 artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
 `restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
@@ -110,8 +110,11 @@ What is not there yet:
   others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
   runtime or store, and a deploy there that declares `calls` is refused: see
   [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
-- The object imports `setSubject` and `setSubjectAt` are not supplied, and `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md). In process, a verb reads objects only
-  from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
+- The object imports `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md).
+  `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
+  ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
+  `forbidden`. In process, a verb reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,
+  `remove`, `removeAt`),
   `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
   the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and

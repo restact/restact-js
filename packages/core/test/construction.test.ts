@@ -590,6 +590,7 @@ describe("hostGrants and verb-object-query (ADR 0031 section 7)", () => {
       objects,
       verbs: { sync: verbsSync },
       http: false,
+      identity: false,
     }) as ReturnType<typeof hostGrants> & { query?: boolean };
 
   const rows: [string, ReturnType<typeof grants>, "full" | "read" | "none", boolean][] = [

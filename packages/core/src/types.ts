@@ -318,6 +318,29 @@ export type DataProperty = {
   acl?: { read?: string | readonly string[]; write?: string | readonly string[] };
 };
 
+// ADR 0028: what verbs may read of the caller. Absent, no identity import is supplied.
+export type IdentityOptions = {
+  // At least 32 bytes; required unless discloseRealIdentity is true. Never generated, since identifiers must survive
+  // restarts and match across instances. Replacing it changes every identifier a verb reads.
+  pairwiseKey?: Uint8Array;
+  // Give verbs the real subject and every claim, and advertise identity-real. Default false.
+  discloseRealIdentity?: boolean;
+  // Claim names verbs may read in pairwise mode; default none. Never `sub` or `act`.
+  claims?: readonly string[];
+};
+// A secret's key: the object's concrete path and the version the core minted for one write.
+export type SecretRef = { path: string; version: string };
+// The host's secrets store (ADR 0030). The mount hands it a string and never reads one back.
+export interface SecretsBackend {
+  put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  // Core-internal consumers only; no route and no import reaches it.
+  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+  // Idempotent: an absent ref counts as deleted.
+  delete(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<void>;
+}
+// Mounts are route patterns without a leading slash, in the object grammar: concrete segments and `{id}`.
+export type SecretsOptions = { mounts: readonly string[]; backend: SecretsBackend };
+
 export type CoreOptions<H = unknown> = {
   // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
   basePath: string;
@@ -371,6 +394,8 @@ export type CoreOptions<H = unknown> = {
   // ADR 0025: the operator's ceiling over what a verb may be granted. A member is "allow", the default, or "deny", which
   // withholds the kind from every verb. It only withholds: the runner and the stores still decide what exists.
   grants?: { compose?: "allow" | "deny"; object?: "allow" | "deny" };
+  // ADR 0028: caller identity for verbs; see IdentityOptions.
+  identity?: IdentityOptions;
   // ADR 0027: whether a verb definition needs an existing object it is bound to. Absent: "strict" when the provider is
   // configured, "implicit" otherwise. "strict" needs a store pair with putBound, anchors, anchored and (with
   // authentication) foreignBelow; "implicit" with authentication lets any deployer bind a verb above another
@@ -379,6 +404,8 @@ export type CoreOptions<H = unknown> = {
   // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
   // principal with its subject alone, and only `true` counts. Absent: nobody may.
   operator?: (principal: Principal) => boolean;
+  // ADR 0030: absent, `secrets-management` is neither advertised nor served and `value` is ordinary data.
+  secrets?: SecretsOptions;
   // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
   // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would
   // grow a capped dimension past its cap is 429 `quota`. `objects` and `objectBytes` need `ObjectStore.usage`,

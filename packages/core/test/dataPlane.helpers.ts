@@ -143,6 +143,8 @@ export function rig(
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
     basePath?: string;
     publicBasePath?: unknown;
+    // ADR 0028: the caller-identity option; unknown so a test can pass a malformed one.
+    identity?: unknown;
     // The origin references carry, the Host allowlist and the cross-site allowlist (#347).
     publicOrigin?: unknown;
     hosts?: string[];
@@ -153,6 +155,8 @@ export function rig(
     queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
+    // ADR 0030: the mediated secrets mount; unknown so the rig typechecks before CoreOptions names it.
+    secrets?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -209,9 +213,11 @@ export function rig(
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.secrets === undefined ? {} : { secrets: over.secrets }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
+    ...((over.identity === undefined ? {} : { identity: over.identity }) as Partial<CoreOptions>),
     ...((over.ownerQuota === undefined
       ? {}
       : { ownerQuota: over.ownerQuota }) as Partial<CoreOptions>),

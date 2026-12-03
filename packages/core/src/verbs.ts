@@ -9,8 +9,16 @@ import {
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
-import { COMPOSE, effectiveGrants, type HostGrants, isHttpVerb, OBJECT } from "./grants.ts";
+import {
+  COMPOSE,
+  effectiveGrants,
+  type HostGrants,
+  IDENTITY,
+  isHttpVerb,
+  OBJECT,
+} from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
+import type { IdentityCtx } from "./identity.ts";
 import {
   MAX_SOURCE,
   outputHeaders,
@@ -87,6 +95,8 @@ export type VerbsCtx = ObjectsCtx & {
   features: readonly string[];
   // What this host can grant any verb (ADR 0025); the tokens above and every verb's bindings read it.
   grants: HostGrants;
+  // Present when identity is configured (ADR 0028).
+  identity?: IdentityCtx;
   base: string;
   // The prefix clients see, for URI references the core writes; `base` is for routing.
   publicBase: string;
@@ -566,6 +576,11 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
   [`${PLUGIN}response`, new Set(["set-status", "set-header", "set-content-type"])],
   [`${PLUGIN}host`, new Set(["log"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
+  // invoker and actor are separately tokened and not implemented (ADR 0028 section 7).
+  [
+    IDENTITY,
+    new Set(["subject", "subject-kind", "is-anonymous", "roles", "scopes", "groups", "claim"]),
+  ],
   [
     OBJECT,
     new Set([
@@ -575,6 +590,8 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
       "set",
       "set-at",
       "set-at-if",
+      "set-subject",
+      "set-subject-at",
       "remove",
       "remove-at",
       "shape",
@@ -582,6 +599,7 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
     ]),
   ],
 ]);
+const SUBJECT_SETTERS = new Set(["set-subject", "set-subject-at"]);
 // The fourteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
 const OUTSIDE_TIER = [
   "set",
@@ -663,7 +681,8 @@ async function validated(
     // unadvertised keeps the acceptance ADR 0015 gives it.
     if (
       (name === COMPOSE && ctx.grants.compose === "denied") ||
-      (name === OBJECT && ctx.grants.object === "none")
+      (name === OBJECT && ctx.grants.object === "none") ||
+      (name === IDENTITY && !ctx.grants.identity)
     ) {
       return refusedImport(full);
     }
@@ -712,10 +731,15 @@ async function validated(
     // Every non-wasi interface, so a function of `types` or any unlisted name is refused too (Map: no prototype keys).
     const iface = strip(entry.slice(0, i));
     if (iface.startsWith("wasi:")) continue;
-    // A request/response method counts only under the import that H16 tied to `http`; a bare entry is not one.
+    // A request/response method counts only under the import that H16 tied to `http`; a bare entry is not one. The same
+    // holds for an identity method, which exists only while identity is configured.
+    // set-subject and set-subject-at exist only while the server advertises object-set-subject; the read tier was refused above.
     if (
       !implemented.get(iface)?.has(entry.slice(i + 1)) ||
-      (HTTP_IFACES.has(iface) && !imports.has(iface))
+      ((HTTP_IFACES.has(iface) || iface === IDENTITY) && !imports.has(iface)) ||
+      (iface === OBJECT &&
+        SUBJECT_SETTERS.has(entry.slice(i + 1)) &&
+        !ctx.features.includes("object-set-subject"))
     )
       return problem(
         403,

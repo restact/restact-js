@@ -91,8 +91,10 @@ The rulings (Nathan, 2026-11-29):
 - `createCore` throws a `TypeError`, naming the member, for: an `identity` that is not a plain object; an unknown
   key; a `pairwiseKey` that is not a `Uint8Array` (matched by tag, as `isU8` does, so another realm's array is
   accepted) or is shorter than 32 bytes; a missing `pairwiseKey` when `discloseRealIdentity` is not `true`; a
-  `discloseRealIdentity` that is not a boolean; a `claims` that is not an array of non-empty, distinct strings; a
-  `claims` that holds `"sub"` (D3) or `"act"` (never in a principal's claims, ADR 0006 amendment of 2026-11-23);
+  `discloseRealIdentity` that is not a boolean; a `claims` that is not an array of non-empty, distinct strings, or that
+  holds an own accessor element (amended 2026-11-30: the copy is what is checked and kept, so this refusal is a courtesy
+  to the host and not the defence); a `claims` that holds `"sub"` (D3) or `"act"` (never in a principal's claims, ADR
+  0006 amendment of 2026-11-23);
   and a non-empty `claims` beside `discloseRealIdentity: true`, where every claim is given and the list would limit
   nothing.
 - No key is ever generated (D1). Identifiers must survive restarts and match across nodes (l.1331-1334), and a key
@@ -237,8 +239,8 @@ Order of checks for one call (O l.578-585, ADR 0013 section 6):
    authority, the non-reader answers, `final`, the ancestor-creation guard, the size cap, and buffering until the frame
    commits (ADR 0013 section 7, H§http-commit for an HTTP verb).
 5. For the anonymous principal, at the point the write would succeed: `forbidden`, nothing written (O l.580-582).
-   Its value-dependent checks (the size cap) do not run, since there is no value. On a configured provider an anonymous
-   write is refused earlier, as a `set` is.
+   Its value-dependent checks (the size cap and the owner quota) do not run, since there is no value. On a configured
+   provider an anonymous write is refused earlier, as a `set` is.
 
 Consent:
 

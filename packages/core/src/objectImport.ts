@@ -1,3 +1,4 @@
+import { isFullAuthority } from "./binding.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
@@ -32,6 +33,7 @@ import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
+import { OWNER_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
   Json,
@@ -73,6 +75,8 @@ type Opts = {
   big?: boolean;
   cas?: { name: string; expected: Json | undefined };
   remove?: boolean;
+  // A setSubject by the anonymous principal: refused at the point the write would succeed (ADR 0028 section 8).
+  anon?: boolean;
 };
 const same = (a: Json | undefined, b: Json | undefined) =>
   a === undefined ||
@@ -135,6 +139,8 @@ export function objectImport(
   p: Principal,
   // The frame's end, read at each commit step: a component's is set once its build is done.
   until: () => number,
+  // Every verb from the root to this frame is owned by the caller (ADR 0028 section 8).
+  ownChain: boolean,
 ) {
   const refuse = (code: Code, detail?: string) => {
     const [status, message0] = SAY[code];
@@ -404,7 +410,10 @@ export function objectImport(
         };
         if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
         if (big) throw refuse("object-too-large");
+        const mount = ctx.secrets?.isMount(key) === true;
         const next: Record<string, Json> = { ...stored };
+        // A `value` already stored at a mount path is dropped by every write there.
+        if (mount) delete next.value;
         for (const [k, v] of !cas ? [...buf, ...add] : add) {
           if (v === REMOVED) {
             delete next[k];
@@ -418,7 +427,11 @@ export function objectImport(
           });
         }
         // A removal only shrinks the object; a held one is checked again at the commit, with its sets.
-        const grows = !remove && (cas || [...buf, ...add].some(([, v]) => v !== REMOVED));
+        // No value exists for the anonymous principal, so the size cap does not run; its refusal comes after the
+        // ancestor-creation guard below, or here when the write would be held.
+        if (o.anon && hold) throw refuse("forbidden");
+        const grows =
+          !o.anon && !remove && (cas || [...buf, ...add].some(([, v]) => v !== REMOVED));
         if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
           throw refuse("object-too-large");
         }
@@ -450,12 +463,13 @@ export function objectImport(
         const body = {
           owner: d.owner,
           members: next,
-          ...(acc?.policy ? { policy: acc.policy } : {}),
+          ...(acc?.policy ? { policy: acc.policy } : mount && !acc ? { policy: OWNER_ONLY } : {}),
         };
         // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
         return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
           if (c === "lost") throw down();
           if (c === "claimed") throw refuse("ancestor-claim");
+          if (o.anon) throw refuse("forbidden");
           // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
           const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
           return after(
@@ -514,12 +528,22 @@ export function objectImport(
     }
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
+    // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
+    if (ctx.secrets?.isMount(`/${at}`) && (name === "value" || name === "version")) {
+      throw refuse("forbidden");
+    }
     return { at, name };
   };
 
   // Steps 7 to 15 for a shared name: the declaration's acl alone gates it (the bound object's policy is not
   // consulted), and `owner` in it matches no one. The write waits in the shared buffer for the commit.
-  const sharedWrite = (g: Decl, name: string, v: Held, big: boolean): MaybePromise<void> => {
+  const sharedWrite = (
+    g: Decl,
+    name: string,
+    v: Held,
+    big: boolean,
+    anon = false,
+  ): MaybePromise<void> => {
     stop();
     if (!admits(g.write, p, NOBODY)) throw end("forbidden");
     const sk = sharedKey(g);
@@ -527,6 +551,7 @@ export function objectImport(
       if (s === FAIL) throw down();
       const m = view(s, sbuf.get(sk));
       if (g.final && m.has(name)) throw end("property-final");
+      if (anon) throw refuse("forbidden");
       if (big) throw refuse("object-too-large");
       if (v !== REMOVED) {
         m.set(name, v);
@@ -552,6 +577,7 @@ export function objectImport(
     name0: unknown,
     value: unknown,
     cond?: { expected: unknown },
+    anon = false,
   ): MaybePromise<void> => {
     const { at, name } = gate(at0, name0, cond !== undefined);
     const g = sharedAt(at, name, !!cond);
@@ -560,7 +586,7 @@ export function objectImport(
     const { parsed, long } = parse(value);
     const big = long || name.length > ctx.maxBytes;
     if (parsed === undefined) throw refuse("invalid-input");
-    if (g) return sharedWrite(g, name, parsed, big);
+    if (g) return sharedWrite(g, name, parsed, big, anon);
     let cas: { name: string; expected: Json | undefined } | undefined;
     if (cond) {
       // none arrives as undefined (jco lifts none as undefined); == null also takes null
@@ -573,6 +599,7 @@ export function objectImport(
       hold: !cas && (at === bound || eff.httpVerb !== undefined),
       big,
       cas,
+      anon,
     });
   };
 
@@ -585,6 +612,25 @@ export function objectImport(
       hold: at === bound || eff.httpVerb !== undefined,
       remove: true,
     });
+  };
+
+  // The caller's real subject written as text (ADR 0028 section 8), checked in the order of that section: withheld
+  // grant, function verb, then consent, with nothing read before it. Consent is needed only for a pairwise
+  // identifier, since only then does the write reveal what the verb could not read; the scope counts only on a
+  // principal the core marked full-authority, so a delegated credential never gives it.
+  const subjectWrite = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
+    if (denied) throw refuse("forbidden");
+    if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
+    if (
+      !ctx.identity?.disclose &&
+      p.sub !== null &&
+      !ownChain &&
+      !(p.scopes.includes("identity:disclose") && isFullAuthority(p))
+    ) {
+      throw refuse("forbidden");
+    }
+    const anon = p.sub === null;
+    return write(at0, name0, { tag: "text", val: p.sub ?? "" }, undefined, anon);
   };
 
   // The shared records at their first-seen versions, then the bound path's buffer and the other held paths, each decided
@@ -831,6 +877,14 @@ export function objectImport(
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
           shape: () => shapeOf(path()),
           shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
+          // Supplied only while identity is configured; otherwise the runner's stand-in answers unsupported-feature.
+          ...(ctx.identity
+            ? {
+                setSubject: (name: unknown) => subjectWrite(path(), name),
+                setSubjectAt: (at: unknown, name: unknown) =>
+                  subjectWrite(pathOf(at, ctx.maxPathBytes), name),
+              }
+            : {}),
           // Binary values are not served (ADR 0031 section 1), so the answer is none whatever the call or grant.
           getBytes: noBytes,
           getBytesAt: noBytes,

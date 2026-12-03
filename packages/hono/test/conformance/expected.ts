@@ -11,21 +11,24 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 95;
+export const EXPECTED_PASSES = 100;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 66;
+export const EXPECTED_SKIPS = 61;
 
 // The harness runs implicit binding (harness.ts), under which discovery does not advertise object-binding or
 // ancestor-creation-guard; a strict run (#312) adds them back.
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",
+  "caller-groups",
+  "caller-identity",
   "code-management",
   "composition",
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "identity-subject-kind",
   "mcp-facet",
   "object-cas",
   "object-data-access",
@@ -33,6 +36,7 @@ export const REQUIRED_FEATURES: string[] = [
   "object-policy",
   "object-remove",
   "object-self-path",
+  "object-set-subject",
   "property-inheritance",
   "put-null-removes",
   "query-input",

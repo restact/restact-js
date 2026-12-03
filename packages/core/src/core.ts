@@ -10,6 +10,7 @@ import {
 import { createExecutors } from "./executors.ts";
 import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
+import { checkIdentity, identityTokens } from "./identity.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
@@ -18,6 +19,7 @@ import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
+import { checkSecrets } from "./secrets.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -225,6 +227,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
   const publicOrigin = checkPublicOrigin(opts.publicOrigin);
   const ceiling = checkGrants(opts.grants);
+  const identity = checkIdentity(opts.identity);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
@@ -303,6 +306,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
@@ -336,6 +340,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxShapeChildren,
     queryExaminedLimit,
     maxPathBytes,
+    ...(secrets ? { secrets } : {}),
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
@@ -393,6 +398,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     },
     verbs: { sync: opts.verbs.sync === true },
     http: http !== undefined,
+    identity: identity !== undefined,
   });
   if (binding.mode === "strict") {
     checkStrictPair(opts, objectsCtx.writable, verbsWritable, binding.guard);
@@ -420,6 +426,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
+    ...identityTokens(identity),
+    ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
+    ...(secrets ? ["secrets-management"] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl"> = {
@@ -429,6 +438,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbsWritable,
     features,
     grants,
+    ...(identity ? { identity } : {}),
     base,
     publicBase,
     runner: opts.runner,

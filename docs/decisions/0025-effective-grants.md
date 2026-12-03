@@ -3,7 +3,9 @@
 Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). Accepted
 by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7. Amended 2026-11-30
 for #296: a failed read is `504`, not `503`, once the request deadline has passed. Amended 2026-11-29 by ADR 0031, for
-#132: sections 2 and 3 for `query`, `getBytes` and `getBytesAt`.
+#132: sections 2 and 3 for `query`, `getBytes` and `getBytesAt`. Amended 2026-11-30 by ADR 0028: sections 2 and 3
+add an `identity` grant and list `rest-act:plugin/identity`, and `object-set-subject` is advertised with `object-data-access`
+while the `identity` option is configured.
 
 ## Context
 
@@ -116,6 +118,8 @@ names (ADR 0011 section 2), and `grants` does not repeat it.
   writable and has `children` and either `runner.asyncImports === true` or `verbs.sync === true` (`shape` asks the
   VerbStore, ADR 0014), else `read`.
 - `http` is whether `httpVerbs` is set.
+- `identity` is whether the core's `identity` option is configured (ADR 0028 section 2). The ceiling has no identity
+  member and refuses one.
 
 | Runner                            | ObjectStore                          | VerbStore | Object |
 | --------------------------------- | ------------------------------------ | --------- | ------ |
@@ -142,12 +146,14 @@ The features list reads this answer:
 | `object-data-read`, `object-self-path`              | object is `full` or `read`                           |
 | `object-data-access`, `object-cas`, `object-remove` | object is `full`                                     |
 | `verb-object-query`                                 | object is `full` or `read`, and the store has `scan` |
+| `object-set-subject`                                | object is `full` and `identity` is configured        |
 
 `path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
 O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
-restact-js advertises none of `object-binary`, `object-binary-write` and `object-set-subject`. Amended 2026-11-29
+restact-js advertises neither `object-binary` nor `object-binary-write`. Amended 2026-11-29
 (ADR 0031, #132): `verb-object-query` is advertised where object is `full` or `read` and the store has `scan`, and it
-implies `object-data-read` in every configuration.
+implies `object-data-read` in every configuration. restact-js advertises `object-set-subject` exactly when it
+advertises `object-data-access` and the `identity` option is configured (ADR 0028 section 2).
 
 A kind that is not granted drops its tokens, so `requires` refuses a verb that needs one (l.340-343), `calls` is
 unrecognized where `composition` is not advertised (ADR 0010 section 7), and a token never says more than a binding
@@ -166,11 +172,13 @@ type HostGrants = Readonly<{
   compose: "full" | "unadvertised" | "denied";
   object: "full" | "read" | "none";
   http: boolean;
+  identity: boolean; // whether identity is configured (ADR 0028)
 }>;
 
 type EffectiveGrants = Readonly<{
   compose: "full" | "stub" | "none";
   object: "full" | "read" | "none";
+  identity: "full" | "none";
   request: "full" | "trap" | "none";
   response: "full" | "trap" | "none";
   withheld: Readonly<{ compose: boolean; object: boolean }>; // the record's own `grants`
@@ -185,6 +193,7 @@ function hostGrants(o: {
   objects: { writable: boolean; children: boolean; sync: boolean };
   verbs: { sync: boolean };
   http: boolean;
+  identity: boolean;
 }): HostGrants;
 function effectiveGrants(rec: Pick<VerbHeader, "declarations">, host: HostGrants): EffectiveGrants;
 ```
@@ -237,8 +246,10 @@ For a script:
 | compose           | `full` when the host's compose is `full`; else `none`                     |
 | object            | the host's: `full`, `read` or `none`                                      |
 | request, response | `none` without `http`; `full` for an HTTP verb; `trap` for any other verb |
+| identity          | `full` while the `identity` option is configured; else `none`             |
 
-Its `interfaces` are `rest-act:plugin/host`; compose where the binding is `full` and the record does not withhold it;
+Its `interfaces` are `rest-act:plugin/host`; `rest-act:plugin/identity` while the `identity` option is configured (the
+`identity` grant is `full`, with no deny flag); compose where the binding is `full` and the record does not withhold it;
 object where the binding is `full` or `read` and the record does not withhold it (O l.866-868, l.2143-2145); and
 `request` and `response` where they are `full`; sorted.
 
@@ -249,8 +260,10 @@ For a component, the record's `imports` decide which interfaces are supplied at 
 | compose           | `none` when not imported or the host's compose is `denied`; `full` when it is `full`; else `stub` |
 | object            | `none` when not imported; else the host's                                                         |
 | request, response | `full` for an HTTP verb on a host with `http` whose record imports it; else `none`                |
+| identity          | `full` when imported and the `identity` option is configured; else `none`                         |
 
-Its `interfaces` are the strings of its `imports`, each once and sorted, without `compose` where its binding is not
+Its `interfaces` are the strings of its `imports`, each once and sorted, without `identity` where its binding is `none`,
+without `compose` where its binding is not
 `full` or the record withholds it, and without `object` where its binding is `none` or the record withholds it (ruling 7;
 for object on a host with no object token, O l.866-868). Compose bound as `stub` is left out, since every call to it is
 refused (ruling of 2026-11-24, which closed open question 1 as (b)). The binding is unchanged, so upload and run do not
@@ -303,6 +316,10 @@ At upload, on `POST /v1/modules` and `PUT …:verb/code` alike, before any store
   implements neither token. l.1228-1230 would let a server that implements the interface without advertising it accept
   the component, and a refusal satisfies both sentences. Compose that is only unadvertised keeps that acceptance (ADR
   0015).
+- In the same step, an import of `rest-act:plugin/identity` on a core without the `identity` option is `403`
+  `disallowed-import` in the same form (ADR 0028 section 7). With the option the import is accepted, since identity has
+  no
+  deny flag.
 - At the start of step 4.3, once the list and every entry pass their shape checks, on a host whose object is `read`:
   when any entry names a function of `object` outside `path`, `get` and `get-at`, `403` `disallowed-import` naming each
   (O l.841-844). The detail is "the server offers only the read tier of rest-act:plugin/object; the component also

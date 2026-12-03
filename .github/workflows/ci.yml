@@ -23,6 +23,10 @@ env:
   RESTACT_CONFORMANCE_TAG: nightly-20261125
   RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
   RESTACT_CONFORMANCE_SHA256: cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
+  # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
+  # mise.toml's pin; a bump changes both here and there in the same PR.
+  SHELLCHECK_VERSION: 0.11.0
+  SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 
 # No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
 # cache a pull request could have written.
@@ -64,6 +68,16 @@ jobs:
           node-version-file: mise.toml
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      # The runner image's ShellCheck moves with the image; the lint needs the version mise.toml pins. A development tool
+      # only: it is never in a tarball.
+      - name: Install the pinned ShellCheck
+        run: |
+          asset="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/$asset" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$asset"
+          echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/$asset" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/shellcheck"
+          tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/shellcheck" --strip-components=1
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build

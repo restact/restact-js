@@ -24,6 +24,7 @@ const IMPORTS: Record<string, string[]> = {
   ],
   objects: [TYPES, "rest-act:plugin/object@0.1.0"],
   bytes: [TYPES, "rest-act:plugin/object@0.1.0"],
+  "subject-writer": [TYPES, "rest-act:plugin/object@0.1.0"],
   identity: [TYPES, "rest-act:plugin/identity@0.1.0"],
   sockets: [TYPES, "wasi:sockets/tcp@0.2.12"],
   http: [TYPES, "rest-act:plugin/request@0.1.0"],

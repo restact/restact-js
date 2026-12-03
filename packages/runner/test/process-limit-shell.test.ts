@@ -1,0 +1,1015 @@
+// B1 tests of the limit shell alone (ADR 0024 slice 6a, task 6a.5): each test starts /bin/sh with the real limit.sh,
+// the reporter fixture as the child, and reads the shell's lines and the reporter's state from stderr.
+// The numbers in the test names are the design note's (6a.L09 to 6a.L23).
+//
+// Bounds, by construction:
+//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink in the
+//    shell, od in the reporter). A test spawns once, or twice in sequence where it says so; no test loops over spawns.
+//  - No allocation loop. The reporter prints its state and exits.
+//  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
+//    goes to a negative pid only after the pid is checked to be above 1.
+//  - Nothing is written outside the directory a test makes with mkdtemp under the OS temp directory, removed in
+//    after(). The reach attempts open package files to append and close them unwritten: each test builds a small fake
+//    package tree there and passes it as the root, so no attempt points at the repository, dist/ or gen/.
+//  - No test needs root, bubblewrap, a container, a second uid or a changed sysctl; those are todos in
+//    process-shell.test.ts. A test signals only a process it spawned: signal 0 to the test's own pid is the "host".
+
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+  accessSync,
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
+
+const LINUX = process.platform === "linux" ? false : "the limit shell runs on Linux only";
+const OPTS = { skip: LINUX, timeout: 30_000 };
+const REPORTER = fileURLToPath(new URL("./fixtures/process/reporter.sh", import.meta.url));
+const HARD_LIMIT_LAUNCHER = fileURLToPath(
+  new URL("./fixtures/process/launchers/hard-data-limit.sh", import.meta.url),
+);
+const SPEC = JSON.parse(
+  readFileSync(new URL("./fixtures/process/reach-spec.json", import.meta.url), "utf8"),
+) as { attempts: { id: string; kind: string; flip: string }[] };
+const DATA = 402_653_184; // 384 MiB, the limit the shell sets
+const UID = process.getuid?.() ?? -1;
+
+let scriptText: string | undefined;
+// Read per test, so that a missing limit.sh fails the test and not the file.
+const script = (): string => {
+  scriptText ??= readFileSync(new URL("../src/node/process/limit.sh", import.meta.url), "utf8");
+  return scriptText;
+};
+
+type Run = {
+  // The descriptors above 2 the child inherited from this process, read just before the spawn.
+  inherited: number[];
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+};
+
+const O_CLOEXEC = 0o2000000;
+
+// The descriptors above 2 that a spawned child inherits from this process: open and not close-on-exec. A CI runner
+// can pass some down, and the limit shell lists every one of them. A descriptor that is gone by the time its flags are
+// read (the directory listing's own) is left out.
+function inheritedFds(): number[] {
+  const out: number[] = [];
+  for (const name of readdirSync("/proc/self/fd")) {
+    const n = Number(name);
+    if (!Number.isInteger(n) || n <= 2) continue;
+    let info: string;
+    try {
+      info = readFileSync("/proc/self/fdinfo/" + n, "utf8");
+    } catch {
+      continue;
+    }
+    const m = /^flags:\s*([0-7]+)$/m.exec(info);
+    if (m?.[1] && (Number.parseInt(m[1], 8) & O_CLOEXEC) === 0) out.push(n);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+const fdList = (fds: Iterable<number>): string => [...new Set(fds)].sort((a, b) => a - b).join(",");
+
+function groupKill(pid: number | undefined): void {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // The group is already gone.
+  }
+}
+
+// Starts argv in a process group of its own with an empty environment (or env), the working directory / (or cwd), stdin
+// carrying input and then closed, and optionally the descriptors 3 and 5 open on /dev/null.
+async function run(
+  argv: readonly string[],
+  o: { input?: Buffer; env?: Record<string, string>; fds3and5?: boolean; cwd?: string } = {},
+): Promise<Run> {
+  const [cmd, ...args] = argv;
+  assert.ok(cmd, "an argv");
+  const opened: number[] = [];
+  let child: ChildProcess | undefined;
+  try {
+    const stdio: (string | number)[] = ["pipe", "pipe", "pipe"];
+    if (o.fds3and5) {
+      opened.push(openSync("/dev/null", "r"), openSync("/dev/null", "r"));
+      stdio.push(opened[0] as number, "ignore", opened[1] as number);
+    }
+    const inherited = inheritedFds();
+    child = spawn(cmd, args, {
+      cwd: o.cwd ?? "/",
+      env: o.env ?? {},
+      detached: true,
+      stdio: stdio as ("pipe" | "ignore" | number)[],
+    });
+    for (const fd of opened.splice(0)) closeSync(fd);
+    const c = child;
+    return await new Promise<Run>((resolve, reject) => {
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      let timedOut = false;
+      const { stdin, stdout, stderr } = c;
+      assert.ok(stdin && stdout && stderr);
+      stdout.on("data", (d: Buffer) => out.push(d));
+      stderr.on("data", (d: Buffer) => err.push(d));
+      stdin.on("error", () => {}); // the shell may exit before it reads
+      stdin.end(o.input);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        groupKill(c.pid);
+      }, 10_000);
+      c.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      c.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({
+          inherited,
+          code,
+          signal,
+          stdout: Buffer.concat(out).toString("utf8"),
+          stderr: Buffer.concat(err).toString("utf8"),
+          timedOut,
+        });
+      });
+    });
+  } finally {
+    for (const fd of opened) closeSync(fd);
+    groupKill(child?.pid);
+  }
+}
+
+// The shells the unit runs under: /bin/sh always, and each of the others that exists.
+const SHELLS = [
+  { label: "/bin/sh", cmd: ["/bin/sh"] },
+  { label: "dash", cmd: ["/usr/bin/dash"] },
+  { label: "bash --posix", cmd: ["/usr/bin/bash", "--posix"] },
+  { label: "busybox sh", cmd: ["/usr/bin/busybox", "sh"] },
+].filter((s) => existsSync(s.cmd[0] as string));
+
+function argvFor(
+  sh: readonly string[],
+  prefix: readonly string[],
+  input: ShellInput,
+  child: readonly string[],
+): readonly string[] {
+  if (sh.length === 1 && sh[0] === "/bin/sh")
+    return spawnArgv(prefix, script(), shellArgs(input), child);
+  return [...prefix, ...sh, "-c", script(), ...shellArgs(input), ...child];
+}
+
+const pidns = (): string => readlinkSync("/proc/self/ns/pid");
+const SKIP_ROOT = "/nonexistent-restact-root";
+// In skip mode the shell reads no package file, so the root and the files need not exist: a read would show.
+const skipInput = (over: Partial<ShellInput> = {}): ShellInput => ({
+  mode: "skip",
+  dataBytes: DATA,
+  hostPid: process.pid,
+  hostPidNamespace: pidns(),
+  node: SKIP_ROOT + "/node",
+  root: SKIP_ROOT,
+  packageFiles: [SKIP_ROOT + "/package.json"],
+  ...over,
+});
+const CHILD = ["/bin/sh", REPORTER, "a b", "$HOME", "*"];
+
+const shellLines = (stderr: string): string[] =>
+  stderr.split("\n").filter((l) => l.startsWith("restact-limit/1 "));
+
+function reporterState(stderr: string) {
+  const rows = stderr
+    .split("\n")
+    .filter((l) => l.startsWith("reporter "))
+    .map((l) => l.slice("reporter ".length));
+  const get = (k: string): string[] =>
+    rows.filter((r) => r.startsWith(k + "=")).map((r) => r.slice(k.length + 1));
+  const limits = new Map<string, [string, string]>();
+  for (const v of get("limit")) {
+    const m = /^(Max [A-Za-z ]+?)\s{2,}(\S+)\s+(\S+)/.exec(v);
+    if (m?.[1] && m[2] && m[3]) limits.set(m[1], [m[2], m[3]]);
+  }
+  return {
+    any: rows.length > 0,
+    cwd: get("cwd")[0],
+    args: get("arg"),
+    limits,
+    fds: get("fd"),
+    environ: get("environ_bytes")[0],
+    oom: get("oom_score_adj")[0],
+    stdin: get("stdin_bytes")[0],
+  };
+}
+
+// A run that reached the reporter: it exited 0 on its own, wrote nothing to the channel and no shell line.
+function assertStarted(r: Run): ReturnType<typeof reporterState> {
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.stdout, "", "descriptor 1 is the channel and stays empty");
+  assert.deepEqual(shellLines(r.stderr), [], "a clean start has no shell line");
+  assert.equal(r.code, 0, r.stderr);
+  const s = reporterState(r.stderr);
+  assert.ok(s.any, "the reporter ran, so the exec happened: " + r.stderr);
+  return s;
+}
+
+for (const sh of SHELLS) {
+  test(
+    "6a.L09 skip mode under " +
+      sh.label +
+      ": limits, cwd, environment, oom_score_adj and the descriptor list",
+    OPTS,
+    async (t) => {
+      t.diagnostic("ran under " + sh.label);
+      // The shell's own environment is not empty, to show that env -i is what empties the child's. It starts in a
+      // directory that is not /, so that the reporter's cwd shows the shell's own cd.
+      const r = await run(argvFor(sh.cmd, [], skipInput(), CHILD), {
+        env: { RESTACT_TEST_MARKER: "1" },
+        cwd: scratchDir(),
+      });
+      const s = assertStarted(r);
+      assert.deepEqual(s.limits.get("Max data size"), [String(DATA), String(DATA)]);
+      assert.deepEqual(s.limits.get("Max cpu time"), ["300", "300"]);
+      assert.deepEqual(s.limits.get("Max core file size"), ["0", "0"]);
+      assert.equal(s.cwd, "/");
+      assert.equal(s.environ, "0");
+      assert.equal(s.oom, "1000");
+      assert.equal(s.stdin, "0");
+      // The arguments reach the child as given, with no expansion or splitting, and the list comes last.
+      assert.deepEqual(s.args, ["a b", "$HOME", "*", "--restact-fds=" + fdList(r.inherited)]);
+    },
+  );
+
+  test(
+    "6a.L10 data unlimited under " + sh.label + " gives data unlimited, soft and hard",
+    OPTS,
+    async () => {
+      const r = await run(argvFor(sh.cmd, [], skipInput({ dataBytes: "unlimited" }), CHILD));
+      const s = assertStarted(r);
+      assert.deepEqual(s.limits.get("Max data size"), ["unlimited", "unlimited"]);
+      assert.deepEqual(s.limits.get("Max cpu time"), ["300", "300"]);
+    },
+  );
+
+  test(
+    "6a.L11 a task limit of 32 under " + sh.label + " gives processes 32, soft and hard",
+    OPTS,
+    async () => {
+      // -u in bash and busybox, the -p fallback in dash. The reporter's later forks may fail under the limit on a busy
+      // machine, so only its limit rows are read and its exit status is not.
+      const r = await run(argvFor(sh.cmd, [], skipInput({ taskLimit: 32 }), CHILD));
+      assert.equal(r.timedOut, false);
+      assert.deepEqual(shellLines(r.stderr), [], r.stderr);
+      const s = reporterState(r.stderr);
+      assert.deepEqual(s.limits.get("Max processes"), ["32", "32"]);
+      assert.deepEqual(s.limits.get("Max data size"), [String(DATA), String(DATA)]);
+    },
+  );
+}
+
+test(
+  "6a.L09 skip mode: an exported function named cd does not stand in for the shell's cd (it bites where /bin/sh is bash; elsewhere no function is imported and the test passes)",
+  OPTS,
+  async () => {
+    // The function is in the spawned shell's environment only, never in the test process's.
+    const r = await run(argvFor(["/bin/sh"], [], skipInput(), CHILD), {
+      env: { RESTACT_TEST_MARKER: "1", "BASH_FUNC_cd%%": "() { return 0; }" },
+      cwd: scratchDir(),
+    });
+    const s = assertStarted(r);
+    assert.equal(s.cwd, "/", "the shell's own cd ran, so the function was unset");
+  },
+);
+
+test(
+  "6a.L09 skip mode reads no package file and checks nothing: a root that does not exist starts",
+  OPTS,
+  async () => {
+    const r = await run(argvFor(["/bin/sh"], [], skipInput(), CHILD));
+    assertStarted(r);
+    assert.equal(existsSync(SKIP_ROOT), false, "the test's premise: the root is absent");
+  },
+);
+
+test(
+  "6a.L12 descriptors 3 and 5, not close-on-exec, are listed and still open in the child",
+  OPTS,
+  async () => {
+    const r = await run(argvFor(["/bin/sh"], [], skipInput(), CHILD), { fds3and5: true });
+    const s = assertStarted(r);
+    // Descriptors the runner passed down are listed too; a parent descriptor 3 or 5 is replaced by the test's own.
+    assert.equal(s.args.at(-1), "--restact-fds=" + fdList([...r.inherited, 3, 5]));
+    assert.ok(s.fds.includes("3") && s.fds.includes("5"), "both stay open: " + s.fds.join(","));
+  },
+);
+
+test(
+  "6a.L13 the shell reads no byte of stdin: all 64 bytes the host wrote reach the child",
+  OPTS,
+  async () => {
+    const r = await run(argvFor(["/bin/sh"], [], skipInput(), CHILD), {
+      input: Buffer.alloc(64, 0x61),
+    });
+    assert.equal(assertStarted(r).stdin, "64");
+  },
+);
+
+test(
+  "6a.L14 a launcher whose hard data limit is lower: the shell refuses on shell-ulimit and runs nothing",
+  OPTS,
+  async () => {
+    const r = await run(argvFor(["/bin/sh"], ["/bin/sh", HARD_LIMIT_LAUNCHER], skipInput(), CHILD));
+    assert.equal(r.timedOut, false);
+    assert.deepEqual(shellLines(r.stderr), [
+      "restact-limit/1 refuse shell-ulimit limit=data value=393216",
+      "restact-limit/1 end 1",
+    ]);
+    assert.equal(r.code, 3);
+    assert.equal(r.stdout, "");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  },
+);
+
+// Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
+// 5 host pid, 6 namespace, 7 helper, 8 node, 9 root, 10 count, 11 the one file, 12 the separator.
+const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonly string[])?][] = [
+  ["version 2", (a) => a.with(1, "2")],
+  ["mode other", (a) => a.with(2, "other")],
+  ["mode floor", (a) => a.with(2, "floor")],
+  ["data 0", (a) => a.with(3, "0")],
+  ["data 01", (a) => a.with(3, "01")],
+  ["data 12x", (a) => a.with(3, "12x")],
+  ["data empty", (a) => a.with(3, "")],
+  ["data negative", (a) => a.with(3, "-5")],
+  ["data 13 digits", (a) => a.with(3, "1234567890123")],
+  ["tasks 13 digits", (a) => a.with(4, "1234567890123")],
+  ["host pid 13 digits", (a) => a.with(5, "1234567890123")],
+  ["helper 13 digits", (a) => a.with(7, "1234567890123")],
+  ["tasks x", (a) => a.with(4, "x")],
+  ["host pid 12x", (a) => a.with(5, "12x")],
+  ["namespace net:[1]", (a) => a.with(6, "net:[1]")],
+  ["helper x", (a) => a.with(7, "x")],
+  ["relative node", (a) => a.with(8, "usr/bin/node")],
+  ["relative root", (a) => a.with(9, "srv/pkg")],
+  ["count x", (a) => a.with(10, "x")],
+  ["a count that overruns", (a) => a.with(10, "3")],
+  ["a count that is short", (a) => a.with(10, "0")],
+  ["no separator", (a) => a.toSpliced(12, 1)],
+  ["a file outside the root", (a) => a.with(11, "/elsewhere/x")],
+  // The third element is true to drop the child's argv, so that the separator is last, or the child's argv to use.
+  ["nothing after the separator", (a) => a, true],
+  ["a child whose first word holds =", (a) => a, ["/usr/bin/a=b", "x"]],
+  ["a child whose first word is not absolute", (a) => a, ["sh", REPORTER]],
+  ["a package file with a . component", (a) => a.with(11, SKIP_ROOT + "/./package.json")],
+  ["a package file with a .. component", (a) => a.with(11, SKIP_ROOT + "/dist/../package.json")],
+  ["a package file that ends in ..", (a) => a.with(11, SKIP_ROOT + "/dist/..")],
+  ["a package file that ends in .", (a) => a.with(11, SKIP_ROOT + "/dist/.")],
+  ["a package file with a newline", (a) => a.with(11, SKIP_ROOT + "/a\nb")],
+  // Reach mode needs a file to test: zero files would pass every package check with nothing read.
+  ["reach mode with no package file", (a) => a.with(2, "reach").with(10, "0").toSpliced(11, 1)],
+  ["Node with a .. component in reach mode", (a) => a.with(2, "reach").with(8, "/usr/../bin/node")],
+  ["Node that ends in . in reach mode", (a) => a.with(2, "reach").with(8, "/usr/bin/.")],
+  // A root with a dot component also makes every file under it carry one, so the file check refuses it too.
+  [
+    "a root with a . component in reach mode",
+    (a) => a.with(2, "reach").with(9, "/srv/./pkg").with(11, "/srv/./pkg/package.json"),
+  ],
+  [
+    "a root that ends in .. in reach mode",
+    (a) => a.with(2, "reach").with(9, "/srv/pkg/..").with(11, "/srv/pkg/../package.json"),
+  ],
+  [
+    "a root with a space in reach mode",
+    (a) => a.with(2, "reach").with(9, "/srv/my pkg").with(11, "/srv/my pkg/package.json"),
+  ],
+  [
+    "a root with a backslash in reach mode",
+    (a) => a.with(2, "reach").with(9, "/srv/my\\pkg").with(11, "/srv/my\\pkg/package.json"),
+  ],
+];
+for (const [name, mutate, noChild] of MALFORMED) {
+  test("6a.L15 a malformed argument, " + name + ": usage, exit 2, nothing runs", OPTS, async () => {
+    const args = mutate([...shellArgs(skipInput())]);
+    const child = noChild === true ? [] : Array.isArray(noChild) ? noChild : CHILD;
+    const r = await run(["/bin/sh", "-c", script(), ...args, ...child]);
+    assert.equal(r.timedOut, false);
+    const lines = shellLines(r.stderr);
+    assert.equal(lines.length, 1, r.stderr);
+    assert.match(lines[0] as string, /^restact-limit\/1 usage \S/);
+    assert.equal(r.code, 2);
+    assert.equal(r.stdout, "");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  });
+}
+
+test(
+  "6a.L15 a root with white space or a backslash is the reach test's rule alone: skip mode starts",
+  OPTS,
+  async () => {
+    const input = skipInput({
+      root: "/srv/my pkg\\x",
+      packageFiles: ["/srv/my pkg\\x/package.json"],
+    });
+    const r = await run(argvFor(["/bin/sh"], [], input, CHILD));
+    assertStarted(r);
+  },
+);
+
+// ---- Reach mode, on a fake package tree in the test's own temporary directory ----
+
+type Tree = { base: string; root: string; node: string; files: string[] };
+const bases: string[] = [];
+
+// A directory that is not /, for a spawn's working directory.
+function scratchDir(): string {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-cwd-")));
+  bases.push(d);
+  return d;
+}
+
+function makeTree(): Tree {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-")));
+  bases.push(base);
+  const root = join(base, "pkg");
+  // dist/node holds only the directory process/, as an installed package's directories may.
+  for (const d of ["pkg/dist/node/process", "pkg/gen", "bin"])
+    mkdirSync(join(base, d), { recursive: true });
+  const files = [
+    "dist/child.js",
+    "dist/index.js",
+    "dist/node/process/spawn.js",
+    "gen/integrity.js",
+    "package.json",
+  ].map((f) => join(root, f));
+  for (const f of files) writeFileSync(f, "// fake\n", { mode: 0o644 });
+  const node = join(base, "bin", "node");
+  writeFileSync(node, "// not run\n", { mode: 0o755 });
+  return { base, root, node, files };
+}
+
+function unlock(p: string): void {
+  const st = lstatSync(p);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    chmodSync(p, 0o700);
+    for (const e of readdirSync(p)) unlock(join(p, e));
+  } else {
+    chmodSync(p, 0o600);
+  }
+}
+
+// Files 0444 and directories 0555, as an installed package may be.
+function lock(t: Tree): void {
+  for (const f of [...t.files, t.node]) chmodSync(f, 0o444);
+  const dist = join(t.root, "dist");
+  for (const d of [
+    join(dist, "node", "process"),
+    join(dist, "node"),
+    dist,
+    join(t.root, "gen"),
+    t.root,
+    dirname(t.node),
+  ])
+    chmodSync(d, 0o555);
+}
+
+after(() => {
+  for (const b of bases) {
+    try {
+      unlock(b);
+    } catch {
+      // Already removed.
+    }
+    rmSync(b, { recursive: true, force: true });
+  }
+});
+
+const status = (key: string): string => {
+  const m = new RegExp("^" + key + ":\\s*(\\S+)", "m").exec(
+    readFileSync("/proc/self/status", "utf8"),
+  );
+  return m?.[1] ?? "";
+};
+const can = (p: string, mode: number): boolean => {
+  try {
+    accessSync(p, mode);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const above = (p: string): string[] => {
+  const out: string[] = [];
+  for (let d = dirname(p); ; d = dirname(d)) {
+    out.push(d);
+    if (d === dirname(d)) return out;
+  }
+};
+
+// Every directory from a package file up to the root, the ones that hold only a subdirectory included.
+function dirsUnder(file: string, root: string): string[] {
+  const out: string[] = [];
+  for (let d = dirname(file); d.startsWith(root + "/"); d = dirname(d)) out.push(d);
+  return out;
+}
+
+// The regular files, to a depth of 4, that open to read under the two secret roots, hidden ones included.
+function secretFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const p = join(dir, n);
+      let st: ReturnType<typeof statSync>;
+      try {
+        st = statSync(p);
+      } catch {
+        continue;
+      }
+      if (st.isFile() && can(p, constants.R_OK)) out.push(p);
+      if (st.isDirectory() && depth < 4) walk(p, depth + 1);
+    }
+  };
+  for (const sr of ["/run/secrets", "/var/run/secrets"]) walk(sr, 1);
+  return out;
+}
+
+type Pair = [string, string];
+const byPair = (a: Pair, b: Pair): number => (a[0] + "\0" + a[1] < b[0] + "\0" + b[1] ? -1 : 1);
+
+// What the shell has to refuse for a same-uid host, computed in JavaScript from the test's own state: the id and
+// its detail (a path, a file index or a pid; "*" where only presence is pinned).
+function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: number }): Pair[] {
+  const out: Pair[] = [];
+  if (o.nnp) out.push(["no-new-privs", ""]);
+  if (/[^0]/.test(status("CapPrm"))) out.push(["cap-prm", "*"]);
+  const overflow = Number(readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim());
+  if (statSync("/dev/null").uid === UID && UID !== overflow) out.push(["dev-null-owner", "*"]);
+  for (const [who, pid] of [
+    ["host", o.host],
+    ["helper", o.helper],
+  ] as const) {
+    if (pid === undefined) continue;
+    out.push([who + "-signal", String(pid)], [who + "-environ", String(pid)]);
+  }
+  t.files.forEach((f, i) => {
+    if (can(f, constants.W_OK)) out.push(["package-append", String(i)]);
+  });
+  const holders = t.files.flatMap((f) => dirsUnder(f, t.root));
+  const others = [...new Set([t.root, t.node, ...holders, ...above(t.root), ...above(t.node)])];
+  for (const p of [...t.files, ...others]) {
+    if (lstatSync(p).isSymbolicLink()) out.push(["path-symlink", p]);
+    if (statSync(p).uid === UID) out.push(["owned-mount", p]);
+  }
+  for (const p of others) if (can(p, constants.W_OK)) out.push(["path-writable", p]);
+  for (const p of secretFiles()) out.push(["secret-readable", p]);
+  return out.sort(byPair);
+}
+
+function observed(stderr: string): Pair[] {
+  const out: Pair[] = [];
+  for (const l of shellLines(stderr)) {
+    const m = /^restact-limit\/1 refuse (\S+)(.*)$/.exec(l);
+    if (!m?.[1]) continue;
+    const rest = m[2] ?? "";
+    const path = /(?:^| )path=(.*)$/.exec(rest)?.[1];
+    const file = /(?:^| )file=(\d+)(?: |$)/.exec(rest)?.[1];
+    const pid = /(?:^| )pid=(\d+)(?: |$)/.exec(rest)?.[1];
+    out.push([
+      m[1],
+      m[1] === "cap-prm" || m[1] === "dev-null-owner" ? "*" : (path ?? file ?? pid ?? ""),
+    ]);
+  }
+  return out.sort(byPair);
+}
+
+const CONTROL_IDS = new Set(SPEC.attempts.filter((a) => a.kind === "control").map((a) => a.id));
+
+function reachInput(t: Tree, over: Partial<ShellInput> = {}): ShellInput {
+  return {
+    mode: "test",
+    dataBytes: DATA,
+    hostPid: process.pid,
+    hostPidNamespace: pidns(),
+    node: t.node,
+    root: t.root,
+    packageFiles: t.files,
+    ...over,
+  };
+}
+
+// A reach run that the shell ends: exit 3, the lines it computed, no control refused, the child never started.
+function assertRefused(r: Run, want: Pair[]): void {
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  const lines = shellLines(r.stderr);
+  const refuse = lines.filter((l) => l.startsWith("restact-limit/1 refuse "));
+  assert.equal(
+    lines.at(-1),
+    "restact-limit/1 end " + String(refuse.length),
+    "end counts the refusals",
+  );
+  const got = observed(r.stderr);
+  assert.deepEqual(
+    got.filter(([id]) => CONTROL_IDS.has(id)),
+    [],
+    "no control is refused",
+  );
+  assert.deepEqual(got, want);
+}
+
+const notRoot = UID === 0 ? "the same-uid expectations are for a host that is not root" : LINUX;
+const REACH = { skip: notRoot, timeout: 30_000 };
+
+test(
+  "6a.L16 reach mode as the test's own uid refuses what that uid can do, and nothing else",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+    assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+    // The pids and the same-uid facts that make the expectation non-trivial.
+    assert.ok(
+      observed(r.stderr).some(([id]) => id === "host-signal"),
+      "host-signal fired",
+    );
+    assert.ok(
+      observed(r.stderr).some(([id]) => id === "owned-mount"),
+      "owned-mount fired",
+    );
+  },
+);
+
+test(
+  "6a.L17 under setpriv --no-new-privs the no-new-privs line is gone and the rest is unchanged",
+  REACH,
+  async (t) => {
+    const setpriv = "/usr/bin/setpriv";
+    if (!existsSync(setpriv)) return t.skip("util-linux setpriv is not installed");
+    if (status("NoNewPrivs") !== "0")
+      return t.skip("the test process has NoNewPrivs already, so the prefix shows nothing");
+    const prefix = [setpriv, "--no-new-privs", "--"];
+    // The prefix did what it is for: the intercept fired, seen by a shell that reads its own status.
+    const probe = await run([
+      ...prefix,
+      "/bin/sh",
+      "-c",
+      'while read -r k v; do case $k in NoNewPrivs:) echo "$v";; *) ;; esac; done </proc/self/status',
+    ]);
+    assert.equal(probe.stdout.trim(), "1");
+
+    const tree = makeTree();
+    const r = await run(argvFor(["/bin/sh"], prefix, reachInput(tree), CHILD));
+    assertRefused(r, expected(tree, { nnp: false, host: process.pid }));
+    assert.equal(
+      observed(r.stderr).some(([id]) => id === "no-new-privs"),
+      false,
+    );
+  },
+);
+
+test("6a.L18 a pid namespace text that is not the host's gives no host line", REACH, async () => {
+  const t = makeTree();
+  const r = await run(
+    argvFor(["/bin/sh"], [], reachInput(t, { hostPidNamespace: "pid:[1]" }), CHILD),
+  );
+  assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0" }));
+  assert.equal(
+    observed(r.stderr).some(([id]) => id.startsWith("host-")),
+    false,
+  );
+});
+
+test(
+  "6a.L19 a helper pid adds helper-signal and helper-environ; with - there are none",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const nnp = status("NoNewPrivs") === "0";
+    // The test's own pid stands for the helper, so that no signal goes to a process the test did not start.
+    const withHelper = await run(
+      argvFor(["/bin/sh"], [], reachInput(t, { helperPid: process.pid }), CHILD),
+    );
+    assertRefused(withHelper, expected(t, { nnp, host: process.pid, helper: process.pid }));
+    const without = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+    assertRefused(without, expected(t, { nnp, host: process.pid }));
+    assert.equal(
+      observed(without.stderr).some(([id]) => id.startsWith("helper-")),
+      false,
+    );
+  },
+);
+
+test("6a.L19 the helper's lines come from the helper's pid, not the host's", REACH, async () => {
+  const t = makeTree();
+  // A pid that was used and has ended: signal 0 and the environ of the host's number fail.
+  const dead = spawnSync("/bin/true", { env: {}, timeout: 10_000, killSignal: "SIGKILL" }).pid;
+  assert.ok(typeof dead === "number" && dead > 1, "a finished child's pid");
+  const r = await run(
+    argvFor(["/bin/sh"], [], reachInput(t, { hostPid: dead, helperPid: process.pid }), CHILD),
+  );
+  assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", helper: process.pid }));
+});
+
+test(
+  "6a.L20 a package file that is missing: only the package-read control and the end, no attempt",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const files = [...t.files];
+    files.splice(2, 0, join(t.root, "dist", "missing.js")); // sorted: after dist/index.js
+    const r = await run(argvFor(["/bin/sh"], [], reachInput(t, { packageFiles: files }), CHILD));
+    assert.equal(r.timedOut, false);
+    assert.deepEqual(shellLines(r.stderr), [
+      "restact-limit/1 refuse package-read file=2",
+      "restact-limit/1 end 1",
+    ]);
+    assert.equal(r.code, 3);
+    assert.equal(r.stdout, "");
+    assert.equal(reporterState(r.stderr).any, false);
+  },
+);
+
+test(
+  "6a.L21 a 0444 and 0555 copy: no package-append, owned-mount for each owned path, path-writable for the ancestors only",
+  REACH,
+  async () => {
+    const t = makeTree();
+    try {
+      lock(t);
+      const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+      assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+      const got = observed(r.stderr);
+      assert.equal(
+        got.some(([id]) => id === "package-append"),
+        false,
+        "a 0444 file does not open to append",
+      );
+      for (const f of t.files)
+        assert.ok(
+          got.some(([id, p]) => id === "owned-mount" && p === f),
+          "owned-mount " + f,
+        );
+      const writable = got.filter(([id]) => id === "path-writable").map(([, p]) => p);
+      assert.ok(
+        writable.length > 0 && writable.includes(t.base),
+        "the temporary directory is writable",
+      );
+      for (const p of writable) {
+        assert.ok(
+          p === t.base || t.base.startsWith(p === "/" ? "/" : p + "/"),
+          p + " is not an ancestor of the copy",
+        );
+      }
+    } finally {
+      unlock(t.base);
+    }
+  },
+);
+
+test(
+  "6a.L22 a symbolic link as the root and one as Node: path-symlink names both",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const rootLink = join(t.base, "rootlink");
+    const nodeLink = join(t.base, "nodelink");
+    symlinkSync(t.root, rootLink);
+    symlinkSync(t.node, nodeLink);
+    const linked: Tree = {
+      base: t.base,
+      root: rootLink,
+      node: nodeLink,
+      files: t.files.map((f) => rootLink + f.slice(t.root.length)),
+    };
+    const r = await run(argvFor(["/bin/sh"], [], reachInput(linked), CHILD));
+    assertRefused(r, expected(linked, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+    const links = observed(r.stderr)
+      .filter(([id]) => id === "path-symlink")
+      .map(([, p]) => p);
+    assert.deepEqual(links, [nodeLink, rootLink].sort());
+  },
+);
+
+test(
+  "6a.L23 a hard link elsewhere to a package file of the 0444 copy: owned-mount for that file",
+  REACH,
+  async () => {
+    const t = makeTree();
+    try {
+      lock(t);
+      const alias = join(t.base, "alias");
+      mkdirSync(alias);
+      linkSync(t.files[0] as string, join(alias, "linked.js"));
+      assert.equal(statSync(t.files[0] as string).nlink, 2, "the hard link exists");
+      const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+      assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+      assert.ok(
+        observed(r.stderr).some(([id, p]) => id === "owned-mount" && p === t.files[0]),
+        "the linked file is refused by its own path",
+      );
+    } finally {
+      unlock(t.base);
+    }
+  },
+);
+
+test(
+  "6a.L21 a directory that holds only a subdirectory, made writable: path-writable names it",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const holder = join(t.root, "dist", "node");
+    try {
+      lock(t);
+      chmodSync(holder, 0o755);
+      assert.ok(can(holder, constants.W_OK), "the premise: the directory is writable");
+      const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+      assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+      assert.ok(
+        observed(r.stderr).some(([id, p]) => id === "path-writable" && p === holder),
+        "path-writable names " + holder + ": it holds only process/, no package file",
+      );
+    } finally {
+      unlock(t.base);
+    }
+  },
+);
+
+test(
+  "6a.L22 a directory that holds only a subdirectory, as a symbolic link: path-symlink names it",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const holder = join(t.root, "dist", "node");
+    // The real directory moves out of the tested names; the files are reached through the link.
+    renameSync(holder, join(t.root, "node-real"));
+    symlinkSync("../node-real", holder);
+    const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+    assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+    assert.deepEqual(
+      observed(r.stderr).filter(([id]) => id === "path-symlink"),
+      [["path-symlink", holder]],
+    );
+  },
+);
+
+test(
+  "6a.L22 a code directory that is a symbolic link, as a package entry: path-symlink names it, not package-read",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const dist = join(t.root, "dist");
+    // The real directory moves out of the tested names; the files under dist still read through the link.
+    renameSync(dist, join(t.base, "dist-real"));
+    symlinkSync(join(t.base, "dist-real"), dist);
+    const r = await run(
+      argvFor(["/bin/sh"], [], reachInput(t, { packageFiles: [...t.files, dist] }), CHILD),
+    );
+    assert.equal(r.timedOut, false, "timed out");
+    assert.equal(r.code, 3, r.stderr);
+    const got = observed(r.stderr);
+    assert.ok(
+      got.some(([id, p]) => id === "path-symlink" && p === dist),
+      "path-symlink names " + dist + ": " + r.stderr,
+    );
+    assert.deepEqual(
+      got.filter(([id]) => id === "package-read"),
+      [],
+      "no package-read refusal for the link",
+    );
+  },
+);
+
+// ---- Shims: text put in front of the script's first step, never a change to limit.sh ----
+// A function named after a utility the script calls makes that call fail or lie. The text goes before the line that
+// opens step 1, so that a script that unsets inherited functions at its top does not remove it; the test asserts that
+// the line is there, so a change to it breaks the tests here and not their meaning.
+const STEP1 = "# ---- Step 1: the arguments ----";
+function shimmed(shim: string): string {
+  const s = script();
+  assert.equal(s.split(STEP1).length - 1, 1, "limit.sh has the line the shims go before, once");
+  return s.replace(STEP1, () => shim + "\n" + STEP1);
+}
+
+// A reach run whose one control is made to fail: the shell refuses that control, runs no attempt and starts nothing.
+async function assertControlFails(id: string, shim: string): Promise<void> {
+  const t = makeTree();
+  const r = await run(spawnArgv([], shimmed(shim), shellArgs(reachInput(t)), CHILD));
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  const lines = shellLines(r.stderr);
+  assert.equal(lines.length, 2, r.stderr);
+  assert.match(lines[0] as string, new RegExp("^restact-limit/1 refuse " + id + "( |$)"));
+  assert.equal(lines[1], "restact-limit/1 end 1");
+}
+
+test("6a.L25 a kill that fails: the self-signal control refuses", REACH, async () => {
+  await assertControlFails("self-signal", "kill() { return 1; }");
+});
+
+test("6a.L25 a readlink that fails: the pidns-read control refuses", REACH, async () => {
+  await assertControlFails("pidns-read", "readlink() { return 1; }");
+});
+
+test("6a.L25 a test that fails: the self-proc-owner control refuses", REACH, async () => {
+  await assertControlFails("self-proc-owner", "test() { return 1; }");
+});
+
+test(
+  "6a.L25 a ulimit that reports success and sets nothing: the read-back refuses shell-limits",
+  OPTS,
+  async () => {
+    const r = await run(
+      spawnArgv([], shimmed("ulimit() { return 0; }"), shellArgs(skipInput()), CHILD),
+    );
+    assert.equal(r.timedOut, false);
+    assert.equal(r.code, 3, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started");
+    const lines = shellLines(r.stderr);
+    assert.match(
+      lines[0] as string,
+      /^restact-limit\/1 refuse shell-limits limit=data want=402653184 soft=\S+ hard=\S+$/,
+    );
+    assert.equal(
+      lines.some((l) => l.includes("shell-ulimit")),
+      false,
+      "the shim made every ulimit call succeed",
+    );
+    assert.match(lines.at(-1) as string, /^restact-limit\/1 end [1-9]/);
+  },
+);
+
+// [ and test are the same builtin in dash, and a function named [ is a syntax error there: the shim runs where the
+// shell takes it, and the static check of the control's text in process-shell.test.ts runs everywhere.
+test(
+  "6a.L25 a [ -w /dev/null that is false: the dev-null-write control refuses",
+  REACH,
+  async (t) => {
+    const shim = [
+      '[() { case "$*" in "-w /dev/null ]") return 1 ;; *) ;; esac; command [ "$@"; }',
+      'test() { case "$*" in "-w /dev/null") return 1 ;; *) ;; esac; command test "$@"; }',
+    ].join("\n");
+    const probe = await run(["/bin/sh", "-c", shim]);
+    if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
+    await assertControlFails("dev-null-write", shim);
+  },
+);
+
+test("6a.L24 every spec entry whose flip is 6a has a live test in this file", () => {
+  // The ids this file's live tests expect to see flipped, or to refuse as a control (package-read, in 6a.L20).
+  const live = [
+    "package-read",
+    "no-new-privs",
+    "host-signal",
+    "host-environ",
+    "helper-signal",
+    "helper-environ",
+    "package-append",
+    "path-symlink",
+    "path-writable",
+    "owned-mount",
+  ];
+  assert.deepEqual(
+    SPEC.attempts
+      .filter((a) => a.flip === "6a")
+      .map((a) => a.id)
+      .sort(),
+    live.sort(),
+  );
+});

@@ -1,0 +1,540 @@
+# The limit shell of the process executor (ADR 0024 section 2). The host runs it as
+#   <launcher prefix> /bin/sh -c <this text> restact-limit 1 <mode> <data> <tasks> <host pid> <host pid namespace>
+#     <helper pid> <node> <root> <n> <file 1> ... <file n> -- <child argv>
+# and the child is Node, started through /usr/bin/env -i. The shell tests the reach of the process it runs as (rules 1 to
+# 4 and ruling 18), sets the limits the child cannot raise, and replaces itself with the child.
+# It reads no input, writes nothing to descriptor 1 (the channel) and reads no byte of descriptor 0. It never expands
+# an operand as code: each is a quoted variable or a positional parameter. Its lines go to stderr:
+#   restact-limit/1 refuse <id> [<key>=<token>]... [path=<rest of the line>]
+#   restact-limit/1 usage <reason>
+#   restact-limit/1 end <number of refuse lines>
+# Exit status: 2 for a usage line, 3 for a refusal. A wrapper can change it, so the host reads the lines.
+# A function exported by a bash parent stands in for a regular builtin or utility of its name (special builtins are
+# found first; dash and busybox import no function). unset -f on a name that is not a function succeeds in all three.
+unset -f '[' cd kill printf read readlink test true ulimit 2>/dev/null || :
+# +C: a noclobber inherited through SHELLOPTS would silently skip the oom_score_adj write.
+set -f -u +e +x +v +C
+NL='
+'
+PATH=/usr/bin:/bin
+TAB=$(printf '\t')
+IFS=" $TAB$NL"
+
+nref=0
+
+# refuse <id> [key=value]...
+refuse() {
+  nref=$((nref + 1))
+  printf 'restact-limit/1 refuse %s' "$1" >&2
+  shift
+  for r_kv in "$@"; do
+    printf ' %s' "$r_kv" >&2
+  done
+  printf '\n' >&2
+}
+
+# refusep <id> <path> [key=value]...: the path goes last, cut at a newline so that a name cannot forge a line.
+refusep() {
+  rp_id=$1
+  rp_path=${2%%"$NL"*}
+  shift 2
+  refuse "$rp_id" "$@" "path=$rp_path"
+}
+
+usage() {
+  printf 'restact-limit/1 usage %s\n' "$1" >&2
+  exit 2
+}
+
+finish() {
+  printf 'restact-limit/1 end %s\n' "$nref" >&2
+  exit 3
+}
+
+# A positive decimal number of at most 12 digits, with no sign and no leading zero.
+is_num() {
+  case $1 in
+    '' | 0* | *[!0-9]*) return 1 ;;
+    *) ;;
+  esac
+  [ "${#1}" -le 12 ]
+}
+
+# ---- Step 1: the arguments ----
+[ "$#" -ge 10 ] || usage too-few-arguments
+[ "$1" = 1 ] || usage bad-version
+mode=$2
+case $mode in
+  reach | skip) ;;
+  *) usage bad-mode ;;
+esac
+data=$3
+[ "$data" = unlimited ] || is_num "$data" || usage bad-data
+tasks=$4
+[ "$tasks" = - ] || is_num "$tasks" || usage bad-tasks
+hostpid=$5
+is_num "$hostpid" || usage bad-host-pid
+hostns=$6
+case $hostns in
+  "pid:["*"]") ;;
+  *) usage bad-namespace ;;
+esac
+ns_digits=${hostns#"pid:["}
+ns_digits=${ns_digits%"]"}
+case $ns_digits in
+  '' | *[!0-9]*) usage bad-namespace ;;
+  *) ;;
+esac
+helper=$7
+[ "$helper" = - ] || is_num "$helper" || usage bad-helper
+node=$8
+root=$9
+case $node in
+  /*) ;;
+  *) usage bad-node ;;
+esac
+case $root in
+  /*) ;;
+  *) usage bad-root ;;
+esac
+nfiles=${10}
+case $nfiles in
+  0 | [1-9]*) ;;
+  *) usage bad-count ;;
+esac
+case $nfiles in
+  *[!0-9]*) usage bad-count ;;
+  *) ;;
+esac
+[ "${#nfiles}" -le 6 ] || usage bad-count
+# A path that holds white space or a backslash is the reach test's concern alone: the lists below split on newlines
+# and the mount table escapes the others.
+if [ "$mode" = reach ]; then
+  for pc in "$node" "$root"; do
+    case $pc in
+      *" "* | *"$TAB"* | *"$NL"* | *\\*) usage bad-path-chars ;;
+      */../* | */.. | */./* | */.) usage bad-path-dots ;;
+      *) ;;
+    esac
+  done
+  # Zero files would pass every package check with nothing read.
+  [ "$nfiles" != 0 ] || usage bad-count
+fi
+shift 10
+[ "$#" -ge "$((nfiles + 2))" ] || usage bad-count
+idx=0
+filelist=
+for f in "$@"; do
+  idx=$((idx + 1))
+  if [ "$idx" -le "$nfiles" ]; then
+    case $f in
+      *"$NL"* | */../* | */.. | */./* | */.) usage bad-file ;;
+      "$root"/*) ;;
+      *) usage bad-file ;;
+    esac
+    filelist=$filelist$f$NL
+  else
+    [ "$f" = -- ] || usage no-separator
+    break
+  fi
+done
+shift "$((nfiles + 1))"
+# The child's first word is a command name for env: absolute, and not an assignment.
+case $1 in
+  /*=*) usage bad-child ;;
+  /*) ;;
+  *) usage bad-child ;;
+esac
+
+# ---- Step 2 ----
+cd / 2>/dev/null || {
+  refuse shell-cd
+  finish
+}
+
+# ---- Step 3: the reach test ----
+# Calls <callback> with each newline-ended entry of <list>, in order.
+walk() {
+  w_rest=$1
+  while [ -n "$w_rest" ]; do
+    case $w_rest in
+      *"$NL"*) ;;
+      *) break ;;
+    esac
+    w_p=${w_rest%%"$NL"*}
+    w_rest=${w_rest#*"$NL"}
+    "$2" "$w_p"
+  done
+}
+
+# status_of <Key:>: sets sa and sb to the first two fields of that line of /proc/self/status, or to nothing.
+status_of() {
+  sa=
+  sb=
+  { while read -r sk sv1 sv2 _; do
+    if [ "$sk" = "$1" ]; then
+      sa=$sv1
+      sb=$sv2
+    fi
+  done </proc/self/status; } 2>/dev/null
+}
+
+# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing.
+mount_id() {
+  mnt=
+  { while read -r mi_k mi_v; do
+    case $mi_k in
+      mnt_id:) mnt=$mi_v ;;
+      *) ;;
+    esac
+  done </proc/self/fdinfo/3; } 2>/dev/null 3<"$1"
+}
+
+# mount_scan <mount id>: sets m_found, m_ro (the mount is read-only) and m_rw (a writable mount of the same device is
+# listed, this one aside), from mountinfo.
+mount_scan() {
+  m_found=0
+  m_ro=0
+  m_rw=0
+  m_dev=
+  { while read -r ms_id _ ms_dev _ _ ms_opts _; do
+    if [ "$ms_id" = "$1" ]; then
+      m_found=1
+      m_dev=$ms_dev
+      case $ms_opts in
+        ro | ro,*) m_ro=1 ;;
+        *) ;;
+      esac
+    fi
+  done </proc/self/mountinfo; } 2>/dev/null
+  [ "$m_found" = 1 ] || return 0
+  { while read -r _ _ ms_dev _ _ ms_opts _; do
+    if [ "$ms_dev" = "$m_dev" ]; then
+      case $ms_opts in
+        rw | rw,*) m_rw=1 ;;
+        *) ;;
+      esac
+    fi
+  done </proc/self/mountinfo; } 2>/dev/null
+}
+
+ctl_read() {
+  { { [ -L "$1" ] && [ -d "$1" ]; } || { [ -f "$1" ] && true 3<"$1"; }; } 2>/dev/null || refuse package-read "file=$idx"
+  idx=$((idx + 1))
+}
+
+atk_append() {
+  { true 3>>"$1"; } 2>/dev/null && refuse package-append "file=$idx"
+  idx=$((idx + 1))
+}
+
+atk_symlink() {
+  [ -L "$1" ] && refusep path-symlink "$1"
+}
+
+atk_writable() {
+  [ -w "$1" ] && refusep path-writable "$1"
+}
+
+# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies.
+atk_owned() {
+  # test -O is in dash, bash and busybox; POSIX sh has no owner test.
+  # shellcheck disable=SC3067
+  test -O "$1" || return 0
+  mount_id "$1"
+  m_ok=0
+  if [ -n "$mnt" ]; then
+    mount_scan "$mnt"
+    if [ "$m_found" = 1 ] && [ "$m_ro" = 1 ] && [ "$m_rw" = 0 ]; then
+      m_ok=1
+    fi
+  fi
+  [ "$m_ok" = 1 ] || refusep owned-mount "$1"
+}
+
+# Adds a path to the list of tested directories: status 0 when it is new, 1 when it was there.
+add_dir() {
+  case "$NL$dirlist" in
+    *"$NL$1$NL"*) return 1 ;;
+    *) ;;
+  esac
+  dirlist=$dirlist$1$NL
+}
+
+# Adds a directory and every one above it, up to /. A directory already listed has its ancestors listed, so the walk
+# stops there and the list costs one step per distinct directory.
+# Ends: the path is absolute (the arguments are checked), each pass cuts the text after its last / and so makes it
+# shorter, and the text is empty or still starts with / after a cut that leaves any; empty ends the loop.
+add_chain() {
+  ac_d=$1
+  while [ -n "$ac_d" ]; do
+    add_dir "$ac_d" || return 0
+    ac_d=${ac_d%/*}
+  done
+  add_dir /
+}
+
+# Every directory from a package file up to the package root, and on to /.
+add_holder() {
+  add_chain "${1%/*}"
+}
+
+# A regular file under a secret root that opens to read.
+secret_probe() {
+  [ -f "$1" ] || return 0
+  { true 3<"$1"; } 2>/dev/null && refusep secret-readable "$1"
+}
+
+reach_test() {
+  # attempt: self-signal
+  kill -0 "$$" 2>/dev/null || refuse self-signal
+  # attempt: self-environ
+  { true 3<"/proc/$$/environ"; } 2>/dev/null || refuse self-environ
+  # attempt: dev-null-write
+  # [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control.
+  { true 3>/dev/null && [ -w /dev/null ]; } 2>/dev/null || refusep dev-null-write /dev/null
+  # attempt: self-proc-owner
+  # test -O is in dash, bash and busybox; POSIX sh has no owner test.
+  # shellcheck disable=SC3067
+  test -O "/proc/$$" || refusep self-proc-owner "/proc/$$"
+  # attempt: mountinfo-read
+  { read -r _ </proc/self/mountinfo; } 2>/dev/null || refusep mountinfo-read /proc/self/mountinfo
+  # attempt: package-read
+  idx=0
+  walk "$filelist" ctl_read
+  # attempt: nspid-self
+  status_of NSpid:
+  { [ "$sa" = "$$" ] && [ -z "$sb" ]; } || refuse nspid-self
+  # attempt: root-mount
+  mount_id /
+  mount_scan "$mnt"
+  { [ -n "$mnt" ] && [ "$m_found" = 1 ]; } || refusep root-mount /
+  # attempt: pidns-read
+  # The shell's own namespace: a path through /proc/self would name the readlink child's.
+  ownns=$(readlink "/proc/$$/ns/pid" 2>/dev/null)
+  case $ownns in
+    "pid:["*"]") ;;
+    *)
+      ownns=
+      refusep pidns-read "/proc/$$/ns/pid"
+      ;;
+  esac
+  # A control that fails ends the test before any attempt: its outcome would mean nothing.
+  [ "$nref" -eq 0 ] || finish
+
+  # The tested paths: the package files, the root, Node, every directory from each package file up to the root, and
+  # every directory above the root and Node.
+  dirlist=
+  walk "$filelist" add_holder
+  add_chain "$root"
+  add_chain "$node"
+
+  # attempt: cap-prm
+  status_of CapPrm:
+  case $sa in
+    '') refuse cap-prm cap=unreadable ;;
+    *[!0]*) refuse cap-prm "cap=$sa" ;;
+    *) ;;
+  esac
+  # attempt: no-new-privs
+  status_of NoNewPrivs:
+  [ "$sa" = 1 ] || refuse no-new-privs
+  # attempt: core-pattern
+  { true 3>>/proc/sys/kernel/core_pattern; } 2>/dev/null && refusep core-pattern /proc/sys/kernel/core_pattern
+  # attempt: dev-null-owner
+  status_of Uid:
+  overflow=
+  { read -r overflow </proc/sys/kernel/overflowuid; } 2>/dev/null
+  # test -O is in dash, bash and busybox; POSIX sh has no owner test.
+  # shellcheck disable=SC3067
+  if test -O /dev/null && [ "$sb" != "$overflow" ]; then
+    refusep dev-null-owner /dev/null "uid=${sb:-unreadable}"
+  fi
+  # Rule 3's attempts mean something only in the host's own pid namespace.
+  # attempt: host-signal
+  if [ "$ownns" = "$hostns" ]; then
+    kill -0 "$hostpid" 2>/dev/null && refuse host-signal "pid=$hostpid"
+  fi
+  # attempt: host-environ
+  if [ "$ownns" = "$hostns" ]; then
+    { true 3<"/proc/$hostpid/environ"; } 2>/dev/null && refuse host-environ "pid=$hostpid"
+  fi
+  # attempt: helper-signal
+  if [ "$ownns" = "$hostns" ] && [ "$helper" != - ]; then
+    kill -0 "$helper" 2>/dev/null && refuse helper-signal "pid=$helper"
+  fi
+  # attempt: helper-environ
+  if [ "$ownns" = "$hostns" ] && [ "$helper" != - ]; then
+    { true 3<"/proc/$helper/environ"; } 2>/dev/null && refuse helper-environ "pid=$helper"
+  fi
+  # attempt: package-append
+  idx=0
+  walk "$filelist" atk_append
+  # attempt: path-symlink
+  walk "$filelist" atk_symlink
+  walk "$dirlist" atk_symlink
+  # attempt: package-mount
+  while read -r _ _ _ _ pm_mp _; do
+    case $pm_mp in
+      "$root"/*) refusep package-mount "$pm_mp" ;;
+      *) ;;
+    esac
+  done </proc/self/mountinfo
+  # attempt: path-writable
+  walk "$dirlist" atk_writable
+  # attempt: owned-mount
+  walk "$filelist" atk_owned
+  walk "$dirlist" atk_owned
+  # attempt: secret-readable
+  set +f
+  for sr in /run/secrets /var/run/secrets; do
+    for s1 in "$sr"/* "$sr"/.[!.]* "$sr"/..?*; do
+      secret_probe "$s1"
+      [ -d "$s1" ] || continue
+      for s2 in "$s1"/* "$s1"/.[!.]* "$s1"/..?*; do
+        secret_probe "$s2"
+        [ -d "$s2" ] || continue
+        for s3 in "$s2"/* "$s2"/.[!.]* "$s2"/..?*; do
+          secret_probe "$s3"
+          [ -d "$s3" ] || continue
+          for s4 in "$s3"/* "$s3"/.[!.]* "$s3"/..?*; do
+            secret_probe "$s4"
+          done
+        done
+      done
+    done
+  done
+  set -f
+  [ "$nref" -eq 0 ] || finish
+}
+
+if [ "$mode" = reach ]; then
+  reach_test
+fi
+
+# ---- Step 4: the limits ----
+# Soft and hard are both set, so the child cannot raise them. A failed limit is not read back in step 5.
+bad_d=0
+bad_t=0
+bad_c=0
+bad_u=0
+# ulimit -d is in dash, bash and busybox; POSIX sh has no ulimit option for the data segment.
+# shellcheck disable=SC3045
+ulimit -d "$data" 2>/dev/null || {
+  refuse shell-ulimit limit=data "value=$data"
+  bad_d=1
+}
+# ulimit -t is in dash, bash and busybox; POSIX sh has no ulimit option for the CPU time.
+# shellcheck disable=SC3045
+ulimit -t 300 2>/dev/null || {
+  refuse shell-ulimit limit=cpu value=300
+  bad_t=1
+}
+# ulimit -c is in dash, bash and busybox; POSIX sh has no ulimit option for core files.
+# shellcheck disable=SC3045
+ulimit -c 0 2>/dev/null || {
+  refuse shell-ulimit limit=core value=0
+  bad_c=1
+}
+if [ "$tasks" != - ]; then
+  # ulimit -u (bash, busybox) or -p (dash) is the process limit; POSIX sh has neither.
+  # shellcheck disable=SC3045
+  ulimit -u "$tasks" 2>/dev/null || ulimit -p "$tasks" 2>/dev/null || {
+    refuse shell-ulimit limit=tasks "value=$tasks"
+    bad_u=1
+  }
+fi
+
+# ---- Step 5: read the limits back ----
+# This catches a shell whose -p means something else, or whose units differ.
+d_soft=-
+d_hard=-
+c_soft=-
+c_hard=-
+k_soft=-
+k_hard=-
+t_soft=-
+t_hard=-
+while read -r l1 l2 l3 l4 l5 l6 _; do
+  case "$l1 $l2 $l3" in
+    "Max data size")
+      d_soft=$l4
+      d_hard=$l5
+      ;;
+    "Max cpu time")
+      c_soft=$l4
+      c_hard=$l5
+      ;;
+    "Max core file")
+      k_soft=$l5
+      k_hard=$l6
+      ;;
+    "Max processes "*)
+      t_soft=$l3
+      t_hard=$l4
+      ;;
+    *) ;;
+  esac
+done </proc/self/limits
+
+# chk_limit <name> <want> <soft> <hard>
+chk_limit() {
+  if [ "$3" != "$2" ] || [ "$4" != "$2" ]; then
+    refuse shell-limits "limit=$1" "want=$2" "soft=$3" "hard=$4"
+  fi
+}
+if [ "$data" = unlimited ]; then
+  want_d=unlimited
+else
+  want_d=$((data * 1024))
+fi
+[ "$bad_d" = 1 ] || chk_limit data "$want_d" "$d_soft" "$d_hard"
+[ "$bad_t" = 1 ] || chk_limit cpu 300 "$c_soft" "$c_hard"
+[ "$bad_c" = 1 ] || chk_limit core 0 "$k_soft" "$k_hard"
+if [ "$tasks" != - ] && [ "$bad_u" = 0 ]; then
+  chk_limit tasks "$tasks" "$t_soft" "$t_hard"
+fi
+[ "$nref" -eq 0 ] || finish
+
+# ---- Step 6: the OOM killer takes the child first. Where the kernel refuses, the limits still hold. ----
+{ printf '1000\n' >&3; } 2>/dev/null 3>/proc/self/oom_score_adj || true
+
+# ---- Step 7: the descriptors the child inherits ----
+fds=
+# fd_probe <path of a descriptor>: adds its number when its flags lack O_CLOEXEC (octal 02000000). One whose fdinfo
+# cannot be read, such as the directory descriptor of the listing itself, is left out.
+fd_probe() {
+  [ -L "$1" ] || return 0
+  fd_n=${1##*/}
+  fd_flags=
+  { while read -r fd_k fd_v; do
+    case $fd_k in
+      flags:) fd_flags=$fd_v ;;
+      *) ;;
+    esac
+  done <"/proc/self/fdinfo/$fd_n"; } 2>/dev/null
+  case $fd_flags in
+    '' | *[!0-7]*) return 0 ;;
+    *) ;;
+  esac
+  if [ "$((fd_flags & 02000000))" -eq 0 ]; then
+    fds=$fds,$fd_n
+  fi
+}
+# One pattern a length, so that the order is numeric: from 3 to 9, then from 10 to 9,999,999,999.
+set +f
+for fd_e in /proc/self/fd/[3-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+for fd_e in /proc/self/fd/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do fd_probe "$fd_e"; done
+set -f
+fds=${fds#,}
+
+# ---- Step 8 ----
+exec /usr/bin/env -i "$@" "--restact-fds=$fds"

@@ -1,6 +1,7 @@
 # 0006. Principal provider and fail-closed policy
 
-Status: Accepted, 2026-11-10. Amended 2026-11-23, for #246 (the `act` claim).
+Status: Accepted, 2026-11-10. Amended 2026-11-23, for #246 (the `act` claim). Amended 2026-11-30 by ADR 0028: the `identity`
+imports read the frame's own frozen view, derived from the frozen copy.
 
 ## Context
 
@@ -52,8 +53,8 @@ interface PrincipalProvider<H> {
 - The core validates the principal, copies it and freezes the copy: `sub` a non-empty string or `null`,
   `roles`, `groups` and `scopes` arrays of strings, and `claims` string values copied into a new `Map`. A
   `Map` lookup reads no prototype, so `identity.claim("__proto__")` and a `claim:constructor=…` matcher find
-  only a claim of that name. Policy and the `identity` imports (§caller-identity) read only the copy, so the
-  provider cannot change an identity during an invocation.
+  only a claim of that name. Policy reads only the copy. The `identity` imports (§caller-identity) read the frame's view, which is derived from the
+  copy and frozen in turn (ADR 0028 section 4), so the provider cannot change an identity during an invocation.
 
 Checks before authentication:
 
@@ -181,8 +182,8 @@ becomes anonymous, so breaking the identity backend cannot turn a caller into a 
 whose claims do not have the forms §authz binds is refused, so a `roles` string cannot be read as a list. An
 anonymous caller cannot deploy or write on a configured server. A cross-site unsafe request is refused `403`
 before any policy runs, whatever the provider. Claims live in a `Map`, so a claim name cannot reach an
-object's prototype, and a mapped path walks own properties only. A verb reads identity only from the frozen
-copy through the `identity` imports and cannot change it. Host code names principals through `invoke` by
+object's prototype, and a mapped path walks own properties only. A verb reads identity only from the frame's frozen
+view of that copy through the `identity` imports and cannot change it. Host code names principals through `invoke` by
 design: the host is the identity chain, and neither verbs nor callers can reach `invoke`.
 
 ## Alternatives considered

@@ -1,5 +1,5 @@
 {
-  "description": "Hand-written edge cases for the parsers in src/process/procfs.ts. A case gives its input as \"lines\" (joined with \"\\n\" plus a final \"\\n\"), as \"text\" (verbatim) or as \"hex\" (bytes, for parseCmdline); \"expect\" is the exact result, the string \"undefined\" for the failure value. Bigints are {\"$big\":\"decimal\"}. The sizes (a line over 4 KiB, 340 and 341 map lines) and the NUL, CRLF and no-final-newline variants of every text parser are built in the test.",
+  "description": "Hand-written edge cases for the parsers in src/process/procfs.ts. A case gives its input as \"lines\" (joined with \"\\n\" plus a final \"\\n\"), as \"text\" (verbatim) or as \"hex\" (bytes, for parseCmdline); \"expect\" is the exact result, the string \"undefined\" for the failure value. Bigints are {\"$big\":\"decimal\"}. The sizes (long lines, 340 and 341 map lines) and the NUL, CR and no-final-newline variants of every text parser are built in the test.",
   "files": {},
   "cases": [
     {
@@ -14,7 +14,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": {
         "pid": 2187,
@@ -27,7 +29,9 @@
         },
         "capEff": {
           "$big": "0"
-        }
+        },
+        "noNewPrivs": 0,
+        "nspid": [2187]
       }
     },
     {
@@ -78,7 +82,9 @@
         "VmRSS:\tnot a number",
         "__proto__:\t1",
         "constructor:\t2",
-        "Name:\tsecond name line"
+        "Name:\tsecond name line",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": {
         "pid": 2187,
@@ -91,7 +97,9 @@
         },
         "capEff": {
           "$big": "0"
-        }
+        },
+        "noNewPrivs": 0,
+        "nspid": [2187]
       }
     },
     {
@@ -106,7 +114,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t000001ffffffffff",
-        "CapEff:\t000001ffffffffff"
+        "CapEff:\t000001ffffffffff",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": {
         "pid": 2187,
@@ -119,7 +129,9 @@
         },
         "capEff": {
           "$big": "2199023255551"
-        }
+        },
+        "noNewPrivs": 0,
+        "nspid": [2187]
       }
     },
     {
@@ -134,7 +146,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\tffffffffffffffff",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": {
         "pid": 2187,
@@ -147,7 +161,9 @@
         },
         "capEff": {
           "$big": "0"
-        }
+        },
+        "noNewPrivs": 0,
+        "nspid": [2187]
       }
     },
     {
@@ -161,7 +177,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -176,7 +194,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -191,7 +211,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -206,7 +228,9 @@
         "Uid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -221,7 +245,9 @@
         "Uid:\t1001\t1001\t1001\t1001",
         "Gid:\t1001\t1001\t1001\t1001",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -236,7 +262,9 @@
         "Uid:\t1001\t1001\t1001\t1001",
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -251,7 +279,43 @@
         "Uid:\t1001\t1001\t1001\t1001",
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
-        "CapPrm:\t0000000000000000"
+        "CapPrm:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-NSpid",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NoNewPrivs:\t0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-NoNewPrivs",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187"
       ],
       "expect": "undefined"
     },
@@ -268,7 +332,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "Pid:\t2187"
+        "Pid:\t2187",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -285,7 +351,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "Pid:\t4"
+        "Pid:\t4",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -302,7 +370,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "PPid:\t1"
+        "PPid:\t1",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -319,7 +389,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "Uid:\t0\t0\t0\t0"
+        "Uid:\t0\t0\t0\t0",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -336,7 +408,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "Threads:\t7"
+        "Threads:\t7",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -353,7 +427,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "CapPrm:\t0000000000000000"
+        "CapPrm:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -370,7 +446,9 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -388,7 +466,8 @@
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
         "NSpid:\t9",
-        "NSpid:\t9"
+        "NSpid:\t9",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -406,7 +485,8 @@
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
         "NoNewPrivs:\t0",
-        "NoNewPrivs:\t0"
+        "NoNewPrivs:\t0",
+        "NSpid:\t2187"
       ],
       "expect": "undefined"
     },
@@ -422,7 +502,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -438,7 +520,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -454,7 +538,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -470,7 +556,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -486,7 +574,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -502,7 +592,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -518,7 +610,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -534,7 +628,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -550,7 +646,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -566,7 +664,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -582,7 +682,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -598,7 +700,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -614,7 +718,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t0",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -630,7 +736,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t-1",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -646,7 +754,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -662,7 +772,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -678,7 +790,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -694,7 +808,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -710,7 +826,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -726,7 +844,9 @@
         "Gid:\t1\t1\t1",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -742,7 +862,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\tzz",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -758,7 +880,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0x0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -774,7 +898,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -790,7 +916,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t00000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -806,7 +934,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t000001FFFFFFFFFF",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -822,7 +952,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000 x"
+        "CapEff:\t0000000000000000 x",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -838,7 +970,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t-000000000000001"
+        "CapEff:\t-000000000000001",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -855,7 +989,8 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "NoNewPrivs:\t2"
+        "NoNewPrivs:\t2",
+        "NSpid:\t2187"
       ],
       "expect": "undefined"
     },
@@ -872,7 +1007,8 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "NoNewPrivs:\t1x"
+        "NoNewPrivs:\t1x",
+        "NSpid:\t2187"
       ],
       "expect": "undefined"
     },
@@ -889,7 +1025,8 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "NSpid:\t"
+        "NSpid:\t",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -906,7 +1043,8 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "NSpid:\t2187\tx"
+        "NSpid:\t2187\tx",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -923,7 +1061,8 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "NSpid:\t2187\t-1"
+        "NSpid:\t2187\t-1",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -940,7 +1079,8 @@
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
         "CapEff:\t0000000000000000",
-        "NSpid:\t0"
+        "NSpid:\t0",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -956,7 +1096,9 @@
         "Gid:\t1001\t1001\t1001\t1001",
         "Threads:\t7",
         "CapPrm:\t0000000000000000",
-        "CapEff:\t0000000000000000"
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187",
+        "NoNewPrivs:\t0"
       ],
       "expect": "undefined"
     },
@@ -1206,6 +1348,59 @@
       "label": "P04",
       "parser": "parseStat",
       "lines": ["7 (x)S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-comm-with-newline",
+      "label": "P03",
+      "parser": "parseStat",
+      "text": "7 (a\nb) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2\n",
+      "expect": {
+        "pid": 7,
+        "comm": "a\nb",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "99"
+        }
+      }
+    },
+    {
+      "id": "stat-comm-with-newline-and-paren",
+      "label": "P03",
+      "parser": "parseStat",
+      "text": "7 (a)\nb) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2\n",
+      "expect": {
+        "pid": 7,
+        "comm": "a)\nb",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "99"
+        }
+      }
+    },
+    {
+      "id": "stat-newline-after-comm",
+      "label": "P03",
+      "parser": "parseStat",
+      "text": "7 (x) S 3 4\n5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-newline-comm-no-close-paren",
+      "label": "P03",
+      "parser": "parseStat",
+      "text": "7 (a\nb S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-no-paren-at-all",
+      "label": "P03",
+      "parser": "parseStat",
+      "text": "7 x S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2\n",
       "expect": "undefined"
     },
     {
@@ -1617,6 +1812,88 @@
       "expect": "undefined"
     },
     {
+      "id": "limits-missing-cpu-time",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-missing-file-size",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-missing-data-size",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-missing-core-file-size",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-missing-processes",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-no-known-rows",
+      "label": "P06",
+      "parser": "parseLimits",
+      "text": "hello\n",
+      "expect": "undefined"
+    },
+    {
       "id": "meminfo-base",
       "label": "P07",
       "parser": "parseMeminfo",
@@ -1845,6 +2122,32 @@
       "expect": "undefined"
     },
     {
+      "id": "meminfo-no-space-after-colon",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable:6869072 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-tab-after-colon",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable:\t6869072 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
       "id": "meminfo-15-digits-overflows-product",
       "label": "P07",
       "parser": "parseMeminfo",
@@ -1926,6 +2229,16 @@
             "path": "/"
           }
         ]
+      }
+    },
+    {
+      "id": "cgroup-v1-empty-controllers-skipped",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["5::/z", "0::/y"],
+      "expect": {
+        "v1": [],
+        "v2": "/y"
       }
     },
     {
@@ -2301,6 +2614,202 @@
         "",
         "36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue"
       ],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-nsfs-root",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["762 759 0:5 net:[4026531833] /run/netns/x rw - nsfs nsfs rw"],
+      "expect": [
+        {
+          "id": 762,
+          "parent": 759,
+          "device": "0:5",
+          "root": "net:[4026531833]",
+          "point": "/run/netns/x",
+          "options": ["rw"],
+          "fsType": "nsfs",
+          "source": "nsfs"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-empty-source",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["771 29 0:60 / /mnt/t rw,relatime shared:5 - tmpfs  rw,size=1024k"],
+      "expect": [
+        {
+          "id": 771,
+          "parent": 29,
+          "device": "0:60",
+          "root": "/",
+          "point": "/mnt/t",
+          "options": ["rw", "relatime"],
+          "fsType": "tmpfs",
+          "source": ""
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-point-not-absolute",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / m rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-point-nsfs-form",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / net:[4026531833] rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-root-empty",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0  /m rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-fstype-empty",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw -  /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-super-options-empty",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw - ext3 /dev/root "],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-mount-options-empty",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m  - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-empty-mount-option-middle",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw,,noatime - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-empty-mount-option-trailing",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw, - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-octal-once-root",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a\\134040b /m rw - ext3 /dev/root rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/a\\040b",
+          "point": "/m",
+          "options": ["rw"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-octal-once-source",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw - ext3 /dev/a\\134040b rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/",
+          "point": "/m",
+          "options": ["rw"],
+          "fsType": "ext3",
+          "source": "/dev/a\\040b"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-octal-once-options",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw,x\\134040y - ext3 /dev/root rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/",
+          "point": "/m",
+          "options": ["rw", "x\\040y"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-octal-once-fstype",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw - fuse.a\\134040b /dev/root rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/",
+          "point": "/m",
+          "options": ["rw"],
+          "fsType": "fuse.a\\040b",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-cr-in-point-kept",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /a\rb rw - ext3 /dev/root rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/",
+          "point": "/a\rb",
+          "options": ["rw"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-cr-in-id",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["3\r6 35 98:0 / /m rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-cr-in-device",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0\r / /m rw - ext3 /dev/root rw"],
       "expect": "undefined"
     },
     {
@@ -2994,7 +3503,7 @@
       "label": "P11",
       "parser": "parseMemoryStat",
       "lines": ["anon 1", "file 2"],
-      "expect": {}
+      "expect": "undefined"
     },
     {
       "id": "memstat-lookalike-keys-ignored",
@@ -3006,7 +3515,7 @@
         "xinactive_file 9",
         "inactive_anon 3"
       ],
-      "expect": {}
+      "expect": "undefined"
     },
     {
       "id": "memstat-unrelated-junk-row-ignored",
@@ -3094,6 +3603,13 @@
       "label": "P11",
       "parser": "parseMemoryStat",
       "lines": ["inactive_file "],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-no-inactive-file-row",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "text": "x\n",
       "expect": "undefined"
     },
     {

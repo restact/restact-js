@@ -1,12 +1,15 @@
 // Tests for the process executor's /proc and cgroup parsers (ADR 0024 slice 6a, design note task 6a.1). The numbers in the
-// test names are the note's (6a.P01 to 6a.P16); P17 and P18 add the shared hostile-text and prototype checks. Pure,
-// except P16, which reads this test process's own /proc and is skipped off Linux. No process is spawned.
+// test names are the note's (6a.P01 to 6a.P16); P17 and P18 add the shared hostile-text and prototype checks; I1 to I4
+// and M1 to M3 name the review findings of task 6a.1. Pure, except P16, which reads this test process's own /proc and
+// is skipped off Linux, and the P15 import check, which writes nothing. No process is spawned.
 //
 // The text under fixtures/procfs/ was recorded by scripts/capture-procfs.ts on the images slice 8 names. The expected
 // values in each expected.json were worked out by hand from that text. The parsers are pure (no node: import); slice
-// 5's 5.08 scan covers src/process/*.ts once it merges (PR #407), so this file adds no scan of its own.
+// 5's 5.08 scan (test/wit-table.test.ts) covers every src/process/*.ts, so this file adds no scan of its own.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { IdRange, Mount } from "../src/process/procfs.ts";
@@ -427,6 +430,7 @@ test("6a.P14 2000 seeded mutations of the recorded files never throw, never inve
         t = lines.join("\n");
       }
     }
+    const tokens = new Set(t.split(/[^0-9a-z]+/i));
     const label = `mutation ${i} of ${item.name}: ${JSON.stringify(t.slice(0, 120))}`;
     const result = run(label, () => parse(t));
     if (result === undefined) {
@@ -436,10 +440,11 @@ test("6a.P14 2000 seeded mutations of the recorded files never throw, never inve
     defined++;
     for (const n of numbersIn(result)) {
       // Each number is text of the input: decimal, a 16-digit hex capability set, or MemAvailable in kB.
+      // Whole tokens: a substring match would let 0 and 1 pass for any text.
       const seen =
-        t.includes(String(n)) ||
-        (typeof n === "bigint" && t.includes(n.toString(16).padStart(16, "0"))) ||
-        (item.role === "meminfo" && typeof n === "number" && t.includes(String(n / 1024)));
+        tokens.has(String(n)) ||
+        (typeof n === "bigint" && tokens.has(n.toString(16).padStart(16, "0"))) ||
+        (item.role === "meminfo" && typeof n === "number" && tokens.has(String(n / 1024)));
       assert.ok(seen, `${label} returned ${String(n)} which is not in the text`);
     }
   }
@@ -453,8 +458,7 @@ test("6a.P14 2000 seeded mutations of the recorded files never throw, never inve
 // ---- P15: nothing personal in the recorded text -------------------------------------------------------------------
 
 test("6a.P15 no recorded file carries a home directory or user name other than the scrub markers", () => {
-  // scripts/capture-procfs.ts runs its scrub at the top level of a CLI, so a unit test of the scrub itself needs the
-  // function exported; this test checks its effect on the fixtures that were produced with it.
+  // The effect of the scrub on the fixtures; the scrub itself is tested directly below.
   for (const dir of [...CAPTURES, "synthetic"]) {
     for (const f of readdirSync(FIXTURES + dir)) {
       const text = readFileSync(`${FIXTURES + dir}/${f}`, "utf8");
@@ -464,6 +468,85 @@ test("6a.P15 no recorded file carries a home directory or user name other than t
       assert.ok(!/\/(Users|root)\/[A-Za-z]/.test(text.replace(/\/root\/?\s/g, "")), `${dir}/${f}`);
     }
   }
+});
+
+type Scrub = (text: string) => string;
+type ScrubModule = { makeScrub?: (homes: readonly string[], userName: string) => Scrub };
+
+// The script runs a capture when it is the main module. It is imported once, with argv naming an output directory that
+// does not exist: a capture run by the import would create it. The import is lazy so a missing or broken script fails
+// the P15 tests and not the whole file.
+const importProbe = (() => {
+  let loaded: Promise<{ mod: ScrubModule; createdOutDir: boolean }> | undefined;
+  return () => {
+    loaded ??= (async () => {
+      const parent = mkdtempSync(join(tmpdir(), "procfs-import-"));
+      const outDir = join(parent, "must-not-exist");
+      const savedArgv = process.argv;
+      process.argv = [savedArgv[0] ?? "node", savedArgv[1] ?? "test", outDir, "import-probe"];
+      try {
+        const mod = (await import("../scripts/capture-procfs.ts")) as ScrubModule;
+        return { mod, createdOutDir: existsSync(outDir) };
+      } finally {
+        process.argv = savedArgv;
+        rmSync(parent, { recursive: true, force: true });
+      }
+    })();
+    return loaded;
+  };
+})();
+
+const scrubOf = async (homes: string[], userName: string): Promise<Scrub> => {
+  const { mod } = await importProbe();
+  assert.equal(typeof mod.makeScrub, "function", "scripts/capture-procfs.ts exports makeScrub");
+  return (mod.makeScrub as NonNullable<ScrubModule["makeScrub"]>)(homes, userName);
+};
+
+test("6a.P15 importing scripts/capture-procfs.ts runs no capture", async () => {
+  const { createdOutDir } = await importProbe();
+  assert.equal(createdOutDir, false, "the import wrote the output directory named in argv");
+});
+
+test("6a.P15 makeScrub replaces a plain home directory and the regex characters in it", async () => {
+  const s = await scrubOf(["/home/ann", "/home/a+b"], "zed");
+  assert.equal(s("x /home/ann/src and /home/ann\n"), "x /home/user/src and /home/user\n");
+  assert.equal(s("/home/a+b/x /home/aab/x"), "/home/user/x /home/aab/x");
+});
+
+test("6a.P15 makeScrub replaces a home directory written with mountinfo octal escapes", async () => {
+  // mountinfo writes space, tab, newline and backslash as \040, \011, \012 and \134.
+  const cases: [string, string][] = [
+    ["/home/a b", "/home/a\\040b"],
+    ["/home/a\tb", "/home/a\\011b"],
+    ["/home/a\nb", "/home/a\\012b"],
+    ["/home/a\\b", "/home/a\\134b"],
+  ];
+  for (const [home, escaped] of cases) {
+    const s = await scrubOf([home], "zed");
+    const line = `36 35 0:1 / ${escaped}/src rw - ext4 /dev/x rw\n`;
+    assert.equal(s(line), "36 35 0:1 / /home/user/src rw - ext4 /dev/x rw\n", escaped);
+    assert.equal(s(`${home}/y`), "/home/user/y", "the raw form is replaced too");
+  }
+});
+
+test("6a.P15 makeScrub replaces the user name on word boundaries only", async () => {
+  const s = await scrubOf([], "al");
+  assert.equal(
+    s("al alice mal al_x al.b (al) 9al al"),
+    "user alice mal al_x user.b (user) 9al user",
+  );
+  // A dot in the name is not a wildcard.
+  assert.equal((await scrubOf([], "a.b"))("axb a.b"), "axb user");
+});
+
+test("6a.P15 makeScrub does not rewrite a path whose component only starts with the home", async () => {
+  const s = await scrubOf(["/home/al"], "zed");
+  assert.equal(s("/home/alice/x /home/al/y /home/al"), "/home/alice/x /home/user/y /home/user");
+});
+
+test("6a.P15 makeScrub ignores an empty home and the root directory", async () => {
+  const s = await scrubOf(["", "/"], "zed");
+  assert.equal(s("/ /etc/x /home/q\n"), "/ /etc/x /home/q\n");
 });
 
 // ---- P16: the test process's own /proc (B0) -----------------------------------------------------------------------
@@ -506,9 +589,12 @@ type Sample = {
   parse: (t: string) => unknown;
   good: string;
   nul: string;
-  long?: string; // a line over 4 KiB
-  longOk?: string; // a line of 3000 characters, which is still accepted
+  cr: string; // a CR inside a field the parser reads
+  crlf?: true; // CRLF line ends are refused (a CR lands in a field the parser reads)
+  longUnread?: string; // a line over 4 KiB that the parser does not read: skipped, the rest parses as in good
+  longRead?: string; // a line over 4 KiB whose fields are valid: accepted
 };
+// Every input stays under 64 KiB.
 const junkLine = (prefix: string, n: number) => `${prefix + "x".repeat(n)}\n`;
 const samples: Sample[] = [
   {
@@ -516,92 +602,124 @@ const samples: Sample[] = [
     parse: parseStatus,
     good: rec(same, "self-status"),
     nul: `${rec(same, "self-status")}Junk:\t\0x\n`,
-    long: rec(same, "self-status") + junkLine("Junk:\t", 5000),
-    longOk: rec(same, "self-status") + junkLine("Junk:\t", 3000),
+    cr: rec(same, "self-status").replace(/^Pid:\t(\d+)/m, "Pid:\t$1\r"),
+    crlf: true,
+    // The shape of a user with 1,000 supplementary groups.
+    longUnread: `${rec(same, "self-status")}Groups:\t${"1000 ".repeat(1000)}\n`,
   },
   {
     name: "parseStat",
     parse: parseStat,
     good: rec(same, "self-stat"),
     nul: rec(same, "self-stat").replace("(node)", "(no\0de)"),
-    long: rec(same, "self-stat").replace("(node)", `(${"n".repeat(5000)})`),
+    cr: rec(same, "self-stat").replace(/\) (\S) (\d+)/, ") $1 $2\r"),
   },
   {
     name: "parseLimits",
     parse: parseLimits,
     good: rec(same, "self-limits"),
     nul: `${rec(same, "self-limits")}Max junk\0 row\n`,
-    long: rec(same, "self-limits") + junkLine("Max junk ", 5000),
+    cr: rec(same, "self-limits").replace(/^(Max cpu time\s+)(\S)/m, "$1$2\r"),
+    crlf: true,
+    longUnread: rec(same, "self-limits") + junkLine("Max junk ", 5000),
   },
   {
     name: "parseMeminfo",
     parse: parseMeminfo,
     good: rec(same, "meminfo"),
     nul: `${rec(same, "meminfo")}Junk:\0 1 kB\n`,
-    long: rec(same, "meminfo") + junkLine("Junk: ", 5000),
+    cr: rec(same, "meminfo").replace(/^(MemAvailable:\s+\d)/m, "$1\r"),
+    crlf: true,
+    longUnread: rec(same, "meminfo") + junkLine("Junk: ", 5000),
   },
   {
     name: "parseCgroup",
     parse: parseCgroup,
     good: rec(same, "self-cgroup"),
     nul: "0::/system\0.slice\n",
-    long: `0::/${"a".repeat(5000)}\n`,
-    longOk: `0::/${"a".repeat(3000)}\n`,
+    cr: "0\r::/a\n",
+    longRead: `0::/${"a".repeat(5000)}\n`,
   },
   {
     name: "parseMountinfo",
     parse: parseMountinfo,
     good: rec(same, "self-mountinfo"),
     nul: "36 35 98:0 / /m\0nt rw - ext3 /dev/root rw\n",
-    long: `36 35 98:0 / /${"a".repeat(5000)} rw - ext3 /dev/root rw\n`,
-    longOk: `36 35 98:0 / /${"a".repeat(3000)} rw - ext3 /dev/root rw\n`,
+    cr: "3\r6 35 98:0 / /mnt rw - ext3 /dev/root rw\n",
+    longRead: `36 35 98:0 / /${"a".repeat(5000)} rw - ext3 /dev/root rw\n`,
   },
   {
     name: "parseIdMap",
     parse: parseIdMap,
     good: rec(same, "self-uid_map"),
     nul: "0 0 1\0\n",
-    long: `${" ".repeat(5000)}0 0 4294967295\n`,
+    cr: "0\r 0 1\n",
+    crlf: true,
   },
-  { name: "parseCgroupLimit", parse: parseCgroupLimit, good: "512\n", nul: "5\x0012\n" },
-  { name: "parseCgroupCount", parse: parseCgroupCount, good: "512\n", nul: "5\x0012\n" },
+  {
+    name: "parseCgroupLimit",
+    parse: parseCgroupLimit,
+    good: "512\n",
+    nul: "5\x0012\n",
+    cr: "5\r12\n",
+    crlf: true,
+  },
+  {
+    name: "parseCgroupCount",
+    parse: parseCgroupCount,
+    good: "512\n",
+    nul: "5\x0012\n",
+    cr: "5\r12\n",
+    crlf: true,
+  },
   {
     name: "parseMemoryStat",
     parse: parseMemoryStat,
     good: rec(same, "cgroup-0-memory.stat"),
     nul: "junk\0 1\ninactive_file 5\n",
+    cr: rec(same, "cgroup-0-memory.stat").replace(/^(inactive_file \d)/m, "$1\r"),
+    crlf: true,
+    longUnread: rec(same, "cgroup-0-memory.stat") + junkLine("zswap ", 5000),
   },
-  { name: "parseFlag", parse: parseFlag, good: "1\n", nul: "1\0\n" },
+  { name: "parseFlag", parse: parseFlag, good: "1\n", nul: "1\0\n", cr: "1\r\n", crlf: true },
 ];
 
 test("6a.P17 every text parser accepts its recorded sample and refuses the hostile variants of it", async (t) => {
   for (const s of samples) {
     await t.test(s.name, () => {
       assert.ok(s.good.endsWith("\n"), "sample ends with a newline");
-      assert.notEqual(
-        run(s.name, () => s.parse(s.good)),
-        undefined,
-        "the sample parses",
-      );
-      const variants: [string, string][] = [
+      const good = run(s.name, () => s.parse(s.good));
+      assert.notEqual(good, undefined, "the sample parses");
+      for (const input of [s.good, s.nul, s.cr, s.longUnread, s.longRead])
+        assert.ok((input ?? "").length < 64 * 1024, "inputs stay under 64 KiB");
+      assert.notEqual(s.cr, s.good, "the CR variant differs from the sample");
+      const refused: [string, string][] = [
         ["an empty file", ""],
         ["a file with no final newline", s.good.slice(0, -1)],
-        ["CRLF line ends", s.good.replace(/\n/g, "\r\n")],
         ["a NUL byte", s.nul],
+        ["a CR inside a field the parser reads", s.cr],
       ];
-      if (s.long) variants.push(["a line over 4 KiB", s.long]);
-      for (const [what, text] of variants) {
+      if (s.crlf) refused.push(["CRLF line ends", s.good.replace(/\n/g, "\r\n")]);
+      for (const [what, text] of refused) {
         assert.equal(
           run(`${s.name} on ${what}`, () => s.parse(text)),
           undefined,
           `${s.name} accepted ${what}`,
         );
       }
-      if (s.longOk) {
+      // The parsers set no per-line cap: a long line they do not read is skipped, and one they read is held to its grammar.
+      if (s.longUnread) {
+        assert.deepStrictEqual(
+          run(s.name, () => s.parse(s.longUnread as string)),
+          good,
+          "a line over 4 KiB that is not read changes nothing",
+        );
+      }
+      if (s.longRead) {
         assert.notEqual(
-          run(s.name, () => s.parse(s.longOk as string)),
+          run(s.name, () => s.parse(s.longRead as string)),
           undefined,
-          "a 3000-character line is accepted",
+          "a valid line over 4 KiB is accepted",
         );
       }
     });
@@ -656,4 +774,115 @@ test("6a.P18 keys named like Object.prototype members in the text change nothing
   ]);
   assert.equal(JSON.stringify(Object.getOwnPropertyNames(Object.prototype).sort()), before);
   assert.equal(({} as Record<string, unknown>).inactiveFile, undefined);
+});
+
+// ---- I2: lines the parsers do not read are skipped whatever their length ---------------------------------------------
+
+test("6a.I2 a 90-layer overlay line (over 6,000 characters) parses with the rest of mountinfo", () => {
+  const layers = Array.from(
+    { length: 90 },
+    (_, i) => `/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/${i + 1}/fs`,
+  ).join(":");
+  const overlay = `99 30 0:50 / /run/containerd/rootfs rw,relatime - overlay overlay rw,lowerdir=${layers},upperdir=/u,workdir=/w`;
+  assert.ok(overlay.length > 6000 && overlay.length < 64 * 1024, `line length ${overlay.length}`);
+  const mounts = parseMountinfo(`${rec(same, "self-mountinfo")}${overlay}\n`);
+  assert.ok(mounts, "parseMountinfo returned undefined");
+  assert.deepStrictEqual(mounts.at(-1), {
+    id: 99,
+    parent: 30,
+    device: "0:50",
+    root: "/",
+    point: "/run/containerd/rootfs",
+    options: ["rw", "relatime"],
+    fsType: "overlay",
+    source: "overlay",
+  });
+  assert.equal(mounts.length, (parseMountinfo(rec(same, "self-mountinfo"))?.length ?? 0) + 1);
+});
+
+// ---- I3: an absent field is the failure value --------------------------------------------------------------------------
+
+const dropLine = (text: string, startsWith: string): string => {
+  const kept = text.split("\n").filter((l) => !l.startsWith(startsWith));
+  const out = kept.join("\n");
+  assert.notEqual(out, text, `the text has a line starting ${JSON.stringify(startsWith)}`);
+  return out;
+};
+
+for (const dir of CAPTURES) {
+  test(`6a.I3 parseStatus fails when any field its callers read is absent (${dir})`, () => {
+    for (const f of ["self-status", "pid1-status"]) {
+      const text = rec(dir, f);
+      assert.notEqual(parseStatus(text), undefined, `${f} parses whole`);
+      for (const key of [
+        "Pid",
+        "PPid",
+        "Threads",
+        "Uid",
+        "Gid",
+        "CapPrm",
+        "CapEff",
+        "NoNewPrivs",
+        "NSpid",
+      ]) {
+        assert.equal(parseStatus(dropLine(text, `${key}:`)), undefined, `${f} without ${key}`);
+      }
+    }
+  });
+
+  test(`6a.I3 parseLimits fails when any of its five rows is absent (${dir})`, () => {
+    const text = rec(dir, "self-limits");
+    assert.notEqual(parseLimits(text), undefined, "the limits parse whole");
+    for (const row of [
+      "Max cpu time",
+      "Max file size",
+      "Max data size",
+      "Max core file size",
+      "Max processes",
+    ]) {
+      assert.equal(parseLimits(dropLine(text, `${row} `)), undefined, `without ${row}`);
+    }
+  });
+
+  test(`6a.I3 parseMeminfo fails without MemAvailable (${dir})`, () => {
+    assert.equal(parseMeminfo(dropLine(rec(dir, "meminfo"), "MemAvailable:")), undefined);
+  });
+
+  test(`6a.I3 parseMemoryStat fails without inactive_file (${dir})`, () => {
+    for (const level of [0, 1, 2]) {
+      const text = rec(dir, `cgroup-${level}-memory.stat`);
+      assert.notEqual(parseMemoryStat(text), undefined, `level ${level} parses whole`);
+      assert.equal(parseMemoryStat(dropLine(text, "inactive_file ")), undefined, `level ${level}`);
+    }
+  });
+}
+
+test("6a.I3 text with none of the fields a parser needs is the failure value", () => {
+  assert.equal(parseLimits("hello\n"), undefined);
+  assert.equal(parseMemoryStat("x\n"), undefined);
+  assert.equal(parseStatus("hello\n"), undefined);
+  assert.equal(parseMeminfo("hello\n"), undefined);
+});
+
+// ---- M2: rules the parsers state and no other test pins ----------------------------------------------------------------
+
+test("6a.M2 blank lines are refused in cgroup, mountinfo and the id maps", () => {
+  assert.equal(parseCgroup("0::/a\n\n"), undefined);
+  assert.equal(parseMountinfo(`\n${rec(same, "self-mountinfo")}`), undefined);
+  assert.equal(parseIdMap("0 0 1\n\n"), undefined);
+});
+
+test("6a.M2 blank lines are ignored in status, limits, meminfo and memory.stat", () => {
+  // Inserted after the first line, so the text still ends with one newline and parses as before.
+  const blank = (t: string) => t.replace("\n", "\n\n");
+  for (const [parse, text] of [
+    [parseStatus, rec(same, "self-status")],
+    [parseLimits, rec(same, "self-limits")],
+    [parseMeminfo, rec(same, "meminfo")],
+    [parseMemoryStat, rec(same, "cgroup-0-memory.stat")],
+  ] as const) {
+    const want = parse(text);
+    assert.notEqual(want, undefined);
+    assert.deepStrictEqual(parse(blank(text)), want, parse.name);
+  }
 });

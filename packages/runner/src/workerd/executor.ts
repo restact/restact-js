@@ -23,7 +23,7 @@ const MAX_HELD_BYTES = 32 * 1024 * 1024;
 
 // Fixed, and it names no bound key: the text may reach a log the binding names must not.
 export const ENV_REFUSAL =
-  "the executor env must bind only LOADER: remove every other binding from the executor service";
+  "the executor env must bind LOADER and nothing else: bind the worker loader as LOADER and remove every other binding";
 
 /**
  * An executor's env may hold LOADER and nothing else: a further binding would give a child-adjacent isolate authority
@@ -292,7 +292,7 @@ export class ExecutorSession {
     if (typeof token !== "string") return Promise.resolve(unavailable("no frame token"));
     if (this.#tokens.has(token)) return Promise.resolve(unavailable("duplicate frame token"));
     const k = kind as ChildKind;
-    // Anything else would count as 0 bytes and slip past the cap, whatever byteLength it claims.
+    // The byte cap counts a byte array's length; any other value has no length the cap can trust.
     if (!(frame instanceof Uint8Array)) return Promise.resolve(unavailable("frame is not bytes"));
     const bytes = frame.byteLength;
     if (bytes > MAX_HELD_BYTES) return Promise.resolve(unavailable("frame over the byte cap"));

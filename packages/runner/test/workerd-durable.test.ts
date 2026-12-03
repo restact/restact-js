@@ -876,7 +876,7 @@ test("under L2 the hook is never called", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Review additions: the hook's bounds on a silent child, timers, kinds, and the executor's own checks
+// The hook's bounds on a silent child, timers, kinds, and the executor's own checks
 
 // Counts the timers that are set and neither fired nor cleared. It wraps whatever setTimeout the fake clock installed.
 function countTimers() {
@@ -1123,7 +1123,13 @@ test("a front over an executor whose verify fails reports unavailable with a sta
   assert.ok(isErr(out, "unavailable"), JSON.stringify(out));
   const e = events.find((x) => x.kind === "start-failed");
   assert.ok(e, "no start-failed event: " + JSON.stringify(events));
+  assert.equal(
+    (e as { classification?: unknown }).classification,
+    "executor-unavailable",
+    JSON.stringify(e),
+  );
   assert.ok(!JSON.stringify(out).includes(REJECTED), "the verify error text reached the caller");
+  assert.ok(!JSON.stringify(events).includes(REJECTED), "the verify error text reached an event");
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

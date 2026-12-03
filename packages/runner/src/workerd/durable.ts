@@ -109,7 +109,8 @@ export function defineExecutor(
       return { slot, level };
     }
 
-    // Builds the Executor on the first good request. Called only after every check has passed, so a refused admit fixes nothing.
+    // Builds the Executor on the first good request. Called only after every check has passed, so a refused admit fixes
+    // nothing.
     #executor(slot: string, level: Level): Executor | Unavailable {
       if (this.#exec) {
         // The object cannot read its own name, so the first admit's is the only one it can hold to.

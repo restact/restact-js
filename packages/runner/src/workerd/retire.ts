@@ -2,8 +2,8 @@
 // reliable about whether it happened, so the end is observed from this side: after retire() a probe asks the loader for
 // the same id with a getCode callback that sets a mark. The platform runs getCode only when it creates an isolate, so
 // the mark means the old isolate is gone (an assumption about the platform, to be checked by a hosted measurement).
-// Anything else, expiry included, rejects with a fixed text: the executor
-// quarantines the id. This module imports nothing from cloudflare:; the loader and the code factory are injected.
+// Anything else, expiry included, rejects with a fixed text: the executor quarantines the id. This module imports
+// nothing from cloudflare:; the loader and the code factory are injected.
 
 /** Gap between probes, and the bound on the whole hook. The slot stays busy until the hook settles. */
 const PROBE_EVERY_MS = 25;

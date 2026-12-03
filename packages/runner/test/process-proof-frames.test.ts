@@ -580,15 +580,22 @@ test("6a.F06 the list-item cap applies across a report's lists: at the cap decod
 });
 
 test("6a.F06 a report over the frame cap is refused before its fields are read, and a frame at the cap is read", () => {
-  const state = goldenBytes(REPORTS, 4); // 33 bytes whole
-  assert.equal(state.length, 33);
-  const exact = ready({ maxFrameBytes: 33 });
+  // The hello is 94 bytes whole and the cap covers it, so the cap is 94 and the state frames are 94 and 95 bytes whole.
+  const hello = helloFrame().length;
+  assert.equal(hello, 94);
+  const stateOf = (limits: string): [Uint8Array, Report] => [
+    frameBytes(0x22, 0, stateBody([], [[3, 0]], limits)),
+    { k: "state", env: [], fds: [{ fd: 3, open: false }], limits },
+  ];
+  const [state, stateReport] = stateOf("a".repeat(68));
+  assert.equal(state.length, 94);
+  const exact = ready({ maxFrameBytes: 94 });
   exact.push(state);
-  assert.deepEqual(res(exact.next("state")), { k: "report", r: REPORTS[4]?.[2] });
+  assert.deepEqual(res(exact.next("state")), { k: "report", r: stateReport });
 
   // After the hello the proof channel has no over-cap result, so an oversize report is a breach.
-  const over = ready({ maxFrameBytes: 32 });
-  over.push(state);
+  const over = ready({ maxFrameBytes: 94 });
+  over.push(stateOf("a".repeat(69))[0]);
   assert.deepEqual(res(over.next("state")), breach("bad-frame"));
   assert.equal(over.buffered, 0);
   assert.equal(over.allocated, 0);
@@ -601,8 +608,8 @@ test("6a.F06 a report over the frame cap is refused before its fields are read, 
     assert.equal(ch.allocated, 0);
   }
   // Under "none" an oversize frame is a breach too.
-  const none = ready({ maxFrameBytes: 16 });
-  none.push(state);
+  const none = ready({ maxFrameBytes: 94 });
+  none.push(stateOf("a".repeat(69))[0]);
   assert.equal(res(none.next("none")).k, "breach");
 });
 
@@ -896,8 +903,8 @@ test("6a.F09 mutations: 2,000 mutated probes and reports in random chunks never 
             label + " " + JSON.stringify(x),
           );
       }
-      const last = seen[seen.length - 1] as Res;
-      if (last.k === "fail") {
+      const last = seen[seen.length - 1] as Res | undefined; // a mutation can leave no bytes to push
+      if (last?.k === "fail") {
         assert.equal(ch.buffered, 0, label);
         assert.equal(ch.allocated, 0, label);
         assert.deepEqual(res(ch.next(expect)), last, label);
@@ -917,8 +924,8 @@ test("6a.F09 mutations: 2,000 mutated probes and reports in random chunks never 
         if (x.k === "breach")
           assert.ok(CODEC.includes(x.why as string), label + " " + JSON.stringify(x));
       }
-      const last = seen[seen.length - 1] as Res;
-      if (last.k === "breach") {
+      const last = seen[seen.length - 1] as Res | undefined;
+      if (last?.k === "breach") {
         assert.equal(ch.buffered, 0, label);
         assert.equal(ch.allocated, 0, label);
         assert.deepEqual(res(ch.next(expect)), last, label);

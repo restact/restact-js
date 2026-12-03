@@ -13,7 +13,7 @@ import { wirePlugin } from "./wire.ts";
 
 export type ChildFwd = {
   call(iface: string, fn: string, args: unknown): Promise<unknown>;
-  log(line: unknown): void;
+  log(line: unknown): unknown;
   poll(seq: number): Promise<unknown>;
 };
 type Imports = Record<string, Record<string, unknown>>;

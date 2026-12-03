@@ -321,7 +321,7 @@ export class ExecutorSession {
     let started: Promise<unknown>;
     let revoked = false;
     const bridge = q.bridge;
-    // Revoked at the child's end so a stale child cannot reach the front's bridge.
+    // Revoked at the child's end, or at once on the front's cancel, so a stale child cannot reach the bridge.
     this.#revokers.set(q.token, () => {
       revoked = true;
     });

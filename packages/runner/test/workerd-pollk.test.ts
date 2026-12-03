@@ -1,7 +1,6 @@
 // CONTRACT, the adaptive poll interval of the workerd front (ADR 0026 section 5, W5 decisions section 3).
 //
-// Module: packages/runner/src/workerd/pollk.ts, pure: no clock, no timers, no I/O. The module does not exist yet; each
-// test loads it by a variable specifier so the failure is a named missing module, not a typecheck error.
+// Module: packages/runner/src/workerd/pollk.ts, pure: no clock, no timers, no I/O.
 //
 //   createPollK({ sentAt, deadlineAt }) -> { answer(arrivedAt): { stop: true } | { stop: false, k } }
 //     sentAt      when the front sent session.run (the front cannot see when the child's interval began)
@@ -14,23 +13,10 @@
 //       k = clamp(floor(min(SLICE, left + SLACK) / est), K_MIN, min(4 * kPrev, K_CAP)); kPrev starts at K0.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createPollK } from "../src/workerd/pollk.ts";
 
 type Answer = { stop: true } | { stop: false; k: number };
-type PollK = { answer(arrivedAt: number): Answer };
-type Make = (o: { sentAt: number; deadlineAt: number }) => PollK;
-
-async function load(): Promise<Make> {
-  let ns: Record<string, unknown>;
-  try {
-    // A variable specifier: the module does not exist yet, and a literal path would fail typecheck, not the test.
-    const path = "../src/workerd/pollk.ts";
-    ns = (await import(path)) as Record<string, unknown>;
-  } catch (e) {
-    assert.fail(`src/workerd/pollk.ts must exist and load: ${(e as Error).message}`);
-  }
-  assert.equal(typeof ns.createPollK, "function", "src/workerd/pollk.ts must export createPollK");
-  return ns.createPollK as Make;
-}
+type Make = typeof createPollK;
 
 const ks = (answers: Answer[]) =>
   answers.map((a) => {
@@ -42,21 +28,21 @@ const near = (k: number, ideal: number) =>
   assert.ok(Math.abs(k - ideal) <= Math.max(2, ideal * 0.01), `k ${k} is not near ${ideal}`);
 
 test("pollk: poll 1 reads the cost from the time since the send, minus the 14 ms round trip, over 256 ticks", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   // 64 ms of compute over 256 ticks is 0.25 ms a tick, so 150 ms holds 600 ticks.
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   assert.deepEqual(p.answer(78), { stop: false, k: 600 });
 });
 
 test("pollk: a poll 1 that arrives inside the round-trip allowance grows at most 4 times from K0", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   // t - sentAt - R0 is negative: the 0.001 floor keeps the estimate finite and the 4x bound holds the answer.
   assert.deepEqual(p.answer(5), { stop: false, k: 1024 });
 });
 
 test("pollk: poll 1 keeps no tau, so K recovers at most 4 times a poll after a 2 s cold start", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   const out: Answer[] = [];
   // The cold start puts 2 s between the send and poll 1; the provisional estimate is about 7.8 ms a tick.
@@ -84,7 +70,7 @@ test("pollk: poll 1 keeps no tau, so K recovers at most 4 times a poll after a 2
 });
 
 test("pollk: with no compute between polls K grows by 4 each poll to the cap of 65,536", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   const out = [p.answer(1)];
   let t = 1;
@@ -96,21 +82,21 @@ test("pollk: with no compute between polls K grows by 4 each poll to the cap of 
 });
 
 test("pollk: a tick cost above 9.4 ms clamps K to the floor of 16", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   // 2560 ms of compute over 256 ticks is 10 ms a tick; 150 / 10 is 15, under the floor.
   assert.deepEqual(p.answer(2574), { stop: false, k: 16 });
 });
 
 test("pollk: the answer aims just past the deadline, so the window is the time left plus 20 ms", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 88 });
   // left is 10 ms, window 30 ms, tick 0.25 ms.
   assert.deepEqual(p.answer(78), { stop: false, k: 120 });
 });
 
 test("pollk: after poll 1 the estimate is the largest cost seen, and one heavy interval keeps K low", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   const a1 = ks([p.answer(78)])[0] as number; // 600
   let t = 78;
@@ -129,7 +115,7 @@ test("pollk: after poll 1 the estimate is the largest cost seen, and one heavy i
 });
 
 test("pollk: the smallest gap seen becomes the round trip, so later gaps count less of it as compute", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const p = make({ sentAt: 0, deadlineAt: 1e9 });
   assert.deepEqual(p.answer(2574), { stop: false, k: 16 });
   // A 12 ms gap: r drops from 14 to 12 and the interval counts as no compute, so K grows to its 4x bound.
@@ -140,7 +126,7 @@ test("pollk: the smallest gap seen becomes the round trip, so later gaps count l
 });
 
 test("pollk: at or past the deadline the answer is stop", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   assert.deepEqual(make({ sentAt: 0, deadlineAt: 100 }).answer(100), { stop: true });
   assert.deepEqual(make({ sentAt: 0, deadlineAt: 100 }).answer(250), { stop: true });
   const p = make({ sentAt: 0, deadlineAt: 100 });
@@ -168,7 +154,7 @@ for (const [tickMs, label] of [
   [1.1, "1.1 ms"],
 ] as const) {
   test(`pollk: a child at ${label} a tick is stopped within 160 ms past the deadline`, async () => {
-    const make = await load();
+    const make: Make = createPollK;
     for (const deadlineMs of [300, 1000, 30_000]) {
       for (const coldMs of [0, 2000]) {
         if (coldMs >= deadlineMs) continue;
@@ -186,7 +172,7 @@ for (const [tickMs, label] of [
 // 16 ticks at 42 ms is 672 ms: the floor K_MIN bounds the overrun, so the promise here is 1 s, not 160 ms. Note for
 // the architect: the W5 brief's "160 ms at 42 ms a tick" cannot hold with K_MIN 16 (ADR 0026 section 5 says 1 s).
 test("pollk: a child at 42 ms a tick is stopped within 1 s past a 30 s deadline", async () => {
-  const make = await load();
+  const make: Make = createPollK;
   const t = stopAt(make, 42, 30_000, 0);
   assert.ok(t >= 30_000, `stopped at ${t}, before the deadline`);
   assert.ok(t - 30_000 <= 1000, `stop arrived ${t - 30_000} ms past the deadline`);

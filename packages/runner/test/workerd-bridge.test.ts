@@ -80,8 +80,7 @@ test("bridge: a returned view is copied before it crosses, not handed as a windo
 });
 
 test("bridge: a function that is only on the imports' prototype is unsupported, never called", async () => {
-  // The design names an own-property lookup. Note for the implementer: scheduler.ts reads target[fn], which follows
-  // the prototype, so a class instance as imports is served there and refused here.
+  // scheduler.ts follows the prototype and serves a class instance; the front's own-property rule refuses it.
   let called = 0;
   const proto = {
     get() {
@@ -260,7 +259,7 @@ test("bridge: a wr frame takes call and log, and a poll is a breach", async () =
   const bad = await mk({ kind: "wr" });
   assert.deepEqual(await bad.rpc.poll(1), { stop: true });
   assert.deepEqual(await bad.b.outcome, hostFailed);
-  assertBreach(bad.events);
+  assertBreach(bad.events, "malformed");
 });
 
 for (const op of ["call", "log", "poll"] as const) {
@@ -273,7 +272,7 @@ for (const op of ["call", "log", "poll"] as const) {
     else if (op === "log") await r.rpc.log(line());
     else await r.rpc.poll(1);
     assert.deepEqual(await r.b.outcome, hostFailed);
-    assertBreach(r.events);
+    assertBreach(r.events, "malformed");
   });
 }
 
@@ -439,7 +438,7 @@ for (const [name, seqs] of [
     }
     assert.deepEqual(last, { stop: true });
     assert.deepEqual(await b.outcome, hostFailed);
-    assertBreach(events);
+    assertBreach(events, "malformed");
   });
 }
 
@@ -452,7 +451,7 @@ test("bridge: a poll while an import is pending is a breach answered stop", asyn
   assert.deepEqual(await rpc.poll(1), { stop: true });
   assert.deepEqual(await first, { k: "host" });
   assert.deepEqual(await b.outcome, hostFailed);
-  assertBreach(events);
+  assertBreach(events, "message-while-outstanding");
 });
 
 test("bridge: a poll at the deadline settles timeout and answers stop, with no breach", async () => {
@@ -518,6 +517,11 @@ for (const [name, bad] of [
   ["a string", "result"],
   ["an empty object", {}],
   ["an unknown kind", { kind: "other" }],
+  // A valid outcome under the wrong kind is still not a result.
+  [
+    "kind other carrying a valid value",
+    { kind: "other", value: { ok: true, value: new Uint8Array(1) } },
+  ],
   ["a result with no value", { kind: "result" }],
   [
     "an error with a code the executor does not own",
@@ -655,14 +659,10 @@ test("bridge: an outcome never rejects, whatever finish is given", async () => {
     },
   };
   for (const bad of [undefined, 5, Symbol("x"), getter]) {
-    const { b } = await mk();
-    try {
-      await b.finish(bad);
-    } catch {
-      // finish may throw on a hostile getter; the outcome must still settle
-    }
-    const o: any = await b.outcome;
-    assert.equal(o.ok, false);
+    const { b, events } = await mk();
+    await b.finish(bad);
+    assert.deepEqual(await b.outcome, hostFailed);
+    assertBreach(events, "bad-outcome");
   }
 });
 
@@ -751,4 +751,110 @@ test("bridge: the outcome stays pending until something settles the frame", asyn
   assert.equal(await isSettled(b.outcome), false);
   b.expire();
   assert.equal(await isSettled(b.outcome), true);
+});
+
+// A function (or an object holding one) would become a callable stub in the front if it crossed RPC.
+for (const [name, result] of [
+  ["a bare function", () => () => 1],
+  ["an object with a function property", () => ({ tag: "text", val: "v", cb: () => 1 })],
+  ["a nested function", () => ({ tag: "list", val: [{ f() {} }] })],
+] as const) {
+  test(`bridge: an import result that is ${name} is answered host, never handed to the child`, async () => {
+    let called = 0;
+    const { b, events } = await mk({
+      imports: { object: { get: () => after(() => called++, result()) } },
+    });
+    const reply = await b.target.call("object", "get", ["k"]);
+    assert.equal(called, 1, "the import did not run: the test proved nothing");
+    assert.deepEqual(reply, { k: "host" });
+    await b.finish({ kind: "error", code: "host-error", message: "x" });
+    assert.deepEqual(await b.outcome, hostFailed);
+    assert.deepEqual(events, []);
+  });
+}
+
+test("bridge: an import result of plain data, nested, still comes back ok", async () => {
+  const v = {
+    tag: "list",
+    val: [
+      { tag: "text", val: "a" },
+      { tag: "text", val: "b" },
+    ],
+  };
+  const { rpc } = await mk({ imports: { object: { get: () => v } } });
+  assert.deepEqual(await rpc.call("object", "get", ["k"]), { k: "ok", v });
+});
+
+test("bridge: an onSettle that throws does not stop the frame settling, and a pending import is answered host", async () => {
+  const h = held();
+  let ran = 0;
+  const { rpc, b } = await mk({
+    imports: h.imports,
+    onSettle: () => {
+      ran++;
+      throw new Error("front cleanup failed");
+    },
+  });
+  const first = rpc.call("object", "get", ["k"]);
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.doesNotThrow(() => b.expire());
+  assert.equal(await isSettled(b.outcome), true, "the outcome never resolved");
+  assert.deepEqual(await first, { k: "host" });
+  assert.deepEqual(await b.outcome, aborted());
+  assert.equal(ran, 1);
+});
+
+// A Proxy whose every trap throws: an RPC peer cannot send one, but the bridge must hold if one arrives.
+const hostile = (target: object) => {
+  const boom = () => {
+    throw new Error("trap");
+  };
+  return new Proxy(target, {
+    get: boom,
+    has: boom,
+    ownKeys: boom,
+    getPrototypeOf: boom,
+    getOwnPropertyDescriptor: boom,
+  });
+};
+
+test("bridge: a throwing Proxy passed to call is a malformed breach answered host", async () => {
+  let called = 0;
+  const { b, events } = await mk({
+    imports: { object: { get: () => after(() => called++, { tag: "text", val: "v" }) } },
+  });
+  assert.deepEqual(await b.target.call("object", "get", hostile([])), { k: "host" });
+  assert.equal(called, 0);
+  assert.deepEqual(await b.outcome, hostFailed);
+  assertBreach(events, "malformed");
+});
+
+test("bridge: a throwing Proxy passed to log is a malformed breach and never reaches the sink", async () => {
+  const got: unknown[] = [];
+  const { b, events } = await mk({ onLog: (e) => void got.push(e) });
+  assert.doesNotThrow(() => b.target.log(hostile({})));
+  assert.deepEqual(got, []);
+  assert.deepEqual(await b.outcome, hostFailed);
+  assertBreach(events, "malformed");
+});
+
+test("bridge: a throwing Proxy passed to poll is a malformed breach answered stop", async () => {
+  const { b, events } = await mk();
+  b.markSent();
+  assert.deepEqual(b.target.poll(hostile({})), { stop: true });
+  assert.deepEqual(await b.outcome, hostFailed);
+  assertBreach(events, "malformed");
+});
+
+test("bridge: an interface found only on the imports' prototype is unsupported, never called", async () => {
+  let called = 0;
+  const inherited = {
+    object: {
+      get: () => after(() => called++, { tag: "text", val: "v" }),
+    },
+  };
+  const { rpc } = await mk({ imports: Object.create(inherited) });
+  assert.deepEqual(await rpc.call("object", "get", ["k"]), { k: "unsupported" });
+  assert.equal(called, 0);
 });

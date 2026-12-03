@@ -7,7 +7,16 @@ packages:
   - examples/*
 # Minutes; matches Dependabot's 3-day cooldown.
 minimumReleaseAge: 4320
+# Security exception to the cooldown: tar 8.0.2+ is the first line patched for the 7.x advisories.
+minimumReleaseAgeExclude:
+  - tar
+# weval asks for tar ^7, which every advisory covers.
+overrides:
+  tar: 8.1.1
 # workerd's install script is not needed: the smoke runs the binary from the platform package, and the script's
 # fallback downloads outside the lockfile.
 allowBuilds:
   workerd: false
+# weval 0.5.1 targets tar 7's stream extract; tar 8 takes the archive bytes as input. Drop this when weval moves to tar 8.
+patchedDependencies:
+  '@bytecodealliance/weval@0.5.1': patches/@bytecodealliance__weval@0.5.1.patch

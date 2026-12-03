@@ -1,4 +1,4 @@
-// W5b (W5 decisions sections 6 and 8, #364): the executor script bundles executor.ts and code.ts and nothing else of the
+// W5b (ADR 0026 sections 2 and 8, #364): the executor script bundles executor.ts and code.ts and nothing else of the
 // package. A leak of load.ts, runner.ts, wasm.ts, dispatch.ts or any generated glue into that closure would ship about
 // 1.6 MB of runner into the script that holds LOADER, and a node: or cloudflare: import would break it on workerd or
 // in a fake. No wasm runs here, so every case runs on Node 22 too.

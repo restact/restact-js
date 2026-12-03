@@ -13,7 +13,7 @@
 //     fwd          { call(iface, fn, args) -> Promise<Reply>, log(line), poll(seq) -> Promise }; iface is the plain
 //                  interface name the runner's Imports use ("compose", "identity", ...), seq counts polls from 1.
 //                  A Reply is { k: "ok", v } | { k: "refuse", code, message } | { k: "unsupported" } | { k: "host" }
-//                  (ADR 0026 section 5, W5 decisions section 2); anything else the child treats as a host failure.
+//                  (ADR 0026 sections 2 and 5, #359); anything else the child treats as a host failure.
 //                  log(line) takes the raw line the runner emitted, cut just past 4 KiB and not escaped.
 //     opts         { kind: "js", maxTicks?, heapBytes?, log? }; log: false means no line is sent
 import assert from "node:assert/strict";

@@ -399,7 +399,7 @@ test("a cpu-budget run leaves nothing for a late import call either", T, async (
   assert.deepEqual(f.calls, []);
 });
 
-// W5b (W5 decisions sections 2 and 6, #359): the wr child honours the same raw-line and Reply rules as the js child.
+// W5b (ADR 0026 section 2, #359): the wr child honours the same raw-line and Reply rules as the js child.
 async function probeRun(
   input: Uint8Array,
   fwd: ReturnType<typeof wrFwd>["fwd"],
@@ -469,17 +469,43 @@ test(
   },
 );
 
-for (const [name, reply] of [
-  ["a host reply", { k: "host", message: "SECRET-HOST-DETAIL" }],
-  ["the old bare result", utf8("SECRET-HOST-DETAIL")],
-  ["an unknown k", { k: "bogus", v: "SECRET-HOST-DETAIL" }],
-  ["null", null],
-] as const) {
-  test(`wasm compose answered by ${name} is a host-error with no text of it`, T, async () => {
-    const f = wrFwd({}, 20_000, () => reply);
-    const e = errorOf(await probeRun(composeInput(), f.fwd));
-    assert.deepEqual([e.code, e.minted], ["host-error", true]);
-    assert.doesNotMatch(JSON.stringify(e), /SECRET-HOST-DETAIL/);
-    assert.equal(f.calls.length, 1, "the intercept did not fire: compose never reached fwd.call");
+// The identity fixture imports identity.subject, so the same table also runs through an import that is not compose: a
+// decoder that only handles compose, or lets a bad reply through as ok, fails here.
+async function identityRun(fwd: ReturnType<typeof wrFwd>["fwd"]) {
+  const { env } = await compiledFixtures();
+  const fx = env.identity as { hash: string; artifact: Uint8Array };
+  const frame = encodeRun({
+    hash: fx.hash,
+    fuel: FUEL,
+    memory: MEM,
+    artifact: fx.artifact,
+    input: b(),
   });
+  return (await child()).run(frame, fwd, { kind: "wr" });
+}
+for (const [name, reply] of [
+  ["a host reply", () => ({ k: "host", message: "SECRET-HOST-DETAIL" })],
+  ["the old bare result", () => utf8("SECRET-HOST-DETAIL")],
+  ["an unknown k", () => ({ k: "bogus", v: "SECRET-HOST-DETAIL" })],
+  ["null", () => null],
+  ["a string", () => "SECRET-HOST-DETAIL"],
+  // A rejection must not reach the verb as a refusal it could pass up, and its text must stay out.
+  [
+    "a rejection with a plain {code, message}",
+    () => Promise.reject({ code: "forbidden", message: "SECRET-HOST-DETAIL" }),
+  ],
+] as const) {
+  for (const [via, run, input] of [
+    ["compose", probeRun, composeInput()],
+    ["identity.subject", identityRun, undefined],
+  ] as const) {
+    test(`wasm ${via} answered by ${name} is a host-error with no text of it`, T, async () => {
+      const f = wrFwd({}, 20_000, async () => reply());
+      const out = input ? await probeRun(input, f.fwd) : await run(f.fwd);
+      const e = errorOf(out);
+      assert.deepEqual([e.code, e.minted], ["host-error", true]);
+      assert.doesNotMatch(JSON.stringify(e), /SECRET-HOST-DETAIL/);
+      assert.equal(f.calls.length, 1, `the intercept did not fire: ${via} never reached fwd.call`);
+    });
+  }
 }

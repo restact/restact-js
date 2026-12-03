@@ -425,6 +425,33 @@ test("ids: an id is free only when its child's end is observed; the front's canc
   await Promise.all([b, c]);
 });
 
+// Mutant: cancel frees the token. The front's cancel does not end the child, so a frame reusing the token is still a duplicate.
+test("tokens: a front cancel of a running frame does not free its token until the child ends", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const a = run(s, 1);
+  await tick();
+  await s.cancel(tokenOf(1));
+  const again = await prompt(run(s, 2, { opts: { token: tokenOf(1) } }));
+  assert.equal(again.kind, "error");
+  assert.equal(again.code, "unavailable");
+  assert.equal(
+    fake.children.some((c) => c.frame[0] === 2),
+    false,
+    "the duplicate started while the first child still ran",
+  );
+  fake.byFrame(1).done.resolve("late");
+  await a;
+  const b = run(s, 3, { opts: { token: tokenOf(1) } });
+  await tick();
+  assert.ok(
+    fake.children.some((c) => c.frame[0] === 3),
+    "the token stayed taken after the child ended",
+  );
+  fake.byFrame(3).done.resolve("x");
+  await b;
+});
+
 test("ids: a child that rejects ends too, and its id is leased again", async () => {
   const { fake, admit } = await make();
   const s = await admit();
@@ -1269,7 +1296,7 @@ test("tokens: a token is free again once its frame has ended, on a result and on
   assert.equal((await third).kind, "result");
 });
 
-// W5b (W5 decisions section 6, #364): the forwarder hands back the front's own log promise, so a child that waits for its
+// W5b (ADR 0026 section 2, #364): the forwarder hands back the front's own log promise, so a child that waits for its
 // lines waits for the front. Without it the child's end can overtake a line the front has not yet taken.
 test("forwarder: log returns the bridge's promise, so a line sent just before the child returns reaches a front that acks late", async () => {
   const { fake, admit } = await make();

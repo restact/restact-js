@@ -263,7 +263,7 @@ test("an import forwarded through fwd.call returns its value to the guest", T, a
 });
 
 test(
-  "a fwd.call that rejects with a plain {code, message} reaches the guest as a catchable error",
+  "a refuse reply made from a plain {code, message} reaches the guest as a catchable error",
   T,
   async () => {
     const { child, seen } = await setup();
@@ -280,7 +280,7 @@ test(
 );
 
 test(
-  "a fwd.call that rejects with an Error is a host-error the guest cannot catch, and its text stays out",
+  "a front handler that throws an Error ends as a host-error the guest cannot catch, and its text stays out",
   T,
   async () => {
     const { child, seen } = await setup();
@@ -309,7 +309,7 @@ test("log lines go to fwd.log and the call's own output is the outcome", T, asyn
   assert.match(JSON.stringify(f.logs[0]), /hello/);
 });
 
-// W5b (W5 decisions sections 2 and 6, #359): the child sends the runner's line raw and the host escapes it once. A child
+// W5b (ADR 0026 section 2, #359): the child sends the runner's line raw and the host escapes it once. A child
 // that escaped it too would double every backslash and quote in a log row.
 const logOf = (f: { logs: unknown[] }) =>
   f.logs.map((l) => l as { stream: string; level?: string; line: string; truncated: boolean });
@@ -365,7 +365,7 @@ test("opts.log false sends no line, and the same verb with log unset sends it", 
   assert.deepEqual(off.logs, [], "a line reached fwd.log although the front asked for none");
 });
 
-// The front's reply to a bridge call (W5 decisions section 2). Only these four are in-band; a value the child cannot read
+// The front's reply to a bridge call (ADR 0026 section 2, #359). Only these four are in-band; a value the child cannot read
 // as one is a host failure, so a front or executor that sends the old bare result cannot slip a value to the guest.
 const caught =
   "function invoke(i) { try { compose('x', ''); return 'ran' } catch (e) { return 'caught:' + e.message } }";
@@ -415,6 +415,8 @@ test("an unsupported reply is catchable as unsupported-feature naming the import
 });
 
 // What is not catchable: the guest's catch must not run, no text of the reply reaches the outcome, and the verb does not go on.
+// Each reply runs through compose (as before) and through caller.subject, so a decoder that only works for compose, or one
+// that lets a bad reply through as ok on another import, fails here (mutant: wire.ts decodeReply accepting any k as ok).
 const uncatchable: [string, () => unknown][] = [
   ["a host reply", () => ({ k: "host", message: "SECRET-HOST-DETAIL" })],
   ["a rejection", () => Promise.reject(new Error("SECRET-HOST-DETAIL"))],
@@ -429,23 +431,39 @@ const uncatchable: [string, () => unknown][] = [
   ],
   ["a refuse with no message", () => ({ k: "refuse", code: "forbidden" })],
   ["an array", () => ["ok", "SECRET-HOST-DETAIL"]],
+  // A rejection with a plain object must not pass as a refusal the guest can catch; the guard drops its text.
+  [
+    "a rejection with a plain {code, message}",
+    () => Promise.reject({ code: "forbidden", message: "SECRET-HOST-DETAIL" }),
+  ],
 ];
-for (const [name, reply] of uncatchable) {
-  test(`${name} is a host-error the guest cannot catch, with no text of it`, T, async () => {
-    const { child, seen } = await setup();
-    const f = fakeFwd(seen, {
-      reply: async () => {
-        const r = reply();
-        return r instanceof Promise ? await r : r;
+const guestCalls: [string, string][] = [
+  ["compose", "compose('x', '')"],
+  ["identity.subject", "caller.subject()"],
+];
+for (const [name, reply] of uncatchable)
+  for (const [via, call] of guestCalls)
+    test(
+      `${name} on ${via} is a host-error the guest cannot catch, with no text of it`,
+      T,
+      async () => {
+        const { child, seen } = await setup();
+        const f = fakeFwd(seen, {
+          reply: async () => {
+            const r = reply();
+            return r instanceof Promise ? await r : r;
+          },
+        });
+        const src = `function invoke(i) { try { ${call}; log('after'); return 'survived' } catch (e) { log('caught'); return 'caught' } }`;
+        const out = await child.run(frameOf(src), f.fwd, { kind: "js", maxTicks: MAX });
+        const e = errorOf(out);
+        assert.deepEqual([e.code, e.minted], ["host-error", true]);
+        assert.doesNotMatch(JSON.stringify(e), /SECRET-HOST-DETAIL/);
+        assert.equal(
+          f.calls.length,
+          1,
+          `the intercept did not fire: ${via} never reached fwd.call`,
+        );
+        assert.deepEqual(f.logs, [], "the guest ran on after a reply it could not read");
       },
-    });
-    const src =
-      "function invoke(i) { try { compose('x', ''); log('after'); return 'survived' } catch (e) { log('caught'); return 'caught' } }";
-    const out = await child.run(frameOf(src), f.fwd, { kind: "js", maxTicks: MAX });
-    const e = errorOf(out);
-    assert.deepEqual([e.code, e.minted], ["host-error", true]);
-    assert.doesNotMatch(JSON.stringify(e), /SECRET-HOST-DETAIL/);
-    assert.equal(f.calls.length, 1, "the intercept did not fire: compose never reached fwd.call");
-    assert.deepEqual(f.logs, [], "the guest ran on after a reply it could not read");
-  });
-}
+    );

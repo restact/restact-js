@@ -42,7 +42,7 @@ const cc = childCode({ js: { mainModule: bundle.mainModule, compatibilityDate: b
 class Fwd extends RpcTarget {
   #h; #calls = []; #logs = []; #polls = [];
   constructor(h = {}) { super(); this.#h = h; }
-  // The reply the front sends (W5 decisions section 2): an ok with the value, unless the case hands a whole reply.
+  // The reply the front sends (ADR 0026 section 2, #359): an ok with the value, unless the case hands a whole reply.
   async call(iface, fn, args) { this.#calls.push({ iface, fn, n: args.length, first: args[0] }); return this.#h.reply ? this.#h.reply(iface, fn, args) : { k: "ok", v: this.#h.call ? this.#h.call(iface, fn, args) : enc("") }; }
   log(line) { this.#logs.push(line); }
   async poll(seq) { this.#polls.push(seq); return this.#h.poll ? this.#h.poll(seq) : { stop: false, k: 256 }; }

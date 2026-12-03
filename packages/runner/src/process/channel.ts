@@ -1,6 +1,7 @@
-// The two sessions of the process executor's channel (ADR 0024 section 3). The host's reads a child's frames: the hello
-// first, then calls, logs and the outcome as the messages dispatch.accept takes, and writes the replies. The child's
-// reads the job and the replies. Every bad input is a result value, never a throw; once a session has faulted it repeats
+// The sessions of the process executor's channel (ADR 0024 section 3). The host's job session reads a child's frames: the
+// hello first, then calls, logs and the outcome as the messages dispatch.accept takes, and writes the replies. The host's
+// proof session reads a canary's frames: the hello, then the one report each probe asks for. The child's session reads the
+// job and the replies, or the probes. Every bad input is a result value, never a throw; once a session has faulted it repeats
 // that result and reads nothing more. The caller's rule: after each push, call next() until it returns more or a terminal
 // result; a terminal result closes the reader, so buffered and allocated read 0 and later pushes are dropped.
 import type { Reply } from "../dispatch.ts";
@@ -188,10 +189,17 @@ export type FromCanary =
   | { k: "not-started"; why: NotStarted }
   | { k: "report"; r: Report }
   | { k: "breach"; why: CodecBreach };
+const ANSWER: Record<Probe["k"], Report["k"] | undefined> = {
+  grow: "grown",
+  ping: "pong",
+  report: "state",
+  loop: undefined,
+};
 export type ProofChannel = {
   push(chunk: Uint8Array): void;
-  // "none" after a loop: the canary must stay silent, so any frame is a breach.
-  next(expect: Report["k"] | "none"): FromCanary;
+  // Exactly one report of the kind the last probe asks for is accepted; any other frame is a breach.
+  next(): FromCanary;
+  // Refused with "outstanding", writing nothing, while the answer to an earlier probe has not been taken.
   probe(p: Probe): Encoded;
   readonly buffered: number;
   readonly allocated: number;
@@ -206,6 +214,8 @@ export function createProofChannel(o: { pin: string; integrity: string } & Limit
   const reader = createFrameReader(limits);
   let started = false;
   let final: FromCanary | undefined;
+  // The kind of report that answers the outstanding probe; none while no answer is due (a loop has no answer).
+  let expected: Report["k"] | undefined;
   const end = (r: FromCanary): FromCanary => {
     final = r;
     reader.close();
@@ -217,14 +227,20 @@ export function createProofChannel(o: { pin: string; integrity: string } & Limit
     push(chunk) {
       if (final === undefined) reader.push(chunk);
     },
-    probe: (p) => encodeProbe(p, limits),
+    probe(p) {
+      if (expected !== undefined) return { ok: false, why: "outstanding" };
+      const e = encodeProbe(p, limits);
+      // A probe is accepted before the hello: the hello is read first and does not use the expectation.
+      if (e.ok) expected = ANSWER[p.k];
+      return e;
+    },
     get buffered(): number {
       return reader.buffered;
     },
     get allocated(): number {
       return reader.allocated;
     },
-    next(expect): FromCanary {
+    next(): FromCanary {
       if (final !== undefined) return final;
       const r: ReadResult = reader.next();
       switch (r.k) {
@@ -241,10 +257,12 @@ export function createProofChannel(o: { pin: string; integrity: string } & Limit
             started = true;
             return s;
           }
-          if (expect === "none") return fail("bad-frame-type");
-          const d = decodeReport(r.frame, expect, limits);
+          // A report with no probe outstanding, or a second one, is out of place.
+          if (expected === undefined) return fail("bad-frame-type");
+          const d = decodeReport(r.frame, expected, limits);
           switch (d.k) {
             case "report":
+              expected = undefined;
               return d;
             case "breach":
               return fail(d.why);

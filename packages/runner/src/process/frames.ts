@@ -84,7 +84,10 @@ export type ChildMessage =
   | { t: "bridge"; id: number; iface: string; fn: string; args: unknown[] }
   | { t: "log"; e: LogLine }
   | { t: "done"; outcome: unknown; stray: false };
-export type Encoded = { ok: true; bytes: Uint8Array } | { ok: false; why: "over-cap" | "type" };
+// "outstanding" is the proof channel's: a probe sent while an earlier answer is still due.
+export type Encoded =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; why: "over-cap" | "type" | "outstanding" };
 // Tests only: the driver passes none.
 export type Limits = { maxFrameBytes?: number; maxItems?: number };
 export type { RawFrame };
@@ -305,7 +308,17 @@ export function encodeProbe(p: Probe, l?: Limits): Encoded {
   }
 }
 
-// A canary writes these.
+// At most max UTF-8 bytes of s, cut on a character boundary. A value that is not a string is left for build to refuse.
+function cutText(s: string, max: number): string {
+  if (typeof s !== "string" || utf8Length(s) <= max) return s;
+  const bytes = new TextEncoder().encode(s);
+  let end = max;
+  while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
+
+// A canary writes these. A state report is cut to the caps the host enforces, so a launcher that leaks 65 variables is
+// reported as a leak and not as a protocol fault.
 export function encodeReport(r: Report, l?: Limits): Encoded {
   try {
     switch (r.k) {
@@ -326,9 +339,9 @@ export function encodeReport(r: Report, l?: Limits): Encoded {
           PROOF_FROM_CHILD.state,
           0,
           [
-            [strings, r.env],
-            [FD_RECORDS, r.fds],
-            [STR, r.limits],
+            [strings, r.env.slice(0, PROOF_MAX_ITEMS)],
+            [FD_RECORDS, r.fds.slice(0, PROOF_MAX_ITEMS)],
+            [STR, cutText(r.limits, PROOF_TEXT_BYTES)],
           ],
           l,
         );
@@ -410,7 +423,9 @@ function encodeResultParts(
       parts = [[U8, 3]];
   }
   const e = build(FROM_HOST.result, id, parts, l);
-  return e.ok ? { bytes: e.bytes, fellBack: null } : host(e.why);
+  return e.ok
+    ? { bytes: e.bytes, fellBack: null }
+    : host(e.why === "over-cap" ? "over-cap" : "type");
 }
 
 const breach = (why: CodecBreach): { k: "breach"; why: CodecBreach } => ({ k: "breach", why });
@@ -620,6 +635,12 @@ export function decodeFromHost(
   }
 }
 
+function readCapped(c: Cursor, t: FieldType, cap: number): unknown {
+  if (c.body.length - c.pos < 4 || c.view.getUint32(c.pos, true) > cap)
+    throw new WireFault("bad-frame");
+  return readField(c, t);
+}
+
 // One raw frame from a canary, where the host waits for the report of one kind. A canary is as hostile as any child: the tag
 // decides before the id and before any field, counts are checked against the bytes present by readField, and the state
 // report's own caps apply on top of the frame's. Never throws.
@@ -641,12 +662,11 @@ export function decodeReport(
     } else if (expect === "pong") {
       r.heldBytes = readField(c, SAFE);
     } else {
-      const env = readField(c, strings) as string[];
-      if (env.length > PROOF_MAX_ITEMS) throw new WireFault("bad-frame");
-      const fds = readField(c, FD_RECORDS) as unknown[];
-      if (fds.length > PROOF_MAX_ITEMS) throw new WireFault("bad-frame");
-      const limits = readField(c, STR) as string;
-      if (utf8Length(limits) > PROOF_TEXT_BYTES) throw new WireFault("bad-frame");
+      // The u32 at the cursor is the list count or the text's byte length, so an oversize field is refused before any
+      // of it is decoded.
+      const env = readCapped(c, strings, PROOF_MAX_ITEMS) as string[];
+      const fds = readCapped(c, FD_RECORDS, PROOF_MAX_ITEMS) as unknown[];
+      const limits = readCapped(c, STR, PROOF_TEXT_BYTES) as string;
       r.env = env;
       r.fds = fds;
       r.limits = limits;

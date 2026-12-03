@@ -697,8 +697,8 @@ test("6a.F11 the item cap is exact: under the report's total it is over-cap and 
   assert.equal(decodeReport(rawState(body), "state", { maxItems: 5 }).k, "report");
   const full = decodeReport(rawState(stateBody(names(64), recs(64), "")), "state");
   assert.equal(full.k, "report");
-  assert.equal((full as { r: { env: string[]; fds: unknown[] } }).r.env.length, 64);
-  assert.equal((full as { r: { env: string[]; fds: unknown[] } }).r.fds.length, 64);
+  assert.equal((full as unknown as { r: { env: string[]; fds: unknown[] } }).r.env.length, 64);
+  assert.equal((full as unknown as { r: { env: string[]; fds: unknown[] } }).r.fds.length, 64);
 });
 
 test("6a.F12 an over-cap report reaches the channel as breach bad-frame, releases the reader, and repeats", () => {

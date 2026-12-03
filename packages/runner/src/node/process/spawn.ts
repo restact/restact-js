@@ -176,10 +176,9 @@ export type Started = Readonly<{
   channel: ProofChannel;
 }>;
 
-// Waits for the first child's hello. The outcome is the first of: the channel's ready, not-started or breach; the
-// child's exit; or the window. A refused start has had its group killed. A child that has already exited is not
-// signalled, and a process that left the group is for the proof's survivor check. A breach after ready is reported in
-// the events (task 6a.7), not here.
+// Waits for the first child's hello. The outcome is the first of: the channel's ready or not-started, the child's
+// exit, or the window. A refused start has had its group killed; a child that has already exited is not signalled, and
+// a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
   sp: Spawned,
   host: Pick<HostFacts, "pin" | "integrity">,

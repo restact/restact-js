@@ -4,10 +4,10 @@
 // (6a.C04 to 6a.C17). 6a.C11 and 6a.C17 are B1 and B0 and say so.
 //
 // Bounds, by construction:
-//  - At most 2 processes alive at once in every test: the canary or the shell, and one short-lived utility (readlink in
-//    the shell, env or sleep in a launcher). A test spawns exactly once and never in a loop. Tests in a file run one
+//  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink in
+//    the shell; env and its read loop's subshell in print-env.sh; sleep in hold-pipes.sh). A test spawns exactly once and never in a loop. Tests in a file run one
 //    after another.
-//  - No canary grows memory: no grow probe is sent anywhere here. Each canary idles at about 60 MiB under the shell's
+//  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 60 MiB resident under the shell's
 //    RLIMIT_DATA (384 MiB where V8 is below 12.5, 1,024 MiB otherwise: process-canary-limit.ts) and
 //    --max-old-space-size=128.
 //  - Every spawn has its own process group (spawnChild's detached start), a 30 s test timeout, and a finally that
@@ -680,12 +680,13 @@ test("6a.C18 B2, 1 process: on V8 12.5 and later a canary under 384 MiB is refus
   timeout: 30_000,
 }, async () => {
   // Issue #424: V8 12.5 and later cannot reserve its code range under 384 MiB of data limit and aborts in its start.
-  // The child never speaks, so this is today's result; it changes when the limit's floor does.
+  // The child never speaks, so this is today's result; this is today's result; issue #424's ruling decides what replaces it.
   let c: Canary | undefined;
   try {
     c = await begin({ data: REFUSED_DATA });
     const o = await startOutcome(c);
     assert.equal(o.k, "exited", "no hello under 384 MiB: " + JSON.stringify(o));
+    assert.match(o.stderrHead, /Failed to reserve virtual memory for CodeRange/);
     assert.equal(
       c.events.some((e) => e.k === "ready"),
       false,

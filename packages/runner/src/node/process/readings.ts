@@ -101,13 +101,16 @@ function read<T>(io: StaticIo, path: string, parse: (s: string) => T | undefined
 }
 
 // "/a/b" -> ["/a/b", "/a", "/"]; undefined for a path with an empty, "." or ".." component; "outside" for a path that is
-// only ".." components, which the kernel writes for a process above its cgroup namespace's root.
+// a run of leading ".." components and then plain names (or none), which the kernel writes for a cgroup outside its
+// namespace's root; no file is opened for either of those.
 function chain(path: string): string[] | "outside" | undefined {
   if (!path.startsWith("/")) return undefined;
   if (path === "/") return ["/"];
   const parts = path.slice(1).split("/");
-  if (parts.every((p) => p === "..")) return "outside";
-  if (parts.some((p) => p === "" || p === "." || p === "..")) return undefined;
+  let up = 0;
+  while (up < parts.length && parts[up] === "..") up++;
+  if (parts.slice(up).some((p) => p === "" || p === "." || p === "..")) return undefined;
+  if (up > 0) return "outside";
   const out: string[] = [];
   for (let n = parts.length; n > 0; n--) out.push("/" + parts.slice(0, n).join("/"));
   out.push("/");

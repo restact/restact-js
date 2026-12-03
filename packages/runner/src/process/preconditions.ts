@@ -21,8 +21,8 @@ export type CgroupLevel = Readonly<{
   path: string; // relative to the cgroup2 mount, "/" for its root
   // The level's directory, to name a file that is not there; absent in a level built without a reader.
   dir?: string;
-  // Only the reader reports it: a level without cgroup.controllers is not a cgroup the host can read.
-  controllers?: Reading<true>;
+  // A level without cgroup.controllers is not a cgroup the host can read.
+  controllers: Reading<true>;
   pidsMax: Reading<number | "max">;
   pidsCurrent: Reading<number>;
   memoryMax: Reading<number | "max">;
@@ -74,6 +74,8 @@ const levelsOf = (r: StaticReadings): readonly CgroupLevel[] =>
 
 // The reader reports a file over its bound as this errno.
 const TOO_LARGE = "EFBIG";
+// Only these two mean the host's uid may not read the file; any other errno is an I/O failure.
+const DENIED = new Set(["EACCES", "EPERM"]);
 
 function unusable(rd: Reading<unknown>): Refusal | undefined {
   switch (rd.k) {
@@ -83,7 +85,11 @@ function unusable(rd: Reading<unknown>): Refusal | undefined {
         values:
           rd.errno === TOO_LARGE
             ? { path: rd.path, reason: "too-large" }
-            : { path: rd.path, reason: "permission", errno: rd.errno },
+            : {
+                path: rd.path,
+                reason: DENIED.has(rd.errno) ? "permission" : "io-error",
+                errno: rd.errno,
+              },
       };
     case "malformed":
       return { code: "host-file-unreadable", values: { path: rd.path, reason: "malformed" } };
@@ -106,17 +112,16 @@ const present = (rd: Reading<unknown>): boolean => rd.k !== "absent";
 // the other codes.
 function levelRefusal(l: CgroupLevel): Refusal | undefined {
   const at = (name: string): string => (l.dir ?? (l.path === "/" ? "" : l.path)) + "/" + name;
-  const files: [string, Reading<unknown> | undefined, boolean][] = [
+  const files: [string, Reading<unknown>, boolean][] = [
     ["cgroup.controllers", l.controllers, true],
     ["pids.max", l.pidsMax, present(l.pidsCurrent)],
     ["pids.current", l.pidsCurrent, present(l.pidsMax)],
-    ["memory.max", l.memoryMax, present(l.memoryCurrent)],
-    ["memory.current", l.memoryCurrent, present(l.memoryMax)],
+    ["memory.max", l.memoryMax, present(l.memoryCurrent) || present(l.oomGroup)],
+    ["memory.current", l.memoryCurrent, present(l.memoryMax) || present(l.oomGroup)],
     ["memory.stat", l.memoryStat, present(l.memoryMax) || present(l.oomGroup)],
     ["memory.oom.group", l.oomGroup, false],
   ];
   for (const [name, rd, needed] of files) {
-    if (rd === undefined) continue;
     const bad = unusable(rd);
     if (bad) return bad;
     if (rd.k === "absent" && needed) return missing(at(name));

@@ -61,9 +61,10 @@ export type RefusalCode = (typeof CODES)[number];
 export const REFUSAL_CODES: readonly RefusalCode[] = Object.freeze([...CODES]);
 
 type Scalar = string | number | bigint;
-/** Why the host could not use a file. Only `permission` carries an errno. */
+/** Why the host could not use a file. Only `permission` and `io-error` carry an errno. */
 export type HostFileReason =
   | "permission"
+  | "io-error"
   | "absent"
   | "too-large"
   | "malformed"
@@ -77,8 +78,8 @@ type ValuesByCode = {
   "mem-available": { memAvailable: Scalar; limit: Scalar; needed: Scalar };
   "host-pid-namespace": { nspid: Scalar; hostPid: Scalar };
   "host-file-unreadable":
-    | { path: Scalar; reason: Exclude<HostFileReason, "permission"> }
-    | { path: Scalar; reason: "permission"; errno: Scalar };
+    | { path: Scalar; reason: Exclude<HostFileReason, "permission" | "io-error"> }
+    | { path: Scalar; reason: "permission" | "io-error"; errno: Scalar };
   "path-chars": { path: Scalar };
   "cgroup-pids": {
     cgroup: Scalar;
@@ -241,6 +242,8 @@ function attempt<V extends { control: Scalar }>(v: V, what: string): string {
 
 const HOST_FILE_FIX: Readonly<Record<HostFileReason, string>> = {
   permission: "let the host's uid read that file",
+  "io-error":
+    "the read failed with that errno: check what is mounted at that path and the host's open-file limit",
   absent:
     "mount procfs at /proc and cgroup2 where Linux puts it; in a container, do not mask that file",
   "too-large":
@@ -248,7 +251,7 @@ const HOST_FILE_FIX: Readonly<Record<HostFileReason, string>> = {
   malformed:
     "the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text",
   "no-cgroup2-mount":
-    "mount cgroup2 (the unified hierarchy) where the host can see it; cgroup v1 alone is not supported",
+    "mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace; cgroup v1 alone is not supported",
   "outside-cgroup-root":
     "start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`)",
 };
@@ -260,6 +263,8 @@ function hostFileReason(v: object): HostFileReason {
   }
   return r as HostFileReason;
 }
+
+const hasErrno = (r: HostFileReason): boolean => r === "permission" || r === "io-error";
 
 const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   "not-linux": {
@@ -297,7 +302,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "path") +
       ": " +
       val(v, "reason") +
-      (hostFileReason(v) === "permission" ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
+      (hasErrno(hostFileReason(v)) ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
     fix: (v) => HOST_FILE_FIX[hostFileReason(v)],
     optOut: "none",
   },

@@ -1,5 +1,5 @@
 // The refusal catalogue and its text (ADR 0024 section 4; design note task 6a.2). Pure: no process is spawned and no
-// /proc file is read. The numbers in the test names are the note's (6a.O09 to 6a.O15).
+// /proc file is read. Each test name carries a 6a.O number.
 //
 // The golden file holds the values, the raw line and the exact text for every code.
 import assert from "node:assert/strict";
@@ -110,7 +110,7 @@ const optOutKind = (code: string): string =>
       : "`uncontained: true`";
 const expectedOptOut = (code: string): string =>
   `Opt-out: ${optOutKind(code)}. Its cost: ${COST_BASE}${ROOT_HOST.includes(code) ? ` ${COST_ROOT}` : ""}${NO_WRAPPER.includes(code) ? ` ${COST_NO_WRAPPER}` : ""}`;
-// Tokens each Fix must carry, taken from the note's catalogue column. Case-insensitive.
+// Tokens each Fix must carry, one list per code. Case-insensitive.
 const FIX: Record<string, string[]> = {
   "not-linux": ["Linux", "createPool"],
   "mem-available": ["MemAvailable", "memoryLimitBytes", "384 MiB"],
@@ -198,7 +198,7 @@ describe("6a.O10 the golden file has one entry per code, and each text is the on
   }
 });
 
-describe("6a.O11 each text has the note's parts in order", () => {
+describe("6a.O11 each text has its parts in order", () => {
   for (const code of CATALOGUE) {
     test(code, () => {
       const g = golden[code] as Golden;
@@ -402,7 +402,7 @@ test("6a.O15 the writing rules hold for every text", () => {
   }
 });
 
-// Numbers continue the note's.
+// The numbers continue the 6a.O series above.
 describe("6a.O16 no Fix line names the opt-out, a privilege flag or a sysctl", () => {
   // A Fix that tells the operator to weaken containment does not clear its cause.
   const FORBIDDEN = [

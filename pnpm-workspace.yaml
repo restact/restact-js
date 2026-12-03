@@ -19,4 +19,4 @@ allowBuilds:
   workerd: false
 # weval 0.5.1 targets tar 7's stream extract; tar 8 takes the archive bytes as input. Drop this when weval moves to tar 8.
 patchedDependencies:
-  '@bytecodealliance/weval@0.5.1': patches/@bytecodealliance__weval@0.5.1.patch
+  "@bytecodealliance/weval@0.5.1": patches/@bytecodealliance__weval@0.5.1.patch

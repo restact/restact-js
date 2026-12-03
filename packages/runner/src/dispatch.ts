@@ -5,65 +5,10 @@
 import { isU8, type Outcome, RUNNER_CODES } from "./runner.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
 import { WASM_CODES } from "./wasm.ts";
+import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_TYPES, type WitType } from "./wit.ts";
 
-// jco's type text for each argument of every function a verb can reach. A test compares it with gen/.
-export const WIT_ARG_TYPES: { [iface: string]: { [fn: string]: readonly string[] } } = {
-  compose: {
-    invoke: ["string", "Uint8Array"],
-  },
-  event: {
-    publish: ["string", "string", "string"],
-  },
-  identity: {
-    subject: [],
-    isAnonymous: [],
-    roles: [],
-    scopes: [],
-    groups: [],
-    claim: ["string"],
-    invoker: [],
-    actor: [],
-    subjectKind: [],
-  },
-  llm: {
-    complete: ["CompletionRequest"],
-  },
-  object: {
-    path: [],
-    get: ["string"],
-    set: ["string", "PropertyValue"],
-    getAt: ["string", "string"],
-    setAt: ["string", "string", "PropertyValue"],
-    setAtIf: ["string", "string", "PropertyValue", "PropertyValue | undefined"],
-    remove: ["string"],
-    removeAt: ["string", "string"],
-    setSubject: ["string"],
-    setSubjectAt: ["string", "string"],
-    shape: [],
-    shapeAt: ["string"],
-    getBytes: [],
-    getBytesAt: ["string"],
-    query: [
-      "string",
-      "string | undefined",
-      "boolean",
-      "[string, string] | undefined",
-      "number",
-      "QueryCursor | undefined",
-    ],
-    setBytes: ["string", "Uint8Array"],
-    setBytesAt: ["string", "string", "Uint8Array"],
-  },
-  request: {
-    method: [],
-    header: ["string"],
-  },
-  response: {
-    setStatus: ["number"],
-    setHeader: ["string", "string"],
-    setContentType: ["string"],
-  },
-};
+// The table lives in wit.ts, where the byte codec reads it too.
+export { WIT_ARG_TYPES };
 
 export type Breach =
   | "wrong-id"
@@ -73,7 +18,11 @@ export type Breach =
   | "malformed"
   | "log-flood"
   | "bad-log-field"
-  | "bad-outcome";
+  | "bad-outcome"
+  // The byte channel's faults (process/frames.ts): a frame that does not parse, a tag out of place, ill-formed UTF-8.
+  | "bad-frame"
+  | "bad-frame-type"
+  | "bad-utf8";
 
 export type Verdict =
   | { k: "ignore" }
@@ -91,8 +40,8 @@ export type Reply =
 
 export const WORKER_FAILED = "the worker failed during the call";
 const MAX_LINES = 64;
-const STREAMS: readonly unknown[] = ["log", "stderr"];
-const LEVELS: readonly unknown[] = ["trace", "debug", "info", "warn", "error"];
+const STREAMS: readonly unknown[] = LOG_STREAMS;
+const LEVELS: readonly unknown[] = LOG_LEVELS;
 // Codes the host can attest on its own when an executor claims them: the runner build's, and the two it always mints.
 const HELD_CODES: ReadonlySet<string> = new Set([
   "trap",
@@ -135,55 +84,90 @@ const list =
   };
 // A record gets the table's keys and a null prototype; nothing else the executor sent survives.
 const record =
-  (fields: { [k: string]: { d: Decoder; optional?: true } }): Decoder =>
+  (fields: readonly { name: string; d: Decoder; optional: boolean }[]): Decoder =>
   (v) => {
     if (!isObj(v)) return BAD;
     const out = Object.create(null) as Record<string, unknown>;
-    for (const [k, f] of Object.entries(fields)) {
-      const raw = own(v, k);
+    for (const f of fields) {
+      const raw = own(v, f.name);
       if (raw === undefined) {
         if (f.optional) continue;
         return BAD;
       }
       const x = f.d(raw);
       if (x === BAD) return BAD;
-      out[k] = x;
+      out[f.name] = x;
     }
     return out;
   };
-const propertyValue: Decoder = (v) => {
-  const r = record({ tag: { d: str }, val: { d: str } })(v) as Record<string, unknown> | typeof BAD;
-  return r !== BAD && (r.tag === "text" || r.tag === "json") ? r : BAD;
-};
-const pair: Decoder = (v) => {
-  if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== "string" || typeof v[1] !== "string")
-    return BAD;
-  return [v[0], v[1]];
-};
+const u64: Decoder = (v) => (typeof v === "bigint" ? v : BAD);
+const none: Decoder = (v) => (v === undefined ? undefined : BAD);
+const tuple =
+  (members: readonly Decoder[]): Decoder =>
+  (v) => {
+    if (!Array.isArray(v) || v.length !== members.length) return BAD;
+    const out: unknown[] = [];
+    for (let i = 0; i < members.length; i++) {
+      const x = (members[i] as Decoder)(v[i]);
+      if (x === BAD) return BAD;
+      out.push(x);
+    }
+    return out;
+  };
+// A variant is { tag, val } with a null prototype; the tag must be one of the table's cases.
+const variant =
+  (cases: readonly { tag: string; d: Decoder | null }[]): Decoder =>
+  (v) => {
+    if (!isObj(v)) return BAD;
+    const tag = own(v, "tag");
+    const c = cases.find((x) => x.tag === tag);
+    if (!c) return BAD;
+    const out = Object.create(null) as Record<string, unknown>;
+    out.tag = c.tag;
+    if (c.d) {
+      const x = c.d(own(v, "val"));
+      if (x === BAD) return BAD;
+      out.val = x;
+    }
+    return out;
+  };
 
-const DECODERS: { [type: string]: Decoder } = {
-  string: str,
-  "string | undefined": maybe(str),
-  number: num,
-  boolean: bool,
-  Uint8Array: u8,
-  PropertyValue: propertyValue,
-  "PropertyValue | undefined": maybe(propertyValue),
-  "[string, string] | undefined": maybe(pair),
-  "QueryCursor | undefined": maybe(record({ orderValue: { d: str }, path: { d: str } })),
-  CompletionRequest: record({
-    connector: { d: str },
-    system: { d: str, optional: true },
-    messages: { d: list(record({ role: { d: str }, content: { d: str } })) },
-    model: { d: str, optional: true },
-    maxOutputTokens: { d: num, optional: true },
-    temperature: { d: num, optional: true },
-  }),
-};
-for (const fns of Object.values(WIT_ARG_TYPES))
-  for (const types of Object.values(fns))
-    for (const t of types)
-      if (!Object.hasOwn(DECODERS, t)) throw new Error(`no decoder for the WIT type ${t}`);
+// A decoder from a WIT type's structure, so the byte codec and this one cannot disagree about a field. The recursion
+// follows the table, which wit.ts bounds, and never the value.
+function fromWit(t: WitType): Decoder {
+  switch (t.k) {
+    case "string":
+      return str;
+    case "f64":
+      return num;
+    case "u64":
+      return u64;
+    case "bool":
+      return bool;
+    case "bytes":
+      return u8;
+    case "void":
+      return none;
+    case "option":
+      return maybe(fromWit(t.of));
+    case "list":
+      return list(fromWit(t.of));
+    case "tuple":
+      return tuple(t.of.map(fromWit));
+    case "record":
+      return record(
+        t.fields.map((f) => ({ name: f.name, d: fromWit(f.type), optional: f.optional })),
+      );
+    case "variant":
+      return variant(t.cases.map((c) => ({ tag: c.tag, d: c.type ? fromWit(c.type) : null })));
+    case "enum":
+      return (v) => (typeof v === "string" && t.cases.includes(v) ? v : BAD);
+  }
+}
+
+const DECODERS = new Map<string, Decoder>(
+  Object.entries(WIT_TYPES).map(([text, t]) => [text, fromWit(t)]),
+);
 
 // The arguments an executor sent, rebuilt from the table; undefined when the count or a type is wrong. A trailing
 // optional parameter may be left off, and is then passed as undefined.
@@ -195,7 +179,7 @@ function decodeArgs(iface: string, fn: string, args: unknown): unknown[] | undef
   if (args.length < required || args.length > types.length) return undefined;
   const out: unknown[] = [];
   for (let i = 0; i < types.length; i++) {
-    const x = (DECODERS[types[i] as string] as Decoder)(args[i]);
+    const x = (DECODERS.get(types[i] as string) as Decoder)(args[i]);
     if (x === BAD) return undefined;
     out.push(x);
   }
@@ -225,7 +209,7 @@ const cutDetail = (text: string) => escapeAndCut(text).line.slice(1, -1);
 // (a retryAfterMs among it) is kept.
 function checkOutcome(
   claim: unknown,
-  handed: ReadonlySet<string>,
+  handed: ReadonlyMap<string, ReadonlySet<string>>,
   expect: Expect,
 ): Outcome<Uint8Array> | undefined {
   if (!isObj(claim)) return undefined;
@@ -245,7 +229,8 @@ function checkOutcome(
   const minted = own(e, "minted");
   if (typeof code !== "string" || typeof message !== "string" || typeof minted !== "boolean")
     return undefined;
-  const given = handed.has(JSON.stringify([code, message]));
+  // A map by code, so a message of any length is hashed once and never serialized.
+  const given = handed.get(code)?.has(message) === true;
   // Only a minted claim is the host's word; a verb's own unminted `unavailable` is the verb's and passes through.
   if (code === "unavailable" && minted && !given)
     return { ok: false, error: { code: "host-error", message: WORKER_FAILED, minted: true } };
@@ -279,9 +264,14 @@ export function createDispatch(): Dispatch {
   let first = true;
   let outstanding = false;
   let lines = 0;
-  let handed = new Set<string>();
+  let handed = new Map<string, Set<string>>();
   let expect: Expect = "bytes";
   const breach = (why: Breach): Verdict => ({ k: "breach", why });
+  const hand = (code: string, message: string): void => {
+    const messages = handed.get(code);
+    if (messages) messages.add(message);
+    else handed.set(code, new Set([message]));
+  };
 
   const log = (e: unknown): Verdict => {
     if (lines++ >= MAX_LINES) return breach("log-flood");
@@ -324,7 +314,7 @@ export function createDispatch(): Dispatch {
   return {
     begin(e) {
       lines = 0;
-      handed = new Set();
+      handed = new Map();
       expect = e;
     },
     accept(raw, hasJob) {
@@ -351,9 +341,8 @@ export function createDispatch(): Dispatch {
     },
     replied(r, iface, fn) {
       outstanding = false;
-      if (r.k === "refuse") handed.add(JSON.stringify([r.code, r.message]));
-      else if (r.k === "unsupported")
-        handed.add(JSON.stringify(["unsupported-feature", `${iface}.${fn} is not supplied`]));
+      if (r.k === "refuse") hand(r.code, r.message);
+      else if (r.k === "unsupported") hand("unsupported-feature", `${iface}.${fn} is not supplied`);
     },
   };
 }

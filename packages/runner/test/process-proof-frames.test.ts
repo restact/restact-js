@@ -1,0 +1,948 @@
+// Task 6a.3: the proof frames of the process executor (ADR 0024 sections 3 and 6). The host sends a probe where a job
+// would go (tags 0xA0 to 0xA3) and a canary answers with a report (tags 0x20 to 0x22). A canary is the same hostile child
+// as any other, so every report is decoded as untrusted input. Every golden is hand-written hex from the layout, never
+// the encoder's own output; test 5.24's goldens and test 5.34 stay as they are, since the report tags belong to a
+// separate proof channel and the ordinary channels keep refusing them. All tests are pure: no process, no worker.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import { test } from "node:test";
+import {
+  createChildChannel,
+  createHostChannel,
+  createProofChannel,
+} from "../src/process/channel.ts";
+import {
+  decodeFromChild,
+  decodeFromHost,
+  decodeReport,
+  type Encoded,
+  encodeProbe,
+  encodeReport,
+  MAX_LIST_ITEMS,
+  PROOF_FROM_CHILD,
+  PROOF_FROM_HOST,
+  PROOF_MAX_ITEMS,
+  PROOF_TEXT_BYTES,
+  PROTOCOL_VERSION,
+  type Probe,
+  type Report,
+} from "../src/process/frames.ts";
+import {
+  cat,
+  DIGEST,
+  doneBytes,
+  frameBytes,
+  genString,
+  genValue,
+  getCall,
+  helloFrame,
+  hex,
+  listh,
+  logFrame,
+  norm,
+  PIN,
+  plain,
+  prng,
+  type Rng,
+  raw,
+  splitRandom,
+  strh,
+  toHex,
+  u32h,
+  u64h,
+  unframe,
+} from "./process-helpers.ts";
+
+type Res = Record<string, unknown>;
+const res = (x: unknown) => plain(x) as Res;
+const more = { k: "more" };
+const breach = (why: string) => ({ k: "breach", why });
+const proof = (l: { maxFrameBytes?: number; maxItems?: number } = {}) =>
+  createProofChannel({ pin: PIN, integrity: DIGEST, ...l });
+// A proof channel that has taken a valid hello.
+function ready(l: { maxFrameBytes?: number; maxItems?: number } = {}) {
+  const ch = proof(l);
+  ch.push(helloFrame());
+  assert.deepEqual(res(ch.next("grown")), { k: "ready", pid: 1234 });
+  return ch;
+}
+const bytesOf = (e: Encoded): string => {
+  assert.equal(e.ok, true, "the encoder refused: " + JSON.stringify(e));
+  return toHex((e as { bytes: Uint8Array }).bytes);
+};
+
+// Bodies by hand. A bool and an fd record's open flag are one byte; u64h writes the 8 bytes of a safe integer.
+const fdsHex = (recs: readonly (readonly [number, number])[]) =>
+  listh(recs.map(([fd, open]) => u32h(fd) + "0" + open));
+const envHex = (names: readonly string[]) => listh(names.map(strh));
+const stateBody = (
+  env: readonly string[],
+  fds: readonly (readonly [number, number])[],
+  limits: string,
+) => envHex(env) + fdsHex(fds) + strh(limits);
+const rawState = (bodyHex: string) => raw(0x22, 0, bodyHex);
+
+// 576 MiB = 0x24000000 and 256 MiB = 0x10000000, both little-endian over 8 bytes.
+const PROBES: readonly [string, string, Probe][] = [
+  ["grow 576 MiB", "0d000000 a0 00000000 0000002400000000", { k: "grow", stopBytes: 603_979_776 }],
+  ["grow 2^53-1", "0d000000 a0 00000000 ffffffffffff1f00", { k: "grow", stopBytes: 2 ** 53 - 1 }],
+  ["grow 0", "0d000000 a0 00000000 0000000000000000", { k: "grow", stopBytes: 0 }],
+  ["ping", "05000000 a1 00000000", { k: "ping" }],
+  ["loop", "05000000 a2 00000000", { k: "loop" }],
+  ["report [3]", "0d000000 a3 00000000 01000000 03000000", { k: "report", fds: [3] }],
+  ["report []", "09000000 a3 00000000 00000000", { k: "report", fds: [] }],
+  [
+    "report [0, 2^32-1]",
+    "11000000 a3 00000000 02000000 00000000 ffffffff",
+    { k: "report", fds: [0, 4_294_967_295] },
+  ],
+];
+const LIMITS_TEXT = "core 0\n"; // 63 6f 72 65 20 30 0a
+const REPORTS: readonly [string, string, Report][] = [
+  [
+    "grown refused",
+    "0e000000 20 00000000 0000002400000000 01",
+    { k: "grown", reachedBytes: 603_979_776, refused: true },
+  ],
+  [
+    "grown not refused, zero bytes",
+    "0e000000 20 00000000 0000000000000000 00",
+    { k: "grown", reachedBytes: 0, refused: false },
+  ],
+  [
+    "grown at 2^53-1",
+    "0e000000 20 00000000 ffffffffffff1f00 01",
+    { k: "grown", reachedBytes: 2 ** 53 - 1, refused: true },
+  ],
+  ["pong", "0d000000 21 00000000 0000001000000000", { k: "pong", heldBytes: 268_435_456 }],
+  [
+    "state, no env, fd 3 closed",
+    // env count 0 | fd count 1, fd 3, open 0 | 7 bytes "core 0\n"
+    "1d000000 22 00000000 00000000 01000000 03000000 00 07000000 636f72652030 0a",
+    { k: "state", env: [], fds: [{ fd: 3, open: false }], limits: LIMITS_TEXT },
+  ],
+  [
+    "state, two names and two fds, empty limits",
+    // "HOME", "é" (c3 a9) | (3 open), (4 closed) | empty text
+    "29000000 22 00000000 02000000 04000000 484f4d45 02000000 c3a9 02000000 03000000 01 04000000 00 00000000",
+    {
+      k: "state",
+      env: ["HOME", "é"],
+      fds: [
+        { fd: 3, open: true },
+        { fd: 4, open: false },
+      ],
+      limits: "",
+    },
+  ],
+];
+const KIND_OF_TAG: Record<number, Report["k"]> = { 32: "grown", 33: "pong", 34: "state" };
+const rawOf = (h: string) => unframe(hex(h));
+const goldenBytes = (rows: readonly (readonly [string, string, unknown])[], i: number) =>
+  hex(rows[i]?.[1] as string);
+
+test("6a.F01 golden bytes: grow, ping, loop, report, grown, pong and state, written and read as exact hex", () => {
+  for (const [name, h, probe] of PROBES) {
+    assert.equal(bytesOf(encodeProbe(probe)), norm(h), "encode " + name);
+    assert.deepEqual(
+      res(decodeFromHost(rawOf(h), { k: "probe" })),
+      { k: "probe", probe },
+      "decode " + name,
+    );
+  }
+  for (const [name, h, report] of REPORTS) {
+    assert.equal(bytesOf(encodeReport(report)), norm(h), "encode " + name);
+    const f = rawOf(h);
+    assert.deepEqual(
+      res(decodeReport(f, KIND_OF_TAG[f.type] as Report["k"])),
+      { k: "report", r: report },
+      "decode " + name,
+    );
+  }
+});
+
+test("6a.F01 a probe or a report cut short, or with a byte left after the last field, is bad-frame", () => {
+  for (const [name, h] of PROBES) {
+    const f = rawOf(h);
+    for (let n = 0; n < f.body.length; n++)
+      assert.deepEqual(
+        res(decodeFromHost({ ...f, body: f.body.slice(0, n) }, { k: "probe" })),
+        breach("bad-frame"),
+        name + " cut to " + n,
+      );
+    assert.deepEqual(
+      res(decodeFromHost({ ...f, body: cat(f.body, hex("00")) }, { k: "probe" })),
+      breach("bad-frame"),
+      name + " with a byte left",
+    );
+  }
+  for (const [name, h] of REPORTS) {
+    const f = rawOf(h);
+    const kind = KIND_OF_TAG[f.type] as Report["k"];
+    for (let n = 0; n < f.body.length; n++)
+      assert.deepEqual(
+        res(decodeReport({ ...f, body: f.body.slice(0, n) }, kind)),
+        breach("bad-frame"),
+        name + " cut to " + n,
+      );
+    assert.deepEqual(
+      res(decodeReport({ ...f, body: cat(f.body, hex("00")) }, kind)),
+      breach("bad-frame"),
+      name + " with a byte left",
+    );
+  }
+});
+
+test("6a.F02 the tag maps, the caps and the version; the rest of both ranges stays reserved", () => {
+  assert.deepEqual(PROOF_FROM_HOST, { grow: 0xa0, ping: 0xa1, loop: 0xa2, report: 0xa3 });
+  assert.deepEqual(PROOF_FROM_CHILD, { grown: 0x20, pong: 0x21, state: 0x22 });
+  assert.equal(PROOF_TEXT_BYTES, 4096);
+  assert.equal(PROOF_MAX_ITEMS, 64);
+  assert.equal(PROTOCOL_VERSION, 1);
+  // The maintainer's ruling of 2026-12-02: 65,536 list items across one frame from a child.
+  assert.equal(MAX_LIST_ITEMS, 65_536);
+
+  const reservedChild = Array.from({ length: 0x2f - 0x23 + 1 }, (_, i) => 0x23 + i);
+  const reservedHost = Array.from({ length: 0xaf - 0xa4 + 1 }, (_, i) => 0xa4 + i);
+  for (const tag of reservedChild) {
+    assert.deepEqual(
+      res(decodeFromChild(raw(tag, 0, ""))),
+      breach("bad-frame-type"),
+      "child " + tag,
+    );
+    for (const kind of ["grown", "pong", "state"] as const)
+      assert.deepEqual(
+        res(decodeReport(raw(tag, 0, ""), kind)),
+        breach("bad-frame-type"),
+        "report " + tag + " as " + kind,
+      );
+    const ch = ready();
+    ch.push(frameBytes(tag, 0, ""));
+    assert.deepEqual(res(ch.next("pong")), breach("bad-frame-type"), "channel " + tag);
+  }
+  for (const tag of reservedHost)
+    for (const expect of [{ k: "first" }, { k: "probe" }, { k: "job" }] as const)
+      assert.deepEqual(
+        res(decodeFromHost(raw(tag, 0, ""), expect)),
+        breach("bad-frame-type"),
+        "host " + tag + " expecting " + expect.k,
+      );
+});
+
+test("6a.F03 a job session is unchanged: the ordinary decoder and host channel refuse every report tag, and no probe tag", () => {
+  for (const [name, h] of REPORTS)
+    assert.deepEqual(
+      res(decodeFromChild(rawOf(h))),
+      breach("bad-frame-type"),
+      "decodeFromChild " + name,
+    );
+  for (const tag of [0x20, 0x21, 0x22, 0xa0, 0xa1, 0xa2, 0xa3])
+    assert.deepEqual(res(decodeFromChild(raw(tag, 0, ""))), breach("bad-frame-type"), "tag " + tag);
+
+  for (const [name, h] of REPORTS) {
+    const after = createHostChannel({ pin: PIN, integrity: DIGEST });
+    after.push(helloFrame());
+    assert.equal(res(after.next()).k, "ready");
+    after.push(hex(h));
+    assert.deepEqual(res(after.next()), breach("bad-frame-type"), "after the hello, " + name);
+
+    const before = createHostChannel({ pin: PIN, integrity: DIGEST });
+    before.push(hex(h));
+    assert.deepEqual(
+      res(before.next()),
+      { k: "not-started", why: "bad-frame-type" },
+      "before the hello, " + name,
+    );
+  }
+  // The driver's channel never decodes a probe: a probe frame from a child is out of place, and it has no way to write one.
+  for (const [name, h] of PROBES) {
+    const ch = createHostChannel({ pin: PIN, integrity: DIGEST });
+    ch.push(helloFrame());
+    ch.next();
+    ch.push(hex(h));
+    assert.deepEqual(res(ch.next()), breach("bad-frame-type"), "probe from a child, " + name);
+  }
+  const driver = createHostChannel({ pin: PIN, integrity: DIGEST }) as unknown as Res;
+  assert.equal(typeof driver.probe, "undefined", "the driver's channel writes no probe");
+});
+
+test("6a.F04 the proof channel: a matching hello is ready, and a differing hello or a fault before it is not-started as in 5.50 to 5.53", () => {
+  const ok = proof();
+  ok.push(helloFrame({ pid: 4321 }));
+  assert.deepEqual(res(ok.next("grown")), { k: "ready", pid: 4321 });
+  assert.deepEqual(res(ok.next("grown")), more);
+
+  const lengthOnly = (len: number) => hex(u32h(len));
+  const cases: [string, Uint8Array, string][] = [
+    ["version", helloFrame({ version: 2 }), "protocol-version"],
+    ["pin", helloFrame({ pin: "pin-2" }), "runner-pin"],
+    ["digest", helloFrame({ integrity: "cd".repeat(32) }), "integrity-digest"],
+    [
+      "version with an unknown layout",
+      frameBytes(0x01, 0, u32h(9) + "ffffffff7f"),
+      "protocol-version",
+    ],
+    ["an error frame, integrity", frameBytes(0x02, 0, "00"), "gen-hash"],
+    ["an error frame, setup", frameBytes(0x02, 0, "01"), "child-setup"],
+    ["a hello with a non-zero id", helloFrame({ id: 1 }), "bad-frame"],
+    [
+      "a hello whose pin is not UTF-8",
+      frameBytes(0x01, 0, u32h(1) + u32h(1) + "02000000 c080" + strh(DIGEST)),
+      "bad-utf8",
+    ],
+    ["a hello cut short", frameBytes(0x01, 0, u32h(1) + u32h(1) + strh(PIN)), "bad-frame"],
+    ["a length below 5", cat(lengthOnly(3), new Uint8Array(16)), "bad-frame"],
+    ["an unknown tag", frameBytes(0x00, 0, ""), "bad-frame-type"],
+    ["a declared length over the cap", lengthOnly(67_108_861), "over-cap"],
+    ["a declared length of 0xFFFFFFFF", lengthOnly(0xffffffff), "over-cap"],
+    // A canary that sends a report or anything else before its hello has not started.
+    ["a report first", goldenBytes(REPORTS, 3), "bad-frame-type"],
+    ["a log first", logFrame(), "bad-frame-type"],
+    ["a call first", getCall(), "bad-frame-type"],
+    ["a done first", doneBytes(), "bad-frame-type"],
+    ["a probe first", goldenBytes(PROBES, 3), "bad-frame-type"],
+  ];
+  for (const [name, bytes, why] of cases) {
+    const ch = proof();
+    ch.push(bytes);
+    assert.deepEqual(res(ch.next("grown")), { k: "not-started", why }, name);
+    // The result is terminal.
+    assert.deepEqual(res(ch.next("grown")), { k: "not-started", why }, name + " again");
+  }
+  // A frame over the channel's own cap before the hello.
+  const small = proof({ maxFrameBytes: 16 });
+  small.push(helloFrame());
+  assert.deepEqual(res(small.next("grown")), { k: "not-started", why: "over-cap" });
+});
+
+test("6a.F05 after the hello each expected report decodes, and every other frame is a breach", () => {
+  for (const [name, h, report] of REPORTS) {
+    const kind = report.k;
+    const ch = ready();
+    ch.push(hex(h));
+    assert.deepEqual(res(ch.next(kind)), { k: "report", r: report }, name);
+    assert.deepEqual(res(ch.next(kind)), more, name + " then nothing");
+
+    // Another kind than the one the host waits for.
+    for (const other of ["grown", "pong", "state"] as const) {
+      if (other === kind) continue;
+      const w = ready();
+      w.push(hex(h));
+      assert.deepEqual(
+        res(w.next(other)),
+        breach("bad-frame-type"),
+        name + " expected as " + other,
+      );
+    }
+    // A non-zero id on a report is a desync, not data.
+    const f = rawOf(h);
+    const withId = ready();
+    withId.push(frameBytes(f.type, 1, toHex(f.body)));
+    assert.deepEqual(res(withId.next(kind)), breach("bad-frame"), name + " with id 1");
+  }
+
+  // Frames of the job path, of the other direction, and a second hello or an error, from a canary.
+  const others: [string, Uint8Array][] = [
+    ["a call", getCall()],
+    ["a log", logFrame()],
+    ["a done", doneBytes()],
+    ["a second hello", helloFrame()],
+    ["an error", frameBytes(0x02, 0, "01")],
+    ["a job", frameBytes(0x81, 0, "")],
+    ["a result", frameBytes(0x82, 0, "03")],
+    ["a probe", goldenBytes(PROBES, 3)],
+  ];
+  for (const [name, bytes] of others)
+    for (const kind of ["grown", "pong", "state", "none"] as const) {
+      const ch = ready();
+      ch.push(bytes);
+      assert.deepEqual(res(ch.next(kind)), breach("bad-frame-type"), name + " expecting " + kind);
+    }
+});
+
+test("6a.F05 after a loop, nothing is expected: silence is more, and any frame at all is a breach", () => {
+  const silent = ready();
+  assert.deepEqual(res(silent.next("none")), more);
+  assert.deepEqual(res(silent.next("none")), more);
+  for (const [name, h] of REPORTS) {
+    const ch = ready();
+    ch.push(hex(h));
+    assert.deepEqual(res(ch.next("none")), breach("bad-frame-type"), name);
+  }
+  // Even a frame of the right shape arriving a byte at a time.
+  const slow = ready();
+  for (const b of goldenBytes(REPORTS, 3)) slow.push(Uint8Array.of(b));
+  assert.deepEqual(res(slow.next("none")), breach("bad-frame-type"));
+});
+
+test("6a.F05 two reports in one write are read in order, and a breach is terminal and releases the reader", () => {
+  const ch = ready();
+  ch.push(cat(goldenBytes(REPORTS, 0), goldenBytes(REPORTS, 3)));
+  assert.deepEqual(res(ch.next("grown")), { k: "report", r: REPORTS[0]?.[2] });
+  assert.deepEqual(res(ch.next("pong")), { k: "report", r: REPORTS[3]?.[2] });
+
+  const bad = ready();
+  bad.push(cat(logFrame(), goldenBytes(REPORTS, 3)));
+  assert.deepEqual(res(bad.next("pong")), breach("bad-frame-type"));
+  assert.equal(bad.buffered, 0);
+  assert.equal(bad.allocated, 0);
+  bad.push(goldenBytes(REPORTS, 3));
+  assert.deepEqual(
+    res(bad.next("pong")),
+    breach("bad-frame-type"),
+    "a later frame changes nothing",
+  );
+  assert.equal(bad.buffered, 0);
+  assert.equal(bad.allocated, 0);
+});
+
+// The state frame's own limits (a canary's state frame is capped beyond the frame cap).
+const names = (n: number) => Array.from({ length: n }, (_, i) => "N" + i);
+const recs = (n: number) => Array.from({ length: n }, (_, i) => [i, i % 2] as const);
+test("6a.F06 state limits: 64 env names, 64 fd records and 4,096 bytes of text decode, one more of each is bad-frame", () => {
+  const read = (body: string) => decodeReport(rawState(body), "state");
+  const at = read(stateBody(names(64), recs(64), "a".repeat(4096)));
+  assert.equal(at.k, "report");
+  if (at.k === "report" && at.r.k === "state") {
+    assert.equal(at.r.env.length, 64);
+    assert.equal(at.r.fds.length, 64);
+    assert.equal(at.r.limits.length, 4096);
+  }
+  const bad: [string, string][] = [
+    ["65 env names", stateBody(names(65), [], "")],
+    ["65 fd records", stateBody([], recs(65), "")],
+    ["4,097 bytes of text", stateBody([], [], "a".repeat(4097))],
+    // The cap counts bytes: 2,048 two-byte characters fit, 2,049 do not.
+    ["2,049 two-byte characters", stateBody([], [], "é".repeat(2049))],
+    ["an fd open byte of 2", envHex([]) + "01000000" + "03000000" + "02" + strh("")],
+    ["an fd open byte of 255", envHex([]) + "01000000" + "03000000" + "ff" + strh("")],
+  ];
+  for (const [name, body] of bad) assert.deepEqual(res(read(body)), breach("bad-frame"), name);
+  assert.equal(read(stateBody([], [], "é".repeat(2048))).k, "report");
+
+  // The same limits through the channel.
+  for (const [name, body] of bad) {
+    const ch = ready();
+    ch.push(frameBytes(0x22, 0, body));
+    assert.deepEqual(res(ch.next("state")), breach("bad-frame"), "channel, " + name);
+  }
+});
+
+test("6a.F06 a count that the bytes present cannot hold is bad-frame, with nothing sized from it", () => {
+  const lies: [string, string][] = [
+    ["env count 0xFFFFFFFF and no bytes", "ffffffff"],
+    ["env count 5 with two names", "05000000" + strh("a") + strh("b")],
+    ["env count 1 and a name longer than the body", "01000000" + "ffffff7f" + "6161"],
+    ["fd count 0xFFFFFFFF", envHex([]) + "ffffffff"],
+    ["fd count 3 with two records", envHex([]) + "03000000" + u32h(3) + "00" + u32h(4) + "01"],
+    ["a text longer than the body", envHex([]) + fdsHex([]) + "ffffffff" + "61"],
+    ["a text of 0xFFFFFFFF bytes", envHex([]) + fdsHex([]) + "ffffffff"],
+  ];
+  for (const [name, body] of lies)
+    assert.deepEqual(res(decodeReport(rawState(body), "state")), breach("bad-frame"), name);
+  // A count over the 64 limit with every item present, and over the frame's item cap as well: either refusal is right,
+  // a report is not.
+  const over = res(decodeReport(rawState(stateBody(names(65_537), [], "")), "state"));
+  assert.ok(
+    over.k === "over-cap" || (over.k === "breach" && over.why === "bad-frame"),
+    "65,537 names must be refused, got " + JSON.stringify(over),
+  );
+});
+
+test("6a.F06 numeric fields at and past their limits: 2^53-1 and 2^32-1 decode, 2^53 and 0xFF..FF are bad-frame", () => {
+  const atMax = decodeReport(rawState(stateBody([], [[0xffffffff, 1]], "")), "state");
+  assert.deepEqual(res(atMax), {
+    k: "report",
+    r: { k: "state", env: [], fds: [{ fd: 4_294_967_295, open: true }], limits: "" },
+  });
+  const tooBig = [
+    ["2^53", u64h(2n ** 53n)],
+    ["2^53+1", u64h(2n ** 53n + 1n)],
+    ["2^63", u64h(2n ** 63n)],
+    ["2^64-1", u64h(2n ** 64n - 1n)],
+  ] as const;
+  for (const [name, n] of tooBig) {
+    assert.deepEqual(
+      res(decodeReport(raw(0x20, 0, n + "01"), "grown")),
+      breach("bad-frame"),
+      "grown reachedBytes " + name,
+    );
+    assert.deepEqual(
+      res(decodeReport(raw(0x21, 0, n), "pong")),
+      breach("bad-frame"),
+      "pong " + name,
+    );
+    assert.deepEqual(
+      res(decodeFromHost(raw(0xa0, 0, n), { k: "probe" })),
+      breach("bad-frame"),
+      "grow " + name,
+    );
+  }
+  assert.deepEqual(res(decodeReport(raw(0x21, 0, u64h(2n ** 53n - 1n)), "pong")), {
+    k: "report",
+    r: { k: "pong", heldBytes: 2 ** 53 - 1 },
+  });
+  // A bool is 0 or 1 and nothing else.
+  for (const b of ["02", "7f", "ff"])
+    assert.deepEqual(
+      res(decodeReport(raw(0x20, 0, u64h(1) + b), "grown")),
+      breach("bad-frame"),
+      "refused byte " + b,
+    );
+});
+
+test("6a.F06 a string that is not UTF-8 is bad-utf8, a byte order mark survives, and a lone surrogate encodes as U+FFFD", () => {
+  const badText: [string, string][] = [
+    ["an overlong NUL", "02000000 c080"],
+    ["a surrogate half", "03000000 eda080"],
+    ["a cut sequence", "02000000 e282"],
+    ["a byte that never occurs", "01000000 ff"],
+    ["above U+10FFFF", "04000000 f4908080"],
+  ];
+  for (const [name, text] of badText) {
+    assert.deepEqual(
+      res(decodeReport(rawState("01000000" + text + fdsHex([]) + strh("")), "state")),
+      breach("bad-utf8"),
+      "env name, " + name,
+    );
+    assert.deepEqual(
+      res(decodeReport(rawState(envHex([]) + fdsHex([]) + text), "state")),
+      breach("bad-utf8"),
+      "limits, " + name,
+    );
+  }
+  const bom = decodeReport(rawState("01000000 04000000 efbbbf41" + fdsHex([]) + strh("")), "state");
+  assert.deepEqual(res(bom), {
+    k: "report",
+    r: { k: "state", env: [String.fromCharCode(0xfeff) + "A"], fds: [], limits: "" },
+  });
+  // The encoder writes a lone surrogate as U+FFFD (ef bf bd), as slice 5's strings do.
+  const lone = encodeReport({
+    k: "state",
+    env: [String.fromCharCode(0xd800)],
+    fds: [],
+    limits: "",
+  });
+  assert.equal(
+    bytesOf(lone),
+    norm("18000000 22 00000000 01000000 03000000 efbfbd 00000000 00000000"),
+  );
+});
+
+test("6a.F06 a decoded report is built only from the table: null prototypes, exactly its keys, nothing a child names", () => {
+  const keysOf = (x: object) => Object.keys(x).sort();
+  const before = Object.getOwnPropertyNames(Object.prototype).join(",");
+  // Env names that are Object.prototype's own names must stay strings in an array.
+  const hostile = ["__proto__", "constructor", "toString", "hasOwnProperty", "polluted"];
+  const body = stateBody(hostile, [[3, 0]], "__proto__: x");
+  const direct = decodeReport(rawState(body), "state");
+  assert.equal(direct.k, "report");
+  const ch = ready();
+  ch.push(frameBytes(0x22, 0, body));
+  const viaChannel = ch.next("state");
+  assert.equal(viaChannel.k, "report");
+  for (const d of [direct, viaChannel]) {
+    const r = (d as { r: Report & { k: "state" } }).r;
+    assert.equal(Object.getPrototypeOf(r), null, "the report");
+    assert.deepEqual(keysOf(r), ["env", "fds", "k", "limits"]);
+    assert.deepEqual([...r.env], hostile);
+    assert.equal(r.fds.length, 1);
+    for (const fd of r.fds) {
+      assert.equal(Object.getPrototypeOf(fd), null, "an fd record");
+      assert.deepEqual(keysOf(fd), ["fd", "open"]);
+    }
+  }
+  const grown = (decodeReport(rawOf(REPORTS[0]?.[1] as string), "grown") as { r: object }).r;
+  assert.equal(Object.getPrototypeOf(grown), null);
+  assert.deepEqual(keysOf(grown), ["k", "reachedBytes", "refused"]);
+  const pong = (decodeReport(rawOf(REPORTS[3]?.[1] as string), "pong") as { r: object }).r;
+  assert.equal(Object.getPrototypeOf(pong), null);
+  assert.deepEqual(keysOf(pong), ["heldBytes", "k"]);
+  assert.equal(Object.getOwnPropertyNames(Object.prototype).join(","), before);
+  assert.equal(({} as Res).polluted, undefined);
+});
+
+test("6a.F06 the list-item cap applies across a report's lists: at the cap decodes, one over is over-cap", () => {
+  // 3 names and 2 fds are 5 items in one frame; the real cap is 65,536 and a test lowers it.
+  const body = stateBody(names(3), recs(2), "");
+  assert.equal(decodeReport(rawState(body), "state", { maxItems: 5 }).k, "report");
+  assert.deepEqual(res(decodeReport(rawState(body), "state", { maxItems: 4 })), { k: "over-cap" });
+  assert.deepEqual(
+    res(decodeReport(rawState(stateBody(names(2), recs(3), "")), "state", { maxItems: 4 })),
+    { k: "over-cap" },
+    "the count runs across both lists",
+  );
+  // A canary at the real limits stays far under the real cap.
+  const worst = decodeReport(rawState(stateBody(names(64), recs(64), "")), "state");
+  assert.equal(worst.k, "report");
+  assert.ok(64 + 64 < MAX_LIST_ITEMS);
+});
+
+test("6a.F06 a report over the frame cap is refused before its fields are read, and a frame at the cap is read", () => {
+  const state = goldenBytes(REPORTS, 4); // 33 bytes whole
+  assert.equal(state.length, 33);
+  const exact = ready({ maxFrameBytes: 33 });
+  exact.push(state);
+  assert.deepEqual(res(exact.next("state")), { k: "report", r: REPORTS[4]?.[2] });
+
+  // After the hello the proof channel has no over-cap result, so an oversize report is a breach.
+  const over = ready({ maxFrameBytes: 32 });
+  over.push(state);
+  assert.deepEqual(res(over.next("state")), breach("bad-frame"));
+  assert.equal(over.buffered, 0);
+  assert.equal(over.allocated, 0);
+
+  // Declared lengths only: the channel allocates nothing for bytes that never arrive.
+  for (const len of [67_108_861, 0xffffffff]) {
+    const ch = ready();
+    ch.push(hex(u32h(len)));
+    assert.deepEqual(res(ch.next("state")), breach("bad-frame"), "declared " + len);
+    assert.equal(ch.allocated, 0);
+  }
+  // Under "none" an oversize frame is a breach too.
+  const none = ready({ maxFrameBytes: 16 });
+  none.push(state);
+  assert.equal(res(none.next("none")).k, "breach");
+});
+
+test("6a.F07 the child side: first takes a job or a probe, probe takes only a probe, job refuses a probe", () => {
+  const job = frameBytes(
+    0x81,
+    0,
+    "00" + strh("x") + "00" + "00" + "00" + "00" + "0000000000000000" + "00" + "00",
+  );
+  const plainJob = { k: "job", job: { kind: "run", source: "x", http: false, log: false, ms: 0 } };
+  for (const [name, h, probe] of PROBES) {
+    const first = createChildChannel();
+    first.push(hex(h));
+    assert.deepEqual(res(first.next({ k: "first" })), { k: "probe", probe }, "first, " + name);
+
+    const only = createChildChannel();
+    only.push(hex(h));
+    assert.deepEqual(res(only.next({ k: "probe" })), { k: "probe", probe }, "probe, " + name);
+
+    // With a job expected a probe is a tag out of place, as 5.56's anything-else.
+    const wrong = createChildChannel();
+    wrong.push(hex(h));
+    assert.deepEqual(
+      res(wrong.next({ k: "job" })),
+      { k: "fail", why: "bad-frame-type" },
+      "job, " + name,
+    );
+    const result = createChildChannel();
+    result.push(hex(h));
+    assert.deepEqual(
+      res(result.next({ k: "result", id: 1, iface: "object", fn: "get" })),
+      { k: "fail", why: "bad-frame-type" },
+      "result, " + name,
+    );
+  }
+  const jobFirst = createChildChannel();
+  jobFirst.push(job);
+  assert.deepEqual(res(jobFirst.next({ k: "first" })), plainJob);
+  const jobAsProbe = createChildChannel();
+  jobAsProbe.push(job);
+  assert.deepEqual(res(jobAsProbe.next({ k: "probe" })), { k: "fail", why: "unexpected" });
+  const jobAsJob = createChildChannel();
+  jobAsJob.push(job);
+  assert.deepEqual(res(jobAsJob.next({ k: "job" })), plainJob);
+  // A result is neither a job nor a probe.
+  for (const expect of [{ k: "first" }, { k: "probe" }] as const) {
+    const ch = createChildChannel();
+    ch.push(frameBytes(0x82, 3, "03"));
+    assert.deepEqual(
+      res(ch.next(expect)),
+      { k: "fail", why: "unexpected" },
+      "result as " + expect.k,
+    );
+  }
+  // The child's reader hands over nothing before a whole frame has arrived.
+  const none = createChildChannel();
+  assert.deepEqual(res(none.next({ k: "first" })), more);
+});
+
+test("6a.F07 a malformed probe is a fail with its kind, and the result is terminal", () => {
+  const cases: [string, Uint8Array, string][] = [
+    ["a ping with a non-zero id", frameBytes(0xa1, 1, ""), "bad-frame"],
+    ["a loop with a body byte", frameBytes(0xa2, 0, "00"), "bad-frame"],
+    ["a grow with 7 bytes", frameBytes(0xa0, 0, "00000000000000"), "bad-frame"],
+    ["a grow past 2^53-1", frameBytes(0xa0, 0, u64h(2n ** 53n)), "bad-frame"],
+    ["a report with a count the bytes cannot hold", frameBytes(0xa3, 0, "ffffffff"), "bad-frame"],
+    [
+      "a report with a byte left over",
+      frameBytes(0xa3, 0, "01000000" + u32h(3) + "00"),
+      "bad-frame",
+    ],
+  ];
+  for (const [name, bytes, why] of cases) {
+    const ch = createChildChannel();
+    ch.push(bytes);
+    assert.deepEqual(res(ch.next({ k: "first" })), { k: "fail", why }, name);
+    ch.push(goldenBytes(PROBES, 3));
+    assert.deepEqual(res(ch.next({ k: "first" })), { k: "fail", why }, name + " stays failed");
+    assert.equal(ch.buffered, 0);
+    assert.equal(ch.allocated, 0);
+  }
+});
+
+test("6a.F08 encoders refuse what does not fit with why type, never throw, and respect the cap", () => {
+  const type = { ok: false, why: "type" };
+  assert.deepEqual(encodeProbe({ k: "grow", stopBytes: 2 ** 53 }), type, "a stop over 2^53-1");
+  assert.equal(encodeProbe({ k: "grow", stopBytes: 2 ** 53 - 1 }).ok, true);
+  assert.deepEqual(encodeProbe({ k: "grow", stopBytes: -1 }), type, "a negative stop");
+  assert.deepEqual(encodeProbe({ k: "grow", stopBytes: 1.5 }), type, "a fractional stop");
+  assert.deepEqual(encodeProbe({ k: "grow", stopBytes: Number.NaN }), type, "NaN");
+  assert.deepEqual(encodeProbe({ k: "report", fds: [-1] }), type, "a negative fd");
+  assert.deepEqual(encodeProbe({ k: "report", fds: [2 ** 32] }), type, "an fd over 2^32-1");
+  assert.equal(encodeProbe({ k: "report", fds: [2 ** 32 - 1] }).ok, true);
+  assert.deepEqual(
+    encodeReport({ k: "state", env: [7 as unknown as string], fds: [], limits: "" }),
+    type,
+    "a non-string env name",
+  );
+  assert.deepEqual(
+    encodeReport({ k: "state", env: [], fds: [{ fd: 2 ** 32, open: true }], limits: "" }),
+    type,
+    "an fd record over 2^32-1",
+  );
+  assert.deepEqual(encodeReport({ k: "pong", heldBytes: -1 }), type, "a negative held size");
+  assert.deepEqual(encodeReport({ k: "grown", reachedBytes: 1, refused: 1 as never }), type);
+  assert.deepEqual(encodeProbe({ k: "unknown" } as never), type, "an unknown probe");
+  assert.deepEqual(encodeReport({ k: "unknown" } as never), type, "an unknown report");
+  assert.deepEqual(encodeReport(null as never), type, "a null report");
+  const trap = {
+    k: "pong",
+    get heldBytes(): number {
+      throw new Error("getter");
+    },
+  };
+  assert.deepEqual(encodeReport(trap as never), type, "a throwing getter");
+
+  const eight: Probe = { k: "report", fds: [3, 4, 5, 6, 7, 8, 9, 10] };
+  assert.deepEqual(encodeProbe(eight, { maxFrameBytes: 16 }), { ok: false, why: "over-cap" });
+  assert.equal(encodeProbe(eight, { maxFrameBytes: 45 }).ok, true, "45 bytes is the whole frame");
+  assert.deepEqual(encodeProbe(eight, { maxFrameBytes: 44 }), { ok: false, why: "over-cap" });
+  assert.equal(encodeProbe({ k: "ping" }, { maxFrameBytes: 16 }).ok, true);
+
+  // The proof channel writes the same bytes, under its own cap.
+  const ch = proof();
+  assert.equal(bytesOf(ch.probe({ k: "ping" })), norm("05000000 a1 00000000"));
+  assert.deepEqual(proof({ maxFrameBytes: 16 }).probe(eight), { ok: false, why: "over-cap" });
+});
+
+// The generators draw only what the encoders accept, and keep every frame under 4 KiB.
+function genProbe(r: Rng): Probe {
+  switch (r.int(4)) {
+    case 0:
+      return { k: "grow", stopBytes: genValue({ k: "safe" }, r) as number };
+    case 1:
+      return { k: "ping" };
+    case 2:
+      return { k: "loop" };
+    default:
+      return { k: "report", fds: Array.from({ length: r.int(9) }, () => r.int(2 ** 32)) };
+  }
+}
+function genReport(r: Rng): Report {
+  switch (r.int(3)) {
+    case 0:
+      return { k: "grown", reachedBytes: genValue({ k: "safe" }, r) as number, refused: r.bool() };
+    case 1:
+      return { k: "pong", heldBytes: genValue({ k: "safe" }, r) as number };
+    default:
+      return {
+        k: "state",
+        env: Array.from({ length: r.int(9) }, () => genString(r)),
+        fds: Array.from({ length: r.int(9) }, () => ({ fd: r.int(2 ** 32), open: r.bool() })),
+        limits: genString(r),
+      };
+  }
+}
+function mutate(b: Uint8Array, r: Rng): Uint8Array {
+  const out = Array.from(b);
+  switch (r.int(6)) {
+    case 0:
+      out[r.int(out.length)] = (out[r.int(out.length)] as number) ^ (1 << r.int(8));
+      break;
+    case 1:
+      out[r.int(out.length)] = r.int(256);
+      break;
+    case 2:
+      return b.slice(0, r.int(b.length));
+    case 3:
+      for (let n = 1 + r.int(8); n > 0; n--) out.push(r.int(256));
+      break;
+    case 4:
+      out.splice(r.int(out.length), 1);
+      break;
+    default: {
+      const v = new DataView(new ArrayBuffer(4));
+      v.setUint32(0, r.pick([0, 4, 5, b.length - 3, b.length - 5, r.int(2 ** 32)]), true);
+      for (let i = 0; i < 4; i++) out[i] = v.getUint8(i);
+    }
+  }
+  return Uint8Array.from(out);
+}
+const CODEC = ["bad-frame", "bad-frame-type", "bad-utf8"];
+const KINDS = ["grown", "pong", "state"] as const;
+
+// Pushes chunks and reads until more or a terminal result. A report or a probe is not terminal, so it collects.
+function drain(
+  push: (c: Uint8Array) => void,
+  next: () => unknown,
+  chunks: readonly Uint8Array[],
+  terminal: (x: Res) => boolean,
+): Res[] {
+  const seen: Res[] = [];
+  for (const c of chunks) {
+    push(c);
+    for (let guard = 0; guard < 32; guard++) {
+      const x = res(next());
+      seen.push(x);
+      if (x.k === "more" || terminal(x)) break;
+    }
+  }
+  return seen;
+}
+const results = (seen: Res[]) => seen.filter((x) => x.k !== "more");
+
+test("6a.F09 round trip: 2,000 random probes and reports in chunks of 1 to 64 bytes through the matching channel (seed 0x5EED0611)", () => {
+  const r = prng(0x5eed0611);
+  for (let i = 0; i < 2000; i++) {
+    if (r.bool()) {
+      const p = genProbe(r);
+      const e = encodeProbe(p);
+      assert.equal(e.ok, true, "iteration " + i + " " + JSON.stringify(p));
+      const bytes = (e as { bytes: Uint8Array }).bytes;
+      assert.ok(bytes.length < 4096);
+      const ch = createChildChannel();
+      const seen = drain(
+        (c) => ch.push(c),
+        () => ch.next({ k: "first" }),
+        splitRandom(bytes, r, 64),
+        (x) => x.k !== "probe",
+      );
+      assert.deepEqual(
+        results(seen),
+        [{ k: "probe", probe: res(p) }],
+        "iteration " + i + " probe " + toHex(bytes.slice(0, 24)),
+      );
+    } else {
+      const rep = genReport(r);
+      const e = encodeReport(rep);
+      assert.equal(e.ok, true, "iteration " + i + " " + JSON.stringify(rep));
+      const bytes = (e as { bytes: Uint8Array }).bytes;
+      assert.ok(bytes.length < 4096);
+      const ch = ready();
+      const seen = drain(
+        (c) => ch.push(c),
+        () => ch.next(rep.k),
+        splitRandom(bytes, r, 64),
+        (x) => x.k !== "report",
+      );
+      assert.deepEqual(
+        results(seen),
+        [{ k: "report", r: res(rep) }],
+        "iteration " + i + " report " + toHex(bytes.slice(0, 24)),
+      );
+    }
+  }
+});
+
+test("6a.F09 mutations: 2,000 mutated probes and reports in random chunks never throw and stay in the fixed result sets (seed 0x5EED0612)", () => {
+  const r = prng(0x5eed0612);
+  for (let i = 0; i < 2000; i++) {
+    const toChild = r.bool();
+    const probe = toChild ? genProbe(r) : undefined;
+    const report = toChild ? undefined : genReport(r);
+    const e = probe ? encodeProbe(probe) : encodeReport(report as Report);
+    assert.equal(e.ok, true);
+    const valid = (e as { bytes: Uint8Array }).bytes;
+    assert.ok(valid.length < 4096, "frames stay under 4 KiB");
+    // One in four is unmutated, so the fuzz keeps a control that must get through.
+    const control = r.int(4) === 0;
+    const bytes = control ? valid : mutate(valid, r);
+    const label =
+      "iteration " +
+      i +
+      " (" +
+      (toChild ? "probe" : "report") +
+      ", " +
+      toHex(bytes.slice(0, 24)) +
+      ")";
+    const chunks = splitRandom(bytes, r, 64);
+    if (toChild) {
+      const ch = createChildChannel();
+      const expect = control
+        ? r.pick([{ k: "first" }, { k: "probe" }] as const)
+        : r.pick([
+            { k: "first" },
+            { k: "probe" },
+            { k: "job" },
+            { k: "result", id: 1, iface: "object", fn: "get" },
+          ] as const);
+      const seen = drain(
+        (c) => ch.push(c),
+        () => ch.next(expect),
+        chunks,
+        (x) => x.k === "fail",
+      );
+      for (const x of seen) {
+        assert.ok(["more", "job", "probe", "result", "fail"].includes(x.k as string), label);
+        if (x.k === "fail")
+          assert.ok(
+            [...CODEC, "over-cap", "unexpected"].includes(x.why as string),
+            label + " " + JSON.stringify(x),
+          );
+      }
+      const last = seen[seen.length - 1] as Res;
+      if (last.k === "fail") {
+        assert.equal(ch.buffered, 0, label);
+        assert.equal(ch.allocated, 0, label);
+        assert.deepEqual(res(ch.next(expect)), last, label);
+      }
+      if (control) assert.deepEqual(results(seen), [{ k: "probe", probe: res(probe) }], label);
+    } else {
+      const ch = ready();
+      const expect = control ? (report as Report).k : r.pick([...KINDS, "none"] as const);
+      const seen = drain(
+        (c) => ch.push(c),
+        () => ch.next(expect),
+        chunks,
+        (x) => x.k === "breach",
+      );
+      for (const x of seen) {
+        assert.ok(["more", "report", "breach"].includes(x.k as string), label);
+        if (x.k === "breach")
+          assert.ok(CODEC.includes(x.why as string), label + " " + JSON.stringify(x));
+      }
+      const last = seen[seen.length - 1] as Res;
+      if (last.k === "breach") {
+        assert.equal(ch.buffered, 0, label);
+        assert.equal(ch.allocated, 0, label);
+        assert.deepEqual(res(ch.next(expect)), last, label);
+      }
+      if (control) assert.deepEqual(results(seen), [{ k: "report", r: res(report) }], label);
+    }
+  }
+});
+
+// The same scan 5.08 runs over src/process, narrowed to the two modules these frames and channels live in.
+const IMPORT = /(?:^|\n)[ \t]*(?:import|export)(\s+type)?\s[^;]*?from\s*["']([^"']+)["']/g;
+test("6a.F10 frames.ts and channel.ts import no node: module, and dispatch.ts and runner.ts only as types", () => {
+  const builtins = new Set(builtinModules);
+  for (const f of ["frames.ts", "channel.ts"]) {
+    const text = readFileSync(new URL("../src/process/" + f, import.meta.url), "utf8");
+    const imports = [...text.matchAll(IMPORT)].map((m) => ({
+      typeOnly: m[1] !== undefined,
+      spec: m[2] as string,
+    }));
+    assert.ok(imports.length > 0, f + " has imports to scan");
+    for (const i of imports) {
+      assert.ok(!i.spec.startsWith("node:") && !builtins.has(i.spec), f + " imports " + i.spec);
+      if (/(^|\/)(dispatch|runner)\.ts$/.test(i.spec))
+        assert.ok(i.typeOnly, f + " must import " + i.spec + " with import type");
+    }
+  }
+});

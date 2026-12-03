@@ -1,4 +1,4 @@
-// The per-frame bridge of the workerd front (ADR 0026 sections 2 and 5, W5 decisions sections 2 to 5). One instance goes
+// The per-frame bridge of the workerd front (ADR 0026 and #314). One instance goes
 // to the executor's session.run as its RpcTarget. The executor's messages and its RunResult are hostile input, so every
 // message goes through dispatch.ts, as a thread's does in the scheduler, and the outcome is re-derived here.
 // Pure and runtime-neutral: no node: import, and the RpcTarget base class is injected so this module loads off
@@ -129,8 +129,9 @@ export function createFrameBridge(o: BridgeOptions): FrameBridge {
         target,
         iface === "compose" ? [...args, { remainingMs: left }] : args,
       );
-      // Only the view's own bytes cross, never its parent buffer.
-      return { k: "ok", v: isU8(v) ? new Uint8Array(v) : v };
+      // Only the view's own bytes cross, never its parent buffer. Anything else is copied so a function, a getter or a
+      // shared reference never reaches the child; a value that cannot be cloned is answered host.
+      return { k: "ok", v: isU8(v) ? new Uint8Array(v) : structuredClone(v) };
     } catch (e) {
       try {
         return isRefusal(e) ? { k: "refuse", code: e.code, message: e.message } : HOST; // never the host's own text

@@ -1,0 +1,294 @@
+// Shared by the W5c front tests (ADR 0026 sections 2, 4, 6 and 7; W5 decisions sections 1, 4, 6 and 7). Not a test file:
+// the test glob is *.test.ts.
+//
+// The front under test is packages/runner/src/workerd/index.ts. It is loaded by a variable specifier so that a missing
+// module fails each test on its own assertion and `pnpm typecheck` does not depend on a file the implementation adds.
+//
+// The fake namespace stands in for the executor binding. It crosses every value through structuredClone, as RPC does,
+// except the two things RPC passes by reference: the bridge handed to session.run, and the session handed back by an
+// admit. What a call records is a clone of what the front sent, so a function or a getter the front tried to send fails
+// the call the way the platform would.
+//
+// Assumed shape of the namespace calls (the decisions fix the names, W5d fixes the executor's side):
+//   namespace.idFromName(name) -> id          namespace.get(id) -> stub
+//   stub.tryAdmit(arg) / stub.admit(arg) -> { status: "admitted", session } | { status: "busy" } | { status: "unavailable", message }
+//   stub.cancelAdmit(ticket)
+//   session.run(frame, bridge, cpuMs, kind, opts) -> RunResult   session.cancel(token)   session.release()   session[Symbol.dispose]()
+//   arg is { slot, level, wire } for tryAdmit and { ticket, slot, level, wire } for admit.
+import assert from "node:assert/strict";
+
+export class FakeRpcTarget {}
+
+export type Err = { code: string; message: string; minted: boolean };
+export type Outcome<T = Uint8Array> = { ok: true; value: T } | { ok: false; error: Err };
+export type Ev = {
+  kind: string;
+  slot: number | null;
+  correlationId: string | null;
+  classification: string;
+  security: boolean;
+  dropped: number;
+  fix?: string;
+  untrustedHead?: string;
+};
+export type CallOpts = {
+  deadlineMs: number;
+  signal?: AbortSignal;
+  imports?: unknown;
+  onLog?: (e: unknown) => unknown;
+  heapBytes?: number;
+  correlationId?: string;
+  tree?: unknown;
+  http?: boolean;
+};
+export type WasmCallOpts = CallOpts & { expectedSha256: string; fuel: number; memoryBytes: number };
+export type Driver = {
+  readonly preempts?: boolean;
+  readonly preemptsReason?: string;
+  readonly asyncImports?: boolean;
+  readonly httpFrames?: boolean;
+  readonly heapCap?: boolean;
+  readonly fuelClamp?: boolean;
+  readonly memoryLimitBytes?: unknown;
+  validate(
+    source: string,
+    opts?: { signal?: AbortSignal; correlationId?: string },
+  ): Promise<Outcome<void>>;
+  invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome>;
+  readonly wasmVerbs: {
+    readonly pin: unknown;
+    readonly maxComponentBytes: number;
+    readonly maxMemoryBytes: number;
+    compile(
+      component: Uint8Array,
+      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+    ): Promise<Outcome<unknown>>;
+    invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCallOpts): Promise<Outcome>;
+  };
+  close(): Promise<void>;
+};
+export type Create = (o: Record<string, unknown>) => Driver;
+
+const FRONT = "../src/workerd/index.ts";
+export async function loadFront(): Promise<Create> {
+  const ns = (await import(FRONT).catch(() => undefined)) as
+    | { createWorkerdDriver?: Create }
+    | undefined;
+  assert.equal(
+    typeof ns?.createWorkerdDriver,
+    "function",
+    "src/workerd/index.ts must export createWorkerdDriver",
+  );
+  return (ns as { createWorkerdDriver: Create }).createWorkerdDriver;
+}
+
+export type Bridge = {
+  call(iface: string, fn: string, args: unknown): Promise<unknown> | unknown;
+  log(line: unknown): unknown;
+  poll(seq: unknown): Promise<unknown> | unknown;
+};
+export type RunRec = {
+  frame: Uint8Array;
+  bridge: Bridge;
+  cpuMs: number;
+  kind: string;
+  opts: Record<string, unknown>;
+  sentAt: number;
+};
+export type SessionRec = {
+  slot: string;
+  runs: RunRec[];
+  cancels: unknown[];
+  released: number;
+  disposed: number;
+  // The session calls in arrival order: "run", "cancel", "release", "dispose".
+  order: string[];
+};
+export type AdmitArg = { ticket?: unknown; slot?: unknown; level?: unknown; wire?: unknown };
+export type Op = {
+  op: "idFromName" | "get" | "tryAdmit" | "admit" | "cancelAdmit";
+  slot: string;
+  arg?: unknown;
+};
+
+export const BUSY = Symbol("busy");
+export const GRANT = Symbol("grant");
+
+// A behaviour answers with BUSY, GRANT (a new session), or any other value, which is sent back as it is.
+export type Behaviour = {
+  idFromName?(name: string): unknown;
+  get?(name: string): unknown;
+  tryAdmit?(slot: string, arg: AdmitArg, n: number): unknown;
+  admit?(slot: string, arg: AdmitArg): unknown;
+  cancelAdmit?(slot: string, ticket: unknown): unknown;
+  run?(rec: RunRec, s: SessionRec): unknown;
+  cancel?(token: unknown): unknown;
+  release?(): unknown;
+  dispose?(): unknown;
+};
+
+export const okRun = (bytes: Uint8Array = Uint8Array.of(7)) => ({
+  kind: "result" as const,
+  value: { ok: true as const, value: bytes },
+});
+
+export function fakeNamespace(b: Behaviour = {}) {
+  const log: Op[] = [];
+  const sessions: SessionRec[] = [];
+  const ids = new WeakSet<object>();
+  let tries = 0;
+
+  const grant = (slot: string) => {
+    const rec: SessionRec = {
+      slot,
+      runs: [],
+      cancels: [],
+      released: 0,
+      disposed: 0,
+      order: [],
+    };
+    sessions.push(rec);
+    class Session extends FakeRpcTarget {
+      async run(frame: unknown, bridge: unknown, cpuMs: unknown, kind: unknown, opts: unknown) {
+        const r: RunRec = {
+          frame: structuredClone(frame) as Uint8Array,
+          bridge: bridge as Bridge,
+          cpuMs: structuredClone(cpuMs) as number,
+          kind: structuredClone(kind) as string,
+          opts: structuredClone(opts) as Record<string, unknown>,
+          sentAt: performance.now(),
+        };
+        rec.runs.push(r);
+        rec.order.push("run");
+        return structuredClone(b.run ? await b.run(r, rec) : okRun());
+      }
+      cancel(token: unknown) {
+        rec.cancels.push(structuredClone(token));
+        rec.order.push("cancel");
+        return b.cancel?.(token);
+      }
+      release() {
+        rec.released++;
+        rec.order.push("release");
+        return b.release?.();
+      }
+      [Symbol.dispose]() {
+        rec.disposed++;
+        rec.order.push("dispose");
+        return b.dispose?.();
+      }
+    }
+    return new Session();
+  };
+  const out = (slot: string, r: unknown): unknown => {
+    if (r === BUSY) return { status: "busy" };
+    if (r === GRANT) return { status: "admitted", session: grant(slot) };
+    return structuredClone(r);
+  };
+  const stub = (slot: string) => ({
+    async tryAdmit(arg: unknown) {
+      const a = structuredClone(arg) as AdmitArg;
+      log.push({ op: "tryAdmit", slot, arg: a });
+      const n = tries++;
+      return out(slot, b.tryAdmit ? await b.tryAdmit(slot, a, n) : GRANT);
+    },
+    async admit(arg: unknown) {
+      const a = structuredClone(arg) as AdmitArg;
+      log.push({ op: "admit", slot, arg: a });
+      return out(slot, b.admit ? await b.admit(slot, a) : GRANT);
+    },
+    cancelAdmit(ticket: unknown) {
+      const t = structuredClone(ticket);
+      log.push({ op: "cancelAdmit", slot, arg: t });
+      return b.cancelAdmit?.(slot, t);
+    },
+  });
+  const ns = {
+    idFromName(name: string) {
+      log.push({ op: "idFromName", slot: name });
+      b.idFromName?.(name);
+      const id = { name };
+      ids.add(id);
+      return id;
+    },
+    get(id: { name: string }) {
+      assert.ok(ids.has(id), "namespace.get was given an id that idFromName did not make");
+      log.push({ op: "get", slot: id.name });
+      b.get?.(id.name);
+      return stub(id.name);
+    },
+  };
+  const ops = (op: Op["op"]) => log.filter((o) => o.op === op);
+  return { ns, log, sessions, ops };
+}
+export type Fake = ReturnType<typeof fakeNamespace>;
+
+export const SRC = "function invoke(input) { return input; }";
+export const IN = Uint8Array.of(1, 2, 3);
+export const TENANT = "ab12".repeat(4); // 16 lowercase hex
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export type Deferred<T = unknown> = {
+  promise: Promise<T>;
+  resolve(v: T): void;
+  reject(e: unknown): void;
+};
+export function deferred<T = unknown>(): Deferred<T> {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((a, b) => {
+    resolve = a;
+    reject = b;
+  });
+  return { promise, resolve, reject };
+}
+
+// Polls a condition so a test never sleeps a fixed time for work that is not tied to a clock.
+export async function until(cond: () => boolean, what: string, ms = 3000): Promise<void> {
+  const t0 = performance.now();
+  while (!cond()) {
+    if (performance.now() - t0 > ms) assert.fail(`timed out waiting for ${what}`);
+    await sleep(5);
+  }
+}
+
+// Whether a promise has settled, without waiting for one that will not.
+export async function isSettled(p: Promise<unknown>, ms = 30): Promise<boolean> {
+  const none = Symbol("pending");
+  return (await Promise.race([p, sleep(ms).then(() => none)])) !== none;
+}
+
+export type Rig = Awaited<ReturnType<typeof mk>>;
+// A driver over a fake namespace, with the options a trusted test host sets. `extra` may override any of them.
+export async function mk(b: Behaviour = {}, extra: Record<string, unknown> = {}) {
+  const create = await loadFront();
+  const fake = fakeNamespace(b);
+  const events: Ev[] = [];
+  const driver = create({
+    executor: fake.ns,
+    RpcTarget: FakeRpcTarget,
+    uncontained: true,
+    budget: false,
+    onEvent: (e: Ev) => events.push(e),
+    ...extra,
+  });
+  return { driver, fake, events, create };
+}
+
+export const isErr = (o: Outcome<unknown>, code: string): boolean =>
+  !o.ok && o.error.code === code && o.error.minted === true;
+export function errOf(o: Outcome<unknown>): Err {
+  assert.ok(!o.ok, `expected a failure, got ${JSON.stringify(o)}`);
+  return o.error;
+}
+
+// The 64 lowercase hex digits a wasm call must carry, and its other bounds; the fakes never run the artifact.
+export const HASH = "0".repeat(64);
+export const MiB = 1024 * 1024;
+export const wasmCall = (o: Partial<WasmCallOpts> = {}): WasmCallOpts => ({
+  deadlineMs: 5000,
+  expectedSha256: HASH,
+  fuel: 1_000_000,
+  memoryBytes: 4 * MiB,
+  ...o,
+});

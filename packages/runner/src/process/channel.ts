@@ -1,6 +1,7 @@
-// The two sessions of the process executor's channel (ADR 0024 section 3). The host's reads a child's frames: the hello
-// first, then calls, logs and the outcome as the messages dispatch.accept takes, and writes the replies. The child's
-// reads the job and the replies. Every bad input is a result value, never a throw; once a session has faulted it repeats
+// The sessions of the process executor's channel (ADR 0024 section 3). The host's job session reads a child's frames: the
+// hello first, then calls, logs and the outcome as the messages dispatch.accept takes, and writes the replies. The host's
+// proof session reads a canary's frames: the hello, then the one report each probe asks for. The child's session reads the
+// job and the replies, or the probes. Every bad input is a result value, never a throw; once a session has faulted it repeats
 // that result and reads nothing more. The caller's rule: after each push, call next() until it returns more or a terminal
 // result; a terminal result closes the reader, so buffered and allocated read 0 and later pushes are dropped.
 import type { Reply } from "../dispatch.ts";
@@ -8,13 +9,18 @@ import {
   type ChildMessage,
   decodeFromChild,
   decodeFromHost,
+  decodeReport,
   type Encoded,
   encodeJob,
+  encodeProbe,
   encodeResult,
   FROM_CHILD,
   type Limits,
   OVER_CAP_TEXT,
+  PROOF_MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
+  type Probe,
+  type Report,
   type WireJob,
 } from "./frames.ts";
 import { createFrameReader, type RawFrame, type ReadResult } from "./reader.ts";
@@ -64,6 +70,35 @@ function overCapDone(): ChildMessage {
   return m;
 }
 
+// The first frame of either host-side session: only a hello or an error frame opens one, and the type decides before any
+// field is read. A frame that does not open it ends it as not-started.
+function openSession(
+  f: RawFrame,
+  o: { pin: string; integrity: string },
+  limits: Limits,
+): { k: "ready"; pid: number } | { k: "not-started"; why: NotStarted } {
+  if (f.type !== FROM_CHILD.hello && f.type !== FROM_CHILD.error)
+    return { k: "not-started", why: "bad-frame-type" };
+  const d = decodeFromChild(f, limits);
+  switch (d.k) {
+    case "hello": {
+      let why: NotStarted | undefined;
+      if (d.version !== PROTOCOL_VERSION) why = "protocol-version";
+      else if (d.pin !== o.pin) why = "runner-pin";
+      else if (d.integrity !== o.integrity) why = "integrity-digest";
+      return why === undefined ? { k: "ready", pid: d.pid as number } : { k: "not-started", why };
+    }
+    case "start-error":
+      return { k: "not-started", why: d.reason === "integrity" ? "gen-hash" : "child-setup" };
+    case "breach":
+      return { k: "not-started", why: d.why };
+    case "over-cap":
+      return { k: "not-started", why: "over-cap" };
+    default:
+      return { k: "not-started", why: "bad-frame-type" };
+  }
+}
+
 export function createHostChannel(o: { pin: string; integrity: string } & Limits): HostChannel {
   const limits: Limits = {};
   if (o.maxFrameBytes !== undefined) limits.maxFrameBytes = o.maxFrameBytes;
@@ -90,31 +125,10 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
   };
 
   const first = (f: RawFrame): FromChild => {
-    // Only a hello or an error opens a session; the type decides before any field is read.
-    if (f.type !== FROM_CHILD.hello && f.type !== FROM_CHILD.error) return fail("bad-frame-type");
-    const d = decodeFromChild(f, limits);
-    switch (d.k) {
-      case "hello": {
-        let why: NotStarted | undefined;
-        if (d.version !== PROTOCOL_VERSION) why = "protocol-version";
-        else if (d.pin !== o.pin) why = "runner-pin";
-        else if (d.integrity !== o.integrity) why = "integrity-digest";
-        if (why !== undefined) return end({ k: "not-started", why });
-        started = true;
-        return { k: "ready", pid: d.pid as number };
-      }
-      case "start-error":
-        return end({
-          k: "not-started",
-          why: d.reason === "integrity" ? "gen-hash" : "child-setup",
-        });
-      case "breach":
-        return fail(d.why);
-      case "over-cap":
-        return end({ k: "not-started", why: "over-cap" });
-      default:
-        return fail("bad-frame-type");
-    }
+    const s = openSession(f, o, limits);
+    if (s.k === "not-started") return end(s);
+    started = true;
+    return s;
   };
 
   const later = (f: RawFrame): FromChild => {
@@ -170,14 +184,126 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
   };
 }
 
+export type FromCanary =
+  | { k: "more" }
+  | { k: "ready"; pid: number }
+  | { k: "not-started"; why: NotStarted }
+  | { k: "report"; r: Report }
+  | { k: "breach"; why: CodecBreach };
+const ANSWER: Record<Probe["k"], Report["k"] | undefined> = {
+  grow: "grown",
+  ping: "pong",
+  report: "state",
+  loop: undefined,
+};
+// "outstanding": an earlier answer is still due. "closed": the session has ended or a loop probe was sent.
+export type ProbeResult = Encoded | { ok: false; why: "outstanding" | "closed" };
+export type ProofChannel = {
+  push(chunk: Uint8Array): void;
+  // After the hello, exactly one report of the kind the outstanding probe asks for is accepted; any other frame is a breach.
+  next(): FromCanary;
+  // Writes nothing and returns "closed" once the session has ended or a loop was sent, "outstanding" while an answer is due.
+  probe(p: Probe): ProbeResult;
+  readonly buffered: number;
+  readonly allocated: number;
+};
+
+// The host's session with a canary: the hello, then the reports the host asked for. A report is not terminal; a breach
+// is, and releases the reader. After the hello an oversize frame is a breach, since there is no job to blame it on.
+export function createProofChannel(o: { pin: string; integrity: string } & Limits): ProofChannel {
+  // A canary is hostile, so the cap covers the whole session, the hello included; a caller may only lower it.
+  // A NaN limit would pass Math.min as NaN and leave the reader uncapped, so only a smaller number replaces the cap.
+  const m = o.maxFrameBytes;
+  const limits: Limits = {
+    maxFrameBytes: m !== undefined && m < PROOF_MAX_FRAME_BYTES ? m : PROOF_MAX_FRAME_BYTES,
+  };
+  if (o.maxItems !== undefined) limits.maxItems = o.maxItems;
+  const reader = createFrameReader(limits);
+  let started = false;
+  let final: FromCanary | undefined;
+  // The kind of report that answers the outstanding probe; none while no answer is due (a loop has no answer).
+  let expected: Report["k"] | undefined;
+  // A loop has no answer and the canary never reads again, so no probe follows it.
+  let looped = false;
+  const end = (r: FromCanary): FromCanary => {
+    final = r;
+    expected = undefined;
+    reader.close();
+    return r;
+  };
+  const fail = (why: CodecBreach): FromCanary =>
+    end(started ? { k: "breach", why } : { k: "not-started", why });
+  return {
+    push(chunk) {
+      if (final === undefined) reader.push(chunk);
+    },
+    probe(p) {
+      if (final !== undefined || looped) return { ok: false, why: "closed" };
+      if (expected !== undefined) return { ok: false, why: "outstanding" };
+      const e = encodeProbe(p, limits);
+      // A probe is accepted before the hello: the hello is read first and does not use the expectation.
+      if (e.ok) {
+        expected = ANSWER[p.k];
+        if (p.k === "loop") looped = true;
+      }
+      return e;
+    },
+    get buffered(): number {
+      return reader.buffered;
+    },
+    get allocated(): number {
+      return reader.allocated;
+    },
+    next(): FromCanary {
+      if (final !== undefined) return final;
+      const r: ReadResult = reader.next();
+      switch (r.k) {
+        case "more":
+          return r;
+        case "over-cap":
+          return started ? fail("bad-frame") : end({ k: "not-started", why: "over-cap" });
+        case "breach":
+          return fail(r.why);
+        default: {
+          if (!started) {
+            const s = openSession(r.frame, o, limits);
+            if (s.k === "not-started") return end(s);
+            started = true;
+            return s;
+          }
+          // A report with no probe outstanding, or a second one, is out of place.
+          if (expected === undefined) return fail("bad-frame-type");
+          const d = decodeReport(r.frame, expected, limits);
+          switch (d.k) {
+            case "report":
+              expected = undefined;
+              return d;
+            case "breach":
+              return fail(d.why);
+            default:
+              return fail("bad-frame");
+          }
+        }
+      }
+    },
+  };
+}
+
 export type FromHost =
   | { k: "more" }
   | { k: "job"; job: WireJob }
+  | { k: "probe"; probe: Probe }
   | { k: "result"; reply: Reply }
   | { k: "fail"; why: CodecBreach | "over-cap" | "unexpected" };
 export type ChildChannel = {
   push(chunk: Uint8Array): void;
-  next(expect: { k: "job" } | { k: "result"; id: number; iface: string; fn: string }): FromHost;
+  next(
+    expect:
+      | { k: "first" }
+      | { k: "probe" }
+      | { k: "job" }
+      | { k: "result"; id: number; iface: string; fn: string },
+  ): FromHost;
   readonly buffered: number;
   readonly allocated: number;
 };
@@ -218,6 +344,8 @@ export function createChildChannel(l: Limits = {}): ChildChannel {
           const d = decodeFromHost(r.frame, expect, l);
           switch (d.k) {
             case "job":
+              return d;
+            case "probe":
               return d;
             case "result":
               return d;

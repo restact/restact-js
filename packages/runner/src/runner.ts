@@ -6,9 +6,11 @@ import {
   ABORTED,
   aborted,
   Call,
+  checkCallOptions,
   checkMaxTicks,
   endRun,
   failed,
+  frameFailure,
   isOverflow,
   isRefusal,
   isU8,
@@ -47,8 +49,10 @@ export type { Slot };
 export {
   ABORTED,
   aborted,
+  checkCallOptions,
   checkMaxTicks,
   failed,
+  frameFailure,
   isRefusal,
   isU8,
   RUNNER_CODES,
@@ -130,32 +134,7 @@ export type Runner = {
   close(): Promise<void>;
 };
 
-// One argument check for invoke on the runner and the pool; null when the arguments are usable.
-export const checkCallOptions = (
-  input: unknown,
-  deadlineMs: unknown,
-  sink: unknown,
-  signal: unknown,
-) =>
-  !isU8(input) ||
-  typeof deadlineMs !== "number" ||
-  !Number.isFinite(deadlineMs) ||
-  deadlineMs < 0 ||
-  (sink !== undefined && typeof sink !== "function") ||
-  notSignal(signal)
-    ? failed(
-        "host-error",
-        "invoke needs a Uint8Array input, a finite deadlineMs >= 0, a function onLog and an AbortSignal signal if any",
-      )
-    : null;
-
 export type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
-
-// What a framing throw means to the caller; shared by the js and wasm paths.
-export const frameFailure = (e: unknown) =>
-  e instanceof PayloadTooLargeError
-    ? failed("payload-too-large", e.message)
-    : failed("host-error", "the request could not be framed");
 
 // Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.

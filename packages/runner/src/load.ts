@@ -1,11 +1,10 @@
 import integrity, { jspiRunner, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
+import { RunnerIntegrityError } from "./integrityError.ts";
 import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
-export class RunnerIntegrityError extends Error {
-  override name = "RunnerIntegrityError";
-}
+export { RunnerIntegrityError };
 
 export type RunnerSource =
   | { bytes(name: string): Promise<Uint8Array> }

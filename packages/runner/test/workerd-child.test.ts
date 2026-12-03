@@ -263,7 +263,7 @@ test("an import forwarded through fwd.call returns its value to the guest", T, a
 });
 
 test(
-  "a fwd.call that rejects with a plain {code, message} reaches the guest as a catchable error",
+  "a refuse reply made from a plain {code, message} reaches the guest as a catchable error",
   T,
   async () => {
     const { child, seen } = await setup();
@@ -280,7 +280,7 @@ test(
 );
 
 test(
-  "a fwd.call that rejects with an Error is a host-error the guest cannot catch, and its text stays out",
+  "a front handler that throws an Error ends as a host-error the guest cannot catch, and its text stays out",
   T,
   async () => {
     const { child, seen } = await setup();
@@ -308,3 +308,162 @@ test("log lines go to fwd.log and the call's own output is the outcome", T, asyn
   assert.equal(f.logs.length, 1);
   assert.match(JSON.stringify(f.logs[0]), /hello/);
 });
+
+// W5b (ADR 0026 section 2, #359): the child sends the runner's line raw and the host escapes it once. A child
+// that escaped it too would double every backslash and quote in a log row.
+const logOf = (f: { logs: unknown[] }) =>
+  f.logs.map((l) => l as { stream: string; level?: string; line: string; truncated: boolean });
+const sample = `say "hi" \\ ${String.fromCharCode(0x7f, 0x9b)} ${String.fromCodePoint(0x202e)} end`;
+
+test(
+  "a log line reaches fwd.log raw: controls, quotes and backslashes arrive as the guest wrote them",
+  T,
+  async () => {
+    const { child, seen } = await setup();
+    const f = fakeFwd(seen);
+    const src = `function invoke(i) { log(${JSON.stringify(sample)}); return 'v' }`;
+    const out = await child.run(frameOf(src), f.fwd, { kind: "js", maxTicks: MAX });
+    assert.equal(text(out), "v");
+    const [line, ...rest] = logOf(f);
+    assert.deepEqual(rest, [], "one log call, one line");
+    assert.ok(line, "the intercept did not fire: no line reached fwd.log");
+    // Not wrapped in quotes and not \u-escaped: the host's escapeAndCut does that, once.
+    assert.equal(line.line, sample);
+    assert.equal(line.truncated, false);
+  },
+);
+
+test(
+  "a long log line is cut just past 4 KiB, the cut character included, and marked truncated",
+  T,
+  async () => {
+    const { child, seen } = await setup();
+    const f = fakeFwd(seen);
+    // 4095 one-byte characters then a two-byte one: the byte count passes 4096 at the two-byte character, which stays.
+    const src =
+      "function invoke(i) { log('x'.repeat(4095) + String.fromCharCode(0xe9) + 'tail'); log('y'.repeat(9000)); return 'v' }";
+    const out = await child.run(frameOf(src), f.fwd, { kind: "js", maxTicks: MAX });
+    assert.equal(text(out), "v");
+    const [a, b] = logOf(f);
+    assert.ok(a && b, "the intercept did not fire: fewer than two lines reached fwd.log");
+    assert.equal(a.line, "x".repeat(4095) + String.fromCharCode(0xe9));
+    assert.equal(a.truncated, true);
+    assert.equal(b.line, "y".repeat(4097));
+    assert.equal(b.truncated, true);
+  },
+);
+
+test("opts.log false sends no line, and the same verb with log unset sends it", T, async () => {
+  const { child, seen } = await setup();
+  const src = "function invoke(i) { log('one'); log('two'); return 'v' }";
+  const on = fakeFwd(seen);
+  assert.equal(text(await child.run(frameOf(src), on.fwd, { kind: "js", maxTicks: MAX })), "v");
+  assert.equal(on.logs.length, 2, "control: the verb logs when the front wants lines");
+  const off = fakeFwd(seen);
+  const out = await child.run(frameOf(src), off.fwd, { kind: "js", maxTicks: MAX, log: false });
+  assert.equal(text(out), "v");
+  assert.deepEqual(off.logs, [], "a line reached fwd.log although the front asked for none");
+});
+
+// The front's reply to a bridge call (ADR 0026 section 2, #359). Only these four are in-band; a value the child cannot read
+// as one is a host failure, so a front or executor that sends the old bare result cannot slip a value to the guest.
+const caught =
+  "function invoke(i) { try { compose('x', ''); return 'ran' } catch (e) { return 'caught:' + e.message } }";
+
+test("an ok reply hands its v to the guest", T, async () => {
+  const { child, seen } = await setup();
+  const f = fakeFwd(seen, { reply: () => ({ k: "ok", v: enc("OUT") }) });
+  const out = await child.run(
+    frameOf("function invoke(i) { return compose('x', '') + '|' + i }", "in"),
+    f.fwd,
+    { kind: "js", maxTicks: MAX },
+  );
+  assert.equal(text(out), "OUT|in");
+});
+
+test(
+  "a refuse reply is catchable with the exact refusal text, and uncaught ends the call with its code",
+  T,
+  async () => {
+    const { child, seen } = await setup();
+    const f = fakeFwd(seen, {
+      reply: () => ({ k: "refuse", code: "forbidden", message: "not you" }),
+    });
+    const out = await child.run(frameOf(caught), f.fwd, { kind: "js", maxTicks: MAX });
+    assert.equal(text(out), "caught:\x01restact-host-error\x01forbidden\x01not you");
+    const g = fakeFwd(seen, {
+      reply: () => ({ k: "refuse", code: "forbidden", message: "not you" }),
+    });
+    const e = errorOf(
+      await child.run(frameOf("function invoke(i) { compose('x', ''); return 'ran' }"), g.fwd, {
+        kind: "js",
+        maxTicks: MAX,
+      }),
+    );
+    assert.deepEqual([e.code, e.message], ["forbidden", "not you"]);
+  },
+);
+
+test("an unsupported reply is catchable as unsupported-feature naming the import", T, async () => {
+  const { child, seen } = await setup();
+  const f = fakeFwd(seen, { reply: () => ({ k: "unsupported" }) });
+  const out = await child.run(frameOf(caught), f.fwd, { kind: "js", maxTicks: MAX });
+  assert.equal(
+    text(out),
+    "caught:\x01restact-host-error\x01unsupported-feature\x01compose.invoke is not supplied",
+  );
+});
+
+// What is not catchable: the guest's catch must not run, no text of the reply reaches the outcome, and the verb does not go on.
+// Each reply runs through compose (as before) and through caller.subject, so a decoder that only works for compose, or one
+// that lets a bad reply through as ok on another import, fails here (mutant: wire.ts decodeReply accepting any k as ok).
+const uncatchable: [string, () => unknown][] = [
+  ["a host reply", () => ({ k: "host", message: "SECRET-HOST-DETAIL" })],
+  ["a rejection", () => Promise.reject(new Error("SECRET-HOST-DETAIL"))],
+  ["the old bare result", () => enc("SECRET-HOST-DETAIL")],
+  ["a string", () => "SECRET-HOST-DETAIL"],
+  ["undefined", () => undefined],
+  ["null", () => null],
+  ["an unknown k", () => ({ k: "bogus", v: "SECRET-HOST-DETAIL" })],
+  [
+    "a refuse with a non-string code",
+    () => ({ k: "refuse", code: 5, message: "SECRET-HOST-DETAIL" }),
+  ],
+  ["a refuse with no message", () => ({ k: "refuse", code: "forbidden" })],
+  ["an array", () => ["ok", "SECRET-HOST-DETAIL"]],
+  // A rejection with a plain object must not pass as a refusal the guest can catch; the guard drops its text.
+  [
+    "a rejection with a plain {code, message}",
+    () => Promise.reject({ code: "forbidden", message: "SECRET-HOST-DETAIL" }),
+  ],
+];
+const guestCalls: [string, string][] = [
+  ["compose", "compose('x', '')"],
+  ["identity.subject", "caller.subject()"],
+];
+for (const [name, reply] of uncatchable)
+  for (const [via, call] of guestCalls)
+    test(
+      `${name} on ${via} is a host-error the guest cannot catch, with no text of it`,
+      T,
+      async () => {
+        const { child, seen } = await setup();
+        const f = fakeFwd(seen, {
+          reply: async () => {
+            const r = reply();
+            return r instanceof Promise ? await r : r;
+          },
+        });
+        const src = `function invoke(i) { try { ${call}; log('after'); return 'survived' } catch (e) { log('caught'); return 'caught' } }`;
+        const out = await child.run(frameOf(src), f.fwd, { kind: "js", maxTicks: MAX });
+        const e = errorOf(out);
+        assert.deepEqual([e.code, e.minted], ["host-error", true]);
+        assert.doesNotMatch(JSON.stringify(e), /SECRET-HOST-DETAIL/);
+        assert.equal(
+          f.calls.length,
+          1,
+          `the intercept did not fire: ${via} never reached fwd.call`,
+        );
+        assert.deepEqual(f.logs, [], "the guest ran on after a reply it could not read");
+      },
+    );

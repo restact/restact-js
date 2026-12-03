@@ -13,7 +13,6 @@ import {
   createProofChannel,
   type ProofChannel,
 } from "../src/process/channel.ts";
-import * as frames from "../src/process/frames.ts";
 import {
   decodeFromChild,
   decodeFromHost,
@@ -24,7 +23,9 @@ import {
   MAX_LIST_ITEMS,
   PROOF_FROM_CHILD,
   PROOF_FROM_HOST,
+  PROOF_MAX_FRAME_BYTES,
   PROOF_MAX_ITEMS,
+  PROOF_NAME_BYTES,
   PROOF_TEXT_BYTES,
   PROTOCOL_VERSION,
   type Probe,
@@ -79,14 +80,14 @@ const PROBE_FOR: Record<Want, Probe> = {
   state: { k: "report", fds: [3] },
   none: { k: "loop" },
 };
-function ask<C extends { probe(p: Probe): Encoded }>(ch: C, want: Want): C {
+function ask<C extends { probe(p: Probe): { ok: boolean } }>(ch: C, want: Want): C {
   const e = ch.probe(PROBE_FOR[want]);
   assert.equal(e.ok, true, "the probe for " + want + " was refused: " + JSON.stringify(e));
   return ch;
 }
 const readyFor = (want: Want, l: { maxFrameBytes?: number; maxItems?: number } = {}) =>
   ask(ready(l), want);
-const bytesOf = (e: Encoded): string => {
+const bytesOf = (e: Encoded | { ok: false; why: string }): string => {
   assert.equal(e.ok, true, "the encoder refused: " + JSON.stringify(e));
   return toHex((e as { bytes: Uint8Array }).bytes);
 };
@@ -1149,11 +1150,7 @@ test("6a.F09 mutations: 2,000 mutated probes and reports in random chunks never 
   }
 });
 
-// Round 2. The proof channel has its own frame cap, a name cap and a closed state. The constants are read off the module
-// namespace so a missing export fails its own test and leaves the others to run.
-const PROOF_MAX_FRAME_BYTES = (frames as { PROOF_MAX_FRAME_BYTES?: number })
-  .PROOF_MAX_FRAME_BYTES as number;
-const PROOF_NAME_BYTES = (frames as { PROOF_NAME_BYTES?: number }).PROOF_NAME_BYTES as number;
+// Round 2. The proof channel has its own frame cap, a name cap and a closed state.
 const HEADER_BYTES = 9; // the reader's fixed header: length, type and id
 const CLOSED = { ok: false, why: "closed" };
 

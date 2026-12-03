@@ -17,6 +17,7 @@ import {
   FROM_CHILD,
   type Limits,
   OVER_CAP_TEXT,
+  PROOF_MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   type Probe,
   type Report,
@@ -195,12 +196,14 @@ const ANSWER: Record<Probe["k"], Report["k"] | undefined> = {
   report: "state",
   loop: undefined,
 };
+// "outstanding": an earlier answer is still due. "closed": the session has ended or a loop probe was sent.
+export type ProbeResult = Encoded | { ok: false; why: "outstanding" | "closed" };
 export type ProofChannel = {
   push(chunk: Uint8Array): void;
-  // Exactly one report of the kind the last probe asks for is accepted; any other frame is a breach.
+  // After the hello, exactly one report of the kind the outstanding probe asks for is accepted; any other frame is a breach.
   next(): FromCanary;
-  // Refused with "outstanding", writing nothing, while the answer to an earlier probe has not been taken.
-  probe(p: Probe): Encoded;
+  // Writes nothing and returns "closed" once the session has ended or a loop was sent, "outstanding" while an answer is due.
+  probe(p: Probe): ProbeResult;
   readonly buffered: number;
   readonly allocated: number;
 };
@@ -208,16 +211,21 @@ export type ProofChannel = {
 // The host's session with a canary: the hello, then the reports the host asked for. A report is not terminal; a breach
 // is, and releases the reader. After the hello an oversize frame is a breach, since there is no job to blame it on.
 export function createProofChannel(o: { pin: string; integrity: string } & Limits): ProofChannel {
-  const limits: Limits = {};
-  if (o.maxFrameBytes !== undefined) limits.maxFrameBytes = o.maxFrameBytes;
+  // A canary is hostile, so the cap covers the whole session, the hello included; a caller may only lower it.
+  const limits: Limits = {
+    maxFrameBytes: Math.min(o.maxFrameBytes ?? PROOF_MAX_FRAME_BYTES, PROOF_MAX_FRAME_BYTES),
+  };
   if (o.maxItems !== undefined) limits.maxItems = o.maxItems;
   const reader = createFrameReader(limits);
   let started = false;
   let final: FromCanary | undefined;
   // The kind of report that answers the outstanding probe; none while no answer is due (a loop has no answer).
   let expected: Report["k"] | undefined;
+  // A loop has no answer and the canary never reads again, so no probe follows it.
+  let looped = false;
   const end = (r: FromCanary): FromCanary => {
     final = r;
+    expected = undefined;
     reader.close();
     return r;
   };
@@ -228,10 +236,14 @@ export function createProofChannel(o: { pin: string; integrity: string } & Limit
       if (final === undefined) reader.push(chunk);
     },
     probe(p) {
+      if (final !== undefined || looped) return { ok: false, why: "closed" };
       if (expected !== undefined) return { ok: false, why: "outstanding" };
       const e = encodeProbe(p, limits);
       // A probe is accepted before the hello: the hello is read first and does not use the expectation.
-      if (e.ok) expected = ANSWER[p.k];
+      if (e.ok) {
+        expected = ANSWER[p.k];
+        if (p.k === "loop") looped = true;
+      }
       return e;
     },
     get buffered(): number {

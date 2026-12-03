@@ -42,6 +42,10 @@ export const PROOF_FROM_CHILD = { grown: 0x20, pong: 0x21, state: 0x22 } as cons
 // A canary's state report is capped beyond the frame cap: its env names, its fd records and its limits text.
 export const PROOF_TEXT_BYTES = 4096;
 export const PROOF_MAX_ITEMS = 64;
+// The proof channel's whole-session frame cap: the largest honest state report is 21,077 bytes. Each env name is
+// cut to PROOF_NAME_BYTES.
+export const PROOF_MAX_FRAME_BYTES = 32_768;
+export const PROOF_NAME_BYTES = 256;
 
 export type Probe =
   | { k: "grow"; stopBytes: number }
@@ -84,10 +88,7 @@ export type ChildMessage =
   | { t: "bridge"; id: number; iface: string; fn: string; args: unknown[] }
   | { t: "log"; e: LogLine }
   | { t: "done"; outcome: unknown; stray: false };
-// "outstanding" is the proof channel's: a probe sent while an earlier answer is still due.
-export type Encoded =
-  | { ok: true; bytes: Uint8Array }
-  | { ok: false; why: "over-cap" | "type" | "outstanding" };
+export type Encoded = { ok: true; bytes: Uint8Array } | { ok: false; why: "over-cap" | "type" };
 // Tests only: the driver passes none.
 export type Limits = { maxFrameBytes?: number; maxItems?: number };
 export type { RawFrame };
@@ -314,7 +315,8 @@ function cutText(s: string, max: number): string {
   const bytes = new TextEncoder().encode(s);
   let end = max;
   while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  // ignoreBOM keeps a leading U+FEFF, so the cut text stays a prefix of s.
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, end));
 }
 
 // A canary writes these. A state report is cut to the caps the host enforces, so a launcher that leaks 65 variables is
@@ -339,7 +341,7 @@ export function encodeReport(r: Report, l?: Limits): Encoded {
           PROOF_FROM_CHILD.state,
           0,
           [
-            [strings, r.env.slice(0, PROOF_MAX_ITEMS)],
+            [strings, r.env.slice(0, PROOF_MAX_ITEMS).map((n) => cutText(n, PROOF_NAME_BYTES))],
             [FD_RECORDS, r.fds.slice(0, PROOF_MAX_ITEMS)],
             [STR, cutText(r.limits, PROOF_TEXT_BYTES)],
           ],
@@ -641,6 +643,20 @@ function readCapped(c: Cursor, t: FieldType, cap: number): unknown {
   return readField(c, t);
 }
 
+// The env names: the count and each name's byte length are checked against the caps before any name is decoded, so an
+// oversize name is bad-frame even when its bytes are not valid UTF-8.
+function readNames(c: Cursor): string[] {
+  if (c.body.length - c.pos < 4) throw new WireFault("bad-frame");
+  const n = c.view.getUint32(c.pos, true);
+  if (n > PROOF_MAX_ITEMS || n * 4 > c.body.length - c.pos - 4) throw new WireFault("bad-frame");
+  if (n > c.maxItems - c.items) throw new WireFault("over-cap");
+  c.items += n;
+  c.pos += 4;
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) out.push(readCapped(c, STR, PROOF_NAME_BYTES) as string);
+  return out;
+}
+
 // One raw frame from a canary, where the host waits for the report of one kind. A canary is as hostile as any child: the tag
 // decides before the id and before any field, counts are checked against the bytes present by readField, and the state
 // report's own caps apply on top of the frame's. Never throws.
@@ -664,7 +680,7 @@ export function decodeReport(
     } else {
       // The u32 at the cursor is the list count or the text's byte length, so an oversize field is refused before any
       // of it is decoded.
-      const env = readCapped(c, strings, PROOF_MAX_ITEMS) as string[];
+      const env = readNames(c);
       const fds = readCapped(c, FD_RECORDS, PROOF_MAX_ITEMS) as unknown[];
       const limits = readCapped(c, STR, PROOF_TEXT_BYTES) as string;
       r.env = env;

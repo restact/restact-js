@@ -25,7 +25,8 @@ const ex = await createExample();
 try {
   for (const s of await walkthrough(ex)) {
     console.log(`${s.who.padEnd(5)} ${s.method.padEnd(4)} ${s.path}`);
-    console.log(`      ${s.status}  ${gist(s)}\n`);
+    const g = gist(s);
+    console.log(`      ${s.status}${g ? `  ${g}` : ""}`);
   }
 } finally {
   await ex.close();

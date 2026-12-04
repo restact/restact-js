@@ -99,12 +99,23 @@ export async function walkthrough(ex: Example): Promise<Step[]> {
   steps.push(
     await send(ex, "bob-seeds", "bob", "PUT", "/v1/notes/bob", { body: note("bob"), type: json }),
   );
+  steps.push(
+    await send(ex, "alice-seeds-shared", "alice", "PUT", "/v1/notes/shared", {
+      body: JSON.stringify({
+        text: "a note anyone may read",
+        $policy: { read: "public", write: "owner" },
+      }),
+      type: json,
+    }),
+  );
   steps.push(await deploy("ops-deploys", "ops", ROOT_VERB, LIST_SRC));
   steps.push(await send(ex, "alice-invokes", "alice", "GET", list));
   steps.push(await send(ex, "bob-invokes", "bob", "GET", list));
   steps.push(await send(ex, "grants", "alice", "GET", "/.well-known/restact"));
   steps.push(await deploy("bob-deploys-under-alice", "bob", "notes/alice:peek", PEEK_SRC));
+  steps.push(await deploy("bob-deploys-under-shared", "bob", "notes/shared:peek", PEEK_SRC));
   steps.push(await deploy("alice-deploys-own", "alice", "notes/alice:peek", PEEK_SRC));
   steps.push(await deploy("bob-replaces-ops-verb", "bob", ROOT_VERB, PEEK_SRC));
+  steps.push(await send(ex, "alice-invokes-again", "alice", "GET", list));
   return steps;
 }

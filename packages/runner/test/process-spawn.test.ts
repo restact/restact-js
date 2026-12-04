@@ -7,8 +7,8 @@
 //  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink in
 //    the shell; env and its read loop's subshell in print-env.sh; sleep in hold-pipes.sh). A test spawns exactly once and never in a loop. Tests in a file run one
 //    after another.
-//  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 60 MiB resident under the shell's
-//    RLIMIT_DATA (384 MiB where V8 is below 12.5, 1,024 MiB otherwise: process-canary-limit.ts) and
+//  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 95 MiB resident under the shell's
+//    RLIMIT_DATA (896 MiB on every Node: process-canary-limit.ts) and
 //    --max-old-space-size=128.
 //  - Every spawn has its own process group (spawnChild's detached start), a 30 s test timeout, and a finally that
 //    sends SIGKILL to that group and waits for the exit. The kill goes to a negative pid only after the pid is checked
@@ -19,8 +19,8 @@
 //    spawned.
 //  - The parent's inherited descriptors: the CI runner's test process can hold non-close-on-exec descriptors, and the
 //    shell lists every one for the child. Each test reads the set just before its spawn and expects it.
-//  - 6a.C18's canary cannot start under 384 MiB on V8 12.5 and later (issue #424) and dies in V8's start; the handler
-//    notes of 6a.C12 apply.
+//  - 6a.C18's canary cannot start under 384 MiB on V8 12.5 and later, a value below the option's range on purpose, and
+//    dies in V8's start; the handler notes of 6a.C12 apply.
 //  - 6a.C12's canary aborts on purpose (Node cannot start a thread under a task limit of 1). The shell's ulimit -c 0
 //    holds; on a machine whose core_pattern pipes to systemd-coredump the handler decides, and the desktop may show a
 //    crash notice.
@@ -679,8 +679,8 @@ test("6a.C18 B2, 1 process: on V8 12.5 and later a canary under 384 MiB is refus
   skip: LINUX || (v8AtLeast(12, 5) ? false : "V8 below 12.5 starts under 384 MiB"),
   timeout: 30_000,
 }, async () => {
-  // Issue #424: V8 12.5 and later cannot reserve its code range under 384 MiB of data limit and aborts in its start.
-  // The child never speaks, so this is today's result; this is today's result; issue #424's ruling decides what replaces it.
+  // 384 MiB is below the option's range (896 to 2688 MiB) on purpose: this is the test of a start under a limit where
+  // V8 12.5 and later cannot reserve its code range and aborts in its start. The child never speaks.
   let c: Canary | undefined;
   try {
     c = await begin({ data: REFUSED_DATA });

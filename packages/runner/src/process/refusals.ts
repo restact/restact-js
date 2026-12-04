@@ -282,7 +282,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", which is " +
       bytes(v, "needed"),
     fix: () =>
-      "free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB",
+      "free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 896 MiB",
     optOut: "none",
   },
   "host-pid-namespace": {

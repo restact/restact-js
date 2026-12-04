@@ -36,7 +36,7 @@ const argv = (...rest: string[]) => [
 
 const SHELL: ShellInput = {
   mode: "test",
-  dataBytes: 402_653_184,
+  dataBytes: 939_524_096,
   hostPid: 4242,
   hostPidNamespace: "pid:[4026531836]",
   node: "/usr/bin/node",
@@ -115,7 +115,7 @@ test("6a.C02 spawnArgv puts the launcher prefix, /bin/sh -c, the script, the she
     "restact-limit",
     "1",
     "skip",
-    "393216",
+    "917504",
     "-",
     "4242",
     "pid:[1]",

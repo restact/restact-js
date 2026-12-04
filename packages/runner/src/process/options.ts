@@ -2,7 +2,7 @@
 // every runtime. Slice 7's options (size, maxProcesses, ...) are not read here.
 
 export const MIB = 1_048_576;
-export const MEMORY_LIMIT = { min: 384 * MIB, max: 2176 * MIB, default: 512 * MIB } as const;
+export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * MIB } as const;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
 
 export type Wrapper =

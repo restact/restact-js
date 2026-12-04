@@ -45,7 +45,7 @@ const codeLines = (s: string): string[] =>
 
 const INPUT: ShellInput = {
   mode: "test",
-  dataBytes: 402_653_184,
+  dataBytes: 939_524_096,
   hostPid: 4242,
   hostPidNamespace: "pid:[4026531836]",
   node: "/usr/bin/node",
@@ -241,7 +241,7 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     "restact-limit",
     "1",
     "reach",
-    "393216",
+    "917504",
     "-",
     "4242",
     "pid:[4026531836]",
@@ -275,8 +275,8 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     "--",
   ]);
   // The data limit is floor(bytes / 1024).
-  assert.equal(shellArgs({ ...INPUT, dataBytes: 402_653_184 + 1023 })[3], "393216");
-  assert.equal(shellArgs({ ...INPUT, dataBytes: 384 * 1024 * 1024 })[3], "393216");
+  assert.equal(shellArgs({ ...INPUT, dataBytes: 939_524_096 + 1023 })[3], "917504");
+  assert.equal(shellArgs({ ...INPUT, dataBytes: 896 * 1024 * 1024 })[3], "917504");
 });
 
 test("6a.L04 spawnArgv puts the launcher's prefix first, then /bin/sh -c, the script, the shell's arguments and the child", () => {

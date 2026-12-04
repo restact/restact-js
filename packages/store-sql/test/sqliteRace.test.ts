@@ -6,51 +6,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
-import { MessageChannel, Worker } from "node:worker_threads";
 import { sqliteStore } from "../src/sqlite.ts";
+import { N, racer } from "./raceHarness.ts";
 
-const N = 200;
 let dir: string;
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), "restact-race-"));
 });
 after(() => rm(dir, { recursive: true, force: true }));
 
-type Msg = { ready?: true; created?: (string | false)[]; replaced?: (string | false)[] };
-
-function racer(file: string, id: number, kind: "objects" | "verbs", flags: Int32Array) {
-  const ch = new MessageChannel();
-  const worker = new Worker(new URL("./raceWorker.ts", import.meta.url), {
-    workerData: { file, id, kind, n: N, flags, port: ch.port2 },
-    transferList: [ch.port2],
-  });
-  const waiters = new Map<keyof Msg, (m: Msg) => void>();
-  const seen = new Map<keyof Msg, Msg>();
-  const failed = new Promise<never>((_, reject) => {
-    worker.on("error", reject);
-    worker.on("exit", (c) => c !== 0 && reject(new Error(`worker ${id} exited ${c}`)));
-  });
-  failed.catch(() => {}); // surfaced through next(); never unhandled
-  worker.on("message", (m: Msg) => {
-    const k = Object.keys(m)[0] as keyof Msg;
-    seen.set(k, m);
-    waiters.get(k)?.(m);
-  });
-  const next = (k: keyof Msg): Promise<Msg> =>
-    Promise.race([
-      failed,
-      new Promise<Msg>((res) => {
-        const m = seen.get(k);
-        if (m) res(m);
-        else waiters.set(k, res);
-      }),
-    ]);
-  return { next, port: ch.port1, done: () => worker.terminate() };
-}
-
 for (const kind of ["objects", "verbs"] as const) {
   describe(`two connections race on one file: ${kind}`, () => {
-    it(`each of ${N} creates and ${N} replacements has one winner, whose write is stored`, async () => {
+    it(`each of ${N} creates and ${N} replacements has one winner, whose write is stored`, {
+      timeout: 60_000,
+    }, async () => {
       const file = join(dir, `${kind}.db`);
       const db = new DatabaseSync(file, { timeout: 5000 });
       db.exec("PRAGMA journal_mode=WAL");

@@ -960,7 +960,7 @@ function allocated(fn: () => void): number {
 
 // A done frame's error message is whatever the executor wrote, up to the frame cap. The host looks a message up against
 // the pairs it handed over without serializing it: serializing 1 MiB of a three-byte character and control characters
-// costs about 9 MiB of heap. The handed-pair behaviour is covered by the tests above that name a handed pair (a pair the
+// costs about 9 MB of heap. The handed-pair behaviour is covered by the tests above that name a handed pair (a pair the
 // host handed over stays minted, a composed child's handed timeout, the unsupported-feature pair, and a handed pair not
 // carrying over to the next job).
 test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of heap", () => {
@@ -973,7 +973,7 @@ test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of hea
     if (v.k !== "done") assert.fail(JSON.stringify(v).slice(0, 200));
   };
   // structuredClone gives flat, on-heap strings, as a posted frame is; each big message is fresh, so nothing a check
-  // keeps per message carries over. The short message has the same first 4 KiB of UTF-8, so the cut does the same work.
+  // keeps per message carries over (its last character differs). The short message has the same first 4 KiB of UTF-8, so the cut does the same work.
   const big = (i: number) =>
     structuredClone("€".repeat(349_525) + "\x01".repeat(699_050) + String.fromCharCode(0x41 + i));
   const bigs = [0, 1, 2, 3].map((i) => checkOf(big(i)));
@@ -981,8 +981,9 @@ test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of hea
   const small = checkOf(structuredClone("€".repeat(8_192)));
   // What one check costs depends on whether V8 has optimized it yet (unoptimized, the cut alone is over 4 MiB), so each
   // big call is measured against a short one just before it and only the difference counts. A tier-up between the two
-  // can only lower a difference, so the least of three never fails a correct check; a copy of the message into a larger
-  // heap is in every big call (#427).
+  // can only lower a difference, so the least of three never fails a correct check. A cost that scales with the message,
+  // such as serializing it (about 9 MB), is in every big call; a tier-up inside a pair can hide up to about 4 MB of it
+  // (#427).
   bigs[0]?.();
   small();
   let extra = Number.POSITIVE_INFINITY;

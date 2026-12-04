@@ -38,7 +38,7 @@ One child runs one job, with no reuse option (ruling 1). `size` warm spares that
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
 and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
 runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root. It makes the reach test
-(section 4), sets `ulimit -d`, `-s` 8192, `-t` 300, `-c` 0, in a preset the task limit (section 5) and, if slice 8
+(section 4), sets `ulimit -d`, `-t` 300, `-c` 0, `-s` 8192, in a preset the task limit (section 5) and, if slice 8
 passes it, `-f` 0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node through
 `/usr/bin/env -i`, so no variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
 `--disallow-code-generation-from-strings`, `--max-old-space-size=128` and `--openssl-config=/dev/null`, which do not
@@ -203,8 +203,7 @@ the JavaScript heap, to a stop the host plans.
    limit when refused, and both answer while both hold it. A death fails, so neither a heap abort nor one cgroup around
    all children passes.
    When the host sees, before a canary grows, that what the canary counts at start leaves a stop below the band's low
-   edge, it refuses with `proof-memory-start` and does not grow it (ruling, Nathan, 2026-12-04, issue #247). The
-   catalogue holds 50 codes.
+   edge, it refuses with `proof-memory-start` and does not grow it (ruling, Nathan, 2026-12-04, issue #247).
    The 32 MiB and the 64 MiB are constants of the proof, not options. V8 runs garbage collections when an allocation
    is refused, and a collection that has to map pages while less than one 16 MiB step of the data limit is left aborts
    the process ("Committing semi space failed"): a grower that grew until a step was refused died in 3 runs of 5 on
@@ -478,8 +477,9 @@ or stock Ubuntu.
 Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
 22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope. The growers' runs of
 2026-12-04 were 10 of 10 passes on Node 22.23.4 and on Node 24.22.3, each grower refused with 46.8 to 51.1 MiB of
-its limit free. The stack limit's figures are from the design notes of 2026-12-04: five thread stacks at 16 MiB count
-40 MiB more than at 8 MiB, and 37 to 40 more were measured on Node 24 and 35 to 42 on Node 22.
+its limit free. The stack limit's figures are from 2026-12-04, a GitHub-hosted runner at a 16 MiB stack limit against
+the same machine at 8 MiB: five thread stacks at 16 MiB count 40 MiB more than at 8 MiB (computed from libuv's and
+Node's sources), and 37 to 40 MiB more were measured on Node 24 and 35 to 42 on Node 22.
 
 ## What slice 8 checks
 

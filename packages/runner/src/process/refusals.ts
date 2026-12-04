@@ -228,11 +228,11 @@ const ULIMIT_FIX =
   "use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
   "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`)";
 const SHELL_LIMITS_FIX =
-  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do";
+  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do";
 const PROOF_LIMITS_FIX =
-  "use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back, the stack limit (`ulimit -s`, `LimitSTACK=`) included";
+  "use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back";
 const PROOF_MEMORY_START_FIX =
-  "raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it, and so does a stack limit above 8 MiB for the child (`ulimit -s`, `LimitSTACK=`)";
+  "raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it";
 const HELLO_FIX =
   "reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, " +
   "and a launcher must pass descriptors 0 to 2 byte for byte";

@@ -62,6 +62,13 @@ const HARD_LIMIT_LAUNCHER = fileURLToPath(
 const HARD_STACK_LAUNCHER = fileURLToPath(
   new URL("./fixtures/process/launchers/hard-stack-limit.sh", import.meta.url),
 );
+const UNLIMITED_STACK_LAUNCHER = fileURLToPath(
+  new URL("./fixtures/process/launchers/unlimited-stack.sh", import.meta.url),
+);
+// A launcher can raise the soft stack limit to unlimited only where the hard limit already is.
+const HARD_STACK_UNLIMITED =
+  process.platform === "linux" &&
+  spawnSync("/bin/sh", ["-c", "ulimit -Hs"], { encoding: "utf8" }).stdout.trim() === "unlimited";
 const SPEC = JSON.parse(
   readFileSync(new URL("./fixtures/process/reach-spec.json", import.meta.url), "utf8"),
 ) as { attempts: { id: string; kind: string; flip: string }[] };
@@ -396,6 +403,17 @@ for (const sh of SHELLS) {
       assert.equal(reporterState(r.stderr).any, false, "the child never started");
     },
   );
+
+  test("6a.L27 a launcher whose stack limit is unlimited under " +
+    sh.label +
+    ": the child starts with 8388608 soft and hard", {
+    ...OPTS,
+    skip: LINUX || (HARD_STACK_UNLIMITED ? false : "the host's hard stack limit is not unlimited"),
+  }, async () => {
+    const r = await run(argvFor(sh.cmd, ["/bin/sh", UNLIMITED_STACK_LAUNCHER], skipInput(), CHILD));
+    const s = assertStarted(r);
+    assert.deepEqual(s.limits.get("Max stack size"), ["8388608", "8388608"]);
+  });
 
   test(
     "6a.L27 a ulimit -s that reports success and sets nothing under " +

@@ -255,7 +255,7 @@
       "hard": 120
     },
     "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
-    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
+    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
   },
   "shell-cd": {
     "values": {},
@@ -321,7 +321,7 @@
       "bandLow": 201326592,
       "bandHigh": 939524096
     },
-    "text": "restact: the process pool did not start (proof-memory-start).\nCause: a canary counts 704643072 bytes (672 MiB) of its data limit once its threads are up, which leaves 184549376 bytes (176 MiB) to grow, below the band of 0.5 times (the limit minus 512 MiB) to the limit, 201326592 bytes (192 MiB) to 939524096 bytes (896 MiB).\nFix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it, and so does a stack limit above 8 MiB for the child (`ulimit -s`, `LimitSTACK=`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-start"
+    "text": "restact: the process pool did not start (proof-memory-start).\nCause: a canary counts 704643072 bytes (672 MiB) of its data limit once its threads are up, which leaves 184549376 bytes (176 MiB) to grow, below the band of 0.5 times (the limit minus 512 MiB) to the limit, 201326592 bytes (192 MiB) to 939524096 bytes (896 MiB).\nFix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-start"
   },
   "proof-memory-low": {
     "values": {
@@ -382,6 +382,6 @@
       "soft": 1048576,
       "hard": 2097152
     },
-    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back, the stack limit (`ulimit -s`, `LimitSTACK=`) included.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
+    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
   }
 }

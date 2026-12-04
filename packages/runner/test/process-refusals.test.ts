@@ -152,7 +152,7 @@ const FIX: Record<string, string[]> = {
     "`LimitSTACK=`",
     "`--ulimit`",
   ],
-  "shell-limits": ["ulimit", "KiB", "seconds"],
+  "shell-limits": ["ulimit", "KiB", "seconds", "-s"],
   "shell-cd": ["/"],
   "canary-start": ["/bin/sh", "readlink"],
   "task-limit": ["taskLimit", "1024"],
@@ -160,7 +160,7 @@ const FIX: Record<string, string[]> = {
   "canary-breach": ["reinstall"],
   "canary-timeout": ["CPU"],
   "proof-control": ["memory.max", "memoryLimitBytes"],
-  "proof-memory-start": ["memoryLimitBytes", "`ulimit -s`", "`LimitSTACK=`"],
+  "proof-memory-start": ["memoryLimitBytes", "preloaded"],
   "proof-memory-low": ["launcher"],
   "proof-memory-unlimited": ["launcher"],
   "proof-canary-lost": ["memory.max", "memoryLimitBytes"],
@@ -168,7 +168,7 @@ const FIX: Record<string, string[]> = {
   "proof-end": ["SIGKILL", "`end`"],
   "proof-descriptors": ["descriptor"],
   "proof-environment": ["env -i"],
-  "proof-limits": ["launcher", "limits", "`ulimit -s`", "`LimitSTACK=`"],
+  "proof-limits": ["launcher", "limits", "stack"],
 };
 const assertFrozenRefusals = (rs: readonly Refusal[]) => {
   for (const r of rs) {
@@ -341,7 +341,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, CATALOGUE.length - OFFERS_UNCONTAINED.length);
+    assert.equal(rest.length, 23); // 50 codes less the 27 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -460,11 +460,11 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     "reach-secret-readable":
       "Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.",
     "shell-limits":
-      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.",
+      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.",
     "proof-limits":
-      "Fix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back, the stack limit (`ulimit -s`, `LimitSTACK=`) included.",
+      "Fix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.",
     "proof-memory-start":
-      "Fix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it, and so does a stack limit above 8 MiB for the child (`ulimit -s`, `LimitSTACK=`).",
+      "Fix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it.",
     "proof-descriptors":
       "Fix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.",
   };
@@ -654,7 +654,8 @@ describe("6a.O19 the fixture's values are told apart and its raw lines are the s
       "its stop of 805306368 bytes (768 MiB) or the limit of 1073741824 bytes (1024 MiB) allows",
     ],
     ["cgroup-pids", "pidsMax", "pidsCurrent", "allows 256 pids and holds 7"],
-    // The start is above the limit's band-edge plan: start, stop and both band edges differ, and a swap of any two shows.
+    // The start is above the limit's band-edge plan: start, stop and both band edges differ,
+    // so a swap of any two shows.
     [
       "proof-memory-start",
       "start",

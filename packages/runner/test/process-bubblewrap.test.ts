@@ -202,7 +202,7 @@ describe("6b.A02 judgeLayout", () => {
     HERE.map((e) => over.find((o) => o.path === e.path) ?? e);
   const byPath = (rs: readonly Refusal[]) =>
     rs
-      .map((r) => ({ code: r.code, ...valuesOf(r) }))
+      .map((r): Record<string, unknown> => ({ code: r.code, ...valuesOf(r) }))
       .sort((a, b) => String(a.path).localeCompare(String(b.path)));
   test("this machine's and Debian's layouts pass", () => {
     assert.deepEqual(judgeLayout(HERE), []);

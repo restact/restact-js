@@ -204,6 +204,8 @@ export type ProcEntry = Readonly<{
   argv?: readonly string[];
   nspid?: readonly number[];
   startTime?: bigint;
+  // The parent's pid in the pid namespace the host reads: the bubblewrap init's cross-check needs it.
+  ppid?: number;
 }>;
 
 // The pids whose command line a scan has to read: only an entry whose innermost NSpid is a pid a hello reported can

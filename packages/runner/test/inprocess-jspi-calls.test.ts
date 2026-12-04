@@ -135,6 +135,13 @@ test("JSPI mode: an import that never settles ends the call timeout at its deadl
   skip,
 }, async () => {
   const r = await makeJ({ ...opts, maxSuspended: 1 });
+  // One completed call first, so the 300 ms deadline does not pay the cold load.
+  okV(
+    await r.invoke(GET, enc(""), {
+      deadlineMs: D,
+      imports: { object: { get: async () => text("warm") } },
+    }),
+  );
   const g = gate<PV>();
   let entered = 0;
   let afterTimeout = 0;
@@ -144,7 +151,10 @@ test("JSPI mode: an import that never settles ends the call timeout at its deadl
       deadlineMs: 300,
       imports: {
         object: {
-          get: () => (entered++, g.wait),
+          get: () => {
+            entered++;
+            return g.wait;
+          },
           set: () => void afterTimeout++,
         },
       },
@@ -176,12 +186,25 @@ test("JSPI mode: a late rejection after the timeout is dropped, with no unhandle
   process.on("unhandledRejection", spy);
   try {
     const r = await makeJ(opts);
+    okV(
+      await r.invoke(GET, enc(""), {
+        deadlineMs: D,
+        imports: { object: { get: async () => text("warm") } },
+      }),
+    );
     const g = gate<PV>();
     let entered = 0;
     const e = err(
       await r.invoke(GET, enc(""), {
         deadlineMs: 200,
-        imports: { object: { get: () => (entered++, g.wait) } },
+        imports: {
+          object: {
+            get: () => {
+              entered++;
+              return g.wait;
+            },
+          },
+        },
       }),
     );
     assert.equal(entered, 1);
@@ -206,7 +229,15 @@ test("JSPI mode: a signal aborted while the call is suspended in an import ends 
   const p = r.invoke(verb("var v = obj.get('k'); obj.set('late', v); return 'done'"), enc(""), {
     deadlineMs: D,
     signal: ac.signal,
-    imports: { object: { get: () => (entered++, g.wait), set: () => void after++ } },
+    imports: {
+      object: {
+        get: () => {
+          entered++;
+          return g.wait;
+        },
+        set: () => void after++,
+      },
+    },
   });
   await until(() => entered === 1, "the import to be entered");
   const t0 = performance.now();
@@ -229,8 +260,18 @@ test("JSPI mode: two calls suspended at once each see only their own imports and
     const g = gate<PV>();
     const seen: string[] = [];
     const imports: JImports = {
-      identity: { subject: async () => (seen.push("subject"), who) },
-      object: { get: () => (seen.push("get"), g.wait) },
+      identity: {
+        subject: async () => {
+          seen.push("subject");
+          return who;
+        },
+      },
+      object: {
+        get: () => {
+          seen.push("get");
+          return g.wait;
+        },
+      },
     };
     return { g, seen, imports };
   };

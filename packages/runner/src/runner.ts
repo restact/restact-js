@@ -119,6 +119,9 @@ export type CallOptions = {
   heapBytes?: number;
 };
 
+// What `invoke` takes: the same options with imports that may suspend.
+export type AsyncCallOptions = Omit<CallOptions, "imports"> & { imports?: AsyncImports };
+
 // Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them. The call
 // starts the load, so a retry after the load lands succeeds.
 export class RunnerNotReadyError extends Error {
@@ -135,7 +138,8 @@ export type Runner = {
     source: string,
     opts?: { signal?: AbortSignal; correlationId?: string },
   ): Promise<Outcome<void>>;
-  invoke(source: string, input: Uint8Array, opts: CallOptions): Promise<Outcome<Uint8Array>>;
+  // `imports` may return promises where `asyncImports` is true; on the synchronous build a promise is host-error.
+  invoke(source: string, input: Uint8Array, opts: AsyncCallOptions): Promise<Outcome<Uint8Array>>;
   // In process only, for composition where the import must return bytes. Blocks the thread and cannot be
   // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules. Where
   // `asyncImports` is true it answers host-error without loading anything: the synchronous modules are not loaded.
@@ -181,7 +185,7 @@ export type AsyncSpare = { inst: InstanceLike<Promise<Uint8Array>>; slot: Slot }
 const runOn = (
   { inst, slot }: Spare,
   bytes: Uint8Array<ArrayBuffer>,
-  imports: Imports | undefined,
+  imports: AsyncImports | undefined,
   deadlineAt: number,
   sink: ((e: LogEntry) => void) | undefined,
   attested?: ReadonlySet<string>,
@@ -341,7 +345,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
 
   const run = async (
     frame: () => Uint8Array<ArrayBuffer>,
-    imports: Imports | undefined,
+    imports: AsyncImports | undefined,
     deadlineAt: number,
     sink?: (e: LogEntry) => void,
     signal?: AbortSignal,
@@ -432,7 +436,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     return r.ok ? { ok: true, value: undefined } : r;
   };
   // Shared by invoke and invokeSync. Options are read once: a getter must not change between check and use.
-  const prepare = (source: unknown, input: unknown, o: CallOptions | undefined) => {
+  const prepare = (source: unknown, input: unknown, o: AsyncCallOptions | undefined) => {
     if (typeof source !== "string") return badSource;
     const deadlineMs = o?.deadlineMs;
     const imports = o?.imports;

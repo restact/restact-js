@@ -68,7 +68,14 @@ test("a component's identity import that returns a promise gets the resolved val
   const r = await makeJ({ asyncImports: true });
   const e = await compiled(r, "identity");
   let called = 0;
-  const o = await run(r, e, "", { identity: { subject: async () => (called++, "alice") } });
+  const o = await run(r, e, "", {
+    identity: {
+      subject: async () => {
+        called++;
+        return "alice";
+      },
+    },
+  });
   assert.equal(called, 1, "the import was never reached");
   assert.equal(okV(o), "alice");
   await r.close();
@@ -101,11 +108,26 @@ test("a component's import that never settles ends the call timeout at its deadl
 }, async () => {
   const r = await makeJ({ asyncImports: true, maxSuspended: 1 });
   const e = await compiled(r, "objects");
+  // One completed run first, so the 300 ms deadline does not pay the runner's cold load.
+  okV(await run(r, e, "k", { object: { get: async () => ({ tag: "text", val: "warm" }) } }));
   const g = gate<PV>();
   let entered = 0;
   const t0 = performance.now();
   const f = err(
-    await run(r, e, "k", { object: { get: () => (entered++, g.wait) } }, { deadlineMs: 300 }),
+    await run(
+      r,
+      e,
+      "k",
+      {
+        object: {
+          get: () => {
+            entered++;
+            return g.wait;
+          },
+        },
+      },
+      { deadlineMs: 300 },
+    ),
   );
   const took = performance.now() - t0;
   assert.equal(entered, 1, "the import was never entered, so the timeout proves nothing");
@@ -137,7 +159,14 @@ for (const [holder, waiter] of [
     const entered: string[] = [];
     const mk = (id: string) => {
       const g = gate<PV>();
-      const imports: JImports = { object: { get: () => (entered.push(id), g.wait) } };
+      const imports: JImports = {
+        object: {
+          get: () => {
+            entered.push(id);
+            return g.wait;
+          },
+        },
+      };
       return { g, imports };
     };
     const call = (kind: string, imports: JImports) =>

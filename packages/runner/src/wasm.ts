@@ -14,6 +14,8 @@ import {
   type RunnerSource,
 } from "./load.ts";
 import {
+  type AsyncCallOptions,
+  type AsyncImports,
   type AsyncSpare,
   aborted,
   type CallOptions,
@@ -76,7 +78,7 @@ export function fuelImportAsync(invoke: (verb: string, input: Uint8Array) => Pro
   };
 }
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
-export type WasmCall = CallOptions & {
+export type WasmCall = AsyncCallOptions & {
   expectedSha256: string;
   fuel: number;
   memoryBytes: number;
@@ -102,7 +104,7 @@ export type WasmHost = {
   runOn(
     spare: Spare,
     bytes: Uint8Array<ArrayBuffer>,
-    imports: CallOptions["imports"],
+    imports: AsyncImports | undefined,
     deadlineAt: number,
     sink: CallOptions["onLog"],
     attested: ReadonlySet<string>,
@@ -116,7 +118,7 @@ export type WasmHost = {
     runOn(
       spare: AsyncSpare,
       bytes: Uint8Array<ArrayBuffer>,
-      imports: CallOptions["imports"],
+      imports: AsyncImports | undefined,
       deadlineAt: number,
       sink: CallOptions["onLog"],
       attested: ReadonlySet<string>,

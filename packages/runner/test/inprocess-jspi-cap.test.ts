@@ -35,7 +35,10 @@ function held(
     signal: o.signal,
     imports: {
       object: {
-        get: () => (entered.push(id), g.wait),
+        get: () => {
+          entered.push(id);
+          return g.wait;
+        },
       },
     },
   });

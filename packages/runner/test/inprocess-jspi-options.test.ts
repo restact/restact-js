@@ -5,16 +5,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  D,
-  err,
-  hasJspi,
-  type JRunner,
-  makeJ,
-  okV,
-  skipNoJspi,
-  source,
-} from "./inprocess-jspi-helpers.ts";
+import { D, err, hasJspi, makeJ, okV, skipNoJspi, source } from "./inprocess-jspi-helpers.ts";
 import { bytes, makeRunner, ok, text, verb, warm } from "./invoke-helpers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -81,7 +72,7 @@ test("asyncImports undefined is the same as omitted", async () => {
 
 for (const opt of ["maxSuspended", "maxQueue"]) {
   for (const bad of [0, -1, 1.5, Number.NaN, "2", Number.POSITIVE_INFINITY]) {
-    // maxQueue 0 is the pool's own valid value, and the ADR does not say whether the runner takes it, so it is not tested.
+    // maxQueue 0 is valid (the lifecycle test covers it).
     if (opt === "maxQueue" && bad === 0) continue;
     test(`${opt}: ${String(bad)} throws at construction in JSPI mode`, {
       skip: skipNoJspi,

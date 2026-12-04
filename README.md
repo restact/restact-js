@@ -95,6 +95,8 @@ verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAsse
 artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
 `restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
+While verbs are writable, each discovery entry carries `ownedByCaller` (token `verb-owned-by-caller`); the rule is in the
+[core README](packages/core/README.md#ownedbycaller) and [ADR 0034](docs/decisions/0034-owned-by-caller-writers.md).
 
 Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
 a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`, for

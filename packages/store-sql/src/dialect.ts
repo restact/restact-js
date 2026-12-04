@@ -22,7 +22,8 @@ export type Dialect = {
   boundWrite: "with" | "batch";
 };
 
-// The columns of a verb header, which a lookup reads and a definition's code and extra are not part of.
+// The columns of a verb header, which a lookup reads. They include extra, which carries the codeBy and declBy writers;
+// the definition's code is not part of them.
 export const HEADER_COLS =
   "x.pattern, x.name, x.declarations, x.owner, x.policy, x.version, x.extra";
 

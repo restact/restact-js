@@ -17,19 +17,14 @@
 //
 // Bounds, by construction:
 //  - No test grows past its own stop plus one 64 MiB request: a canary stops itself at the stop it is given (R15 1120
-//    MiB
-//    with no data limit by design, then its 64 MiB request is granted: about 1481 MiB resident in the 2 GiB scope; R16
-//    growerStop(896 MiB, V0) from the host's read of each canary's VmData, 32 MiB short of the limit, and the data
-//    limit
-//    refuses the 64 MiB request that follows: about 2058 MiB resident in the 3 GiB scope when it fails).
+//    MiB with no data limit by design, then its 64 MiB request is granted: about 1481 MiB resident in the 2 GiB scope;
+//    R16 growerStop(896 MiB, V0) from the host's read of each canary's VmData, 32 MiB short of the limit, and the data
+//    limit refuses the 64 MiB request that follows: about 2058 MiB resident in the 3 GiB scope when it fails).
 //  - At most 3 canaries alive at once in every test (R17's proof: 6 in all), each with a process group of its own,
-//    ended
-//    by a group SIGKILL; RLIMIT_CPU 300 s is only the backstop of a looping canary. The finally of each test
-//    group-kills
-//    every canary it started and waits at most 1 s for each.
+//    ended by a group SIGKILL; RLIMIT_CPU 300 s is only the backstop of a looping canary. The finally of each test
+//    group-kills every canary it started and waits at most 1 s for each.
 //  - R14 starts one idle canary outside its group on purpose; its stdin is a FIFO that never ends, so only the
-//    finally's
-//    signal to the pid found by its id ends it, and the test then asserts that no process holds the id.
+//    finally's signal to the pid found by its id ends it, and the test then asserts that no process holds the id.
 //  - Every wait has a timeout and no loop starts a canary: every count is written at its test.
 //  - proof.ts's shapes are the ones process-proof.test.ts lists at its marker line.
 import assert from "node:assert/strict";
@@ -94,7 +89,7 @@ test("6a.R14 B3, 1 idle canary outside its group: the end check says proof-end (
     spawns.push(c.spawned);
     id = c.spawned.id;
     const hello = await awaitReady(c);
-    const found = await find(readProcEntries(), c, hello);
+    const found = await find(readProcEntries([hello]), c, hello);
     // The premise: the canary is not in the group the host would kill.
     const pgrp = parseStat(readFileSync(`/proc/${found.pid}/stat`, "utf8"))?.pgrp;
     assert.notEqual(pgrp, c.spawned.pid, "the canary left the spawned process's group");
@@ -126,7 +121,7 @@ test("6a.R15 B3, 1 canary with no data limit: it grows to its own stop of 1120 M
     const c = await startCanary({ dataBytes: "unlimited" });
     spawns.push(c.spawned);
     const hello = await awaitReady(c);
-    const found = await find(readProcEntries(), c, hello);
+    const found = await find(readProcEntries([hello]), c, hello);
     const stop = 1120 * MIB;
     const t0 = performance.now();
     const answer = await awaitAnswer(c, { k: "grow", stopBytes: stop }, 30_000);
@@ -155,10 +150,9 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
   timeout: 60_000,
 }, async (t) => {
   // Bounds: class B3, 2 canaries alive at once (2 in all), a data limit of 896 MiB each, a stop that growerStop plans
-  // from
-  // each canary's own VmData (768 MiB on Node 22, 224 to 256 MiB on Node 24), then one 64 MiB request that the limit
-  // refuses; a failure (the request granted) is about 2058 MiB resident in a 3 GiB scope; timeout 60 s. The finally
-  // group-kills both, at most 1 s each.
+  // from each canary's own VmData (768 MiB on Node 22, 224 to 256 MiB on Node 24), then one 64 MiB request that the
+  // limit refuses; a failure (the request granted) is about 2058 MiB resident in a 3 GiB scope; timeout 60 s. The
+  // finally group-kills both, at most 1 s each.
   const spawns: Spawned[] = [];
   try {
     const { readProcEntries, awaitAnswer } = await loadProof();
@@ -168,7 +162,7 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     spawns.push(b.spawned);
     const cs = [a, b] as const;
     const hellos = await Promise.all(cs.map((c) => awaitReady(c)));
-    const entries = readProcEntries();
+    const entries = readProcEntries(hellos);
     const found = await Promise.all(cs.map((c, i) => find(entries, c, hellos[i] as number)));
     // The host plans each stop from its own read of the canary's VmData, the read the proof makes after the state.
     const before = found.map((f) => vmDataBytes(f.pid));

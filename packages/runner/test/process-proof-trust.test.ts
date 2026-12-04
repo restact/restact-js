@@ -1,9 +1,9 @@
-// Task 6a.7 review: the host-side trust decisions of the startup proof (ADR 0024 section 6) as pure functions. A canary is
-// hostile, so what the host reads for itself decides over what the canary reports, and a read that is denied or a
-// process that is gone never counts as a pass. Nothing here starts a process, a worker or a timer.
+// The host-side trust decisions of the startup proof (ADR 0024 section 6) as pure functions. A canary is hostile, so
+// what the host reads for itself decides over what the canary reports, and a read that is denied or a process that is
+// gone never counts as a pass. Nothing here starts a process, a worker or a timer.
 //
 // Names and shapes these tests fix (all exported from src/process/proof.ts):
-//   judgeLoopEnd({ buffered, after })            bytes still buffered on a looping canary's channel, events after the loop
+//   judgeLoopEnd({ buffered, after })            bytes still buffered on a looping canary's channel, events after it
 //   judgeHeld(vm | undefined, reported, limit | "unlimited", stop)   the host's VmData read against the canary's figure
 //   judgeHostState({ pid, fd3, environ })        fd3: "open" | "closed" | "gone" | { denied: errno };
 //                                                 environ: text | { denied: errno }
@@ -251,12 +251,25 @@ describe("6a.R27 the proof's steps call each decision", () => {
     .split("\n")
     .filter((l) => !/^\s*\/\//.test(l))
     .join("\n");
-  const calls = (name: string): number => source.split(new RegExp("\\b" + name + "\\(")).length - 1;
+  const count = (re: RegExp): number => source.split(re).length - 1;
+  // The four judgements are called as check(name(...)): a call whose result is dropped does not match. A definition
+  // of readHostState does not count as a call.
+  const calls = (name: string): number =>
+    name === "readHostState"
+      ? count(/\breadHostState\(/) - count(/\bfunction\s+readHostState\(/)
+      : count(
+          new RegExp(
+            ["judgeHeld", "judgeHostState", "judgeLoopEnd", "judgeGrowRoom"].includes(name)
+              ? "\\bcheck\\(\\s*" + name + "\\("
+              : "\\b" + name + "\\(",
+          ),
+        );
   for (const [name, atLeast] of [
     ["judgeHeld", 3], // the growers after the grow, after the ping, and the control
     ["judgeHostState", 1],
     ["judgeLoopEnd", 2], // the first grower, and the end canaries
     ["judgeGrowRoom", 1],
+    ["readHostState", 1], // state() reads the host's facts through it
     ["findStrays", 1],
     ["pidsToIdentify", 1],
   ] as const) {

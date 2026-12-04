@@ -665,8 +665,8 @@ describe("6a.R07 judgeState", () => {
 describe("6a.R08 a failure's rejection, through the pure seam", () => {
   // The seams: startProof(i) throws ProcessPoolRefusedError for the static list and otherwise returns the plan, so no
   // canary is planned after a static failure; runJudgements(steps) runs steps in order and throws a
-  // ProcessPoolRefusedError
-  // holding the first refusal alone, without calling a later step. src/node/process/proof.ts drives the real steps.
+  // ProcessPoolRefusedError holding the first refusal alone, without calling a later step. src/node/process/proof.ts
+  // drives the real steps.
   const staticRefusals: readonly Refusal[] = [
     {
       code: "cgroup-oom-group",
@@ -762,10 +762,10 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
 //    inside each test, so a missing module fails that test and not the pure tests above.
 //  - The shapes of src/node/process/proof.ts that these tests fix (the implementer follows them):
 //      LiveCanary = { spawned: Spawned; started: Started }      (spawnChild's and awaitStart's results)
-//      readProcEntries(): ProcEntry[]                           one scan of the host's own /proc
+//      readProcEntries(helloPids): ProcEntry[]                  one scan of the host's own /proc
 //      awaitAnswer(c, probe, ms): Promise<Answer>               sends the probe through c.started.channel, writes it,
-//        and waits; Answer = { k: "report"; report } | { k: "timeout"; ms } | { k: "died"; status } | { k: "breach";
-//        why }
+//        and waits; Answer = { k: "report"; report } | { k: "timeout"; ms } | { k: "died"; status } |
+//        { k: "breach"; why }
 //      endCanary(c, { pid, startTime }): Promise<Refusal | undefined>   the group kill, then judgeEnd's checks
 //      prove(i): ProofInput gains onSpawn?: (s: Spawned) => void, called once per canary right after its spawn
 const loadProof = () => import("../src/node/process/proof.ts");
@@ -815,7 +815,7 @@ test(
       const b = await startCanary();
       spawns.push(b.spawned);
       const [helloA, helloB] = await Promise.all([awaitReady(a), awaitReady(b)]);
-      const entries = readProcEntries();
+      const entries = readProcEntries([helloA, helloB]);
       for (const [c, hello] of [
         [a, helloA],
         [b, helloB],
@@ -841,8 +841,7 @@ test(
   live,
   async () => {
     // Bounds: class B2, 2 canaries alive at once (2 in all), both spin one core until the kill (RLIMIT_CPU 300 s is
-    // only
-    // the backstop), timeout 30 s, finally group-kills both and waits at most 1 s each.
+    // only the backstop), timeout 30 s, finally group-kills both and waits at most 1 s each.
     const spawns: Spawned[] = [];
     try {
       const { readProcEntries, endCanary } = await loadProof();
@@ -851,7 +850,7 @@ test(
       const b = await startCanary();
       spawns.push(b.spawned);
       const hellos = await Promise.all([awaitReady(a), awaitReady(b)]);
-      const entries = readProcEntries();
+      const entries = readProcEntries(hellos);
       const cs = [a, b] as const;
       const found = cs.map((c, i) => findChild(entries, c.spawned.argv, hellos[i] as number));
       for (const f of found) assert.equal(f.k, "one", show(f));
@@ -890,9 +889,8 @@ test(
   live,
   async () => {
     // Bounds: class B2, 1 process alive at once (the control's shell, which exits at once; 1 spawn in all), timeout
-    // 30 s,
-    // finally group-kills it and waits at most 1 s. hard-data-limit.sh lowers the data limit below what the control's
-    // shell must set, so the shell's `ulimit -d unlimited` fails before any Node starts.
+    // 30 s, finally group-kills it and waits at most 1 s. hard-data-limit.sh lowers the data limit below what the
+    // control's shell must set, so the shell's `ulimit -d unlimited` fails before any Node starts.
     const spawns: Spawned[] = [];
     try {
       const { prove } = await loadProof();
@@ -960,8 +958,8 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
         codes.join(","),
     );
     // The proof reads the shell's report from the stderr head, which is 4,096 bytes (6a.C15), and a host with no
-    // wrapper
-    // makes the shell print far more than that: the list can be shorter than the set 6a.L16 computes, never longer.
+    // wrapper makes the shell print far more than that: the list can be shorter than the set 6a.L16 computes, never
+    // longer.
     const tree = {
       base: host.root,
       root: host.root,

@@ -626,11 +626,12 @@ describe("6a.O19 the fixture's values are told apart and its raw lines are the s
   const pairs: [string, string, string, string][] = [
     ["shell-limits", "soft", "hard", "at soft 60 and hard 120"],
     ["proof-limits", "soft", "hard", "at soft 1048576 and hard 2097152"],
+    // reached equals stop in the sample (a grower stops itself at the limit plus 16 MiB), so the pair is stop and limit.
     [
       "proof-memory-unlimited",
-      "reached",
       "stop",
-      "reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB)",
+      "limit",
+      "was stopped at 1090519040 bytes (1040 MiB), above the limit of 1073741824 bytes (1024 MiB)",
     ],
     ["cgroup-pids", "pidsMax", "pidsCurrent", "allows 256 pids and holds 7"],
   ];

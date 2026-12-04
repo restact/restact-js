@@ -308,27 +308,27 @@
   },
   "proof-control": {
     "values": {
-      "reached": 402653184,
-      "controlBytes": 671088640,
+      "reached": 805306368,
+      "controlBytes": 1342177280,
       "died": "no"
     },
-    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 402653184 bytes (384 MiB) where it had to reach 1.25 times the limit, 671088640 bytes (640 MiB); it did not die.\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
+    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 805306368 bytes (768 MiB) where it had to reach 1.25 times the limit, 1342177280 bytes (1280 MiB); it did not die.\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
   },
   "proof-memory-low": {
     "values": {
       "reached": 100663296,
-      "bandLow": 201326592,
-      "bandHigh": 402653184
+      "bandLow": 268435456,
+      "bandHigh": 1073741824
     },
-    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band of 0.5 to 1 times the limit, 201326592 bytes (192 MiB) to 402653184 bytes (384 MiB).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
+    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band of 0.5 times (the limit minus 512 MiB) to the limit, 268435456 bytes (256 MiB) to 1073741824 bytes (1024 MiB).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
   },
   "proof-memory-unlimited": {
     "values": {
       "reached": 1090519040,
-      "stop": 1073741824,
-      "limit": 536870912
+      "stop": 1090519040,
+      "limit": 1073741824
     },
-    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
+    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1090519040 bytes (1040 MiB) and was stopped at 1090519040 bytes (1040 MiB), above the limit of 1073741824 bytes (1024 MiB), so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
   },
   "proof-canary-lost": {
     "values": {

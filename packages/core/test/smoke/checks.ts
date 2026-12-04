@@ -1,6 +1,7 @@
 // Shared by the Deno, Bun and workerd core smokes; runs on each and on Node (workerd's checks run from Node).
 // Raw sockets, because fetch() would normalize the path and add a Host before the server saw it.
 import { connect } from "node:net";
+import { ASYNC_IMPORTS } from "../../../runner/test/smoke/expect.ts";
 
 export type Runtime = "deno" | "bun" | "workerd";
 
@@ -60,7 +61,7 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   try {
     reported = JSON.parse(imp.body.slice(imp.body.indexOf("{"), imp.body.lastIndexOf("}") + 1));
   } catch {}
-  const want = rt !== "bun";
+  const want = ASYNC_IMPORTS[rt];
   check(
     `asyncImports is ${want} on ${rt}`,
     imp.status === 200 && reported.asyncImports === want,

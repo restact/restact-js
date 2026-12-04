@@ -10,7 +10,7 @@ const modules: [string, "esModule" | "wasm" | "data" | "json"][] = [
 ];
 for (const f of readdirSync(join(pkg, "src")))
   if (f.endsWith(".ts")) modules.push([`src/${f}`, "esModule"]);
-modules.push(["test/smoke/checks.ts", "esModule"]);
+modules.push(["test/smoke/checks.ts", "esModule"], ["test/smoke/expect.ts", "esModule"]);
 // Recursive: the wasm verbs' compiler and runner live in gen/wasm_compiler/ and gen/wasm_runner/.
 for (const f of readdirSync(join(pkg, "gen"), { recursive: true }) as string[]) {
   if (f.endsWith(".js")) modules.push([`gen/${f}`, "esModule"]);

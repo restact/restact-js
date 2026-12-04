@@ -43,6 +43,7 @@ import artifacts from "../fixtures/wasm/artifacts.json";
 import handler from "../fixtures/wasm/http-handler.wasm";
 import probe from "../fixtures/wasm/probe.wasm";
 import { smoke } from "./checks.ts";
+import { ASYNC_IMPORTS } from "./expect.ts";
 
 export default {
   async fetch() {
@@ -97,7 +98,7 @@ export default {
             artifacts.probe,
             new Uint8Array(handler),
             artifacts["http-handler"],
-            true,
+            ASYNC_IMPORTS.workerd,
           )
         ).join("\n"),
       );

@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
+import { ASYNC_IMPORTS } from "./expect.ts";
 
 const artifacts = JSON.parse(
   readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
@@ -16,7 +17,7 @@ const log = await smoke(
   artifacts.probe,
   new Uint8Array(readFileSync(new URL("../fixtures/wasm/http-handler.wasm", import.meta.url))),
   artifacts["http-handler"],
-  true, // Bun 1.4 has WebAssembly.Suspending and promising
+  ASYNC_IMPORTS.bun,
 );
 r.close();
 console.log(log.join("\n"));

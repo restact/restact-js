@@ -817,7 +817,7 @@ describe("6a.O21 a value cannot forge a line, and a code outside the catalogue i
     }
   }
   // A bare TypeError from an engine (reading a property of undefined) would pass a plain TypeError check.
-  test("a code that is not one of the 49 throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
+  test("a code that is not in the catalogue throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
     for (const code of ["nope", "", "constructor", "__proto__", "toString", "NOT-LINUX"]) {
       const bad = { code, values: {} } as unknown as Refusal;
       assert.throws(() => refusalText(bad), restactTypeError, code);

@@ -6,6 +6,7 @@ import { memoryLedger } from "../src/index.ts";
 
 type Maybe<T> = T | Promise<T>;
 export type Settle = {
+  scope: string;
   holder: string;
   result: LedgerReplay | undefined;
   // Whether the request's signal was already aborted when the core called, so a test can tell a bound of its own from the request's.
@@ -17,7 +18,7 @@ export function recordingLedger(
   o: {
     inner?: RequestLedger;
     claim?: (c: LedgerClaim, inner: RequestLedger) => Maybe<LedgerAnswer>;
-    sweep?: (now: number, limit: number) => Maybe<number>;
+    sweep?: (now: number, limit: number, opts?: { signal?: AbortSignal }) => Maybe<number>;
     // true leaves the optional `sweep` method off the ledger.
     noSweep?: boolean;
   } = {},
@@ -39,6 +40,7 @@ export function recordingLedger(
     },
     accept: (kind, scope, holder, now, retainUntil, result, opts) => {
       accepts.push({
+        scope,
         holder,
         result,
         aborted: opts?.signal?.aborted,
@@ -49,6 +51,7 @@ export function recordingLedger(
     },
     release: (kind, scope, holder, now, opts) => {
       releases.push({
+        scope,
         holder,
         result: undefined,
         aborted: opts?.signal?.aborted,
@@ -64,7 +67,7 @@ export function recordingLedger(
           sweep: (now: number, limit: number, opts?: { signal?: AbortSignal }) => {
             sweeps.push({ now, limit });
             wake();
-            return o.sweep ? o.sweep(now, limit) : (inner.sweep?.(now, limit, opts) ?? 0);
+            return o.sweep ? o.sweep(now, limit, opts) : (inner.sweep?.(now, limit, opts) ?? 0);
           },
         }),
   };

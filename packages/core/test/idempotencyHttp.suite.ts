@@ -6,7 +6,15 @@ import { connect } from "node:net";
 import { after, before, describe, it, mock } from "node:test";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
-import type { Core, CoreOptions, Principal, PrincipalProvider } from "../src/index.ts";
+import type {
+  Core,
+  CoreOptions,
+  LedgerAnswer,
+  LedgerClaim,
+  Principal,
+  PrincipalProvider,
+  RequestLedger,
+} from "../src/index.ts";
 import { createCore, memoryLedger, memoryStore } from "../src/index.ts";
 import { MAX_INPUT } from "../src/invoke.ts";
 import { NOTHING_RAN } from "../src/texts.ts";
@@ -61,8 +69,9 @@ function counting(inner: object) {
       return typeof v === "function" ? v.bind(t) : v;
     },
   });
-  // The latch opens itself after `ms`, so a server that never answers 409 fails the test instead of hanging it.
-  const hold = (ms = 4000) => {
+  // The latch opens itself after `ms`, so a server that never answers 409 fails the test instead of hanging it. Generous:
+  // a passing run opens it by hand, and a loaded machine must not open it before the duplicate has been sent.
+  const hold = (ms = 20_000) => {
     let open!: () => void;
     const timer = setTimeout(() => open(), ms);
     st.held = new Promise<void>((r) => {
@@ -677,6 +686,7 @@ export function idempotencySuite(a: Adapter) {
       assert.equal(g.status, 503, g.text);
       assert.equal(problem(g).restact_code, "unavailable");
       assert.ok(String(problem(g).detail).includes(NOTHING_RAN), g.text);
+      assert.equal(g.headers.get("retry-after"), "1", "a client told to retry is told when");
     };
 
     for (const [name, claim] of [
@@ -688,6 +698,9 @@ export function idempotencySuite(a: Adapter) {
         },
       ],
       ["a claim that rejects", () => Promise.reject(new Error("secret-ledger-internals"))],
+      ["an unknown answer", () => ({ state: "secret-ledger-internals" }) as never],
+      // A done entry whose result is gone is a store fault, not leave to run the verb unclaimed (orchestrator ruling).
+      ["done with no stored result", () => ({ state: "done" as const })],
     ] as const) {
       it(`${name}: 503 unavailable with the "nothing ran" text, and the verb does not run`, async () => {
         const rec = recordingLedger({ claim });
@@ -703,7 +716,6 @@ export function idempotencySuite(a: Adapter) {
             "no ledger text reaches the client",
           );
           assert.equal(r.st.runs, runs, "the verb did not run");
-          if (name === "full") assert.equal(g.headers.get("retry-after"), "1");
         } finally {
           await r.close();
         }
@@ -730,46 +742,122 @@ export function idempotencySuite(a: Adapter) {
       }
     });
 
-    it("accept and release are not bound by the request's signal: an aborted request still settles its claim within 5 s", async () => {
+    // The request deadline expires during the run (a pool loop with a wall limit past it), so the request's signal is
+    // aborted by the time the claim is settled; a release that borrowed that signal would be dead on arrival.
+    it("release is not bound by the request's signal: a request whose deadline passed mid-run still gives the claim back", async () => {
       const rec = recordingLedger();
-      const r = await rig(a, "runner", { ledger: rec.ledger });
+      const r = await rig(a, "pool", { ledger: rec.ledger, requestTimeoutMs: 1500 });
       try {
-        await r.deploy("a:slow", Q, SRC.rand);
+        await r.deploy("a:rand", Q, SRC.rand);
+        await r.deploy("a:spin", `${Q}&wall_ms=20000`, SRC.loop);
+        // Warm the pool so the deadline is spent in the verb and not in a worker's start.
+        assert.equal((await call(r, "a:rand")).status, 200);
         const k = key();
-        const open = r.hold();
-        const ac = new AbortController();
-        const first = r
-          .send("/v1/a:slow", {
-            method: "POST",
-            headers: { "content-type": "text/plain", "idempotency-key": k },
-            body: "x",
-            signal: ac.signal,
-          })
-          .catch(() => undefined);
-        await r.entered(1);
-        ac.abort();
-        await first;
-        // Let the server notice the disconnect before the verb finishes.
-        await new Promise((res) => setTimeout(res, 200));
-        open();
-        await rec.until(
-          () => rec.accepts.length + rec.releases.length > 0,
-          5000,
-          "accept or release",
+        const runs = r.st.runs;
+        const first = await call(r, "a:spin", { key: k });
+        assert.equal(first.status, 504, first.text);
+        assert.equal(
+          r.st.runs,
+          runs + 1,
+          "the verb ran and the deadline ended it (the intercept fired)",
         );
-        for (const s of [...rec.accepts, ...rec.releases]) {
-          assert.notEqual(
-            s.aborted,
-            true,
-            "the bookkeeping write ran under a signal that was already aborted",
-          );
-        }
-        const again = await call(r, "a:slow", { key: k });
+        assert.equal(rec.claims.length, 1);
+        const rel = rec.releases[0];
+        assert.ok(rel, "the claim was released");
+        assert.equal(rel.holder, rec.claims[0]?.holder);
+        assert.equal(rel.hadSignal, true, "the write carries a bound of its own");
+        assert.equal(rel.aborted, false, "the write ran under a signal that was already aborted");
+        const again = await call(r, "a:spin", { key: k });
         assert.notEqual(again.status, 409, "the claim did not stay in flight");
+        assert.equal(again.status, 504);
+        assert.equal(r.st.runs, runs + 2, "the repeat ran");
       } finally {
         await r.close();
       }
     });
+  });
+
+  describe(`Idempotency-Key over ${a.name}: a claim that landed in the store but did not answer well`, () => {
+    // The store commits the claim and then the answer goes wrong; only the core knows the holder, so only the core can
+    // give it back. Left alone the key reads in-flight (409) for the whole lease.
+    const landed = async (
+      how: (late: Promise<void>) => (c: LedgerClaim, inner: RequestLedger) => Promise<LedgerAnswer>,
+      expect: { status: number; text?: boolean },
+      o: { requestTimeoutMs?: number } = {},
+    ) => {
+      let calls = 0;
+      let wake!: () => void;
+      const late = new Promise<void>((res) => {
+        wake = res;
+      });
+      const mk = how(late);
+      // Only the first claim misbehaves; the repeat meets a plain ledger.
+      const rec = recordingLedger({
+        claim: (c, inner) => (++calls === 1 ? mk(c, inner) : inner.claim(c)),
+      });
+      const r = await rig(a, "runner", { ledger: rec.ledger, ...o });
+      try {
+        await r.deploy("a:rand", Q, SRC.rand);
+        const runs = r.st.runs;
+        const k = key();
+        const first = await call(r, "a:rand", { key: k });
+        wake();
+        assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
+        assert.equal(first.status, expect.status, first.text);
+        if (expect.text) {
+          assert.ok(String(problem(first).detail).includes(NOTHING_RAN), first.text);
+          assert.equal(first.headers.get("retry-after"), "1");
+        }
+        assert.equal(r.st.runs, runs, "the verb did not run");
+        const c = rec.claims[0];
+        assert.ok(c);
+        assert.equal(rec.releases.length, 1, "the claim was released");
+        assert.equal(rec.releases[0]?.scope, c.scope);
+        assert.equal(rec.releases[0]?.holder, c.holder, "with the holder the core generated");
+        const again = await call(r, "a:rand", { key: k });
+        assert.notEqual(again.status, 409, "the claim was released, not left in flight");
+        assert.equal(again.status, 200, again.text);
+        assert.equal(r.st.runs, runs + 1, "the repeat ran");
+      } finally {
+        wake();
+        await r.close();
+      }
+    };
+
+    it("the claim commits and then throws: 503 nothing ran, released, the repeat runs", () =>
+      landed(
+        () => async (c, inner) => {
+          await inner.claim(c);
+          throw new Error("connection reset after commit");
+        },
+        { status: 503, text: true },
+      ));
+    it("the claim commits and then rejects: 503 nothing ran, released, the repeat runs", () =>
+      landed(
+        () => async (c, inner) => {
+          await inner.claim(c);
+          return Promise.reject(new Error("connection reset after commit"));
+        },
+        { status: 503, text: true },
+      ));
+    it("the claim commits but answers after the request deadline: 504, released, the repeat runs", () =>
+      landed(
+        (late) => async (c, inner) => {
+          const a = await inner.claim(c);
+          await late;
+          return a;
+        },
+        { status: 504 },
+        { requestTimeoutMs: 1500 },
+      ));
+    it("the claim commits and the answer is unknown: 503 nothing ran, released, the repeat runs", () =>
+      landed(
+        () => async (c, inner) => {
+          await inner.claim(c);
+          return { state: "committed-maybe" } as never;
+        },
+        { status: 503, text: true },
+      ));
   });
 
   describe(`Idempotency-Key over ${a.name}: the claim, and options`, () => {
@@ -863,16 +951,24 @@ export function idempotencySuite(a: Adapter) {
       const stuck = new Promise<number>((res) => {
         release = () => res(0);
       });
-      const { rec, r } = await setup(() => stuck);
+      let sweepSignal: AbortSignal | undefined;
+      const { rec, r } = await setup((_n, _l, opts) => {
+        sweepSignal = opts?.signal;
+        return stuck;
+      });
       try {
+        // Under the core's own 5 s settle bound, so a core that awaits the sweep (even bounded) loses this race.
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const g = await Promise.race([
           call(r, "a:rand", { key: key() }),
-          new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error("the response waited on sweep")), 8000),
-          ),
-        ]);
+          new Promise<never>((_, rej) => {
+            timer = setTimeout(() => rej(new Error("the response waited on sweep")), 3500);
+          }),
+        ]).finally(() => clearTimeout(timer));
         assert.equal(g.status, 200, g.text);
         assert.equal(rec.sweeps.length, 1, "sweep was called (the intercept fired)");
+        assert.ok(sweepSignal, "sweep is handed a signal");
+        assert.equal(sweepSignal.aborted, false, "the response did not wait out the sweep's bound");
       } finally {
         release();
         await r.close();
@@ -953,6 +1049,24 @@ export function idempotencyOptionTests() {
       it(`maxResultBytes ${v} is a TypeError naming it`, () =>
         refuses({ ledger: memoryLedger(), maxResultBytes: v }, "maxResultBytes"));
     }
+    // A mistyped member would otherwise fall back to a default silently, and a host believing it capped the store would not be.
+    for (const v of [5, "x", [], [1]]) {
+      it(`caps ${JSON.stringify(v)} is not a plain object: a TypeError naming caps`, () =>
+        refuses({ ledger: memoryLedger(), caps: v }, "caps"));
+    }
+    for (const m of ["ownercount", "owner_count", "totalbytes", "extra"]) {
+      it(`an unknown caps member ${m} is a TypeError naming it`, () =>
+        refuses({ ledger: memoryLedger(), caps: { [m]: 1 } }, m));
+    }
+    it("the caps members the contract names, and an empty caps, are accepted", () => {
+      assert.doesNotThrow(() =>
+        make({
+          ledger: memoryLedger(),
+          caps: { ownerCount: 1, ownerBytes: 1, totalCount: 1, totalBytes: 1 },
+        }),
+      );
+      assert.doesNotThrow(() => make({ ledger: memoryLedger(), caps: {} }));
+    });
     it("the ends of both ranges are accepted", () => {
       assert.doesNotThrow(() =>
         make({ ledger: memoryLedger(), retentionMs: 1000, maxResultBytes: 1 }),

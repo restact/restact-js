@@ -151,8 +151,10 @@ test("a missing runner wasm fails", slow, async () => {
 });
 
 // The pair loads lazily, for wasm verbs only, so no verb call would notice it gone. One half per run, so a
-// check that covers only one of the two maps is caught.
-for (const half of ["wasm_compiler", "wasm_runner"]) {
+// check that covers only one of the two maps is caught. The two JSPI builds load only in workerd's child isolate, so
+// again only their hashes show a file gone (W5e, #314). The first file of each JSPI map is a conditional-host-import
+// core, hence the wider pattern.
+for (const half of ["wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runner_jspi"]) {
   test(`a missing ${half} module fails`, slow, async () => {
     const bad = rewrite("@restact/runner", (p) => {
       const dir = join(p, "gen", half);
@@ -163,7 +165,7 @@ for (const half of ["wasm_compiler", "wasm_runner"]) {
     await rejectsAt(
       smoke("hono", bad),
       "import",
-      new RegExp(`gen/${half}/${half}\\.core\\d*\\.wasm is missing`),
+      new RegExp(`gen/${half}/${half}\\..*\\.wasm is missing`),
     );
   });
 }

@@ -1,9 +1,9 @@
 // The tarball loads only gen/ at runtime; the 1 MB+ vendored component is build input, not payload.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PKG } from "./helpers.ts";
+import { ensureGen, PKG } from "./helpers.ts";
 
 test("package files ship vendor/js_runner.json but not the vendored wasm", () => {
   const { files } = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {
@@ -41,4 +41,87 @@ test("package.json exports ./contract at dist/contract", () => {
     types: "./dist/contract/index.d.ts",
     default: "./dist/contract/index.js",
   });
+});
+
+// W5e (#314, packaging decisions sections 1 and 3): the export map of the workerd driver. The manifest is the contract a
+// bundler reads, so each case reads package.json and nothing else.
+const manifest = () =>
+  JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {
+    private?: boolean;
+    files: string[];
+    exports: Record<string, Record<string, string>>;
+  };
+const CHILDREN = ["js", "wr", "cc"] as const;
+const WORKERD_KEYS = [
+  "./workerd",
+  "./workerd/executor",
+  ...CHILDREN.map((k) => `./workerd/${k}-child`),
+];
+
+test("exports ./workerd is the front at dist/workerd/index", () => {
+  assert.deepEqual(manifest().exports["./workerd"], {
+    types: "./dist/workerd/index.d.ts",
+    default: "./dist/workerd/index.js",
+  });
+});
+
+test("exports ./workerd/executor is the executor script entry at dist/workerd/executor-script", () => {
+  assert.deepEqual(manifest().exports["./workerd/executor"], {
+    types: "./dist/workerd/executor-script.d.ts",
+    default: "./dist/workerd/executor-script.js",
+  });
+});
+
+for (const kind of CHILDREN) {
+  test(`exports ./workerd/${kind}-child is the generated bundle at gen/workerd/${kind}-child`, () => {
+    assert.deepEqual(manifest().exports[`./workerd/${kind}-child`], {
+      types: `./gen/workerd/${kind}-child.d.ts`,
+      default: `./gen/workerd/${kind}-child.js`,
+    });
+  });
+}
+
+// A pattern key would export any future file of its shape without a review, and check-pack.mts cannot read one.
+test("the export keys are exactly the three existing and the five workerd ones, with no pattern and no source target", () => {
+  const { exports } = manifest();
+  assert.deepEqual(
+    Object.keys(exports).sort(),
+    [".", "./node", "./contract", ...WORKERD_KEYS].sort(),
+  );
+  for (const [key, conds] of Object.entries(exports)) {
+    assert.ok(!key.includes("*"), `${key} is a pattern key`);
+    assert.deepEqual(Object.keys(conds).sort(), ["default", "types"], `${key} conditions`);
+    for (const target of Object.values(conds))
+      assert.ok(
+        !/^\.\/(src|test|scripts|vendor)\//.test(target),
+        `${key} points at ${target}, which is not shipped`,
+      );
+  }
+});
+
+test("every dist export target has its src module and every gen target exists after ensureGen", () => {
+  const gen = ensureGen();
+  assert.ok(gen);
+  const { exports } = manifest();
+  for (const key of WORKERD_KEYS) assert.ok(exports[key], `exports has no ${key}`);
+  for (const [key, conds] of Object.entries(exports))
+    for (const target of Object.values(conds)) {
+      const dist = /^\.\/dist\/(.+)\.(?:d\.ts|js)$/.exec(target);
+      if (dist)
+        assert.ok(existsSync(join(PKG, "src", `${dist[1]}.ts`)), `${key}: no src/${dist[1]}.ts`);
+      else if (target.startsWith("./gen/"))
+        assert.ok(existsSync(join(PKG, target)), `${key}: ${target} is missing after ensureGen`);
+    }
+});
+
+// Publishing is #381's: the subpaths ship with the gate closed in code, not by a flipped manifest.
+test("the package stays private and ships the same four files entries", () => {
+  const m = manifest();
+  assert.equal(m.private, true);
+  assert.deepEqual(m.files, [
+    "dist",
+    "gen",
+    "vendor/js_runner.json",
+    "vendor/wasm-runner.pin.json",
+  ]);
 });

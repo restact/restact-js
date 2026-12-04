@@ -143,6 +143,8 @@ type Slot = {
   exec: Executor;
   state: "live" | "ending";
   started: boolean;
+  ready: boolean; // its ready promise resolved; before that a breach is a failed start
+  served: boolean; // it made a bridge request, which may have written
   job?: Job;
   blocked: boolean; // in the bridge: its child may need an executor, so it does not count against size
   d: Dispatch; // what the executor may send (ADR 0023 section 3); ids count up for its whole life
@@ -221,13 +223,19 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     },
   });
 
-  // Nothing ran for a job posted to a start that failed.
-  const startFailed = (idx: number, classification: string, job: Job | undefined) => {
+  // Nothing ran for a job posted to a start that failed, unless the executor made a bridge request for it (`ran`).
+  const startFailed = (idx: number, classification: string, job: Job | undefined, ran = false) => {
     wantWarm = false; // a failed replacement is retried on demand only
     const entered = beginBackoff();
     emit("start-failed", idx, job?.correlationId ?? null, classification);
     if (entered) emit("backoff-entered", null, null, "failed-start");
-    job?.settle(inBackoff ? refusedForBackoff() : failed("unavailable", START_FAILED));
+    job?.settle(
+      ran
+        ? failed("host-error", WORKER_FAILED)
+        : inBackoff
+          ? refusedForBackoff()
+          : failed("unavailable", START_FAILED),
+    );
   };
 
   // The end is asked for (or already happened); the slot is held until it is observed.
@@ -274,7 +282,6 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.started = true;
     if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
     slot.readyTimer = undefined;
-    ladder = 0;
   };
 
   // An end nobody asked for, or a start that did not finish.
@@ -315,6 +322,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       exec,
       state: "live",
       started: false,
+      ready: false,
+      served: false,
       blocked: false,
       d: createDispatch(),
       lost: false,
@@ -328,7 +337,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     exec.onMessage((m) => onMessage(slot, m));
     exec.onExit((e) => exited(slot, e));
     exec.ready.then(
-      () => started(slot),
+      () => {
+        // Only a ready resets the ladder: an executor that sends a message and then breaks the protocol is a failed start.
+        if (slots[slot.idx] === slot && slot.state === "live") {
+          slot.ready = true;
+          ladder = 0;
+        }
+        started(slot);
+      },
       () => {},
     );
     exec.ended.then(
@@ -431,12 +447,28 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     emit("protocol-breach", slot.idx, correlationId, why, { security: true });
   };
 
+  const breachAtStart = (slot: Slot, job: Job | undefined, why: string) => {
+    slot.job = undefined;
+    slot.blocked = false;
+    if (job) job.slot = undefined;
+    const correlationId = job?.correlationId ?? null;
+    retire(slot, correlationId, true);
+    emit("protocol-breach", slot.idx, correlationId, why, { security: true });
+    startFailed(slot.idx, "protocol-breach", job, slot.served);
+    pump();
+  };
+
   const onMessage = (slot: Slot, raw: unknown) => {
     // An executor we killed (deadline) may still have messages queued; nothing it says reaches the embedder.
     if (slots[slot.idx] !== slot || slot.state !== "live") return;
-    started(slot); // whatever it says first counts as started
     const job = slot.job;
     const v = slot.d.accept(raw, job !== undefined);
+    // A breach before ready is a failed start, so executors that always break the protocol at start meet the backoff.
+    if (v.k === "breach" && !slot.ready) {
+      breachAtStart(slot, job, v.why);
+      return;
+    }
+    started(slot); // whatever else it says first counts as started
     if (v.k === "ignore") return;
     if (v.k === "breach") {
       slot.job = undefined;
@@ -468,6 +500,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       else if (live().length > size && queue.length === 0) kill(slot, correlationId, false); // surplus from a deep tree
       pump();
     } else if (job) {
+      slot.served = true;
       slot.blocked = true;
       pump(); // the child this import starts may need an executor
       bridge(slot, job, v).catch(() => {

@@ -115,8 +115,10 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
 - When the core answers an HTTP/1.1 request before its body has fully arrived, such as a `413` for an oversized upload,
-  the adapter adds `Connection: close`. `@hono/node-server` reads the rest of such a body for at most 500 ms and then
-  closes the socket, so a keep-alive client must not send its next request on that connection (RFC 9112 §9.6).
+  the adapter adds `Connection: close`, and Node closes the connection once the answer is written. Otherwise
+  `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
+  (RFC 9112 §9.6). A client still uploading must read the early answer, as curl, `fetch` and most HTTP clients do; one
+  that only writes, such as Python's `http.client`, sees a broken pipe. HTTP/2 answers carry no `Connection` field.
 
 ## Runtimes
 

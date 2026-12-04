@@ -16,8 +16,9 @@ export function restact(core: Core<Context>): (c: Context) => Promise<Response> 
         ? raw
         : null;
     const res = await core.fetch(c.req.raw, c, target);
-    // An answer sent before the HTTP/1.1 body has arrived in full: @hono/node-server drains the rest for at most 500 ms
-    // and then destroys the socket, so a keep-alive client must not send its next request on it (RFC 9112 section 9.6).
+    // An answer sent before the HTTP/1.1 body has arrived in full: @hono/node-server may destroy the socket up to 500 ms
+    // later, under a keep-alive client's next request, so close it once the answer is written (RFC 9112 section 9.6).
+    // HTTP/2 refuses connection-specific fields and has no such reuse.
     if (incoming?.httpVersionMajor === 1 && incoming.complete === false) {
       const closing = new Response(res.body, res);
       closing.headers.set("connection", "close");

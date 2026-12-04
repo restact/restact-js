@@ -28,6 +28,7 @@ async function boot(extra: unknown) {
   const lists = async () => ({
     list: (await s.verbs.list()).items[0],
     candidates: (await candidatesOf(s.verbs)("animals/dogs/fido", "noise"))[0],
+    get: await s.verbs.get("animals/dogs", "noise"),
   });
   return { s, lists };
 }
@@ -63,6 +64,41 @@ describe("sqlStore verb headers: writers in extra (#396)", () => {
       };
       assert.deepEqual(writers(got.list), want, `list ${JSON.stringify(bad)}`);
       assert.deepEqual(writers(got.candidates), want, `candidates ${JSON.stringify(bad)}`);
+      // get must match the headers: the core writes get's record back on every policy write
+      assert.ok(got.get, "get finds the row");
+      assert.deepEqual(writers(got.get), want, `get ${JSON.stringify(bad)}`);
     }
+  });
+});
+
+describe("sqlStore verb headers: unparseable extra (#396)", () => {
+  // One corrupt row must not take down the namespace's listing or a candidates lookup.
+  async function corrupt() {
+    const db: DatabaseSync = freshDb();
+    const s = sqlStore(recorder(db).driver, sqliteDialect);
+    for (const name of ["noise", "other"]) {
+      const v = await s.verbs.put?.(verb({ pattern: "animals/dogs", name }), null);
+      assert.equal(typeof v, "string", "the put wins");
+    }
+    const hit = db
+      .prepare("UPDATE restact_verbs SET extra = ? WHERE name = 'noise'")
+      .run("{not json");
+    assert.equal(Number(hit.changes), 1, "the corruption landed, so the test reads what it wrote");
+    return s;
+  }
+
+  it("list still answers, and the corrupt row reads no writers", async () => {
+    const s = await corrupt();
+    const items = (await s.verbs.list()).items;
+    assert.deepEqual(items.map((i) => i.name).sort(), ["noise", "other"]);
+    const bad = items.find((i) => i.name === "noise");
+    assert.deepEqual(writers(bad), { codeBy: undefined, declBy: undefined });
+  });
+
+  it("candidates still answers, and the corrupt row reads no writers", async () => {
+    const s = await corrupt();
+    const got = await candidatesOf(s.verbs)("animals/dogs/fido", "noise");
+    assert.equal(got.length, 1, "the corrupt row is still a candidate");
+    assert.deepEqual(writers(got[0]), { codeBy: undefined, declBy: undefined });
   });
 });

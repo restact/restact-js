@@ -14,6 +14,7 @@ import {
   ROUTE,
   routeOf,
   SRC2,
+  stored,
   VERB,
 } from "./deploy.helpers.ts";
 import { BASE, keepStrict } from "./helpers.ts";
@@ -215,5 +216,55 @@ describe("verb-owned-by-caller: MCP list_verbs", () => {
         `mcp ${who}`,
       );
     }
+  });
+});
+
+// restact#242: a write whose author the server did not record counts as another principal's.
+describe("verb-owned-by-caller: anonymous writes (provider not configured)", () => {
+  // configured:false lets the anonymous principal past refuseAnon; the policy then has to admit it too.
+  const open = async () => {
+    const r = rig({ configured: false, objectBinding: "implicit" });
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal(await owned(r, "alice"), true, "alice owns it before the attack");
+    assert.equal((await putPolicy(r, VERB, { write: ["owner", "public"] }, "alice")).status, 200);
+    return r;
+  };
+
+  it("an anonymous code PUT turns the owner's member false", async () => {
+    const r = await open();
+    const res = await putCode(r, VERB, { as: null, src: SRC2 });
+    assert.equal(res.status, 200, "the anonymous write was admitted, so the test exercises it");
+    assert.equal(await owned(r, "alice"), false);
+  });
+
+  it("an anonymous POST deploy over an owned verb never leaves the owner reading true on changed code", async () => {
+    const r = await open();
+    const before = (await stored(r))[0];
+    assert.ok(before, "the verb is stored");
+    const res = await deploy(r, ROUTE, { as: null, src: SRC2 });
+    const after = (await stored(r))[0];
+    const changed = after?.version !== before.version;
+    // refused (unchanged, still true) or accepted (changed, must read false); never changed and true
+    if (changed) assert.equal(await owned(r, "alice"), false, `status ${res.status}`);
+    else assert.ok(res.status >= 400, "an unchanged record means the write was refused");
+  });
+});
+
+describe("verb-owned-by-caller: delegated token", () => {
+  // A delegated token authenticates as its subject; the act claim does not make a new owner.
+  const delegated = JSON.stringify({ sub: "alice", claims: { act: "agent" } });
+
+  it("a deploy under a delegated token is owned by the subject", async () => {
+    const r = rig();
+    assert.equal((await deploy(r, ROUTE, { as: delegated })).status, 201);
+    assert.equal(await owned(r, "alice"), true, "subject");
+    assert.equal(await owned(r, delegated), true, "delegated listing");
+    assert.equal(await owned(r, "bob"), false);
+  });
+
+  it("a verb alice owns reads true under the delegated token", async () => {
+    const r = rig();
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal(await owned(r, delegated), true);
   });
 });

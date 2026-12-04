@@ -1,7 +1,7 @@
-// The proof's pure part (ADR 0024 section 6): the plan of canaries and the judgements over what the host measured. Every
-// function here decides from numbers, parsed /proc text or synthetic entries; the steps that start a canary live in
-// src/node/process/proof.ts. A report from a child is untrusted: a judgement refuses on anything it cannot parse and
-// compares against the host's own read where it is given one.
+// The proof's pure part (ADR 0024 section 6): the plan of canaries and the judgements over what the host measured.
+// Every function here decides from numbers, parsed /proc text or synthetic entries; the steps that start a canary live
+// in src/node/process/proof.ts. A report from a child is untrusted: a judgement refuses on anything it cannot parse
+// and compares against the host's own read where it is given one.
 
 import { CANARY_STEP_BYTES, type Report } from "./frames.ts";
 import { MIB } from "./options.ts";
@@ -113,8 +113,8 @@ export function judgeControl(r: Outcome, limit: number): Refusal | undefined {
 }
 
 // The band is compared in whole bytes: refused with 2 * reached < limit - R is low; the printed low edge rounds up.
-// stop is the host's planned stop for this grower. A grant of the final request, or a figure above the limit, shows that
-// no limit held.
+// stop is the host's planned stop for this grower. A grant of the final request, or a figure above the limit, shows
+// that no limit held.
 export function judgeGrower(r: Outcome, limit: number, stop: number): Refusal | undefined {
   if ("died" in r) {
     return { code: "proof-canary-lost", values: { canary: "grower", status: r.died } };
@@ -206,11 +206,8 @@ export type ProcEntry = Readonly<{
   startTime?: bigint;
 }>;
 
-// A child is the one process whose command line starts with the spawned argv (a launcher's client holds that argv
-// after its own, so it does not match) and whose innermost NSpid is the pid the hello reported. An entry without a
-// readable command line, NSpid or start time cannot be told from a stranger and is not a match.
-// The pids whose command line a scan has to read: only an entry whose innermost NSpid is a pid a hello reported can match,
-// and reading the command line of any other process can block.
+// The pids whose command line a scan has to read: only an entry whose innermost NSpid is a pid a hello reported can
+// match, and reading the command line of any other process can block.
 export function pidsToIdentify(
   entries: Iterable<{ readonly pid: number; readonly nspid?: readonly number[] }>,
   helloPids: readonly number[],
@@ -239,6 +236,9 @@ export function findStrays(
   return out;
 }
 
+// A child is the one process whose command line starts with the spawned argv (a launcher's client holds that argv
+// after its own, so it does not match) and whose innermost NSpid is the pid the hello reported. An entry without a
+// readable command line, NSpid or start time cannot be told from a stranger and is not a match.
 export function findChild(
   entries: Iterable<ProcEntry>,
   argv: readonly string[],
@@ -392,6 +392,24 @@ export function judgeHostState(h: {
     .map((e) => (e.indexOf("=") < 0 ? e : e.slice(0, e.indexOf("="))));
   if (names.length === 0) return undefined;
   return { code: "proof-environment", values: { count: names.length, names: names.join(",") } };
+}
+
+// The host's own reads of a found canary: its limits table, descriptor 3 and its environment.
+export type HostState = Readonly<{
+  pid: number;
+  limits: ProcLimits | "unreadable";
+  fd3: "open" | "closed" | "gone" | { denied: string };
+  environ: string | { denied: string };
+}>;
+
+// The state step's one decision: the canary's report against the host's own read, then the host's own descriptor and
+// environment reads. The limits compared with the report are the host's, never the report's own.
+export function judgeCanaryState(
+  report: Report & { k: "state" },
+  ctx: { fds: readonly number[]; dataLimit: number | "unlimited"; taskLimit?: number },
+  host: HostState,
+): Refusal | undefined {
+  return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host);
 }
 
 // What the proof reports to the containment report of slice 7.

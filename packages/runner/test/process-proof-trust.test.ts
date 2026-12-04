@@ -7,6 +7,7 @@
 //   judgeHeld(vm | undefined, reported, limit | "unlimited", stop)   the host's VmData read against the canary's figure
 //   judgeHostState({ pid, fd3, environ })        fd3: "open" | "closed" | "gone" | { denied: errno };
 //                                                 environ: text | { denied: errno }
+//   judgeCanaryState(report, ctx, host)          judgeState with hostLimits: host.limits, then judgeHostState(host)
 //   judgeGrowRoom(limit, stop)                   no room for the band: refused before the grow
 //   pidsToIdentify(entries, helloPids)           the pids whose cmdline the scan has to read
 //   findStrays(entries, argv)                    entries holding a spawned argv, for the reap of an unidentified canary
@@ -14,9 +15,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
+import { type ProcLimits, parseLimits } from "../src/process/procfs.ts";
 import {
   CODE_RANGE_BYTES,
   findStrays,
+  type HostState,
+  judgeCanaryState,
   judgeEnd,
   judgeGrower,
   judgeGrowRoom,
@@ -146,6 +150,64 @@ describe("6a.R22 judgeHostState: the host's own reads of descriptor 3 and the en
   });
 });
 
+describe("6a.R28 judgeCanaryState: the report against the host's own limits, then the host's own reads", () => {
+  const DATA = 512 * MIB;
+  const table = (data: number): string =>
+    [
+      "Limit                     Soft Limit           Hard Limit           Units     ",
+      "Max cpu time              300                  300                  seconds   ",
+      "Max file size             unlimited            unlimited            bytes     ",
+      "Max data size             " + String(data).padEnd(21) + String(data).padEnd(21) + "bytes",
+      "Max core file size        0                    0                    bytes     ",
+      "Max processes             32                   32                   processes ",
+      "",
+    ].join("\n");
+  const limitsOf = (data: number): ProcLimits => {
+    const p = parseLimits(table(data));
+    assert.ok(p !== undefined, "the helper's limits text must parse");
+    return p;
+  };
+  const report = {
+    k: "state" as const,
+    env: [],
+    fds: [{ fd: 3, open: false }],
+    limits: table(DATA),
+  };
+  const ctx = { fds: [3], dataLimit: DATA };
+  const host = (o: Partial<HostState> = {}): HostState => ({
+    pid: 4242,
+    limits: limitsOf(DATA),
+    fd3: "closed",
+    environ: "",
+    ...o,
+  });
+  test("a clean report beside a clean host read passes", () => {
+    passes(judgeCanaryState(report, ctx, host()));
+  });
+  test("a clean report beside host limits that differ refuses with the host's values", () => {
+    const v = refusesWith(
+      judgeCanaryState(report, ctx, host({ limits: limitsOf(DATA * 2) })),
+      "proof-limits",
+    );
+    assert.equal(v["limit"], "data");
+    assert.equal(String(v["soft"]), String(DATA * 2));
+  });
+  test("host limits that could not be read refuse even beside a clean report", () => {
+    refusesWith(judgeCanaryState(report, ctx, host({ limits: "unreadable" })), "proof-limits");
+  });
+  test("a clean report beside a denied descriptor 3 refuses as an unreadable host file", () => {
+    const v = refusesWith(
+      judgeCanaryState(report, ctx, host({ fd3: { denied: "EACCES" } })),
+      "host-file-unreadable",
+    );
+    assert.equal(v["errno"], "EACCES");
+  });
+  test("a report that is itself wrong refuses before the host's reads are judged", () => {
+    const bad = { ...report, fds: [{ fd: 3, open: true }] };
+    refusesWith(judgeCanaryState(bad, ctx, host({ fd3: "open" })), "proof-descriptors");
+  });
+});
+
 describe("6a.R23 judgeEnd: an exit before the kill", () => {
   test("an exit earlier than the kill is proof-canary-lost: the looper ended by itself", () => {
     refusesWith(
@@ -252,21 +314,21 @@ describe("6a.R27 the proof's steps call each decision", () => {
     .filter((l) => !/^\s*\/\//.test(l))
     .join("\n");
   const count = (re: RegExp): number => source.split(re).length - 1;
-  // The four judgements are called as check(name(...)): a call whose result is dropped does not match. A definition
+  // The judgements are called as check(name(...)): a call whose result is dropped does not match. A definition
   // of readHostState does not count as a call.
   const calls = (name: string): number =>
     name === "readHostState"
       ? count(/\breadHostState\(/) - count(/\bfunction\s+readHostState\(/)
       : count(
           new RegExp(
-            ["judgeHeld", "judgeHostState", "judgeLoopEnd", "judgeGrowRoom"].includes(name)
+            ["judgeHeld", "judgeCanaryState", "judgeLoopEnd", "judgeGrowRoom"].includes(name)
               ? "\\bcheck\\(\\s*" + name + "\\("
               : "\\b" + name + "\\(",
           ),
         );
   for (const [name, atLeast] of [
     ["judgeHeld", 3], // the growers after the grow, after the ping, and the control
-    ["judgeHostState", 1],
+    ["judgeCanaryState", 1], // state() judges the report and the host's reads together
     ["judgeLoopEnd", 2], // the first grower, and the end canaries
     ["judgeGrowRoom", 1],
     ["readHostState", 1], // state() reads the host's facts through it

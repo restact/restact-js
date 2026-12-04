@@ -1,13 +1,20 @@
-// The startup proof's steps (ADR 0024 section 6, slice 6a): they start canaries through the limit shell, ask each for its
-// state, grow the control and two growers, and end every canary by a group SIGKILL. The decisions are the pure functions
-// of src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the pid it found
-// by identity and compares. Every canary this module starts is ended in the finally of prove, on every path.
+// The startup proof's steps (ADR 0024 section 6, slice 6a): they start canaries through the limit shell, ask each for
+// its state, grow the control and two growers, and end every canary by a group SIGKILL. The decisions are the pure
+// functions of src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the
+// pid it found by identity and compares. Every canary this module starts is ended in the finally of prove, on every
+// path.
 import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import type { FromCanary } from "../../process/channel.ts";
 import type { Probe, Report } from "../../process/frames.ts";
 import type { Reach } from "../../process/options.ts";
 import { evaluateStatic, type StaticInput } from "../../process/preconditions.ts";
-import { parseCmdline, parseLimits, parseStat, parseStatus } from "../../process/procfs.ts";
+import {
+  type ProcLimits,
+  parseCmdline,
+  parseLimits,
+  parseStat,
+  parseStatus,
+} from "../../process/procfs.ts";
 import {
   ANSWER_MS,
   type CanaryPlan,
@@ -18,15 +25,15 @@ import {
   GROW_MS,
   goneFrom,
   growerStop,
+  type HostState,
+  judgeCanaryState,
   judgeControl,
   judgeEnd,
   judgeGrower,
   judgeGrowRoom,
   judgeHeld,
   judgeHold,
-  judgeHostState,
   judgeLoopEnd,
-  judgeState,
   type ProcEntry,
   type ProofPlan,
   pidsToIdentify,
@@ -118,23 +125,54 @@ function readArgv(pid: number): readonly string[] | undefined {
 }
 
 // One scan of the host's own /proc. The command line of a process can block, so it is read only for the entries whose
-// innermost NSpid is one of helloPids; with no helloPids it is read for every entry that has an NSpid.
-export function readProcEntries(helloPids?: readonly number[]): ProcEntry[] {
+// innermost NSpid is one of helloPids.
+export function readProcEntries(helloPids: readonly number[]): ProcEntry[] {
   const out: ProcEntry[] = [];
   for (const name of readdirSync("/proc")) {
     if (!/^[1-9][0-9]*$/.test(name)) continue;
     const e = readEntry(Number(name));
     if (e !== undefined) out.push(e);
   }
-  const wanted = new Set(
-    helloPids === undefined
-      ? out.filter((e) => e.nspid !== undefined).map((e) => e.pid)
-      : pidsToIdentify(out, helloPids),
-  );
+  const wanted = new Set(pidsToIdentify(out, helloPids));
   return out.map((e) => {
     const argv = wanted.has(e.pid) ? readArgv(e.pid) : undefined;
     return argv === undefined ? e : { ...e, argv };
   });
+}
+
+// The host's own reads of a found process: limits, descriptor 3 and the environment. Only ENOENT on descriptor 3 with
+// the process still present means closed; every other error is a denial and refuses. An environ that cannot be read
+// refuses too, ENOENT included: while the process is present, a file that cannot be read is no evidence of an empty
+// environment. The reads hold for the process that was found only while its start time is unchanged, so that is read
+// last.
+export function readHostState(f: { pid: number; startTime: bigint }): HostState {
+  const p = "/proc/" + String(f.pid);
+  let limits: ProcLimits | "unreadable";
+  try {
+    limits = parseLimits(readBounded(p + "/limits")) ?? "unreadable";
+  } catch {
+    limits = "unreadable";
+  }
+  let fd3: "open" | "closed" | { denied: string };
+  try {
+    readlinkSync(p + "/fd/3");
+    fd3 = "open";
+  } catch (e) {
+    fd3 = errnoOf(e) === "ENOENT" ? "closed" : { denied: errnoOf(e) ?? "EIO" };
+  }
+  let environ: string | { denied: string };
+  try {
+    const fd = openSync(p + "/environ", "r");
+    try {
+      environ = readFileSync(fd, "latin1");
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    environ = { denied: errnoOf(e) ?? "EIO" };
+  }
+  const present = readEntry(f.pid)?.startTime === f.startTime;
+  return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
 }
 
 // VmData in bytes from the host's read of the status file; counts every byte a canary wrote.
@@ -396,7 +434,8 @@ async function steps(
     return live;
   };
 
-  // The hello's pid, or the refusals that the start outcome stands for (a reach refusal, a shell refusal, a task limit).
+  // The hello's pid, or the refusals that the start outcome stands for (a reach refusal, a shell refusal, a task
+  // limit).
   const ready = async (l: Live): Promise<void> => {
     const o = await l.c.started.outcome;
     if (o.k === "ready") {
@@ -413,7 +452,8 @@ async function steps(
     throw refuse(refusals);
   };
 
-  // The child is the one process of the host's /proc with the spawned command line and an NSpid ending in the hello's pid.
+  // The child is the one process of the host's /proc with the spawned command line and an NSpid ending in the hello's
+  // pid.
   const identify = (entries: readonly ProcEntry[], l: Live): void => {
     const f = findChild(entries, l.c.spawned.argv, l.hello ?? 0);
     if (f.k === "one") {
@@ -468,50 +508,17 @@ async function steps(
     const r = await ask(l, { k: "report", fds: [3] }, ANSWER_MS);
     if ("died" in r) return lost(l, r.died);
     if (r.k !== "state") return mismatch("report");
-    // The limits table of the host's own read; one that cannot be read refuses in judgeState.
-    let hostLimits: ReturnType<typeof parseLimits>;
-    try {
-      hostLimits = parseLimits(readBounded("/proc/" + String(f.pid) + "/limits"));
-    } catch {
-      hostLimits = undefined;
-    }
     check(
-      judgeState(r, {
-        fds: [3],
-        dataLimit: l.plan.dataBytes,
-        ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
-        hostLimits: hostLimits ?? "unreadable",
-      }),
+      judgeCanaryState(
+        r,
+        {
+          fds: [3],
+          dataLimit: l.plan.dataBytes,
+          ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
+        },
+        readHostState(f),
+      ),
     );
-    hostOwnReads(f);
-  };
-
-  // Descriptor 3 and the environment from the host's own /proc. Only ENOENT on descriptor 3 with the process still
-  // present means closed; every other error is a denial and refuses. An environ that cannot be read refuses too, ENOENT
-  // included: while the process is present, a file that cannot be read is no evidence of an empty environment.
-  const hostOwnReads = (f: { pid: number; startTime: bigint }): void => {
-    const p = "/proc/" + String(f.pid);
-    let fd3: "open" | "closed" | { denied: string };
-    try {
-      readlinkSync(p + "/fd/3");
-      fd3 = "open";
-    } catch (e) {
-      fd3 = errnoOf(e) === "ENOENT" ? "closed" : { denied: errnoOf(e) ?? "EIO" };
-    }
-    let environ: string | { denied: string };
-    try {
-      const fd = openSync(p + "/environ", "r");
-      try {
-        environ = readFileSync(fd, "latin1");
-      } finally {
-        closeSync(fd);
-      }
-    } catch (e) {
-      environ = { denied: errnoOf(e) ?? "EIO" };
-    }
-    // The reads hold for the process that was found only while its start time is unchanged.
-    const present = readEntry(f.pid)?.startTime === f.startTime;
-    check(judgeHostState({ pid: f.pid, fd3: present ? fd3 : "gone", environ }));
   };
 
   const end = async (l: Live): Promise<void> => {

@@ -245,7 +245,7 @@
       "value": 393216
     },
     "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
-    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
   },
   "shell-limits": {
     "values": {
@@ -314,6 +314,15 @@
     },
     "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 805306368 bytes (768 MiB) where it had to reach 1.25 times the limit, 1342177280 bytes (1280 MiB); it did not die.\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
   },
+  "proof-memory-start": {
+    "values": {
+      "start": 704643072,
+      "stop": 184549376,
+      "bandLow": 201326592,
+      "bandHigh": 939524096
+    },
+    "text": "restact: the process pool did not start (proof-memory-start).\nCause: a canary counts 704643072 bytes (672 MiB) of its data limit once its threads are up, which leaves 184549376 bytes (176 MiB) to grow, below the band of 0.5 times (the limit minus 512 MiB) to the limit, 201326592 bytes (192 MiB) to 939524096 bytes (896 MiB).\nFix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it, and so does a stack limit above 8 MiB for the child (`ulimit -s`, `LimitSTACK=`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-start"
+  },
   "proof-memory-low": {
     "values": {
       "reached": 100663296,
@@ -373,6 +382,6 @@
       "soft": 1048576,
       "hard": 2097152
     },
-    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
+    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back, the stack limit (`ulimit -s`, `LimitSTACK=`) included.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
   }
 }

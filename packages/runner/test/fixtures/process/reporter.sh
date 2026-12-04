@@ -21,7 +21,7 @@ while IFS= read -r row; do
         *) [ "${#3}" -le 3 ] && limited=1 ;;
       esac
       ;;
-    "Max data size"* | "Max cpu time"* | "Max core file size"*)
+    "Max data size"* | "Max cpu time"* | "Max core file size"* | "Max stack size"*)
       printf 'reporter limit=%s\n' "$row" >&2
       ;;
     *) ;;

@@ -59,6 +59,9 @@ const REPORTER = fileURLToPath(new URL("./fixtures/process/reporter.sh", import.
 const HARD_LIMIT_LAUNCHER = fileURLToPath(
   new URL("./fixtures/process/launchers/hard-data-limit.sh", import.meta.url),
 );
+const HARD_STACK_LAUNCHER = fileURLToPath(
+  new URL("./fixtures/process/launchers/hard-stack-limit.sh", import.meta.url),
+);
 const SPEC = JSON.parse(
   readFileSync(new URL("./fixtures/process/reach-spec.json", import.meta.url), "utf8"),
 ) as { attempts: { id: string; kind: string; flip: string }[] };
@@ -264,6 +267,8 @@ for (const sh of SHELLS) {
       assert.deepEqual(s.limits.get("Max data size"), [String(DATA), String(DATA)]);
       assert.deepEqual(s.limits.get("Max cpu time"), ["300", "300"]);
       assert.deepEqual(s.limits.get("Max core file size"), ["0", "0"]);
+      // 8 MiB soft and hard: a thread stack follows this limit and counts in the canary's VmData.
+      assert.deepEqual(s.limits.get("Max stack size"), ["8388608", "8388608"]);
       assert.equal(s.cwd, "/");
       assert.equal(s.environ, "0");
       assert.equal(s.oom, "1000");
@@ -362,6 +367,82 @@ test(
     assert.equal(reporterState(r.stderr).any, false, "the child never started");
   },
 );
+
+// The argv of a skip-mode run under a shell, with the script text of the test's choosing.
+function argvWith(
+  sh: readonly string[],
+  prefix: readonly string[],
+  text: string,
+  input: ShellInput,
+): readonly string[] {
+  return [...prefix, ...sh, "-c", text, ...shellArgs(input), ...CHILD];
+}
+
+for (const sh of SHELLS) {
+  test(
+    "6a.L27 a launcher whose hard stack limit is 4 MiB under " +
+      sh.label +
+      ": the shell refuses on shell-ulimit for the stack and runs nothing",
+    OPTS,
+    async () => {
+      const r = await run(argvFor(sh.cmd, ["/bin/sh", HARD_STACK_LAUNCHER], skipInput(), CHILD));
+      assert.equal(r.timedOut, false);
+      assert.deepEqual(shellLines(r.stderr), [
+        "restact-limit/1 refuse shell-ulimit limit=stack value=8192",
+        "restact-limit/1 end 1",
+      ]);
+      assert.equal(r.code, 3);
+      assert.equal(r.stdout, "");
+      assert.equal(reporterState(r.stderr).any, false, "the child never started");
+    },
+  );
+
+  test(
+    "6a.L27 a ulimit -s that reports success and sets nothing under " +
+      sh.label +
+      ": the read-back refuses shell-limits for the stack, from the stack row and not the data row",
+    OPTS,
+    async () => {
+      // The launcher holds the stack at 4 MiB, so the row the read-back reads is not the 8 MiB wanted and not the data
+      // row's value either. The shim makes only -s succeed without setting.
+      const shim = 'ulimit() { case "$1" in -s) return 0 ;; *) command ulimit "$@" ;; esac; }';
+      const r = await run(
+        argvWith(sh.cmd, ["/bin/sh", HARD_STACK_LAUNCHER], shimmed(shim), skipInput()),
+      );
+      assert.equal(r.timedOut, false);
+      assert.deepEqual(shellLines(r.stderr), [
+        "restact-limit/1 refuse shell-limits limit=stack want=8388608 soft=4194304 hard=4194304",
+        "restact-limit/1 end 1",
+      ]);
+      assert.equal(r.code, 3, r.stderr);
+      assert.equal(reporterState(r.stderr).any, false, "the child never started");
+    },
+  );
+
+  test(
+    "6a.L27 under " + sh.label + " ulimit -s 8192 is the call right after ulimit -c 0",
+    OPTS,
+    async () => {
+      // The shim logs each call and passes it on; the run starts the child, so every call succeeded.
+      const shim = 'ulimit() { printf "ulimit-call %s\\n" "$*" >&2; command ulimit "$@"; }';
+      const r = await run(argvWith(sh.cmd, [], shimmed(shim), skipInput()));
+      assertStarted0(r);
+      const calls = r.stderr
+        .split("\n")
+        .filter((l) => l.startsWith("ulimit-call "))
+        .map((l) => l.slice("ulimit-call ".length));
+      assert.deepEqual(calls, ["-d 917504", "-t 300", "-c 0", "-s 8192"]);
+    },
+  );
+}
+
+// A run that reached the reporter, whatever else is on stderr (the shim's lines).
+function assertStarted0(r: Run): void {
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(shellLines(r.stderr), [], "a clean start has no shell line");
+  assert.ok(reporterState(r.stderr).any, "the reporter ran: " + r.stderr);
+}
 
 // Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
 // 5 host pid, 6 namespace, 7 helper, 8 node, 9 root, 10 count, 11 the one file, 12 the separator.

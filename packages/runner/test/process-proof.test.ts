@@ -474,9 +474,11 @@ describe("6a.R07 judgeState", () => {
   type Row = readonly [string | number, string | number];
   const row = (name: string, [soft, hard]: Row, unit: string) =>
     name.padEnd(26) + String(soft).padEnd(21) + String(hard).padEnd(21) + unit;
-  // /proc/<pid>/limits as the kernel prints it; the five rows parseLimits reads.
+  // /proc/<pid>/limits as the kernel prints it; the six rows parseLimits reads. The stack row is the 8 MiB the limit
+  // shell sets: a thread stack counts in a canary's VmData, so the host compares it as it compares the data row.
+  const STACK = 8_388_608;
   const limitsText = (
-    o: Partial<Record<"cpu" | "core" | "data" | "processes" | "fileSize", Row>> = {},
+    o: Partial<Record<"cpu" | "core" | "data" | "stack" | "processes" | "fileSize", Row>> = {},
   ): string =>
     [
       "Limit                     Soft Limit           Hard Limit           Units     ",
@@ -485,6 +487,7 @@ describe("6a.R07 judgeState", () => {
       row("Max data size", o.data ?? [L, L], "bytes"),
       row("Max core file size", o.core ?? [0, 0], "bytes"),
       row("Max processes", o.processes ?? [32, 32], "processes"),
+      row("Max stack size", o.stack ?? [STACK, STACK], "bytes"),
       "",
     ].join("\n");
   const hostRead = (o: Parameters<typeof limitsText>[0] = {}): ProcLimits => {
@@ -570,6 +573,84 @@ describe("6a.R07 judgeState", () => {
       assert.equal(said(v.hard), String(hard));
     });
   }
+  // The stack row, soft and hard, must read 8388608 in the report and in the host's own read. 16777216 with an
+  // unlimited hard limit is a GitHub-hosted runner's default; 8388608 with an unlimited hard limit is a development
+  // machine's: each lets a child raise its soft limit, and the first adds 40 MiB to a Node 24 canary's count.
+  for (const [what, rows] of [
+    ["16 MiB soft and unlimited hard", { stack: [16_777_216, "unlimited"] }],
+    ["8 MiB soft and unlimited hard", { stack: [STACK, "unlimited"] }],
+    ["8 MiB soft and 16 MiB hard", { stack: [STACK, 16_777_216] }],
+    ["one byte under 8 MiB, soft and hard", { stack: [STACK - 1, STACK - 1] }],
+    ["one byte over 8 MiB, soft and hard", { stack: [STACK + 1, STACK + 1] }],
+    ["unlimited, soft and hard", { stack: ["unlimited", "unlimited"] }],
+  ] as const) {
+    for (const [where, report, host] of [
+      ["report", rows, {}],
+      ["host read", {}, rows],
+    ] as const) {
+      test(`stack ${what} in the ${where} is proof-limits naming the stack and both values read`, () => {
+        const [soft, hard] = rows.stack;
+        const v = refusesWith(
+          judgeState(stateOf({ limits: limitsText(report) }), ctx({ hostLimits: hostRead(host) })),
+          "proof-limits",
+        );
+        assert.equal(v.limit, "stack");
+        assert.equal(v.wanted, "8388608");
+        assert.equal(v.soft, String(soft));
+        assert.equal(v.hard, String(hard));
+      });
+    }
+  }
+  test("the control's stack is 8 MiB too: its data row is unlimited and its stack row is not", () => {
+    const control = { data: ["unlimited", "unlimited"] } as const;
+    passes(
+      judgeState(
+        stateOf({ limits: limitsText(control) }),
+        ctx({ dataLimit: "unlimited", hostLimits: hostRead(control) }),
+      ),
+    );
+    const wrong = { ...control, stack: [16_777_216, "unlimited"] } as const;
+    const v = refusesWith(
+      judgeState(
+        stateOf({ limits: limitsText(wrong) }),
+        ctx({ dataLimit: "unlimited", hostLimits: hostRead(wrong) }),
+      ),
+      "proof-limits",
+    );
+    assert.equal(v.limit, "stack");
+    assert.equal(v.wanted, "8388608");
+    assert.equal(v.soft, "16777216");
+    assert.equal(v.hard, "unlimited");
+  });
+  test("a limits text without the stack row is refused as an unreadable table, in the report and in the host's read", () => {
+    const noStack = limitsText()
+      .split("\n")
+      .filter((l) => !l.startsWith("Max stack size"))
+      .join("\n");
+    const v = refusesWith(judgeState(stateOf({ limits: noStack }), ctx()), "proof-limits");
+    assert.equal(v.limit, "limits");
+    assert.equal(v.soft, "unreadable");
+    assert.equal(parseLimits(noStack), undefined, "the host's read of such a text is unreadable");
+  });
+  // The rows are judged in the order cpu, core, data, stack, processes: with two wrong, the earlier one is named.
+  for (const [first, second, rows] of [
+    ["cpu", "core", { cpu: [1, 1], core: [1, 1] }],
+    ["core", "data", { core: [1, 1], data: [L - 1, L - 1] }],
+    ["data", "stack", { data: [L - 1, L - 1], stack: [16_777_216, "unlimited"] }],
+    ["stack", "processes", { stack: [16_777_216, "unlimited"], processes: [31, 31] }],
+  ] as const) {
+    test(`with ${first} and ${second} both wrong the refusal names ${first}`, () => {
+      const v = refusesWith(
+        judgeState(
+          stateOf({ limits: limitsText(rows) }),
+          ctx({ taskLimit: 32, hostLimits: hostRead(rows) }),
+        ),
+        "proof-limits",
+      );
+      assert.equal(v.limit, first);
+    });
+  }
+
   test("processes are checked only with a task limit", () => {
     const odd = { processes: [7, 9] } as const;
     passes(judgeState(stateOf({ limits: limitsText(odd) }), ctx({ hostLimits: hostRead(odd) })));

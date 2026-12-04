@@ -58,6 +58,7 @@ const CATALOGUE: readonly string[] = [
   "canary-breach",
   "canary-timeout",
   "proof-control",
+  "proof-memory-start",
   "proof-memory-low",
   "proof-memory-unlimited",
   "proof-canary-lost",
@@ -142,7 +143,15 @@ const FIX: Record<string, string[]> = {
   "reach-limit-shell": ["dash", "bash", "apk add dash-binsh"],
   "reach-owned-mount": ["read-only"],
   "reach-secret-readable": ["bubblewrap", "/run"],
-  "shell-ulimit": ["ulimit", "`LimitDATA=`", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
+  "shell-ulimit": [
+    "ulimit",
+    "-s",
+    "`LimitDATA=`",
+    "`LimitCPU=`",
+    "`LimitNPROC=`",
+    "`LimitSTACK=`",
+    "`--ulimit`",
+  ],
   "shell-limits": ["ulimit", "KiB", "seconds"],
   "shell-cd": ["/"],
   "canary-start": ["/bin/sh", "readlink"],
@@ -151,6 +160,7 @@ const FIX: Record<string, string[]> = {
   "canary-breach": ["reinstall"],
   "canary-timeout": ["CPU"],
   "proof-control": ["memory.max", "memoryLimitBytes"],
+  "proof-memory-start": ["memoryLimitBytes", "`ulimit -s`", "`LimitSTACK=`"],
   "proof-memory-low": ["launcher"],
   "proof-memory-unlimited": ["launcher"],
   "proof-canary-lost": ["memory.max", "memoryLimitBytes"],
@@ -158,7 +168,7 @@ const FIX: Record<string, string[]> = {
   "proof-end": ["SIGKILL", "`end`"],
   "proof-descriptors": ["descriptor"],
   "proof-environment": ["env -i"],
-  "proof-limits": ["launcher", "limits"],
+  "proof-limits": ["launcher", "limits", "`ulimit -s`", "`LimitSTACK=`"],
 };
 const assertFrozenRefusals = (rs: readonly Refusal[]) => {
   for (const r of rs) {
@@ -183,7 +193,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 49);
+  assert.equal(CATALOGUE.length, 50);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -452,7 +462,9 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     "shell-limits":
       "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.",
     "proof-limits":
-      "Fix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back.",
+      "Fix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back, the stack limit (`ulimit -s`, `LimitSTACK=`) included.",
+    "proof-memory-start":
+      "Fix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it, and so does a stack limit above 8 MiB for the child (`ulimit -s`, `LimitSTACK=`).",
     "proof-descriptors":
       "Fix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.",
   };
@@ -534,10 +546,11 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     const fix = fixOf("shell-ulimit") as string;
     assert.ok(
       fix.includes(
-        "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)",
+        "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`)",
       ),
       fix,
     );
+    assert.ok(fix.includes("sets -d, -t, -c, -s, and -u or -p"), fix);
     assert.ok(!fix.includes("is raised where"), fix);
   });
   // The shell's and the proof's limits are not about the host's hard limit, so neither Fix says so.
@@ -641,6 +654,19 @@ describe("6a.O19 the fixture's values are told apart and its raw lines are the s
       "its stop of 805306368 bytes (768 MiB) or the limit of 1073741824 bytes (1024 MiB) allows",
     ],
     ["cgroup-pids", "pidsMax", "pidsCurrent", "allows 256 pids and holds 7"],
+    // The start is above the limit's band-edge plan: start, stop and both band edges differ, and a swap of any two shows.
+    [
+      "proof-memory-start",
+      "start",
+      "stop",
+      "a canary counts 704643072 bytes (672 MiB) of its data limit once its threads are up, which leaves 184549376 bytes (176 MiB) to grow",
+    ],
+    [
+      "proof-memory-start",
+      "bandLow",
+      "bandHigh",
+      "the limit, 201326592 bytes (192 MiB) to 939524096 bytes (896 MiB)",
+    ],
   ];
   for (const [code, a, b, phrase] of pairs) {
     test(`${code}: ${a} and ${b} differ and the Cause pins each`, () => {

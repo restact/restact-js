@@ -196,18 +196,24 @@ for more than the ceiling gives: `compose=allow` on a host that denies compose d
 The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
 What the host can grant depends on the runner and the stores. For compose, the Node pool grants it and in process
-nothing does. For object:
+nothing does. For object, "in process, with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any
+store, as the pool does, and is the default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising`
+(Node 24 and later, Deno, Bun and workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is
+the synchronous build:
 
 | Runner                            | ObjectStore                          | VerbStore | Tier   |
 | --------------------------------- | ------------------------------------ | --------- | ------ |
 | the Node pool                     | writable, with `children`            | any       | `full` |
 | the Node pool                     | writable, without `children`         | any       | `read` |
 | the Node pool                     | read-only                            | any       | `read` |
-| in process                        | writable, `sync`, with `children`    | `sync`    | `full` |
-| in process                        | writable, `sync`, with `children`    | async     | `read` |
-| in process                        | writable, `sync`, without `children` | any       | `read` |
-| in process                        | read-only, `sync`                    | any       | `read` |
-| in process                        | async, writable or read-only         | any       | `none` |
+| in process, with JSPI             | writable, with `children`            | any       | `full` |
+| in process, with JSPI             | writable, without `children`         | any       | `read` |
+| in process, with JSPI             | read-only                            | any       | `read` |
+| in process, synchronous build     | writable, `sync`, with `children`    | `sync`    | `full` |
+| in process, synchronous build     | writable, `sync`, with `children`    | async     | `read` |
+| in process, synchronous build     | writable, `sync`, without `children` | any       | `read` |
+| in process, synchronous build     | read-only, `sync`                    | any       | `read` |
+| in process, synchronous build     | async, writable or read-only         | any       | `none` |
 | any, with `grants.object: "deny"` | any                                  | any       | `none` |
 
 The tokens follow the tier: `object-data-read` and `object-self-path` under `full` and `read`, and `object-data-access`,
@@ -946,9 +952,10 @@ write under `object=deny`, or on the read tier, is `forbidden`, and an HTTP verb
 `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset property succeeds and changes
 nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own object is buffered like `set`
 and, with no object stored and only removals left, commits nothing. The writes are supplied under the full tier of
-[Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool or, in process, a `sync` store beside a
-`sync` VerbStore. On a store that cannot give it, the verb has the read tier: `path`, `get` and `getAt` work and every
-write is `forbidden`. In process over an async store the verb has no object function. A caller who may neither read nor
+[Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool, in process where the runner has JSPI, or,
+on the synchronous build, a `sync` store beside a `sync` VerbStore. On a store that cannot give it, the verb has the read
+tier: `path`, `get` and `getAt` work and every write is `forbidden`. On the synchronous build over an async store the
+verb has no object function. A caller who may neither read nor
 write gets what the same call gets at a path holding no object, so a refusal reveals nothing stored. The size cap
 `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a removal is never refused for
 size. An HTTP verb's writes, to its bound object and to other paths, are held per path and commit only when the status
@@ -1111,7 +1118,7 @@ the core advertises no composition and a verb cannot compose on any store in thi
 `forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies compose, where the binding is
 `none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives the pool the same answers. The store makes no difference either way: on the pool a verb composes over a synchronous or an async store, and
 in process it composes over neither until
-JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
+the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold, JSPI or not.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
 before each entry is form-decoded once, so a `,` inside a route is written `%2C` and the separator is a raw `,`. An

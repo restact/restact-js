@@ -33,6 +33,7 @@ const CATALOGUE: readonly string[] = [
   "reach-nspid-self",
   "reach-root-mount",
   "reach-pidns-read",
+  "reach-limit-shell",
   "reach-cap-prm",
   "reach-no-new-privs",
   "reach-core-pattern",
@@ -137,6 +138,8 @@ const FIX: Record<string, string[]> = {
   "reach-path-symlink": ["symbolic link"],
   "reach-package-mount": ["read-only"],
   "reach-path-writable": ["read-only"],
+  // The Alpine package that makes /bin/sh dash, and the two shells the reach test trusts.
+  "reach-limit-shell": ["dash", "bash", "apk add dash-binsh"],
   "reach-owned-mount": ["read-only"],
   "reach-secret-readable": ["bubblewrap", "/run"],
   "shell-ulimit": ["ulimit", "`LimitDATA=`", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
@@ -180,8 +183,8 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 48);
-  assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 23);
+  assert.equal(CATALOGUE.length, 49);
+  assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
 
@@ -308,7 +311,7 @@ describe("6a.O13 the opt-outs", () => {
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes, path-chars, cgroup-pids and task-limit", () => {
-    assert.equal(OFFERS_UNCONTAINED.length, 26);
+    assert.equal(OFFERS_UNCONTAINED.length, 27);
   });
   // Exact text, so a softened or reworded cost fails: the base on every code, the root-host sentence on two,
   // the no-wrapper sentence on two, and nothing else.
@@ -328,7 +331,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 48 - 26);
+    assert.equal(rest.length, 49 - 27);
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -779,7 +782,7 @@ describe("6a.O21 a value cannot forge a line, and a code outside the catalogue i
     }
   }
   // A bare TypeError from an engine (reading a property of undefined) would pass a plain TypeError check.
-  test("a code that is not one of the 48 throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
+  test("a code that is not one of the 49 throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
     for (const code of ["nope", "", "constructor", "__proto__", "toString", "NOT-LINUX"]) {
       const bad = { code, values: {} } as unknown as Refusal;
       assert.throws(() => refusalText(bad), restactTypeError, code);

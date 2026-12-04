@@ -131,6 +131,13 @@
     "raw": "restact-limit/1 refuse pidns-read",
     "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the link \"/proc/self/ns/pid\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit/1 refuse pidns-read\""
   },
+  "reach-limit-shell": {
+    "values": {
+      "path": "/usr/bin/busybox"
+    },
+    "raw": "restact-limit/1 refuse limit-shell path=/usr/bin/busybox",
+    "text": "restact: the process pool did not start (reach-limit-shell).\nCause: the limit shell at \"/usr/bin/busybox\" is neither dash nor bash, and the reach test trusts only those two.\nFix: make `/bin/sh` dash or bash; on Alpine, `apk add dash-binsh`.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-limit-shell\nRaw: \"restact-limit/1 refuse limit-shell path=/usr/bin/busybox\""
+  },
   "reach-cap-prm": {
     "values": {
       "cap": "0000000000000400"

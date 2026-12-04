@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { assertProblem } from "./helpers.ts";
-import { put } from "./invoke.helpers.ts";
+import { put, putRaw } from "./invoke.helpers.ts";
 import { json, objectRig, refusal, run, seed } from "./object.helpers.ts";
 
 const OPEN = { read: ["public"], write: ["public"] };
@@ -116,5 +116,39 @@ describe("core-owned /@shared records never trip the guard", () => {
     assert.ok(await r.inner.getObject("/@shared/a/b"), "the lower shared record exists");
     assert.equal((await run(r, "a:v")).status, 200);
     assert.ok(await r.inner.getObject("/@shared/a"), "the upper shared record exists");
+  });
+});
+
+// #404: the write of a caller who may not read an existing object answers what a free path answers, and a create at a
+// free path above a foreign object is ancestor-claim; a not-found here would tell the hidden object from an absent one.
+describe("a non-reader's setAt gets the free path's ancestor-claim (#404)", () => {
+  const HIDDEN = { read: ["owner"], write: ["owner"] };
+
+  it("a hidden object with an object below that bob does not own answers as a free path with one does", async () => {
+    const r = await world();
+    await seed(r.inner, "/x", { owner: "alice", policy: HIDDEN });
+    await seed(r.inner, "/x/y", { owner: "alice" });
+    await seed(r.inner, "/w/y", { owner: "alice" });
+    r.use(async (o) => [
+      (await refusal(() => o.setAt?.("w", "k", json("1")))).code, // the free path
+      (await refusal(() => o.setAt?.("x", "k", json("1")))).code, // the hidden object
+    ]);
+    await putRaw(r, "a:v");
+    const res = await run(r, "a:v", "bob");
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    assert.deepEqual(res.out, ["ancestor-claim", "ancestor-claim"]);
+    assert.deepEqual(await members(r, "/x"), { n: 1 }, "the hidden object is untouched");
+    assert.equal(await members(r, "/w"), undefined, "nothing was created");
+  });
+
+  it("control: with nothing foreign below, the hidden object is not-found and the free path is ok", async () => {
+    const r = await world();
+    await seed(r.inner, "/x", { owner: "alice", policy: HIDDEN });
+    r.use(async (o) => [
+      (await refusal(() => o.setAt?.("w", "k", json("1")))).code,
+      (await refusal(() => o.setAt?.("x", "k", json("1")))).code,
+    ]);
+    await putRaw(r, "a:v");
+    assert.deepEqual((await run(r, "a:v", "bob")).out, ["ok", "not-found"]);
   });
 });

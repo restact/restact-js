@@ -1,6 +1,7 @@
 // The host's own reads of a found process (ADR 0024 section 6): readHostState(f) returns { pid, limits, fd3, environ }
 // in the shapes judgeState's hostLimits and judgeHostState take. Each test starts at most one short process and kills
-// it in a finally. These tests kill the mutations of the proof's host read: the read dropped from the state step (the
+// it in a finally. The process says it is ready before it is read: a process that is still starting holds a library as
+// descriptor 3 while its loader runs. These tests kill the mutations of the proof's host read: the read dropped from the state step (the
 // R27 row), the start-time re-read replaced by "present" (the "gone" test), any error on fd/3 counted as closed (the
 // pid 1 test), and a limits table that is not the host's own read of that process (the limits test).
 import assert from "node:assert/strict";
@@ -11,27 +12,35 @@ import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import { LINUX, show } from "./process-proof-helpers.ts";
 
 const loadProof = () => import("../src/node/process/proof.ts");
-const SLEEP = ["/usr/bin/sleep", "/bin/sleep"].find((p) => existsSync(p));
+const SH = existsSync("/bin/sh") ? "/bin/sh" : undefined;
 const startTimeOf = (pid: number): bigint => {
   const st = parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"));
   assert.ok(st !== undefined, "the test's own parse of /proc/" + String(pid) + "/stat");
   return st.startTime;
 };
 
-// Bounds: class B1, at most 1 process alive at once (one `sleep 30`; 1 spawn per test, 4 tests at most), timeout 10 s
-// per test. The finally SIGKILLs it and waits at most 1 s for its exit.
-async function withSleeper(
-  stdio: ("ignore" | "pipe")[],
-  body: (pid: number) => Promise<void>,
-): Promise<void> {
-  assert.ok(SLEEP !== undefined, "sleep is installed");
+// Bounds: class B1, at most 1 process alive at once (one `/bin/sh` that prints a line and then blocks reading its
+// stdin; 1 spawn per test, 4 tests at most), timeout 10 s per test, 5 s for the ready line. The finally SIGKILLs it and
+// waits at most 1 s for its exit.
+async function withIdleChild(extra: "pipe"[], body: (pid: number) => Promise<void>): Promise<void> {
+  assert.ok(SH !== undefined, "/bin/sh is there");
   let child: ChildProcess | undefined;
   try {
-    child = spawn(SLEEP, ["30"], { env: {}, stdio });
+    child = spawn(SH, ["-c", "echo ready; read line"], {
+      env: {},
+      stdio: ["pipe", "pipe", "ignore", ...extra],
+    });
     const c = child;
     await new Promise<void>((resolve, reject) => {
-      c.once("spawn", () => resolve());
-      c.once("error", reject);
+      const timer = setTimeout(() => reject(new Error("no ready line within 5 s")), 5000);
+      c.stdout?.once("data", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      c.once("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
     });
     assert.ok(c.pid !== undefined);
     await body(c.pid);
@@ -46,7 +55,7 @@ async function withSleeper(
 }
 
 const opts = {
-  skip: LINUX || (SLEEP === undefined ? "no sleep at /usr/bin/sleep or /bin/sleep" : false),
+  skip: LINUX || (SH === undefined ? "no /bin/sh" : false),
   timeout: 10_000,
 } as const;
 
@@ -72,10 +81,10 @@ describe("readHostState, the host's own reads of the found process", () => {
   });
 
   test(
-    "a sleeper with no environment and stdio ignored: descriptor 3 closed, environment empty, the host's own limits",
+    "an idle child with no environment and three descriptors: descriptor 3 closed, environment empty, the host's own limits",
     opts,
     async () => {
-      await withSleeper(["ignore", "ignore", "ignore"], async (pid) => {
+      await withIdleChild([], async (pid) => {
         const { readHostState } = await loadProof();
         const h = readHostState({ pid, startTime: startTimeOf(pid) });
         assert.equal(h.pid, pid);
@@ -96,7 +105,7 @@ describe("readHostState, the host's own reads of the found process", () => {
     "the same pid with another start time is gone: the reads belong to no process that was found",
     opts,
     async () => {
-      await withSleeper(["ignore", "ignore", "ignore"], async (pid) => {
+      await withIdleChild([], async (pid) => {
         const { readHostState } = await loadProof();
         const h = readHostState({ pid, startTime: startTimeOf(pid) + 1n });
         assert.equal(h.fd3, "gone", show(h));
@@ -104,8 +113,8 @@ describe("readHostState, the host's own reads of the found process", () => {
     },
   );
 
-  test("a fourth stdio set to a pipe: descriptor 3 is open", opts, async () => {
-    await withSleeper(["ignore", "ignore", "ignore", "pipe"], async (pid) => {
+  test("a fourth descriptor set to a pipe: descriptor 3 is open", opts, async () => {
+    await withIdleChild(["pipe"], async (pid) => {
       const { readHostState } = await loadProof();
       const h = readHostState({ pid, startTime: startTimeOf(pid) });
       assert.equal(h.fd3, "open", show(h));

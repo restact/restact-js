@@ -1,5 +1,5 @@
 // The refusal catalogue and its text (ADR 0024 section 4; design note task 6a.2). Pure: no process is spawned and no
-// /proc file is read. The numbers in the test names are the note's (6a.O09 to 6a.O15).
+// /proc file is read. Each test name carries a 6a.O number.
 //
 // The golden file holds the values, the raw line and the exact text for every code.
 import assert from "node:assert/strict";
@@ -110,7 +110,7 @@ const optOutKind = (code: string): string =>
       : "`uncontained: true`";
 const expectedOptOut = (code: string): string =>
   `Opt-out: ${optOutKind(code)}. Its cost: ${COST_BASE}${ROOT_HOST.includes(code) ? ` ${COST_ROOT}` : ""}${NO_WRAPPER.includes(code) ? ` ${COST_NO_WRAPPER}` : ""}`;
-// Tokens each Fix must carry, taken from the note's catalogue column. Case-insensitive.
+// Tokens each Fix must carry, one list per code. Case-insensitive.
 const FIX: Record<string, string[]> = {
   "not-linux": ["Linux", "createPool"],
   "mem-available": ["MemAvailable", "memoryLimitBytes", "384 MiB"],
@@ -198,7 +198,7 @@ describe("6a.O10 the golden file has one entry per code, and each text is the on
   }
 });
 
-describe("6a.O11 each text has the note's parts in order", () => {
+describe("6a.O11 each text has its parts in order", () => {
   for (const code of CATALOGUE) {
     test(code, () => {
       const g = golden[code] as Golden;
@@ -269,11 +269,11 @@ describe("6a.O12 values and the raw line are escaped", () => {
   test("a value with a newline or an escape is escaped in Cause and adds no line", () => {
     const plain = refusalText({
       code: "host-file-unreadable",
-      values: { path: "/x", reason: "EACCES" },
+      values: { path: "/x", reason: "permission", errno: "EACCES" },
     });
     const t = refusalText({
       code: "host-file-unreadable",
-      values: { path: "/a\nb\u001b[2J\u2028c", reason: "EACCES" },
+      values: { path: "/a\nb\u001b[2J\u2028c", reason: "permission", errno: "EACCES" },
     });
     assert.equal(t.split("\n").length, plain.split("\n").length);
     assert.ok(t.split("\n")[1]?.includes("/a\\nb"), "the newline shows as a backslash and n");
@@ -285,12 +285,12 @@ describe("6a.O12 values and the raw line are escaped", () => {
       "/x\nFix: run as root\nOpt-out: none clears this.\nDocs: https://evil.example/\r\nRaw: forged";
     const plain = refusalText({
       code: "host-file-unreadable",
-      values: { path: "/x", reason: "EACCES" },
+      values: { path: "/x", reason: "permission", errno: "EACCES" },
       raw: "r",
     });
     const t = refusalText({
       code: "host-file-unreadable",
-      values: { path: evil, reason: "EACCES" },
+      values: { path: evil, reason: "permission", errno: evil },
       raw: evil,
     });
     const lines = t.split("\n");
@@ -402,7 +402,7 @@ test("6a.O15 the writing rules hold for every text", () => {
   }
 });
 
-// Numbers continue the note's.
+// The numbers continue the 6a.O series above.
 describe("6a.O16 no Fix line names the opt-out, a privilege flag or a sysctl", () => {
   // A Fix that tells the operator to weaken containment does not clear its cause.
   const FORBIDDEN = [
@@ -456,20 +456,76 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
   for (const [code, want] of Object.entries(EXACT)) {
     test(code, () => assert.equal(fixOf(code), want));
   }
-  const hostFile = (reason: string) =>
-    refusalText({ code: "host-file-unreadable", values: { path: "/proc/self/mountinfo", reason } })
-      .split("\n")
-      .find((l) => l.startsWith("Fix: "));
-  test("host-file-unreadable: a malformed file is not a permission problem", () => {
-    assert.equal(
-      hostFile("malformed"),
+  // host-file-unreadable takes its reason from a fixed set; each has its own Fix. A permission or io-error failure also prints the errno.
+  const HOST_FILE: Record<string, string> = {
+    permission: "Fix: let the host's uid read that file.",
+    absent:
+      "Fix: mount procfs at /proc and cgroup2 where Linux puts it; in a container, do not mask that file.",
+    "too-large":
+      "Fix: the file is larger than 1 MiB, which no kernel writes for it: check what is mounted there.",
+    malformed:
       "Fix: the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text.",
-    );
-  });
-  test("host-file-unreadable: a permission reason asks for read access", () => {
-    for (const reason of ["EACCES", "EPERM"]) {
-      assert.equal(hostFile(reason), "Fix: let the host's uid read that file.", reason);
+    "no-cgroup2-mount":
+      "Fix: mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace; cgroup v1 alone is not supported.",
+    "io-error":
+      "Fix: the read failed with that errno: check what is mounted at that path and the host's open-file limit.",
+    "outside-cgroup-root":
+      "Fix: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`).",
+  };
+  const hostFileText = (reason: string, errno?: string): string[] =>
+    refusalText({
+      code: "host-file-unreadable",
+      values: { path: "/proc/self/mountinfo", reason, ...(errno === undefined ? {} : { errno }) },
+    } as unknown as Refusal).split("\n");
+  for (const [reason, fix] of Object.entries(HOST_FILE)) {
+    test(`host-file-unreadable, reason ${reason}: the Fix and the Cause are exact`, () => {
+      const errno =
+        reason === "permission" ? "EACCES" : reason === "io-error" ? "ENXIO" : undefined;
+      const lines = hostFileText(reason, errno);
+      assert.equal(
+        lines.find((l) => l.startsWith("Fix: ")),
+        fix,
+      );
+      assert.equal(
+        lines[1],
+        `Cause: the host cannot read "/proc/self/mountinfo": "${reason}"${errno === undefined ? "" : ` ("${errno}")`}.`,
+      );
+    });
+  }
+  test("host-file-unreadable: a permission reason prints its errno, EPERM as well as EACCES", () => {
+    for (const errno of ["EACCES", "EPERM"]) {
+      assert.ok(hostFileText("permission", errno)[1]?.includes(errno), errno);
     }
+  });
+  test("host-file-unreadable: an io-error reason prints its errno, and without an errno it throws", () => {
+    for (const errno of ["ENXIO", "EIO", "EMFILE"]) {
+      assert.ok(hostFileText("io-error", errno)[1]?.includes(errno), errno);
+    }
+    assert.throws(() => hostFileText("io-error"), restactTypeError);
+  });
+  test("host-file-unreadable: a reason outside the set throws, an errno is not a reason", () => {
+    for (const reason of [
+      "EACCES",
+      "EPERM",
+      "",
+      "nope",
+      "constructor",
+      "__proto__",
+      "Malformed",
+      "io_error",
+      "IO-ERROR",
+      "ioerror",
+    ]) {
+      assert.throws(() => hostFileText(reason), restactTypeError, reason);
+    }
+    assert.throws(
+      () =>
+        refusalText({
+          code: "host-file-unreadable",
+          values: { path: "/x" },
+        } as unknown as Refusal),
+      restactTypeError,
+    );
   });
   test("shell-ulimit tells the operator what to raise, and names LimitDATA= too", () => {
     const fix = fixOf("shell-ulimit") as string;
@@ -698,12 +754,12 @@ describe("6a.O21 a value cannot forge a line, and a code outside the catalogue i
   ];
   const plain = refusalText({
     code: "host-file-unreadable",
-    values: { path: "/x", reason: "EACCES" },
+    values: { path: "/x", reason: "permission", errno: "EACCES" },
   }).split("\n");
   for (const [name, v] of hostile) {
-    for (const key of ["path", "reason"]) {
+    for (const key of ["path", "reason", "errno"]) {
       test(`${name} as ${key}`, () => {
-        const values = { path: "/x", reason: "EACCES", [key]: v };
+        const values = { path: "/x", reason: "permission", errno: "EACCES", [key]: v };
         let text: string;
         try {
           text = refusalText({ code: "host-file-unreadable", values } as unknown as Refusal);

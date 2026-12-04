@@ -1,8 +1,9 @@
 // One call's state and the checks every import makes (ADR 0023 section 1): a leaf, so the Dynamic Workers child
 // can ship it without the runner's glue. runner.ts re-exports it. No node: imports.
 
+import { PayloadTooLargeError } from "./frame.ts";
 import type { AsyncImports, Outcome, RunnerError } from "./runner.ts";
-import { isAborted } from "./signal.ts";
+import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
 
 export type Failure = { code: string; message: string };
@@ -262,6 +263,31 @@ export const failed = (code: string, message: string): { ok: false; error: Runne
 });
 
 const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
+
+// One argument check for invoke on the runner and the pool; null when the arguments are usable.
+export const checkCallOptions = (
+  input: unknown,
+  deadlineMs: unknown,
+  sink: unknown,
+  signal: unknown,
+) =>
+  !isU8(input) ||
+  typeof deadlineMs !== "number" ||
+  !Number.isFinite(deadlineMs) ||
+  deadlineMs < 0 ||
+  (sink !== undefined && typeof sink !== "function") ||
+  notSignal(signal)
+    ? failed(
+        "host-error",
+        "invoke needs a Uint8Array input, a finite deadlineMs >= 0, a function onLog and an AbortSignal signal if any",
+      )
+    : null;
+
+// What a framing throw means to the caller; shared by the js and wasm paths.
+export const frameFailure = (e: unknown) =>
+  e instanceof PayloadTooLargeError
+    ? failed("payload-too-large", e.message)
+    : failed("host-error", "the request could not be framed");
 
 // The tick cap is the runner's own interrupt budget (restactd#899): the one variable the guest's environment
 // holds. Unset leaves the environment empty and the runner at its default.

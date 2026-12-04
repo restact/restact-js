@@ -123,7 +123,7 @@ test("a result inside the deadline is not a timeout", async () => {
 });
 
 test("an import that returns a Promise gives host-error (imports are synchronous in process)", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   const e = fail(
     await r.invoke(verb("publish('t', 'n', 'd')"), bytes(""), {
       deadlineMs: 10_000,

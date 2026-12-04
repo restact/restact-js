@@ -10,6 +10,8 @@ export {
 export type { RunnerSource } from "./load.ts";
 export { RunnerIntegrityError } from "./load.ts";
 export type {
+  AsyncCallOptions,
+  AsyncImports,
   CallOptions,
   Imports,
   Outcome,

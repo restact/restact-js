@@ -1,4 +1,9 @@
-import integrity, { jspiRunner, wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import integrity, {
+  jspiRunner,
+  wasmCompiler,
+  wasmRunner,
+  wasmRunnerJspi,
+} from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
 import { RunnerIntegrityError } from "./integrityError.ts";
 import { pluginFunctions } from "./plugin.ts";
@@ -67,6 +72,7 @@ export async function compileModules(
       ...Object.keys(wasmCompiler),
       ...Object.keys(wasmRunner),
       ...Object.keys(jspiRunner),
+      ...Object.keys(wasmRunnerJspi),
     ]);
     const have = (n: string) => Object.hasOwn(source.modules, n);
     if (!Object.keys(source.modules).every((n) => known.has(n)) || !names.every(have)) {
@@ -109,6 +115,35 @@ export function loadFailure(e: unknown): { code: string; message: string } {
   return e instanceof RunnerIntegrityError
     ? { code: "host-error", message: `the runner failed its integrity check (${n})` }
     : { code: "unavailable", message: `the runner could not be built (${n})` };
+}
+
+// The JSPI build (ADR 0003, amendment of 2026-11-29): invoke returns a promise, and an import may return one. Its
+// glue is loaded on demand, so a runtime without JSPI never parses it.
+export type JspiRunnerComponent = {
+  instantiate(
+    opts?: Parameters<RunnerComponent["instantiate"]>[0],
+  ): Promise<{ invoke(input: Uint8Array): Promise<Uint8Array>; end(): void }>;
+};
+
+export async function loadJspiRunner(source?: RunnerSource): Promise<JspiRunnerComponent> {
+  const [modules, glue] = await Promise.all([
+    compileModules(source, jspiRunner),
+    import("../gen/js_runner_jspi/js_runner_jspi.js"),
+  ]);
+  return {
+    instantiate: async (opts) => {
+      const stubs = createWasiStubs(opts);
+      const root = await glue.instantiate(
+        (name) => {
+          const m = modules[`js_runner_jspi/${name}`];
+          if (!m) throw new Error(`missing core module ${name}`);
+          return m;
+        },
+        { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
+      );
+      return Object.assign(root, { end: stubs.end });
+    },
+  };
 }
 
 export async function loadRunner(source?: RunnerSource): Promise<RunnerComponent> {

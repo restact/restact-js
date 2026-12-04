@@ -204,7 +204,8 @@ let pool: Pool;
 let inProcess: InProcess;
 before(async () => {
   pool = await tracedPool();
-  inProcess = await tracedRunner();
+  // Rows with runner I are the synchronous build; the JSPI build reads as the pool does.
+  inProcess = await tracedRunner({ asyncImports: false });
 });
 after(() => Promise.all([pool.close(), inProcess.close()]));
 

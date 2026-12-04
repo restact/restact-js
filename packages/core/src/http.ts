@@ -363,6 +363,7 @@ const DENY = new Set([
   "te",
   "transfer-encoding",
   "upgrade",
+  "idempotency-key",
 ]);
 
 export type HttpVerbsOptions = NonNullable<CoreOptions["httpVerbs"]>;

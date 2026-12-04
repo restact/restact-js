@@ -70,6 +70,18 @@ export function checkIdempotency(
   }
   const caps = { ...DEFAULT_CAPS };
   const given = (o.caps ?? {}) as Record<string, unknown>;
+  const proto = Object.getPrototypeOf(given);
+  if (
+    typeof given !== "object" ||
+    given === null ||
+    (proto !== Object.prototype && proto !== null)
+  ) {
+    throw new TypeError("createCore: idempotency.caps must be an object");
+  }
+  for (const k of Object.keys(given)) {
+    if (!(k in DEFAULT_CAPS))
+      throw new TypeError(`createCore: idempotency.caps.${k} is not a known member`);
+  }
   for (const k of Object.keys(DEFAULT_CAPS) as (keyof LedgerCaps)[]) {
     const v = given[k];
     if (v === undefined) continue;
@@ -146,6 +158,7 @@ export async function claimKey(
   sweepOnce(c, now);
   const holder = hex128();
   const retainUntil = now + c.retentionMs;
+  const held: Held = { scope, holder, retainUntil };
   let a: Awaited<ReturnType<RequestLedger["claim"]>>;
   try {
     a = await dl.gate((o) =>
@@ -166,13 +179,18 @@ export async function claimKey(
       ),
     );
   } catch (e) {
-    if (e instanceof RequestTimeout) throw e;
+    // The claim may have landed before the call failed; release acts only on this holder's claim, so it is harmless if not.
+    if (e instanceof RequestTimeout) {
+      await releaseClaim(c, held);
+      throw e;
+    }
+    // Falls to the default case below, which releases.
     a = undefined as never;
   }
   const state = (a as { state?: unknown } | undefined)?.state;
   switch (state) {
     case "claimed":
-      return { held: { scope, holder, retainUntil } };
+      return { held };
     case "in-flight":
       return {
         answer: problem(
@@ -195,8 +213,11 @@ export async function claimKey(
       };
     case "done": {
       const r = (a as { result?: LedgerReplay }).result;
-      // A done entry with no stored result was evicted: the verb runs again, unclaimed, as it would without a key.
-      if (r === undefined) return undefined;
+      // A done entry with no stored result is a store fault: nothing runs, so a verb never repeats on a broken store.
+      if (r === undefined) {
+        await releaseClaim(c, held);
+        return { answer: problem(503, "unavailable"), replay: false };
+      }
       return {
         answer: new Response(r.status === 204 || r.status === 304 ? null : new Uint8Array(r.body), {
           status: r.status,
@@ -208,6 +229,7 @@ export async function claimKey(
     default:
       // "full", an unknown answer and a store failure all mean nothing ran.
       // The caller's runVerb adds the "nothing ran" text and Retry-After to a 503 raised before the driver call.
+      await releaseClaim(c, held);
       return { answer: problem(503, "unavailable"), replay: false };
   }
 }

@@ -1,9 +1,11 @@
-// deno run --allow-read=gen,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts
+// deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts
+// src is read by the pool's worker threads.
 // Default source: fetch of gen/ next to the module. This is the in-process path, not @restact/runner/node.
 import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 import { ASYNC_IMPORTS } from "./expect.ts";
+import { poolSmoke } from "./pool.ts";
 
 const artifacts = JSON.parse(
   readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
@@ -18,5 +20,6 @@ const log = await smoke(
   ASYNC_IMPORTS.deno,
 );
 r.close();
+log.push(...(await poolSmoke()));
 console.log(log.join("\n"));
 process.exit(log.some((l) => l.startsWith("FAIL")) ? 1 : 0);

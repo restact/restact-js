@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 import { ASYNC_IMPORTS } from "./expect.ts";
+import { poolSmoke } from "./pool.ts";
 
 const artifacts = JSON.parse(
   readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
@@ -20,6 +21,7 @@ const log = await smoke(
   ASYNC_IMPORTS.bun,
 );
 r.close();
+log.push(...(await poolSmoke()));
 console.log(log.join("\n"));
 const fails = log.filter((l) => l.startsWith("FAIL"));
 const known =

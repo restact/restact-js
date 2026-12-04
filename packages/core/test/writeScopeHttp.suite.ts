@@ -96,6 +96,7 @@ async function rig(
   o: {
     driver?: "runner" | "pool";
     ledger?: unknown;
+    maxResultBytes?: number;
     mcp?: boolean;
     readOnlyStore?: boolean;
     varyOrigin?: boolean;
@@ -125,7 +126,14 @@ async function rig(
     httpVerbs: {},
     ...(o.readOnlyStore ? { objectBinding: "implicit" } : {}),
     ...(o.mcp ? { mcp: true } : {}),
-    ...(o.ledger === undefined ? {} : { idempotency: { ledger: o.ledger } }),
+    ...(o.ledger === undefined
+      ? {}
+      : {
+          idempotency: {
+            ledger: o.ledger,
+            ...(o.maxResultBytes === undefined ? {} : { maxResultBytes: o.maxResultBytes }),
+          },
+        }),
   } as unknown as CoreOptions);
   const srv = await a.serve(core, o.varyOrigin ? { varyOrigin: true } : undefined);
   const send = (path: string, init?: RequestInit) => fetch(`${srv.origin}${BASE}${path}`, init);
@@ -519,6 +527,47 @@ export function writeScopeSuite(a: Adapter) {
       });
     });
   }
+
+  // The echoed field and its Vary entry are part of the stored result, so they count against maxResultBytes (#369).
+  describe(`write scope over ${a.name}: the echo counts against maxResultBytes`, () => {
+    let r: Rig;
+    let rec: ReturnType<typeof recordingLedger>;
+    before(async () => {
+      rec = recordingLedger();
+      r = await rig(a, { ledger: rec.ledger, maxResultBytes: 2048 });
+      await r.deploy("a:rand", Q, RAND);
+    });
+    after(() => r.close());
+
+    // Sixteen members of about 160 bytes: an echo of some 2.7 KB, more than the cap by itself.
+    const wide = scopeOf(...Array.from({ length: 16 }, (_, i) => `ws/${"p".repeat(150)}${i}`));
+
+    it("an unscoped result under the cap is stored and replayed", async () => {
+      const k = key();
+      const first = await call(r, "POST", "/v1/a:rand", { key: k });
+      assert.equal(first.status, 200, first.text);
+      const runs = r.st.runs;
+      const again = await call(r, "POST", "/v1/a:rand", { key: k });
+      assert.equal(again.text, first.text, "a replay");
+      assert.equal(r.st.runs, runs, "the verb did not run again");
+    });
+
+    it("the same result with a wide scope is answered whole, not stored, and its key is free again", async () => {
+      const k = key();
+      const accepts = rec.accepts.length;
+      const first = await call(r, "POST", "/v1/a:rand", { key: k, scope: wide });
+      assert.equal(first.status, 200, first.text);
+      assert.equal(first.headers.get(HDR), wide, "the original echoed its scope");
+      assert.ok(vary(first).includes(HDR), first.headers.get("vary") ?? "");
+      assert.equal(rec.accepts.length, accepts, "nothing was stored");
+      const runs = r.st.runs;
+      const again = await call(r, "POST", "/v1/a:rand", { key: k, scope: wide });
+      assert.equal(again.status, 200, again.text);
+      assert.notEqual(again.text, first.text, "a fresh run, not a replay");
+      assert.equal(r.st.runs, runs + 1, "the key was released, so the verb ran again");
+      assert.equal(again.headers.get(HDR), wide, "the fresh run echoes its own scope");
+    });
+  });
 
   describe(`write scope over ${a.name}: Idempotency-Key replays the original's scope (ADR 0035 section 6)`, () => {
     let r: Rig;

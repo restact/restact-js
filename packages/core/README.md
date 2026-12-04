@@ -1513,7 +1513,9 @@ Options, each checked by `createCore`, which throws a `TypeError` that names the
 
 `caps` is a plain object. A name other than the four, including one inherited from a prototype, throws. Every claim
 reserves `maxResultBytes` against the byte caps until its result is stored, so the caps bound the ledger whatever the
-answers turn out to be.
+answers turn out to be. A ledger that sets its own `maxResultBytes` caps the option: `createCore` throws when the
+option, the default included, is above it. The D1 store's ledger sets one (see
+[`@restact/store-sql`](../store-sql#the-request-ledger)).
 
 **Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
 or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or
@@ -1732,6 +1734,9 @@ replay guard.
 - `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose
   `charge` can run beside a sweep keeps one more window, as store-sql does
   ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so correctness never depends on it.
+- `maxResultBytes` is optional: the largest result, counted as the core's option counts it (the body and every header
+  name and value), that one entry can store. A ledger on a backend with a row limit sets it, so a host learns at
+  `createCore` and not from a failed `accept`, which would hold the key until its lease ends.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
   (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
   `accept` replaces it with the result's size.

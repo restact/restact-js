@@ -1145,6 +1145,20 @@ export function idempotencyOptionTests() {
       it(`maxResultBytes ${v} is a TypeError naming it`, () =>
         refuses({ ledger: memoryLedger(), maxResultBytes: v }, "maxResultBytes"));
     }
+    // A ledger that names the largest result it can store bounds the option, the default included (#369).
+    const holding = (n: unknown) => ({ ...memoryLedger(), maxResultBytes: n });
+    it("maxResultBytes above the ledger's own maxResultBytes is a TypeError naming it", () =>
+      refuses({ ledger: holding(100), maxResultBytes: 101 }, "maxResultBytes"));
+    it("the default maxResultBytes above the ledger's is a TypeError naming it", () =>
+      refuses({ ledger: holding(1_048_575) }, "maxResultBytes"));
+    it("maxResultBytes equal to the ledger's is accepted, the default included", () => {
+      assert.doesNotThrow(() => make({ ledger: holding(100), maxResultBytes: 100 }));
+      assert.doesNotThrow(() => make({ ledger: holding(1_048_576) }));
+    });
+    for (const v of [0, -1, 1.5, Number.NaN, "100", null]) {
+      it(`a ledger maxResultBytes of ${String(v)} is a TypeError naming it`, () =>
+        refuses({ ledger: holding(v), maxResultBytes: 1 }, "ledger.maxResultBytes"));
+    }
     // A mistyped member would otherwise fall back to a default silently, and a host believing it capped the store would not be.
     for (const v of [5, "x", [], [1]]) {
       it(`caps ${JSON.stringify(v)} is not a plain object: a TypeError naming caps`, () =>

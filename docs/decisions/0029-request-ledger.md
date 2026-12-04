@@ -405,3 +405,18 @@ The L3 build (#265) and the sweep rule of #368. Where the sections above differ,
 - Section 8. `REC/IDEM-01` is an expected pass of the conformance run (ADR 0008).
 - Slices L3 and L4 are built. The amendment notes this record lists are on ADR 0009 section 6, ADR 0022 section 5 and ADR
   0023 section 5.
+
+## Amendment, 2026-12-04
+
+The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry holds its result in one row, so a
+`maxResultBytes` near that size made `accept` fail and left the key held until the lease ended.
+
+- Section 1: `RequestLedger` gains an optional `maxResultBytes`, the largest result one entry can store, counted as the
+  option counts it (the body and every header name and value).
+- Section 9: `createCore` refuses a ledger `maxResultBytes` that is not a positive safe integer, and an
+  `idempotency.maxResultBytes` above it, the default of 1 MiB included. Each `TypeError` names the member.
+- Section 7: a store-sql `Driver` may set `maxRowBytes`. The ledger's `maxResultBytes` is then 131,072 bytes less,
+  which covers the rest of the row: the headers as JSON (an HTTP verb's fields total at most 8192 bytes, and a one-byte
+  name with an empty value takes 9 bytes as JSON), the host's own fields, the owner and the fixed-size columns. The D1
+  driver sets 2,000,000, so its ledger stores results up to 1,868,928 bytes. A test measures the row that the largest
+  such result leaves, with those headers and a 16 KiB owner: 1,951,114 bytes. SQLite and Postgres set no limit.

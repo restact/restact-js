@@ -6,8 +6,8 @@ import { describe, it } from "node:test";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
-import { json, objectRig, refusal, run, seed, text } from "./object.helpers.ts";
-import { PAIR, rigWith, verbOf } from "./setSubject.helpers.ts";
+import { json, type Obj, objectRig, refusal, run, seed, text } from "./object.helpers.ts";
+import { PAIR, rigWith, sRig, verbOf } from "./setSubject.helpers.ts";
 
 const OPEN = { read: ["public"], write: ["public"] };
 const members = async (r: { inner: { getObject(p: string): unknown } }, path: string) =>
@@ -274,4 +274,54 @@ describe("a non-reader's import write gets the free path's answer (#404)", () =>
       assert.deepEqual(out.codes, ["forbidden", "forbidden"]);
     });
   }
+
+  // The anonymous branches the unheld short-name test above never reaches. Each compares the hidden path with a live
+  // free-path baseline, so the hidden answer is pinned to the free path's, not to a literal.
+  const HTTP = { kind: "action", httpVerb: { requestHeaders: [], produces: [], redirects: "none" } };
+  // An HTTP verb holds every write until return; it sets a subject at a free and at a hidden path.
+  const heldPair = async (max: number | undefined, name: string) => {
+    const r = sRig(PAIR, { configured: false, http: true, ...(max ? { maxObjectBytes: max } : {}) });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN });
+    await seed(r.inner, "/hid/x", { owner: "alice", policy: HIDDEN });
+    await putRaw(r, "a/b:h", { owner: "alice", policy: { execute: ["public"] }, declarations: HTTP });
+    let seen: string[] = [];
+    r.use(async (o: Obj, c) => {
+      seen = [
+        (await refusal(() => o.setSubjectAt?.("free/x", name))).code,
+        (await refusal(() => o.setSubjectAt?.("hid/x", name))).code,
+      ];
+      (c.opts.imports as { response: { setStatus(n: number): unknown } }).response.setStatus(201);
+      return "made";
+    });
+    const res = await r.call("POST", "/a/b:h", { body: "x" });
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired): " + (await res.clone().text()));
+    return seen;
+  };
+
+  it("a held anonymous setSubjectAt gets the free path's forbidden at a hidden path", async () => {
+    const [free, hidden] = await heldPair(undefined, "for");
+    assert.equal(free, "forbidden");
+    assert.equal(hidden, free);
+  });
+
+  it("a held anonymous name too big for an object gets the free path's forbidden at a hidden path", async () => {
+    const [free, hidden] = await heldPair(64, "n".repeat(60));
+    assert.equal(free, "forbidden");
+    assert.equal(hidden, free);
+  });
+
+  it("an unheld anonymous name too big for an object gets the free path's forbidden at a hidden path", async () => {
+    const r = rigWith(PAIR, { configured: false, maxObjectBytes: 64 });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN });
+    await seed(r.inner, "/hid/x", { owner: "alice", policy: HIDDEN });
+    const n = "n".repeat(60);
+    await verbOf(r, "a/b:v", null, [
+      ["setSubjectAt", "free/x", n],
+      ["setSubjectAt", "hid/x", n],
+    ]);
+    const out = (await run(r, "a/b:v", null)).out as { codes: string[] };
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    assert.equal(out.codes[0], "forbidden");
+    assert.equal(out.codes[1], out.codes[0]);
+  });
 });

@@ -7,6 +7,8 @@ Amended by ADR 0025 (2026-11-25): section 2, between steps 5 and 6: a stored HTT
 
 Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
 
+Amended by ADR 0029 (2026-12-03): section 6 honors `Idempotency-Key` when the `idempotency` option is set.
+
 Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `identity-subject-kind`, `caller-groups`
 and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
 
@@ -214,6 +216,8 @@ never tagged.
   `runs-as-owner`, `verb-private-default` (the born
   policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
   and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
+  Amended by ADR 0029 (2026-12-03): `Idempotency-Key` is ignored only when `createCore` has no `idempotency` option;
+  with it, a signed-in `POST` to an action route honors the key.
 - `caller-identity`, `identity-subject-kind` and `caller-groups` while the `identity` option is configured, and
   `identity-real` while that option also sets `discloseRealIdentity: true` (ADR 0028 section 2). Without the option none
   of the four is advertised.

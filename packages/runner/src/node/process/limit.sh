@@ -322,6 +322,15 @@ reach_test() {
   # A control that fails ends the test before any attempt: its outcome would mean nothing.
   [ "$nref" -eq 0 ] || finish
 
+  # attempt: limit-shell
+  # busybox decides test -w from mode bits alone, so as the limit shell it would pass a path that an ACL makes writable.
+  # /proc/$$/exe names this shell: /proc/self/exe would name the readlink child.
+  exe=$(readlink "/proc/$$/exe" 2>/dev/null)
+  case ${exe##*/} in
+    dash | bash) ;;
+    *) refusep limit-shell "${exe:-unreadable}" ;;
+  esac
+
   # The tested paths: the package files, the root, Node, every directory from each package file up to the root, and
   # every directory above the root and Node.
   dirlist=

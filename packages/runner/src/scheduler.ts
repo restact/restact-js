@@ -75,7 +75,8 @@ export type ExecutorExit = { cause: "exit" | "error" | "messageerror"; message?:
 // The seam. start(slot) returns an executor or throws (a failed start). It is only called for a slot that is free: not
 // live, not ending, not lost.
 export type Executor = {
-  // Resolves when the executor is up; never rejects. An exit before it goes to onExit.
+  // Resolves when the executor reports ready; never rejects. A breach of the protocol before it is a failed start, and
+  // only a ready resets the failed-start backoff. An exit before it goes to onExit.
   readonly ready: Promise<void>;
   // One job. The scheduler may call it before `ready`: the executor queues it. Throws when it is not cloneable.
   send(job: WorkerJob): void;
@@ -224,9 +225,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   });
 
   // Nothing ran for a job posted to a start that failed, unless the executor made a bridge request for it (`ran`).
-  const startFailed = (idx: number, classification: string, job: Job | undefined, ran = false) => {
-    wantWarm = false; // a failed replacement is retried on demand only
-    const entered = beginBackoff();
+  const reportStartFailed = (
+    idx: number,
+    classification: string,
+    job: Job | undefined,
+    entered: boolean,
+    ran = false,
+  ) => {
     emit("start-failed", idx, job?.correlationId ?? null, classification);
     if (entered) emit("backoff-entered", null, null, "failed-start");
     job?.settle(
@@ -236,6 +241,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
           ? refusedForBackoff()
           : failed("unavailable", START_FAILED),
     );
+  };
+
+  const startFailed = (idx: number, classification: string, job: Job | undefined) => {
+    wantWarm = false; // a failed replacement is retried on demand only
+    reportStartFailed(idx, classification, job, beginBackoff());
   };
 
   // The end is asked for (or already happened); the slot is held until it is observed.
@@ -338,7 +348,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     exec.onExit((e) => exited(slot, e));
     exec.ready.then(
       () => {
-        // Only a ready resets the ladder: an executor that sends a message and then breaks the protocol is a failed start.
+        // Only a ready resets the ladder and ends the period in which a breach is a failed start. The slot check drops a
+        // ready that settles after a breach in the same turn retired the slot.
         if (slots[slot.idx] === slot && slot.state === "live") {
           slot.ready = true;
           ladder = 0;
@@ -356,6 +367,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
 
   const assign = (slot: Slot, job: Job) => {
     slot.job = job;
+    slot.served = false;
     job.slot = slot;
     slot.d.begin(
       job.wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
@@ -447,14 +459,18 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     emit("protocol-breach", slot.idx, correlationId, why, { security: true });
   };
 
+  // The backoff is entered before any event goes out, as for any failed start: a subscriber that submits from inside
+  // `protocol-breach` must meet it. Events keep the order protocol-breach, start-failed, backoff-entered.
   const breachAtStart = (slot: Slot, job: Job | undefined, why: string) => {
     slot.job = undefined;
     slot.blocked = false;
     if (job) job.slot = undefined;
     const correlationId = job?.correlationId ?? null;
+    wantWarm = false;
+    const entered = beginBackoff();
     retire(slot, correlationId, true);
     emit("protocol-breach", slot.idx, correlationId, why, { security: true });
-    startFailed(slot.idx, "protocol-breach", job, slot.served);
+    reportStartFailed(slot.idx, "protocol-breach", job, entered, slot.served);
     pump();
   };
 

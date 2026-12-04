@@ -143,7 +143,7 @@ test("scheduler: a breach before ready after a bridge request answers host-error
   await r.finish();
 });
 
-test("scheduler: a breach after ready is as before: the job fails host-error and a replacement starts", async () => {
+test("scheduler: a breach after ready kills the executor, fails the job host-error and starts a replacement", async () => {
   const r = await makeRig();
   const { w, exec } = await r.call({ correlationId: "c1" });
   await flush(); // ready has resolved
@@ -182,23 +182,63 @@ test("scheduler: a ready after a breach before ready resets the ladder", async (
   await r.finish();
 });
 
-test("scheduler: a ready resets the ladder of failed starts", async () => {
-  const r = await makeRig();
-  r.f.throwOn = (n) => (n === 1 || n === 3 ? new Error("start failed") : undefined);
-  const first = r.raw({ correlationId: "c1" });
+test("scheduler: a call submitted from inside protocol-breach before ready is refused for the backoff", async () => {
+  let rig: Rig | undefined;
+  let inner: W | undefined;
+  const r = await makeRig({
+    size: 1,
+    maxWorkers: 2,
+    onEvent: (e) => {
+      if (e.kind === "protocol-breach" && !inner) inner = rig?.raw({ correlationId: "inner" });
+    },
+  });
+  rig = r;
+  r.f.autoReady = false;
+  const { exec } = await r.call({ correlationId: "c1" });
+  exec.post(wrongId());
   await flush();
-  assert.equal(error(first).retryAfterMs, 1000);
-  await r.clock.advance(1000);
-  const ok = await r.call({ correlationId: "c2" });
+  assert.equal(
+    r.f.attempts,
+    1,
+    "the subscriber's call started an executor before the backoff was set",
+  );
+  assert.ok(inner, "the subscriber never ran");
+  assert.equal(error(inner).code, "unavailable");
+  assert.equal(error(inner).retryAfterMs, 1000);
+  await r.finish();
+});
+
+test("scheduler: a breach in the turn the executor becomes ready is still a failed start and the ladder climbs", async () => {
+  const r = await unready();
+  const waits: (number | undefined)[] = [];
+  for (const [i, ms] of [1000, 2000].entries()) {
+    const { w, exec } = await r.call({ correlationId: `c${i}` });
+    exec.becomeReady();
+    exec.post(wrongId());
+    await flush();
+    waits.push(error(w).retryAfterMs);
+    await r.clock.advance(ms);
+  }
+  assert.deepEqual(waits, [1000, 2000], "a ready that arrived with the breach reset the ladder");
+  await r.finish();
+});
+
+test("scheduler: what a call asked of an executor before its breach is not charged to the next call", async () => {
+  const r = await unready();
+  const imports = { object: { get: () => ({ tag: "text", val: "v" }) } };
+  const first = await r.call({ correlationId: "c1", imports });
+  first.exec.post(bridgeMsg(1, "object", "get", ["a"]));
   await flush();
-  ok.exec.done();
+  first.exec.post(doneMsg(okOut()));
   await flush();
-  assert.equal((ok.w.value as { ok: boolean }).ok, true);
-  ok.exec.crash();
+  assert.equal((first.w.value as { ok: boolean }).ok, true, "the first call did not finish");
+  const second = r.raw({ correlationId: "c2" });
   await flush();
-  const second = r.raw({ correlationId: "c3" });
+  assert.equal(r.f.attempts, 1, "the second call did not reuse the executor");
+  first.exec.post(wrongId());
   await flush();
-  assert.equal(r.f.attempts, 3, "the third start was never attempted");
-  assert.equal(error(second).retryAfterMs, 1000, "the ready did not reset the ladder");
+  const e = error(second);
+  assert.equal(e.code, "unavailable", "nothing ran for the second call");
+  assert.equal(e.message, START_FAILED);
   await r.finish();
 });

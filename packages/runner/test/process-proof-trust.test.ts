@@ -204,7 +204,16 @@ describe("6a.R28 judgeCanaryState: the report against the host's own limits, the
   });
   test("a report that is itself wrong refuses before the host's reads are judged", () => {
     const bad = { ...report, fds: [{ fd: 3, open: true }] };
-    refusesWith(judgeCanaryState(bad, ctx, host({ fd3: "open" })), "proof-descriptors");
+    refusesWith(
+      judgeCanaryState(bad, ctx, host({ fd3: { denied: "EACCES" } })),
+      "proof-descriptors",
+    );
+  });
+  test("a process that is gone is proof-canary-lost, whatever its limits read says", () => {
+    refusesWith(
+      judgeCanaryState(report, ctx, host({ fd3: "gone", limits: "unreadable" })),
+      "proof-canary-lost",
+    );
   });
 });
 
@@ -339,4 +348,10 @@ describe("6a.R27 the proof's steps call each decision", () => {
       assert.ok(calls(name) >= atLeast, `${name} is called ${String(calls(name))} time(s)`);
     });
   }
+  test("state() hands readHostState(f) to judgeCanaryState unchanged", () => {
+    assert.match(
+      source,
+      /check\(\s*judgeCanaryState\([^;]*?\},\s*readHostState\(f\),?\s*\),?\s*\)/,
+    );
+  });
 });

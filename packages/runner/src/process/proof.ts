@@ -402,13 +402,15 @@ export type HostState = Readonly<{
   environ: string | { denied: string };
 }>;
 
-// The state step's one decision: the canary's report against the host's own read, then the host's own descriptor and
-// environment reads. The limits compared with the report are the host's, never the report's own.
+// The state step's one decision: a process that is gone is lost; otherwise the canary's report against the host's own
+// read, then the host's own descriptor and environment reads. The limits compared with the report are the host's,
+// never the report's own.
 export function judgeCanaryState(
   report: Report & { k: "state" },
   ctx: { fds: readonly number[]; dataLimit: number | "unlimited"; taskLimit?: number },
   host: HostState,
 ): Refusal | undefined {
+  if (host.fd3 === "gone") return judgeHostState(host);
   return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host);
 }
 

@@ -45,7 +45,10 @@ async function withSleeper(
   }
 }
 
-const opts = { skip: LINUX, timeout: 10_000 } as const;
+const opts = {
+  skip: LINUX || (SLEEP === undefined ? "no sleep at /usr/bin/sleep or /bin/sleep" : false),
+  timeout: 10_000,
+} as const;
 
 describe("readHostState, the host's own reads of the found process", () => {
   test("pid 1 on a host that is not root: descriptor 3 and the environment are denied EACCES, not closed or empty", {
@@ -53,9 +56,11 @@ describe("readHostState, the host's own reads of the found process", () => {
       LINUX ||
       (process.getuid?.() === 0
         ? "root can read pid 1's files"
-        : canReadPid1()
-          ? "pid 1 is readable here for another reason (same uid, or a container)"
-          : false),
+        : !existsSync("/proc/1/stat")
+          ? "pid 1 is hidden from this user (hidepid)"
+          : canReadPid1()
+            ? "pid 1 is readable here for another reason (same uid, or a container)"
+            : false),
     timeout: 10_000,
   }, async () => {
     // Bounds: class B0, no process started; reads pid 1's /proc files only.

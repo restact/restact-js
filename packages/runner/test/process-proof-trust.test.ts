@@ -157,6 +157,21 @@ describe("6a.R23 judgeEnd: an exit before the kill", () => {
       "proof-canary-lost",
     );
   });
+  test("an exit earlier than the kill with the found process still there after the wait is proof-end (gone): a survivor", () => {
+    for (const goneAtMs of [undefined, 2001]) {
+      const v = refusesWith(
+        judgeEnd({
+          killedAtMs: 1000,
+          exitedAtMs: 0,
+          pid: 77,
+          ...(goneAtMs === undefined ? {} : { goneAtMs }),
+        }),
+        "proof-end",
+      );
+      assert.equal(v["check"], "gone");
+      assert.equal(String(v["pid"]), "77");
+    }
+  });
   test("an exit at the kill, or within the wait after it, still passes", () => {
     passes(judgeEnd({ killedAtMs: 1000, exitedAtMs: 1000, goneAtMs: 1000, pid: 77 }));
     passes(judgeEnd({ killedAtMs: 1000, exitedAtMs: 2000, goneAtMs: 2000, pid: 77 }));

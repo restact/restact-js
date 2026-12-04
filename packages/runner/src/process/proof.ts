@@ -267,21 +267,25 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
   return true;
 }
 
-// Times are differences from the kill, on the host's own clock. An exit before the kill is a canary that ended by itself.
+// Times are differences from the kill, on the host's own clock. An exit before the kill is a canary that ended by
+// itself, unless the process found for it outlives the kill: that one is a survivor, and the end check says so.
 export function judgeEnd(e: {
   killedAtMs: number;
   exitedAtMs?: number;
   goneAtMs?: number;
   pid: number;
 }): Refusal | undefined {
+  const within = (at: number | undefined): boolean =>
+    at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
   if (e.exitedAtMs !== undefined && e.exitedAtMs < e.killedAtMs) {
+    if (!within(e.goneAtMs)) {
+      return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
+    }
     return {
       code: "proof-canary-lost",
       values: { canary: "end", status: "exited before the kill" },
     };
   }
-  const within = (at: number | undefined): boolean =>
-    at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
   if (!within(e.exitedAtMs)) {
     return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "exit" } };
   }

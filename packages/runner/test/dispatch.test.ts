@@ -982,9 +982,9 @@ test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of hea
   const small = checkOf(structuredClone("€".repeat(8_192)));
   // What one check costs depends on whether V8 has optimized it yet (unoptimized, the cut alone is over 4 MiB), so each
   // big call is measured against a short one just before it and only the difference counts. A tier-up between the two
-  // can only lower a difference, so the least of three never fails a correct check. A cost that scales with the message,
-  // such as serializing it (about 9 MB), is in every big call; a tier-up inside a pair can hide up to about 4 MB of it
-  // (#427).
+  // can only lower a difference, so the least of three never fails a correct check. A cost that scales with the
+  // message, such as serializing it (about 9 MB), is in every big call; a tier-up inside a pair can hide up to about
+  // 4 MB of it (#427).
   bigs[0]?.();
   small();
   let extra = Number.POSITIVE_INFINITY;

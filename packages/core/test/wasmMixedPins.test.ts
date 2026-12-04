@@ -781,11 +781,16 @@ describe("artifactOf: the flight's lifecycle", () => {
     timeout: 5000,
   }, async () => {
     const f = fake();
-    (f.ctx.verbs as { put: unknown }).put = () => new Promise(() => {});
+    let writes = 0;
+    (f.ctx.verbs as { put: unknown }).put = () => {
+      writes++;
+      return new Promise(() => {});
+    };
     // Both deadlines leave room for the code hash, so the leader starts the build and the follower joins it (#272).
     const lead = artifactOf(f.ctx, recordOf(), performance.now() + 1000);
     await until(() => f.s.compiles === 1, "the build");
-    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 500);
+    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 1000);
+    assert.equal(writes, 2, "the follower joined the flight and began its own record write");
     assert.ok(follow instanceof Response, "the follower stopped at its own until");
     assert.equal(follow.status, 503);
     assert.ok((await lead) instanceof Response);

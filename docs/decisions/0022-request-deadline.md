@@ -144,6 +144,10 @@ otherwise never be stored and would be built again by each caller. Options consi
 - every one checked against the deadline of the request that issues it, which is simpler to state but can leave a slow
   store with a build that nobody keeps.
 
+Amended by ADR 0029 (2026-12-03): the request ledger's `accept` and `release` are bookkeeping writes too. They are exempt
+from this section and run under a bound of 5 seconds of their own, so a request whose deadline has passed still gives
+its claim back. A ledger `sweep` started from a keyed request has the same 5 second bound.
+
 A write already issued is not rolled back. A `504` means some of the request's writes may have landed, the same
 contract as a refused commit (the core README, "Partial commits and retries"). For a verb, they are the writes that
 section lists, up to the point the deadline stopped the commit; for the data plane and deploy, the record write the

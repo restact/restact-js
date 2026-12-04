@@ -4,6 +4,8 @@ Status: Accepted by Nathan, 2026-11-29, for #265. It encodes Nathan's rulings D7
 builds on the ruling of 2026-11-24 on #243 (explicit idempotency in the verb is the release contract). ADR 0032 builds
 the webhook replay guard of #76 on the seam this record defines.
 
+Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
+
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
 
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
@@ -233,8 +235,8 @@ amends ADR 0022 section 5 when accepted.
 - The lease is the request deadline (`requestTimeoutMs`) plus the core's ceiling on a wall limit (`MAX_WALL_MS`)
   plus 60 seconds. No frame of the request runs past it, so a claim lapses only after its holder has stopped.
 - `maxResultBytes`: 1048576 by default, at most `MAX_INPUT`. A committed result larger than it is not stored:
-  `accept` stores no result and the entry is removed at once, an eviction the draft allows. The response to the first
-  request is unaffected. The README says a key guards results up to this size.
+  the core calls `release` instead of `accept`, so the key is free at once, an eviction the draft allows (amended
+  2026-12-03). The response to the first request is unaffected. The README says a key guards results up to this size.
 - `caps`: per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all overridable. Every claim
   reserves `maxResultBytes`, so the byte caps bound what the ledger can hold whatever the results turn out to be.
 
@@ -360,13 +362,46 @@ code-reviewer reviews against this record and the cited draft lines.
 - L2 (PR-4b). The store-sql ledger. Tests first: the same suite over SQLite, Postgres (rootless podman) and D1, the
   schema step from a version 1 database, and racing claims on Postgres within the stated overshoot. Files:
   `packages/store-sql/src/{schema,store,dialect,sqlite,postgres,d1}.ts`. After L1.
-- L3 (PR-6). Honoring over HTTP. Tests first, through Hono on the real runner: a repeat replays status, fields and body
+- L3 (PR-6), built 2026-12-03. Honoring over HTTP. Tests first, through Hono on the real runner: a repeat replays status, fields and body
   for a plain action and an HTTP verb; `409` while the first runs; `422` on a changed body or content type; the
   anonymous principal, `GET`, `/mcp` and `core.invoke` ignore the key; a malformed key is `400`; a verb error, a
   status of `400` or more, a trap and a `504` release; a revoked caller is refused, not replayed; a full ledger is
   `503` with "nothing ran"; options validation; `REC/IDEM-01` passes. Files: `invoke.ts` (entry and answer),
   `core.ts` (option), the conformance expected list. Fenced: `invoke.ts` waits for PR B (session 76f106bc) to merge;
   test-engineer may write the tests on a branch from main before that.
-- L4. Docs (docs-keeper): the core README (the option, where the key is honored and ignored, the `504` rule, shared
+- L4, built 2026-12-03. Docs (docs-keeper): the core README (the option, where the key is honored and ignored, the `504` rule, shared
   ledgers across instances), the store-sql README, this record to Accepted, the amendment notes on ADR 0009, 0022 and
   0023.
+
+## Amendment, 2026-12-03
+
+The L3 build (#265) and the sweep rule of #368. Where the sections above differ, this section is what the code does.
+
+- Section 1: `accept` and `release` take `now` after the holder, as `RequestLedger` in `types.ts` has them; the sketch above
+  left it out.
+- Section 3, a done entry without a result. A `done` answer whose `result` is absent is a store fault: the core answers
+  `503` `unavailable` and the verb does not run. Running it would repeat a verb on a store that has lost what it
+  promised to keep.
+- Section 3 and 4, a claim that lands late. When the request deadline ends the `claim` call, the store may still record
+  the claim afterwards. The core calls `release` for its holder. When that answers `false`, the claim has not landed yet:
+  the core waits for the pending `claim` call to settle and calls `release` once more. Both calls and the wait sit inside
+  the one 5 s bound of section 4. Without this the key would answer `409` until the lease (the request deadline plus
+  `MAX_WALL_MS` plus 60 s) lapsed.
+- Section 5, `maxResultBytes`. A result above it is released, not accepted (the amended bullet). The contract has no way to
+  remove a done entry, and an `accept` with no result would leave a done entry that replays nothing.
+- Section 9, options. Beyond the four methods, `sweep`, if present, must be a function. `retentionMs` and `maxResultBytes`
+  must be safe integers in their ranges. `caps` must be a plain object or have a `null` prototype, each given member
+  must be a positive safe integer, and a name other than the four caps throws, inherited names included. Each
+  `TypeError` names the member.
+- The sweep (#368). The ledger's `sweep` is optional and the store never calls it on its own. A core with `idempotency`
+  set starts `ledger.sweep(now, 1000, { signal })` from a keyed request that has passed the key's syntax check, at most
+  once per 60 s for that core (the time is kept per core, not per ledger or per request). The call is not awaited, runs
+  under a 5 s signal, and its rejection or throw is ignored, so a sweep never changes an answer. Instances sharing a ledger
+  each sweep on their own clock. On Cloudflare Workers nothing keeps the sweep alive after the response, so a Worker host
+  also sweeps on a schedule (a Cron Trigger); store-sql's README says so.
+- The request-header deny list (ADR 0011 section 2) gains `idempotency-key`, added by restact-js and not by the draft.
+  `createCore` throws when `httpVerbs.requestHeaders` lists it, and a stored verb that declares it in `request_headers`
+  answers `501`, as for any other denied name. The core owns the header.
+- Section 8. `REC/IDEM-01` is an expected pass of the conformance run (ADR 0008).
+- Slices L3 and L4 are built. The amendment notes this record lists are on ADR 0009 section 6, ADR 0022 section 5 and ADR
+  0023 section 5.

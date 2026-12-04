@@ -12,6 +12,8 @@ rulings keep their words and are marked. See "Amendment, 2026-11-15" before the 
 
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
+Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
+
 Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
 
 ## Context
@@ -34,7 +36,8 @@ What restact-js has today, which bounds this design:
   issue and arrives here as a re-pin.
 - The core supplies one import, `compose` (ADR 0010). No verb can write an object, publish an event, read an identity,
   call a model or reach the network. Composition runs only on the Node pool.
-- `Idempotency-Key` and `Prefer: respond-async` are ignored (ADR 0009 section 6).
+- `Idempotency-Key` and `Prefer: respond-async` are ignored (ADR 0009 section 6). Amended by ADR 0029 (2026-12-03):
+  `Idempotency-Key` is honored when `createCore` has `idempotency`.
 - The grammar refuses the reserved names `get`, `list`, `set`, `create`, `update`, `delete` and `on*` (`path.ts`), so no
   accessor verb or lifecycle hook can be deployed. There is no MCP facet, subscription or schedule.
 - The seam is a Fetch `Request` (ADR 0004). Every Fetch runtime combines repeated field lines into one value joined by
@@ -102,7 +105,8 @@ H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 - The fixed deny is `authorization`, `proxy-authorization`, `cookie` and `cookie2`; the principal provider's
   `identityFields` (ADR 0006: the fields identity is read from); the ten proxy fields H§http-request lists; and the
   connection-specific fields `connection`, `proxy-connection`, `keep-alive`, `te`, `transfer-encoding` and `upgrade`
-  (RFC 9110 §7.6.1). A name in `requestHeaders` that is on the deny throws: the server refuses to start. A default name
+  (RFC 9110 §7.6.1); and `idempotency-key`, added by restact-js (ADR 0029, 2026-12-03), which the core owns when
+  `idempotency` is set. A name in `requestHeaders` that is on the deny throws: the server refuses to start. A default name
   that is on the deny, because a provider reads identity from it, leaves the ceiling without a word.
 - `redirectOrigins` are the origins of the `listed-origins` grant. Each must be an `https` origin that serializes to
   itself (`new URL(o).origin === o`), or `createCore` throws. The list is empty by default and there is no other

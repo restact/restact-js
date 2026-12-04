@@ -1014,7 +1014,8 @@ test(
     const copy = standIn("dash");
     if (copy === undefined) return t.skip("no dash or bash binary to copy");
     const tree = makeTree();
-    // The kernel reports "<path> (deleted)" for the exe link once the file is gone; the last component is then not dash.
+    // The kernel reports "<path> (deleted)" for the exe link once the file is gone;
+    // the last component is then not dash.
     const argv = [
       copy,
       "-c",

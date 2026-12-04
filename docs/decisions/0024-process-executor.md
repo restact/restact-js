@@ -2,7 +2,9 @@
 
 Status: Accepted by Nathan, 2026-11-28, for #247, under [ADR 0023](0023-executor-family.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
-ruled by Nathan, 2026-11-28 (rulings 16 to 24).
+ruled by Nathan, 2026-11-28 (rulings 16 to 24). The range of `memoryLimitBytes` amended by Nathan, 2026-12-03, issue
+#424 (section 5). The limit shell's kind amended by Nathan, 2026-12-03, issue #434 (sections 2, 4 and 7), with a probe
+that would let busybox stay left to issue #435, for slice 8.
 
 ## Context
 
@@ -19,7 +21,7 @@ question numbers. Proposals are gathered under Proposals.
 
 `createProcessPool`, from `@restact/runner/process`, returns a promise, since it proves its limits first, and rejects
 off Linux. On macOS it refuses at startup, and the thread pool serves local testing (ruling 4). Options:
-`memoryLimitBytes` (512 MiB), `taskLimit` (32), `size` (2), `maxProcesses` (9), `maxQueue` (64), `maxQueuedBytes` (256
+`memoryLimitBytes` (1024 MiB), `taskLimit` (32), `size` (2), `maxProcesses` (9), `maxQueue` (64), `maxQueuedBytes` (256
 MiB), `maxTicks`, `wasmMaxMemoryBytes`, `onLog` and `onEvent` as on `createPool`, `launcher`, `uidBase`,
 `trustedLauncher` (ruling 22; was `unverifiedLauncher`), `uncontained`. A wrong type, or an option without its preset,
 is a `TypeError`, and a number out of range a `RangeError`, as for `maxTicks`; the runner README has one table of the
@@ -32,18 +34,18 @@ that preset. The examples print it at boot (ruling 20).
 
 One child runs one job, with no reuse option (ruling 1). `size` warm spares that have never run a guest wait; at most
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
-and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher, runs `cd /` first, since after a
-`chroot` the working directory can lie outside the root. It makes the reach test (section 4), sets `ulimit -d`, `-t`
-300, `-c` 0, in a preset the task limit (section 5) and, if slice 8 passes it, `-f` 0 after the reach test's writes,
-raises `oom_score_adj` where it can, and execs Node through `/usr/bin/env -i`, so no variable of the host or a wrapper
-reaches it, under `--permission`, `--no-addons`, `--disallow-code-generation-from-strings`, `--max-old-space-size=128`
-and `--openssl-config=/dev/null`, which do not hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`,
-and where `/etc/ssl` stays writable a library one child planted ran in the next (measured). A core file would hold a
-caller's input; a piped `core_pattern` ignores a limit of 0, and its handler decides (source; systemd-coredump 257
-stores none). A shell without these limits (POSIX 2017 requires only `ulimit -f`) fails the start. The first message
-carries the pid, runner pin, `gen/integrity.js` digest and protocol version; one of the last three that differs from the
-host's fails the start, so the core never records one compiler's hash under another's pin (ADR 0015 section 6). The
-child reads and hash-checks `gen/` itself.
+and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
+runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root. It makes the reach test
+(section 4), sets `ulimit -d`, `-t` 300, `-c` 0, in a preset the task limit (section 5) and, if slice 8 passes it, `-f`
+0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node through `/usr/bin/env -i`, so no
+variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
+`--disallow-code-generation-from-strings`, `--max-old-space-size=128` and `--openssl-config=/dev/null`, which do not
+hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`, and where `/etc/ssl` stays writable a library one
+child planted ran in the next (measured). A core file would hold a caller's input; a piped `core_pattern` ignores a
+limit of 0, and its handler decides (source; systemd-coredump 257 stores none). A shell without these limits (POSIX 2017
+requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `gen/integrity.js` digest and
+protocol version; one of the last three that differs from the host's fails the start, so the core never records one
+compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself.
 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
@@ -120,12 +122,19 @@ regular file under `/run/secrets` or `/var/run/secrets`, to a depth of 4, has to
 path and its fixes (ruling 18). bubblewrap, which binds no `/run`, meets it trivially; it catches an operator's argv or
 a uid-preset pod that exposes the commonest credentials, and is a tripwire, not a boundary, as the docs say.
 
-What the shell cannot tell apart it refuses: a capability that gives no reach, a layer the wrapper discards, an
-unrelated writable mount of the package's file system, a `chroot` into a plain directory, a sticky directory above the
-package, a symbolic link, the machine's root in a container with nodes of its own. An attempt that works, or a control
-that does not, ends the shell before Node runs, with a line on stderr: the pool rejects at startup, and later that start
-has failed. #247 has each way by which an escape got past an earlier form of the test, every one refused, and what
-started.
+What the shell cannot tell apart it refuses: a limit shell that is neither dash nor bash (`readlink /proc/$$/exe`, the
+last component exactly `dash` or `bash`; code `reach-limit-shell`), a capability that gives no reach, a layer the
+wrapper discards, an unrelated writable mount of the package's file system, a `chroot` into a plain directory, a sticky
+directory above the package, a symbolic link, the machine's root in a container with nodes of its own. An attempt that
+works, or a control that does not, ends the shell before Node runs, with a line on stderr: the pool rejects at startup,
+and later that start has failed. #247 has each way by which an escape got past an earlier form of the test, every one
+refused, and what started.
+
+The limit shell has to be dash or bash because busybox 1.38.0 decides `test -r`, `-w` and `-x` from mode bits without
+asking the kernel (source): it passes a directory or the Node binary that an ACL makes writable and calls a path on a
+read-only mount writable. dash built with `HAVE_FACCESSAT` and bash's `sh_eaccess` call `faccessat` with `AT_EACCESS`
+(source; that a musl build of dash defines it is inferred). On Alpine the fix is `apk add dash-binsh`; elsewhere
+`/bin/sh` is made dash or bash. A `touch -c` probe that would let busybox stay is #435, for slice 8.
 
 Not shown: the network, loopback services included; sibling children; survivors; a cgroup file system the child can
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
@@ -158,15 +167,21 @@ use the same uids.
 It counts zombies until they are reaped, and a nested user namespace does not lift it. Up to Linux 5.13 it counts the
 uid in every namespace, so under a busy user bubblewrap's children do not start and startup refuses. Equal uids in
 containers without user namespaces share one count (source). It bounds neither CPU, since a fork renews that limit, nor
-memory beyond `taskLimit` times what `RLIMIT_DATA` counts, 16 GiB by default, and it does not stop the kill race
+memory beyond `taskLimit` times what `RLIMIT_DATA` counts, 32 GiB by default, and it does not stop the kill race
 (section 8), for which two processes suffice.
 
-`memoryLimitBytes` is from 384 to 2176 MiB: at 320 MiB 7 of 16 valid compiles failed and from 384 MiB none of 48, a 2
-MiB component unmeasured. `wasmVerbs.maxMemoryBytes` is (limit − 128 MiB) / 4, at most 512 MiB, since a runner holds
-just under four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, and growth to both held with a 12 MiB
-input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher one is a `RangeError` that names the `memoryLimitBytes`
-it needs. The 128 MiB is an estimate from before #279; slice 7 measures it. The clamp has to bind first: a verb that
-meets `RLIMIT_DATA` can end `trap`, where §limits asks for `507`.
+`memoryLimitBytes` is from 896 to 2688 MiB, 1024 MiB by default, on every Node version and architecture (ruling,
+Nathan, 2026-12-03, issue #424). On Node 22.23.4 at 320 MiB 7 of 16 valid compiles failed and from 384 MiB none of 48, a
+2 MiB component unmeasured. V8 from 12.5 makes its code range (512 MiB on x64, 256 MiB on arm64, source) writable at
+start, and `RLIMIT_DATA` counts it. On Node 24.22.3 a child does not start at 384, 512 or 576 MiB and starts from 640
+MiB; an idle child counts 600 MiB there against 84 MiB on Node 22.23.4, with resident memory of 94 to 97 MiB on both
+(measured). The floor is Node 22.23.4's measured 384 MiB plus the 512 MiB code range; the ceiling is where the clamp
+reaches 512 MiB. `wasmVerbs.maxMemoryBytes` is (limit − 640 MiB) / 4, at most 512 MiB, since a runner holds just under
+four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, 512 MiB at the maximum, and growth to 64 and 96
+MiB held with a 12 MiB input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher
+one is a `RangeError` that names the `memoryLimitBytes` it needs. The 128 MiB share of the 640 MiB is an estimate from
+before #279; slice 7 measures it. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where
+§limits asks for `507`.
 
 ### 6. The proof
 
@@ -175,8 +190,8 @@ control's limit argument, `unlimited`. They learn their mode over the channel, a
 the JavaScript heap.
 
 1. The control, without `-d`, reaches 1.25 times the limit, so no refusal for another cause passes for ours.
-2. Two canaries at once each grow until refused, between 0.5 and 1 times the limit, and both answer while both hold it.
-   A death fails, so neither a heap abort nor one cgroup around all children passes.
+2. Two canaries at once each grow until refused, between 0.5 times (limit − 512 MiB) and 1 times the limit, and both
+   answer while both hold it. A death fails, so neither a heap abort nor one cgroup around all children passes.
 3. One is sent into a loop and ended as in section 8, and the other still answers. Then `maxProcesses` canaries are up,
    `size` of them looping, and all are ended at once. Before an end the host finds the child itself in its own `/proc`:
    one process whose command line begins with the child's own, Node first and the random id in it (a launcher's client
@@ -313,10 +328,11 @@ wrapper's own and holds no secret: in bubblewrap the child reads it in `/proc/1/
 name Node and the package inside it, by default the host's real paths, absolute, normalised (no empty segment, `.` or
 `..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
 
-It passes descriptors 0 to 2 byte for byte, provides `/bin/sh`, `/usr/bin/env`, `readlink`, a `/proc` of its own, Node
-and the host's version of the package, read-only, and has everything inside gone within 1 s of a group `SIGKILL`, or of
-`end`. With `end`, the spawned process exits only once the command inside has ended, unless it is killed itself. The
-deployment docs hold a container recipe (#247 has its flags and `end`), and say that it needs `trustedLauncher`.
+It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`,
+`readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything inside gone
+within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command inside has
+ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and `end`), and say
+that it needs `trustedLauncher`.
 
 ### 8. The end
 
@@ -392,7 +408,7 @@ escaped verb can write the line, and it gains a wrong code for its own call.
 | Channel       | stdin and stdout, a blocking read; stray output kills a call                                                                                        | descriptor 3: containers and sudo drop it. Node IPC: no synchronous read, and the V8 deserializer. Threads in the child: still need this channel                                                                                                                    |
 | Reuse         | one job per child; about 200 ms of CPU a frame                                                                                                      | shared children: an escape stays for later callers. Per tenant: idle tenants hold memory                                                                                                                                                                            |
 | Memory        | `RLIMIT_DATA` a process and `taskLimit` processes; more is not bounded                                                                              | cgroup: often not delegated in containers. `RLIMIT_AS`: stops Node before it bounds. Polling RSS: no limit. `--v8-pool-size=1`: slower compiles                                                                                                                     |
-| Reach test    | the limit shell, in every child; about 5 ms, and an unrelated writable mount is refused                                                             | JavaScript: its flags fail the attempts. A second Node: another start. Canaries alone: a wrapper can change later. `chmod` or error text: changes what is tested, or varies by libc                                                                                 |
+| Reach test    | the limit shell, in every child; about 5 ms and one `readlink` for its own kind (3 ms), and an unrelated writable mount is refused                  | JavaScript: its flags fail the attempts. A second Node: another start. Canaries alone: a wrapper can change later. `chmod` or error text: changes what is tested, or varies by libc                                                                                 |
 | Identity      | the host's pid namespace, the child's command line and `NSpid`; a host that cannot see its children is refused                                      | start times: a time namespace shifts them. The id alone: the launcher's client has it too                                                                                                                                                                           |
 | Launcher      | presets, whose argv the package owns, and the operator's own behind an opt-out; distributions' faults are the package's                             | the test alone: nothing shows its list complete. The attempts alone: an escape writes what later children run. A function per spawn: unproven answers. A group kill only: no containers. A supervisor in the wrapper: an escape kills it                            |
 | Preset        | by name, `"bubblewrap"` unless named                                                                                                                | falling back from bubblewrap to the uid: a host loses containment with no change of its own                                                                                                                                                                         |
@@ -425,7 +441,7 @@ records how each preset would take one and which versions carry it.
   tenants to bubblewrap first (ruling 12).
 - With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
   escape exceeds the caller's authority.
-- For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 5.1 GiB by
+- For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 9.6 GiB by
   default, plus `maxQueuedBytes`, against 18.6 GiB on the thread pool at its default `wasmMaxMemoryBytes`.
 
 ## Evidence
@@ -434,9 +450,13 @@ Throwaway probes on one Linux x64 machine, 2026-11-24, as uid 1000 at Yama scope
 bubblewrap 0.13.1 (not set-uid), rootless podman 6.1.4, systemd 262, and a stand-in package. The uid preset and its
 helper ran as a Debian container's root there, the helper on 2026-11-25. "Source" is bubblewrap 0.13.1 and Linux 6.12,
 or the version named, read and not run. Not shown: other distributions, bubblewrap versions and `/usr` layouts, a
-distribution's Node in the preset, AppArmor's limit on user namespaces, dash and busybox as the limit shell, Docker,
-Kubernetes, sudo, `memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the
-CI runner's image or stock Ubuntu.
+distribution's Node in the preset, AppArmor's limit on user namespaces, dash as the limit shell, busybox as the limit
+shell in skip mode, a shell of another kind installed under the name dash or bash, Docker, Kubernetes, sudo,
+`memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the CI runner's image
+or stock Ubuntu.
+
+Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
+22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope.
 
 ## What slice 8 checks
 
@@ -493,7 +513,7 @@ implementation.
    and, on an image that slice 8 records as starting the preset, only if it proves containment; `uncontained: true`
    stays an added case in test code, and no shipped example sets it.
 
-Process-executor test files run one proof at a time at a `memoryLimitBytes` of 384 MiB, and the depth-8 composition
+Process-executor test files run one proof at a time at a `memoryLimitBytes` of 896 MiB, and the depth-8 composition
 check at `size` 8 or more or a deadline scaled from a measured start.
 
 ## Test matrix
@@ -542,7 +562,7 @@ Questions 6 to 12, the expert board's (2026-11-28), are ruled: rulings 16 to 22,
 
 Keep the refusal under `memory.oom.group` 1, or only document it? Without it deployers within their limits can end the
 host. The kubelet sets it on cgroup v2 from 1.28 unless `singleProcessOOMKill`, a node setting from 1.32 by reading, is
-on (documented, not run), and the default pool then needs 5.3 GiB, so a small pod would lower `maxProcesses`.
+on (documented, not run), and the default pool then needs 9.8 GiB, so a small pod would lower `maxProcesses`.
 Recommended: keep it.
 
 ### Question 4: memory after an escape

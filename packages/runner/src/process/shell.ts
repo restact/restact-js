@@ -20,6 +20,7 @@ const REACH_KEYS = {
   "nspid-self": [],
   "root-mount": ["path"],
   "pidns-read": ["path"],
+  "limit-shell": ["path"],
   "cap-prm": ["cap"],
   "no-new-privs": [],
   "core-pattern": ["path"],
@@ -283,21 +284,25 @@ export function shellRefusals(r: ShellReport, i: ShellInput): readonly Refusal[]
 }
 
 const FDS = /^(?:|[1-9][0-9]*(?:,[1-9][0-9]*)*)$/;
+const MAX_FD = 2_147_483_647;
 
-// The child's id and the descriptor list the shell appended, from process.argv: undefined when either is missing,
-// repeated or malformed.
+// The child's id and the descriptor list the shell appended, from process.argv: exactly those two arguments, in that
+// order, and undefined for anything else. The child closes the listed descriptors before it reads a byte, so 0 to 2
+// (its channel and stderr), a repeat and a number over 2^31 - 1 are never valid.
 export function parseChildArgs(
   argv: readonly string[],
 ): { id: string; fds: readonly number[] } | undefined {
-  const ids = argv.slice(2).filter((a) => a.startsWith("--restact-id="));
-  const lists = argv.slice(2).filter((a) => a.startsWith("--restact-fds="));
-  const id = ids[0]?.slice("--restact-id=".length);
-  const list = lists[0]?.slice("--restact-fds=".length);
-  if (ids.length !== 1 || lists.length !== 1 || id === undefined || list === undefined) {
-    return undefined;
-  }
+  const rest = argv.slice(2);
+  const idArg = rest[0];
+  const listArg = rest[1];
+  if (rest.length !== 2 || idArg === undefined || listArg === undefined) return undefined;
+  if (!idArg.startsWith("--restact-id=") || !listArg.startsWith("--restact-fds=")) return undefined;
+  const id = idArg.slice("--restact-id=".length);
+  const list = listArg.slice("--restact-fds=".length);
   if (!CHILD_ID.test(id) || !FDS.test(list)) return undefined;
-  return { id, fds: list === "" ? [] : list.split(",").map(Number) };
+  const fds = list === "" ? [] : list.split(",").map(Number);
+  if (fds.some((n) => n < 3 || n > MAX_FD) || new Set(fds).size !== fds.length) return undefined;
+  return { id, fds };
 }
 
 // The files the shell tests: package.json at the root and everything under gen/ and under dist/ (or src/), sorted. A

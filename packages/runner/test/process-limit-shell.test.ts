@@ -17,10 +17,10 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
-  accessSync,
   chmodSync,
   closeSync,
   constants,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -38,10 +38,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
+import {
+  byPair,
+  can,
+  expected,
+  observed,
+  type Pair,
+  shellLines,
+  status,
+  type Tree,
+} from "./process-reach-helpers.ts";
 
 const LINUX = process.platform === "linux" ? false : "the limit shell runs on Linux only";
 const OPTS = { skip: LINUX, timeout: 30_000 };
@@ -52,7 +62,7 @@ const HARD_LIMIT_LAUNCHER = fileURLToPath(
 const SPEC = JSON.parse(
   readFileSync(new URL("./fixtures/process/reach-spec.json", import.meta.url), "utf8"),
 ) as { attempts: { id: string; kind: string; flip: string }[] };
-const DATA = 402_653_184; // 384 MiB, the limit the shell sets
+const DATA = 939_524_096; // 896 MiB, the least memoryLimitBytes, as the shell sets it
 const UID = process.getuid?.() ?? -1;
 
 let scriptText: string | undefined;
@@ -166,7 +176,8 @@ async function run(
   }
 }
 
-// The shells the unit runs under: /bin/sh always, and each of the others that exists.
+// The shells the unit runs under: /bin/sh always, and each of the others that exists. Skip mode starts under all of
+// them; reach mode trusts dash and bash only (the limit-shell tests below).
 const SHELLS = [
   { label: "/bin/sh", cmd: ["/bin/sh"] },
   { label: "dash", cmd: ["/usr/bin/dash"] },
@@ -199,9 +210,6 @@ const skipInput = (over: Partial<ShellInput> = {}): ShellInput => ({
   ...over,
 });
 const CHILD = ["/bin/sh", REPORTER, "a b", "$HOME", "*"];
-
-const shellLines = (stderr: string): string[] =>
-  stderr.split("\n").filter((l) => l.startsWith("restact-limit/1 "));
 
 function reporterState(stderr: string) {
   const rows = stderr
@@ -346,7 +354,7 @@ test(
     const r = await run(argvFor(["/bin/sh"], ["/bin/sh", HARD_LIMIT_LAUNCHER], skipInput(), CHILD));
     assert.equal(r.timedOut, false);
     assert.deepEqual(shellLines(r.stderr), [
-      "restact-limit/1 refuse shell-ulimit limit=data value=393216",
+      "restact-limit/1 refuse shell-ulimit limit=data value=917504",
       "restact-limit/1 end 1",
     ]);
     assert.equal(r.code, 3);
@@ -442,7 +450,6 @@ test(
 
 // ---- Reach mode, on a fake package tree in the test's own temporary directory ----
 
-type Tree = { base: string; root: string; node: string; files: string[] };
 const bases: string[] = [];
 
 // A directory that is not /, for a spawn's working directory.
@@ -508,110 +515,6 @@ after(() => {
     rmSync(b, { recursive: true, force: true });
   }
 });
-
-const status = (key: string): string => {
-  const m = new RegExp("^" + key + ":\\s*(\\S+)", "m").exec(
-    readFileSync("/proc/self/status", "utf8"),
-  );
-  return m?.[1] ?? "";
-};
-const can = (p: string, mode: number): boolean => {
-  try {
-    accessSync(p, mode);
-    return true;
-  } catch {
-    return false;
-  }
-};
-const above = (p: string): string[] => {
-  const out: string[] = [];
-  for (let d = dirname(p); ; d = dirname(d)) {
-    out.push(d);
-    if (d === dirname(d)) return out;
-  }
-};
-
-// Every directory from a package file up to the root, the ones that hold only a subdirectory included.
-function dirsUnder(file: string, root: string): string[] {
-  const out: string[] = [];
-  for (let d = dirname(file); d.startsWith(root + "/"); d = dirname(d)) out.push(d);
-  return out;
-}
-
-// The regular files, to a depth of 4, that open to read under the two secret roots, hidden ones included.
-function secretFiles(): string[] {
-  const out: string[] = [];
-  const walk = (dir: string, depth: number): void => {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const n of names) {
-      const p = join(dir, n);
-      let st: ReturnType<typeof statSync>;
-      try {
-        st = statSync(p);
-      } catch {
-        continue;
-      }
-      if (st.isFile() && can(p, constants.R_OK)) out.push(p);
-      if (st.isDirectory() && depth < 4) walk(p, depth + 1);
-    }
-  };
-  for (const sr of ["/run/secrets", "/var/run/secrets"]) walk(sr, 1);
-  return out;
-}
-
-type Pair = [string, string];
-const byPair = (a: Pair, b: Pair): number => (a[0] + "\0" + a[1] < b[0] + "\0" + b[1] ? -1 : 1);
-
-// What the shell has to refuse for a same-uid host, computed in JavaScript from the test's own state: the id and
-// its detail (a path, a file index or a pid; "*" where only presence is pinned).
-function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: number }): Pair[] {
-  const out: Pair[] = [];
-  if (o.nnp) out.push(["no-new-privs", ""]);
-  if (/[^0]/.test(status("CapPrm"))) out.push(["cap-prm", "*"]);
-  const overflow = Number(readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim());
-  if (statSync("/dev/null").uid === UID && UID !== overflow) out.push(["dev-null-owner", "*"]);
-  for (const [who, pid] of [
-    ["host", o.host],
-    ["helper", o.helper],
-  ] as const) {
-    if (pid === undefined) continue;
-    out.push([who + "-signal", String(pid)], [who + "-environ", String(pid)]);
-  }
-  t.files.forEach((f, i) => {
-    if (can(f, constants.W_OK)) out.push(["package-append", String(i)]);
-  });
-  const holders = t.files.flatMap((f) => dirsUnder(f, t.root));
-  const others = [...new Set([t.root, t.node, ...holders, ...above(t.root), ...above(t.node)])];
-  for (const p of [...t.files, ...others]) {
-    if (lstatSync(p).isSymbolicLink()) out.push(["path-symlink", p]);
-    if (statSync(p).uid === UID) out.push(["owned-mount", p]);
-  }
-  for (const p of others) if (can(p, constants.W_OK)) out.push(["path-writable", p]);
-  for (const p of secretFiles()) out.push(["secret-readable", p]);
-  return out.sort(byPair);
-}
-
-function observed(stderr: string): Pair[] {
-  const out: Pair[] = [];
-  for (const l of shellLines(stderr)) {
-    const m = /^restact-limit\/1 refuse (\S+)(.*)$/.exec(l);
-    if (!m?.[1]) continue;
-    const rest = m[2] ?? "";
-    const path = /(?:^| )path=(.*)$/.exec(rest)?.[1];
-    const file = /(?:^| )file=(\d+)(?: |$)/.exec(rest)?.[1];
-    const pid = /(?:^| )pid=(\d+)(?: |$)/.exec(rest)?.[1];
-    out.push([
-      m[1],
-      m[1] === "cap-prm" || m[1] === "dev-null-owner" ? "*" : (path ?? file ?? pid ?? ""),
-    ]);
-  }
-  return out.sort(byPair);
-}
 
 const CONTROL_IDS = new Set(SPEC.attempts.filter((a) => a.kind === "control").map((a) => a.id));
 
@@ -964,7 +867,7 @@ test(
     const lines = shellLines(r.stderr);
     assert.match(
       lines[0] as string,
-      /^restact-limit\/1 refuse shell-limits limit=data want=402653184 soft=\S+ hard=\S+$/,
+      /^restact-limit\/1 refuse shell-limits limit=data want=939524096 soft=\S+ hard=\S+$/,
     );
     assert.equal(
       lines.some((l) => l.includes("shell-ulimit")),
@@ -991,10 +894,182 @@ test(
   },
 );
 
+// ---- The limit shell's own kind: reach mode accepts dash and bash and refuses any other (#434) ----
+
+// A shell binary under a name of the test's choosing. The kernel reports the file that was executed, so the name is
+// what /proc/$$/exe shows, whatever the binary is. At most 4 copies of a few MiB each exist, all in one temporary
+// directory that after() removes: notbash (ends in bash, is not bash), dash-static (starts with dash), bash and dash
+// (deleted while it runs). The skip-mode run reuses notbash.
+let standInDir: string | undefined;
+const copies = new Map<string, string>();
+function standIn(name: string): string | undefined {
+  const sh = realpathSync("/bin/sh");
+  const source = ["dash", "bash"].includes(basename(sh)) ? sh : "/usr/bin/bash";
+  if (!existsSync(source)) return undefined;
+  standInDir ??= realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-kind-")));
+  if (!bases.includes(standInDir)) bases.push(standInDir);
+  let p = copies.get(name);
+  if (p === undefined) {
+    assert.ok(copies.size < 4, "at most 4 stand-in copies");
+    p = join(standInDir, name);
+    copyFileSync(source, p);
+    chmodSync(p, 0o755);
+    copies.set(name, p);
+  }
+  return p;
+}
+
+const limitShellLines = (stderr: string): string[] =>
+  shellLines(stderr).filter((l) => l.startsWith("restact-limit/1 refuse limit-shell"));
+const BUSYBOX = "/usr/bin/busybox";
+
+test(
+  "6a.L26 reach mode under /bin/sh gives no limit-shell line: /bin/sh is dash or bash here",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+    assert.deepEqual(limitShellLines(r.stderr), []);
+    // The same run is the reach test's other results, unchanged.
+    assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+  },
+);
+
+for (const sh of SHELLS.filter((s) => s.label === "dash" || s.label === "bash --posix")) {
+  test("6a.L26 reach mode under " + sh.label + " gives no limit-shell line", REACH, async () => {
+    const t = makeTree();
+    const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+    assert.equal(r.timedOut, false);
+    assert.deepEqual(limitShellLines(r.stderr), []);
+    assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+  });
+}
+
+test(
+  "6a.L26 a shell called notbash: one limit-shell line with its path, the end line counts it, exit 3, the other refusals stay",
+  REACH,
+  async (t) => {
+    const sh = standIn("notbash");
+    if (sh === undefined) return t.skip("no dash or bash binary to copy");
+    const tree = makeTree();
+    const r = await run(argvFor([sh], [], reachInput(tree), CHILD));
+    assert.deepEqual(limitShellLines(r.stderr), ["restact-limit/1 refuse limit-shell path=" + sh]);
+    // assertRefused reads exit 3 and the end count; the full list shows the reach test went on past the refusal.
+    assertRefused(
+      r,
+      [
+        ...expected(tree, { nnp: status("NoNewPrivs") === "0", host: process.pid }),
+        ["limit-shell", sh] as [string, string],
+      ].sort(byPair),
+    );
+  },
+);
+
+test(
+  "6a.L26 dash-static is refused too: the last path component has to be exactly dash or bash",
+  REACH,
+  async (t) => {
+    const sh = standIn("dash-static");
+    if (sh === undefined) return t.skip("no dash or bash binary to copy");
+    const r = await run(argvFor([sh], [], reachInput(makeTree()), CHILD));
+    assert.deepEqual(limitShellLines(r.stderr), ["restact-limit/1 refuse limit-shell path=" + sh]);
+    assert.equal(r.code, 3, r.stderr);
+  },
+);
+
+test(
+  "6a.L26 a copy called bash is accepted wherever it lives: the name decides, not the directory",
+  REACH,
+  async (t) => {
+    const sh = standIn("bash");
+    if (sh === undefined) return t.skip("no dash or bash binary to copy");
+    const tree = makeTree();
+    const r = await run(argvFor([sh], [], reachInput(tree), CHILD));
+    assert.deepEqual(limitShellLines(r.stderr), []);
+    assertRefused(r, expected(tree, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+  },
+);
+
+test("6a.L26 an exe link that does not read refuses with path=unreadable", REACH, async () => {
+  const tree = makeTree();
+  // The shim fails only the /proc/$$/exe read; the script's other readlink calls keep working.
+  const shim = 'readlink() { case $1 in */exe) return 1 ;; *) command readlink "$@" ;; esac; }';
+  const r = await run(spawnArgv([], shimmed(shim), shellArgs(reachInput(tree)), CHILD));
+  assert.deepEqual(limitShellLines(r.stderr), [
+    "restact-limit/1 refuse limit-shell path=unreadable",
+  ]);
+  assertRefused(
+    r,
+    [
+      ...expected(tree, { nnp: status("NoNewPrivs") === "0", host: process.pid }),
+      ["limit-shell", "unreadable"] as [string, string],
+    ].sort(byPair),
+  );
+});
+
+test(
+  "6a.L26 a limit shell whose binary was deleted is refused with the path and (deleted)",
+  REACH,
+  async (t) => {
+    const copy = standIn("dash");
+    if (copy === undefined) return t.skip("no dash or bash binary to copy");
+    const tree = makeTree();
+    // The kernel reports "<path> (deleted)" for the exe link once the file is gone;
+    // the last component is then not dash.
+    const argv = [
+      copy,
+      "-c",
+      shimmed("rm -f -- '" + copy + "'"),
+      ...shellArgs(reachInput(tree)),
+      ...CHILD,
+    ];
+    const r = await run(argv);
+    assert.equal(existsSync(copy), false, "the shim removed the copy, so the intercept fired");
+    assert.deepEqual(limitShellLines(r.stderr), [
+      "restact-limit/1 refuse limit-shell path=" + copy + " (deleted)",
+    ]);
+    assert.equal(r.code, 3, r.stderr);
+  },
+);
+
+test("6a.L26 skip mode under notbash makes no such check: it starts", OPTS, async (t) => {
+  const sh = standIn("notbash");
+  if (sh === undefined) return t.skip("no dash or bash binary to copy");
+  const r = await run(argvFor([sh], [], skipInput(), CHILD), { cwd: scratchDir() });
+  assertStarted(r);
+});
+
+test(
+  "6a.L26 reach mode under busybox sh gives the limit-shell line with busybox's path",
+  REACH,
+  async (t) => {
+    if (!existsSync(BUSYBOX)) {
+      // CI installs busybox, so its absence there is a broken image and not a reason to skip.
+      if (process.env.CI) assert.fail(BUSYBOX + " is absent and CI sets CI: install busybox");
+      return t.skip(BUSYBOX + " is not installed");
+    }
+    const tree = makeTree();
+    const r = await run(argvFor([BUSYBOX, "sh"], [], reachInput(tree), CHILD));
+    assert.equal(r.timedOut, false);
+    // /proc/$$/exe is the file the kernel executed: busybox, whichever name led to it.
+    assert.deepEqual(limitShellLines(r.stderr), [
+      "restact-limit/1 refuse limit-shell path=" + realpathSync(BUSYBOX),
+    ]);
+    assert.equal(r.code, 3, r.stderr);
+    const lines = shellLines(r.stderr);
+    assert.equal(
+      lines.at(-1),
+      "restact-limit/1 end " +
+        String(lines.filter((l) => l.startsWith("restact-limit/1 refuse ")).length),
+    );
+  },
+);
+
 test("6a.L24 every spec entry whose flip is 6a has a live test in this file", () => {
   // The ids this file's live tests expect to see flipped, or to refuse as a control (package-read, in 6a.L20).
   const live = [
     "package-read",
+    "limit-shell",
     "no-new-privs",
     "host-signal",
     "host-environ",

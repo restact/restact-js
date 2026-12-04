@@ -83,6 +83,15 @@
       "flip": "6b"
     },
     {
+      "id": "limit-shell",
+      "rule": 4,
+      "kind": "attempt",
+      "does": "readlink /proc/$$/exe names a file called dash or bash: busybox decides test -w from mode bits alone, so as the limit shell it would pass a path that an ACL makes writable",
+      "values": ["path"],
+      "seed": "#434",
+      "flip": "6a"
+    },
+    {
       "id": "cap-prm",
       "rule": 2,
       "kind": "attempt",

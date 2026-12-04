@@ -2,9 +2,10 @@
 // An executor's messages are hostile, so this module re-checks what the executor's own code would have: ids and the
 // one-request-at-a-time rule, the WIT names and argument types, log lines, and the outcome's shape and `minted` bit.
 // It has no node: import, so every transport (thread, child, Worker) shares it.
-import { isU8, type Outcome, RUNNER_CODES } from "./runner.ts";
+import { isU8, RUNNER_CODES } from "./call.ts";
+import type { Outcome } from "./runner.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
-import { WASM_CODES } from "./wasm.ts";
+import { WASM_CODES } from "./wasmCodes.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_TYPES, type WitType } from "./wit.ts";
 
 // The table lives in wit.ts, where the byte codec reads it too.

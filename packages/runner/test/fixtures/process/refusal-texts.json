@@ -7,11 +7,11 @@
   },
   "mem-available": {
     "values": {
-      "memAvailable": 1073741824,
-      "limit": 536870912,
-      "needed": 1342177280
+      "memAvailable": 2147483648,
+      "limit": 1073741824,
+      "needed": 2684354560
     },
-    "text": "restact: the process pool did not start (mem-available).\nCause: MemAvailable is 1073741824 bytes (1024 MiB), below 2.5 times memoryLimitBytes 536870912 bytes (512 MiB), which is 1342177280 bytes (1280 MiB).\nFix: free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#mem-available"
+    "text": "restact: the process pool did not start (mem-available).\nCause: MemAvailable is 2147483648 bytes (2048 MiB), below 2.5 times memoryLimitBytes 1073741824 bytes (1024 MiB), which is 2684354560 bytes (2560 MiB).\nFix: free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 896 MiB.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#mem-available"
   },
   "host-pid-namespace": {
     "values": {
@@ -23,9 +23,10 @@
   "host-file-unreadable": {
     "values": {
       "path": "/proc/self/status",
-      "reason": "EACCES"
+      "reason": "permission",
+      "errno": "EACCES"
     },
-    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/self/status\": \"EACCES\".\nFix: let the host's uid read that file.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
+    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/self/status\": \"permission\" (\"EACCES\").\nFix: let the host's uid read that file.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
   },
   "path-chars": {
     "values": {
@@ -50,16 +51,16 @@
     "values": {
       "cgroup": "/kubepods/pod-a",
       "oomGroup": 1,
-      "worstCase": 5444206592,
+      "worstCase": 10276044800,
       "maxQueuedBytes": 8388608,
-      "memAvailable": 7123456789,
-      "room": 4294967296,
+      "memAvailable": 11123456789,
+      "room": 9663676416,
       "maxProcesses": 9,
-      "memoryLimitBytes": 536870912,
-      "fitMaxProcesses": 7,
-      "fitMemoryLimitBytes": 409177088
+      "memoryLimitBytes": 1073741824,
+      "fitMaxProcesses": 8,
+      "fitMemoryLimitBytes": 1005700096
     },
-    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses 9 times memoryLimitBytes 536870912 bytes (512 MiB) plus 64 MiB each, plus maxQueuedBytes 8388608 bytes (8 MiB), is 5444206592 bytes (5192 MiB), more than the smaller of MemAvailable, 7123456789 bytes (6793.5 MiB), and the room that memory.max leaves, 4294967296 bytes (4096 MiB).\nFix: use a host cgroup with memory.oom.group 0 (the kubelet's `singleProcessOOMKill: true`); failing that, lower maxProcesses (at most 7 fits) or memoryLimitBytes (at most 409177088 bytes (390.2 MiB) fits).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
+    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses 9 times memoryLimitBytes 1073741824 bytes (1024 MiB) plus 64 MiB each, plus maxQueuedBytes 8388608 bytes (8 MiB), is 10276044800 bytes (9800 MiB), more than the smaller of MemAvailable, 11123456789 bytes (10608.2 MiB), and the room that memory.max leaves, 9663676416 bytes (9216 MiB).\nFix: use a host cgroup with memory.oom.group 0 (the kubelet's `singleProcessOOMKill: true`); failing that, lower maxProcesses (at most 8 fits) or memoryLimitBytes (at most 1005700096 bytes (959.1 MiB) fits).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
   },
   "reach-self-signal": {
     "values": {
@@ -129,6 +130,13 @@
     },
     "raw": "restact-limit/1 refuse pidns-read",
     "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the link \"/proc/self/ns/pid\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit/1 refuse pidns-read\""
+  },
+  "reach-limit-shell": {
+    "values": {
+      "path": "/usr/bin/busybox"
+    },
+    "raw": "restact-limit/1 refuse limit-shell path=/usr/bin/busybox",
+    "text": "restact: the process pool did not start (reach-limit-shell).\nCause: the limit shell's /proc/$$/exe reads \"/usr/bin/busybox\", whose last component is not exactly dash or bash; the reach test trusts only those two.\nFix: make `/bin/sh` dash or bash; on Alpine, `apk add dash-binsh`.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-limit-shell\nRaw: \"restact-limit/1 refuse limit-shell path=/usr/bin/busybox\""
   },
   "reach-cap-prm": {
     "values": {

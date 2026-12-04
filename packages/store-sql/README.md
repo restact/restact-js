@@ -375,7 +375,11 @@ the last free place can each pass the count and exceed a cap by the number of ra
 match only a live claim held by `holder`. A host on more than one instance gives every instance the same database.
 
 - The total caps count live rows per namespace, and `memoryLedger` has no namespaces.
-- Nothing removes a row once it expires, so the host must call `ledger.sweep(now, limit)` on a schedule. It also deletes
+- Nothing in the store removes a row once it expires. A core with `idempotency` set starts `ledger.sweep(now, 1000)` from a
+  keyed request at most once per 60 s, without waiting for it, and ignores its errors
+  ([core README](../core/README.md#idempotency-key)). A host that wants a bound whatever its traffic calls
+  `ledger.sweep(now, limit)` on a schedule too, and on a Cloudflare Worker a Cron Trigger is the only way to be sure it
+  runs, because nothing keeps the core's sweep alive after the response. The sweep also deletes
   `ledger_charge` windows that have three newer windows of the same owner; `charge` refuses a window at two, and the
   extra one covers a Postgres charge whose snapshot predates the window that closed it. Each `claim`
   reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An

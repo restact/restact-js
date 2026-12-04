@@ -23,6 +23,7 @@ const CODES = [
   "reach-nspid-self",
   "reach-root-mount",
   "reach-pidns-read",
+  "reach-limit-shell",
   "reach-cap-prm",
   "reach-no-new-privs",
   "reach-core-pattern",
@@ -61,6 +62,15 @@ export type RefusalCode = (typeof CODES)[number];
 export const REFUSAL_CODES: readonly RefusalCode[] = Object.freeze([...CODES]);
 
 type Scalar = string | number | bigint;
+/** Why the host could not use a file. Only `permission` and `io-error` carry an errno. */
+export type HostFileReason =
+  | "permission"
+  | "io-error"
+  | "absent"
+  | "too-large"
+  | "malformed"
+  | "no-cgroup2-mount"
+  | "outside-cgroup-root";
 type YesNo = "yes" | "no";
 // The values each code's text reads, under the keys the limit shell and the reach checks use. A fit* key is the one
 // optional kind: the Fix shows the figure when a precondition computed it.
@@ -68,7 +78,9 @@ type ValuesByCode = {
   "not-linux": { platform: Scalar };
   "mem-available": { memAvailable: Scalar; limit: Scalar; needed: Scalar };
   "host-pid-namespace": { nspid: Scalar; hostPid: Scalar };
-  "host-file-unreadable": { path: Scalar; reason: Scalar };
+  "host-file-unreadable":
+    | { path: Scalar; reason: Exclude<HostFileReason, "permission" | "io-error"> }
+    | { path: Scalar; reason: "permission" | "io-error"; errno: Scalar };
   "path-chars": { path: Scalar };
   "cgroup-pids": {
     cgroup: Scalar;
@@ -101,6 +113,7 @@ type ValuesByCode = {
   "reach-nspid-self": { control: Scalar };
   "reach-root-mount": { control: Scalar; path: Scalar };
   "reach-pidns-read": { control: Scalar; path: Scalar };
+  "reach-limit-shell": { path: Scalar };
   "reach-cap-prm": { cap: Scalar };
   "reach-no-new-privs": Record<string, never>;
   "reach-core-pattern": { path: Scalar };
@@ -229,6 +242,32 @@ function attempt<V extends { control: Scalar }>(v: V, what: string): string {
   return "the attempt " + val(v, "control") + " worked: " + what;
 }
 
+const HOST_FILE_FIX: Readonly<Record<HostFileReason, string>> = {
+  permission: "let the host's uid read that file",
+  "io-error":
+    "the read failed with that errno: check what is mounted at that path and the host's open-file limit",
+  absent:
+    "mount procfs at /proc and cgroup2 where Linux puts it; in a container, do not mask that file",
+  "too-large":
+    "the file is larger than 1 MiB, which no kernel writes for it: check what is mounted there",
+  malformed:
+    "the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text",
+  "no-cgroup2-mount":
+    "mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace; cgroup v1 alone is not supported",
+  "outside-cgroup-root":
+    "start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`)",
+};
+// A reason outside the set throws: an errno is not a reason, and a Fix is never guessed.
+function hostFileReason(v: object): HostFileReason {
+  const r = scalar(v, "reason");
+  if (typeof r !== "string" || !Object.hasOwn(HOST_FILE_FIX, r)) {
+    throw new TypeError('restact: the refusal value "reason" is not a host-file reason');
+  }
+  return r as HostFileReason;
+}
+
+const hasErrno = (r: HostFileReason): boolean => r === "permission" || r === "io-error";
+
 const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   "not-linux": {
     cause: (v) =>
@@ -245,7 +284,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", which is " +
       bytes(v, "needed"),
     fix: () =>
-      "free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB",
+      "free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 896 MiB",
     optOut: "none",
   },
   "host-pid-namespace": {
@@ -260,11 +299,13 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "host-file-unreadable": {
-    cause: (v) => "the host cannot read " + val(v, "path") + ": " + val(v, "reason"),
-    fix: (v) =>
-      scalar(v, "reason") === "malformed"
-        ? "the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text"
-        : "let the host's uid read that file",
+    cause: (v) =>
+      "the host cannot read " +
+      val(v, "path") +
+      ": " +
+      val(v, "reason") +
+      (hasErrno(hostFileReason(v)) ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
+    fix: (v) => HOST_FILE_FIX[hostFileReason(v)],
     optOut: "none",
   },
   "path-chars": {
@@ -365,6 +406,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   "reach-pidns-read": {
     cause: (v) => control(v, "the link " + val(v, "path") + " did not read as pid:[N]"),
     fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-limit-shell": {
+    cause: (v) =>
+      "the limit shell's /proc/$$/exe reads " +
+      val(v, "path") +
+      ", whose last component is not exactly dash or bash; the reach test trusts only those two",
+    fix: () => "make `/bin/sh` dash or bash; on Alpine, `apk add dash-binsh`",
     optOut: "general",
   },
   "reach-cap-prm": {

@@ -45,7 +45,7 @@ const codeLines = (s: string): string[] =>
 
 const INPUT: ShellInput = {
   mode: "test",
-  dataBytes: 402_653_184,
+  dataBytes: 939_524_096,
   hostPid: 4242,
   hostPidNamespace: "pid:[4026531836]",
   node: "/usr/bin/node",
@@ -227,7 +227,8 @@ test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec ke
   const pidns = SPEC.attempts.find((x) => x.id === "pidns-read");
   assert.equal(pidns?.kind, "control");
   assert.equal(pidns?.rule, 1);
-  assert.equal(SPEC.attempts.length, 23);
+  // limit-shell (#434) is the 24th, and not a seed entry.
+  assert.equal(SPEC.attempts.length, 24);
 });
 
 test("6a.L04 shellArgs throws on a mode it does not know, so that a new mode cannot skip the reach test", () => {
@@ -241,7 +242,7 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     "restact-limit",
     "1",
     "reach",
-    "393216",
+    "917504",
     "-",
     "4242",
     "pid:[4026531836]",
@@ -275,8 +276,8 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     "--",
   ]);
   // The data limit is floor(bytes / 1024).
-  assert.equal(shellArgs({ ...INPUT, dataBytes: 402_653_184 + 1023 })[3], "393216");
-  assert.equal(shellArgs({ ...INPUT, dataBytes: 384 * 1024 * 1024 })[3], "393216");
+  assert.equal(shellArgs({ ...INPUT, dataBytes: 939_524_096 + 1023 })[3], "917504");
+  assert.equal(shellArgs({ ...INPUT, dataBytes: 896 * 1024 * 1024 })[3], "917504");
 });
 
 test("6a.L04 spawnArgv puts the launcher's prefix first, then /bin/sh -c, the script, the shell's arguments and the child", () => {
@@ -517,6 +518,31 @@ test("6a.L07 shellRefusals keeps a path= value raw, for escapeAndCut to escape l
   assert.equal(h?.code, "reach-host-signal");
   assert.equal(refusalValue(h, "pid"), "4242");
   assert.equal(refusalValue(h, "control"), "host-signal");
+});
+
+test("6a.L07 a limit-shell line keeps the whole path, spaces included, and maps to reach-limit-shell", () => {
+  const raw = "/opt/my shell/notashell";
+  const l = line("refuse limit-shell path=" + raw);
+  const parsed = report(l + "\n" + line("end 1"));
+  assert.deepEqual(parsed.refused, [{ id: "limit-shell", values: { path: raw } }]);
+  const [a] = refusalsOf(l + "\n" + line("end 1"));
+  assert.equal(a?.code, "reach-limit-shell");
+  assert.equal(refusalValue(a, "path"), raw);
+  assert.equal(a?.raw, l);
+  // The shell's word for an unreadable link is a path like any other.
+  const [u] = refusalsOf(line("refuse limit-shell path=unreadable") + "\n" + line("end 1"));
+  assert.equal(u?.code, "reach-limit-shell");
+  assert.equal(refusalValue(u, "path"), "unreadable");
+  assert.match(refusalText(a as Refusal), /\(reach-limit-shell\)/);
+});
+
+test("6a.L02 limit.sh names its own shell through /proc/$$/exe: /proc/self/exe would name the readlink child", () => {
+  const code = codeLines(limitScript());
+  assert.ok(
+    code.some((l) => /\breadlink\b/.test(l) && l.includes('"/proc/$$/exe"')),
+    "the shell's binary is read from /proc/$$/exe",
+  );
+  for (const l of code) assert.doesNotMatch(l, /\/proc\/self\/exe/, "a child's own link: " + l);
 });
 
 test("6a.L07 shellRefusals maps the shell's own lines, a usage line and an unknown line", () => {

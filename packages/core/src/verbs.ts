@@ -18,6 +18,7 @@ import {
   OBJECT,
 } from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
+import type { IdemCtx } from "./idempotency.ts";
 import type { IdentityCtx } from "./identity.ts";
 import {
   MAX_SOURCE,
@@ -110,6 +111,8 @@ export type VerbsCtx = ObjectsCtx & {
   // One invocation tree's log budget (ADR 0007).
   maxTreeLogLines: number;
   maxTreeLogBytes: number;
+  // Present when the host configured `idempotency` (ADR 0029).
+  idempotency?: IdemCtx;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;

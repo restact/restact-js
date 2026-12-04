@@ -22,7 +22,7 @@ advertised features: atomic-conditional, caller-groups, caller-identity, code-ma
   WARN CORE/LIM-02   core §Resource Limits  — status 504 (wanted 429); body={"type":"about:blank","title":"timeout","status":504,"restact_code":"timeout","detail":"the verb exceeded its time limit; the verb may have written, so check st… [2004 ms]
   PASS CORE/DISC-01  core §Discovery        [0 ms]
   PASS CORE/DISC-02  core §Discovery        [1 ms]
-  SKIP REC/IDEM-01   core §HTTP Method Semantics (the server does not honour Idempotency-Key (the repeat re-executed)) [142 ms]
+  PASS REC/IDEM-01   core §HTTP Method Semantics [142 ms]
   PASS OPT/DATAPLANE-01 core §Object data (the noun) [2 ms]
   PASS OPT/DATAPLANE-CREATE-201 core §Object data (the noun) [2 ms]
   SKIP OPT/DATAPLANE-CREATE-201-BLOB core §Object data (the noun) (feature 'binary-values' not advertised) [0 ms]
@@ -164,4 +164,4 @@ advertised features: atomic-conditional, caller-groups, caller-identity, code-ma
   PASS IDENT/REQUIRES-REAL core §Caller Identity  [1 ms]
   SKIP IDENT/REQUIRES-REAL-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-100 passed, 0 failed, 1 warned, 61 skipped
+101 passed, 0 failed, 1 warned, 60 skipped

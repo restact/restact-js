@@ -11,11 +11,11 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 100;
+export const EXPECTED_PASSES = 101;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 61;
+export const EXPECTED_SKIPS = 60;
 
 // The harness runs implicit binding (harness.ts), under which discovery does not advertise object-binding or
 // ancestor-creation-guard; a strict run (#312) adds them back.

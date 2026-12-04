@@ -124,6 +124,13 @@ describe("createCore refuses a bad httpVerbs (ADR 0011 section 2, H§http-reques
       assert.throws(() => build({ requestHeaders: [name.toUpperCase()] }));
     });
   }
+  // ADR 0029: the key is the host's to read, never a verb's, whether or not the host enabled idempotency.
+  it("refuses to start with idempotency-key in requestHeaders", () => {
+    assert.throws(() => build({ requestHeaders: ["idempotency-key"] }));
+    assert.throws(() => build({ requestHeaders: ["Idempotency-Key"] }));
+    // Control: another name beside it builds, so the refusal is about this field.
+    assert.doesNotThrow(() => build({ requestHeaders: ["accept"] }));
+  });
   it("refuses a name from the principal provider's identityFields", () => {
     assert.throws(() =>
       build({ requestHeaders: ["x-api-key"] }, { identityFields: ["X-API-Key"] }),

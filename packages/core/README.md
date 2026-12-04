@@ -1058,9 +1058,9 @@ counts the adoption twice. A
 verb that appends to a list or keeps a running total has the same problem, and so does one that reads `n` and calls
 `setAtIf` with `n + 1` and an `expected` of `n`: the replay reads the new `n` and increments again.
 
-A verb makes itself safe to retry: the core does not recognise a repeated request. A store commit that spans objects
-([#264](https://github.com/stackumi/restact-js/issues/264)) and support for `Idempotency-Key`
-([#265](https://github.com/stackumi/restact-js/issues/265)) may come later. What a verb can do:
+A verb makes itself safe to retry. [`Idempotency-Key`](#idempotency-key) covers a lost response when the host sets
+`idempotency`, and it frees the key on every failure, so it does not cover a partial commit. A store commit that spans
+objects ([#264](https://github.com/stackumi/restact-js/issues/264)) may come later. What a verb can do:
 
 - Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
   `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
@@ -1228,7 +1228,7 @@ as a function's; an edge to a deployed action is `400` `invalid-call-graph`.
 The ceiling is the reference default (`accept`, `accept-language`, `content-type`, the GitHub, Stripe, Slack and
 Standard Webhooks signature and delivery fields; the list is `DEFAULT_CEILING` in `src/http.ts`) plus `requestHeaders`.
 `service.httpVerbs.requestHeaders` lists it, lowercase and sorted. A name on the fixed deny (credentials, the proxy
-token fields, connection-specific fields) or in the principal provider's `identityFields` makes `createCore` throw when
+token fields, connection-specific fields, `idempotency-key`) or in the principal provider's `identityFields` makes `createCore` throw when
 it is in `requestHeaders`, and leaves the default ceiling quietly. A deploy that declares a name outside the ceiling is
 `400` naming `request_headers`; `authorization` is refused the same way.
 
@@ -1466,8 +1466,102 @@ an executor claimed. A runner whose integrity check fails answers `500` with `th
 check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
 `Retry-After` member. The request deadline's `504` keeps its own sentence, which says writes may have landed.
 
-No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. restact-js ignores `Idempotency-Key`, so a client checks state before it
-retries the second kind, and an agent harness's automatic tool retries stay off against it.
+No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. Without the `idempotency` option restact-js ignores `Idempotency-Key`, and with it
+a `504` frees the key ([Idempotency-Key](#idempotency-key)). Either way a client checks state before it retries the
+second kind, and an agent harness's automatic tool retries stay off against it.
+
+### Idempotency-Key
+
+A host that honors the header passes a ledger:
+
+```ts
+import { createCore } from "@restact/core";
+import { sqliteStore } from "@restact/store-sql";
+
+const store = sqliteStore(db);
+const core = createCore({
+  // ...
+  objects: store.objects,
+  verbs: store.verbs,
+  idempotency: { ledger: store.ledger }, // retentionMs, maxResultBytes and caps take their defaults
+});
+```
+
+A client then sends the same key on a retry:
+
+```http
+POST /restact/shelters/s1/adopt HTTP/1.1
+Authorization: Bearer <token>
+Idempotency-Key: 8f1c2a5e-adopt-s1
+Content-Type: application/json
+
+{"animal":"a7"}
+```
+
+The first request runs the verb. A repeat of it within the retention window gets the stored answer, with the same
+status, header fields and body, and the verb does not run. [ADR 0029](../../docs/decisions/0029-request-ledger.md) is the
+reasoning. Without `idempotency` the core ignores the header.
+
+Options, each checked by `createCore`, which throws a `TypeError` that names the member:
+
+| Member           | Meaning                                                                                       | Default                      | Range                          |
+| ---------------- | --------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------ |
+| `ledger`         | a `RequestLedger` with `claim`, `accept`, `release` and `charge` (and `sweep`, if it has one) | required                     | an object with those functions |
+| `retentionMs`    | how long a stored result answers a repeat                                                     | 86400000 (24 h)              | integer, 1000 to 604800000     |
+| `maxResultBytes` | the largest answer that is stored                                                             | 1048576 (1 MiB)              | integer, 1 to the input cap    |
+| `caps`           | `ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`                                        | 1024; 16 MiB; 65536; 256 MiB | positive safe integers         |
+
+`caps` is a plain object. A name other than the four, including one inherited from a prototype, throws. Every claim
+reserves `maxResultBytes` against the byte caps until its result is stored, so the caps bound the ledger whatever the
+answers turn out to be.
+
+**Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
+or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or
+another route with the same key is a different request.
+
+**Where it is ignored**, with no answer of its own: an anonymous caller, `GET` and `HEAD`, a verify-gated verb, deploy,
+verb property writes, the data plane, `/mcp`, `core.invoke` and every composed call.
+
+**The key.** It is 1 to 256 visible ASCII characters (space included). Any other value, including one that holds `, `
+because a Fetch runtime joined two header lines, is `400` `invalid-input` and the verb does not run. The key is compared
+as received, so `"abc"` and `abc` are two keys.
+
+**The answers**, for a keyed request that reaches the ledger:
+
+| Situation                                                         | Answer                                                                           |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| a new key                                                         | the verb runs, as it would without a key                                         |
+| the key is repeated with the same request and the first finished  | the stored answer; the verb does not run                                         |
+| the key is repeated while the first request is still running      | `409` `conflict`, at once                                                        |
+| the key is repeated with another method, content type or body     | `422` `invalid-input`                                                            |
+| the ledger is full for the caller or in total, or the store fails | `503` `unavailable`, "nothing ran", with `Retry-After: 1`; the verb does not run |
+| the store holds a finished entry with no result                   | the same `503`; the verb does not run                                            |
+
+A client that retries on `409` bounds its retries: a verb can answer `409` too. The caller's current `execute` grant is
+checked before a replay, so a caller whose grant was revoked gets the refusal it would get without a key.
+
+**What is stored.** Only a committed success: a plain action's `200`, and an HTTP verb's status below `400` whose writes
+all committed. Every other outcome frees the key: the verb's own error, an HTTP verb's status of `400` or more, a trap, a
+limit and a refusal. So does a `504`, which says writes may have landed. A client that retries after a `504` runs the verb
+again, as it would without a key, so the verb keeps its own retry safety
+([Partial commits and retries](#partial-commits-and-retries)). An answer larger than `maxResultBytes` is not stored and
+its key is freed at once: the key guards results up to that size, and the first request's answer is unaffected.
+A release that fails leaves the claim to lapse after the request deadline, the wall ceiling and 60 s, and a repeat is `409`
+until then.
+
+**Instances.** Every instance needs the same ledger. With a ledger per process, a repeat that reaches another instance
+runs again, and the core cannot see that. Put one database behind them, as with `etagKey`.
+
+**The sweep.** A keyed request that reaches the ledger starts `ledger.sweep(now, 1000)` at most once per 60 s per core, when
+the ledger has `sweep`. The core does not wait for it and ignores its errors, and the call has a 5 s bound. A host that
+wants expired rows gone whatever its traffic sweeps on a schedule too. On Cloudflare Workers nothing keeps that sweep
+alive once the response is sent, so a Worker host sweeps from a Cron Trigger (see
+[the store-sql README](../store-sql#the-request-ledger)).
+
+**The header and verbs.** `idempotency-key` is on the fixed deny of request headers. `createCore` throws if
+`httpVerbs.requestHeaders` lists it, and a stored verb that declares it in `request_headers` answers `501`.
+
+The conformance check `REC/IDEM-01` is an expected pass.
 
 ### Invoking from host code
 
@@ -1622,8 +1716,8 @@ objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Objec
 ### The request ledger
 
 `RequestLedger` is the store seam that records a request by key so a repeat can be recognised (ADR 0029). It is the
-base of `Idempotency-Key` and of the webhook replay guard. The core does not read it yet: honoring the header over HTTP
-is a later change, so nothing in a core's behaviour depends on a ledger today.
+base of [`Idempotency-Key`](#idempotency-key), which a core honors when `idempotency.ledger` is set, and of the webhook
+replay guard.
 
 - `claim(c)` is one atomic step per (`kind`, `scope`) and answers `claimed`, `in-flight`, `done` (with the stored result,
   if any), `mismatch` (both fingerprints present and different) or `full`. An entry past `retainUntil`, and a claim past

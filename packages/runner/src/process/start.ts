@@ -1,0 +1,70 @@
+// The classification of a canary's start (ADR 0024 sections 3 and 8, slice 6a): what the host saw of a first child, as
+// one outcome, and the refusals it gives. Pure: no node: import. Everything in an outcome came from a child that is not
+// yet trusted (its stderr, its first bytes), so each value goes into a refusal as data and the text escapes it.
+import type { NotStarted } from "./channel.ts";
+import type { Refusal } from "./refusals.ts";
+import { parseShellReport, type ShellInput, shellRefusals } from "./shell.ts";
+import type { CodecBreach } from "./wire.ts";
+
+// "probe" is the kind of the probe outstanding when a breach or a timeout happened, and "none" before the first.
+export type StartOutcome =
+  | { k: "ready"; pid: number }
+  | { k: "exited"; code: number | null; signal: string | null; stderrHead: string }
+  | { k: "not-started"; why: NotStarted }
+  | { k: "breach"; why: CodecBreach; probe?: string }
+  | { k: "timeout"; step: string; ms: number; probe?: string };
+
+function status(code: number | null, signal: string | null): string {
+  if (code !== null) return "exit " + String(code);
+  return signal === null ? "no status" : "signal " + signal;
+}
+
+export function classifyStart(
+  o: StartOutcome,
+  c: { shell: ShellInput; userNamespace: boolean },
+): readonly Refusal[] {
+  switch (o.k) {
+    case "ready":
+      return [];
+    case "not-started":
+      return [{ code: "canary-hello", values: { reason: o.why } }];
+    case "breach":
+      return [{ code: "canary-breach", values: { probe: o.probe ?? "none", fault: o.why } }];
+    case "timeout":
+      return [
+        {
+          code: "canary-timeout",
+          values: { probe: o.probe ?? "none", step: o.step, waitMs: o.ms },
+        },
+      ];
+    case "exited": {
+      // The shell's lines mean something only from a child that exited before its hello, which is the only way to land
+      // here. A line it did not write, or a lone end line, is no report: it falls through to the plain exit.
+      const report = parseShellReport(o.stderrHead, { helloSeen: false });
+      if (
+        report !== undefined &&
+        (report.usage !== undefined || report.refused.length > 0 || report.unknown > 0)
+      ) {
+        return shellRefusals(report, c.shell);
+      }
+      const raw = o.stderrHead === "" ? {} : { raw: o.stderrHead };
+      const st = status(o.code, o.signal);
+      if (c.shell.taskLimit !== undefined) {
+        return [
+          {
+            code: "task-limit",
+            values: {
+              taskLimit: c.shell.taskLimit,
+              status: st,
+              ownUserNamespace: c.userNamespace ? "yes" : "no",
+            },
+            ...raw,
+          },
+        ];
+      }
+      return [{ code: "canary-start", values: { status: st, step: "hello" }, ...raw }];
+    }
+    default:
+      throw new Error("restact: internal error: an unknown start outcome");
+  }
+}

@@ -7,7 +7,22 @@ packages:
   - examples/*
 # Minutes; matches Dependabot's 3-day cooldown.
 minimumReleaseAge: 4320
+# Security exception to the cooldown: tar 8.0.2+ is the first line patched for the 7.x advisories.
+minimumReleaseAgeExclude:
+  - tar
+# weval asks for tar ^7, which every advisory covers.
+overrides:
+  tar: 8.1.1
+  # miniflare pins exact ws, undici and sharp versions that carry advisories; same-major patched releases.
+  ws: 8.23.0
+  undici: 7.30.1
+  sharp: 0.35.5
+  # jco-std pins minimatch 10.2.6, and the advisory is fixed only in 11.x; the jco transpile and runner tests pass on it.
+  minimatch: 11.0.9
 # workerd's install script is not needed: the smoke runs the binary from the platform package, and the script's
 # fallback downloads outside the lockfile.
 allowBuilds:
   workerd: false
+# weval 0.5.1 targets tar 7's stream extract; tar 8 takes the archive bytes as input. Drop this when weval moves to tar 8.
+patchedDependencies:
+  "@bytecodealliance/weval@0.5.1": patches/@bytecodealliance__weval@0.5.1.patch

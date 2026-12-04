@@ -120,6 +120,7 @@ names (ADR 0011 section 2), and `grants` does not repeat it.
 - `http` is whether `httpVerbs` is set.
 - `identity` is whether the core's `identity` option is configured (ADR 0028 section 2). The ceiling has no identity
   member and refuses one.
+- `query` is whether reads bind and the ObjectStore has `scan` (ADR 0031). It is the same on both tiers.
 
 | Runner                            | ObjectStore                          | VerbStore | Object |
 | --------------------------------- | ------------------------------------ | --------- | ------ |
@@ -173,6 +174,7 @@ type HostGrants = Readonly<{
   object: "full" | "read" | "none";
   http: boolean;
   identity: boolean; // whether identity is configured (ADR 0028)
+  query: boolean; // reads bind and the store has `scan` (ADR 0031)
 }>;
 
 type EffectiveGrants = Readonly<{
@@ -190,7 +192,7 @@ function checkGrants(raw: unknown): Ceiling; // throws TypeError
 function hostGrants(o: {
   ceiling: Ceiling;
   runner: Pick<VerbRunner, "asyncImports" | "preempts">;
-  objects: { writable: boolean; children: boolean; sync: boolean };
+  objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;
   identity: boolean;

@@ -23,7 +23,7 @@ Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectA
 option is configured.
 
 Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
-`getBytesAt` are supplied and answer none. `query` is supplied under `full` where the store has `scan`, and
+`getBytesAt` are supplied and answer none. `query` is supplied under `full` and `read` where the store has `scan`, and
 `verb-object-query` is advertised there; without `scan` it stays unsupplied and ends the invocation `501`.
 
 ## Context

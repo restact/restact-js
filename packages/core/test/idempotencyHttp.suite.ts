@@ -919,7 +919,9 @@ export function idempotencySuite(a: Adapter) {
   });
 
   describe(`Idempotency-Key over ${a.name}: ledger.sweep (#368)`, () => {
-    const setup = async (sweep?: (now: number, limit: number) => unknown) => {
+    const setup = async (
+      sweep?: (now: number, limit: number, opts?: { signal?: AbortSignal }) => unknown,
+    ) => {
       const rec = recordingLedger({ sweep: sweep as never });
       const r = await rig(a, "runner", { ledger: rec.ledger });
       await r.deploy("a:rand", Q, SRC.rand);

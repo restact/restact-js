@@ -1469,7 +1469,7 @@ A client then sends the same key on a retry:
 ```http
 POST /restact/shelters/s1/adopt HTTP/1.1
 Authorization: Bearer <token>
-Idempotency-Key: 8f1c2a5e-adopt-s1
+Idempotency-Key: adopt-a7-at-s1
 Content-Type: application/json
 
 {"animal":"a7"}

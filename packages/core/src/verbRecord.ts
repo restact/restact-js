@@ -50,6 +50,9 @@ export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   declarations: over.code === undefined ? cur.declarations : asScript(cur.declarations),
   owner: cur.owner,
   ...(cur.policy ? { policy: cur.policy } : {}),
+  // Carried so a policy write or a repin does not erase who wrote the code and declarations.
+  ...(cur.codeBy === undefined ? {} : { codeBy: cur.codeBy }),
+  ...(cur.declBy === undefined ? {} : { declBy: cur.declBy }),
   lang: cur.lang,
   code: cur.code,
   // The artifact belongs to the code it was built from, so it survives only when the code does.

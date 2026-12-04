@@ -21,7 +21,8 @@ import { putRaw } from "./invoke.helpers.ts";
 import { COMPONENT, ENV_SHA2, envelope, spyPuts, steerStore, wasmRig } from "./wasm.helpers.ts";
 
 const TOKEN = "verb-owned-by-caller";
-const GRANT = { write: ["sub:bob"] };
+// An explicit write list replaces the default, so the owner is named to keep writing.
+const GRANT = { write: ["owner", "sub:bob"] };
 // A grantee who does not own the anchor is refused by strict binding; these tests are about the verb's own writers.
 const loose = () => rig({ objectBinding: "implicit" });
 

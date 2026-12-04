@@ -167,12 +167,8 @@ const PATHS = [
   "p/q/r",
 ];
 
-// Read through a local type so the suite compiles whether or not VerbHeader names the fields yet.
-const WRITERS = { codeBy: "bob", declBy: "carol" } as Partial<VerbRecord>;
-const writersOf = (h: unknown) => {
-  const { codeBy, declBy } = (h ?? {}) as { codeBy?: unknown; declBy?: unknown };
-  return { codeBy, declBy };
-};
+const WRITERS = { codeBy: "bob", declBy: "carol" } satisfies Pick<VerbHeader, "codeBy" | "declBy">;
+const writersOf = (h: VerbHeader | undefined) => ({ codeBy: h?.codeBy, declBy: h?.declBy });
 
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
   return {

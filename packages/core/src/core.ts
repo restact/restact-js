@@ -420,7 +420,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
     ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
-    ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
+    ...(verbsWritable
+      ? ["code-management", "verb-reference-deployment", "source-languages", "verb-owned-by-caller"]
+      : []),
     ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),

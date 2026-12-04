@@ -339,7 +339,13 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
       return [];
     }
     const e = descriptor(h, ctx);
-    return typeof e === "number" ? [] : [{ route: e.route, verb: e.verb }];
+    if (typeof e === "number") return [];
+    const entry = { route: e.route, verb: e.verb };
+    if (!ctx.features.includes("verb-owned-by-caller")) return [entry];
+    // Whole ownership: the caller owns it and nobody else wrote its code or declarations; an unrecorded writer or
+    // an anonymous caller fails closed.
+    const own = p.sub !== null && h.owner === p.sub && h.codeBy === p.sub && h.declBy === p.sub;
+    return [{ ...entry, ownedByCaller: own }];
   });
 }
 
@@ -998,6 +1004,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       declarations: decl,
       owner: cur ? cur.owner : p.sub,
       ...(policy ? { policy } : {}),
+      ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
       lang,
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
@@ -1138,6 +1145,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         ? replaced(cur, {
             lang,
             code,
+            ...(p.sub === null ? {} : { codeBy: p.sub }),
             ...wasmOver,
             ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
           })
@@ -1146,6 +1154,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             name: r.name,
             declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
             owner: p.sub,
+            ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
             lang,
             code,
             ...wasmOver,

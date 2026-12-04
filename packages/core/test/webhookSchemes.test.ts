@@ -17,8 +17,8 @@ import {
 
 // Vectors are the four rows and the grammar table of the webhook-schemes registry
 // (stackumi/restact registries/webhook-schemes.md). The expected values below were recomputed with
-// node:crypto createHmac in a scratch script, never with the code under test; the "registry
-// vectors are consistent" test repeats that computation so a retyped digit fails here first.
+// node:crypto createHmac, never with the code under test; the "registry's expected values match an
+// independent HMAC" test repeats that computation so a retyped digit fails here first.
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -77,7 +77,7 @@ type Outcome =
   | "mismatch"
   | "key-too-short";
 
-// The S1 primitives composed in the order the pipeline uses them: fields, key, MAC, compare.
+// The primitives composed in the order the pipeline uses them: fields, key, MAC, compare.
 async function check(
   scheme: Scheme,
   pairs: Pairs,
@@ -335,6 +335,14 @@ describe("webhook schemes: grammar vectors, slack", () => {
   });
 });
 
+describe("webhook schemes: grammar vectors, slack order", () => {
+  // Draft l.918-921: a malformed field is reported before a stale clock.
+  it("a stale timestamp with a malformed signature: malformed-header", async () => {
+    assert.equal(await runSl(sl(SL.t, "v0=zz"), SL.now + 301n), "malformed-header");
+    assert.equal(await runSl(sl(SL.t, "sha256=" + SL.hex), SL.now - 301n), "malformed-header");
+  });
+});
+
 describe("webhook schemes: grammar vectors, stripe", () => {
   const v1 = "v1=" + ST.hex;
   it("an empty element after the last comma: malformed-header", async () => {
@@ -380,6 +388,22 @@ describe("webhook schemes: grammar vectors, stripe", () => {
   });
   it("no Stripe-Signature field: missing-header", async () => {
     assert.equal(await runSt([]), "missing-header");
+  });
+  // Draft l.970-972: a field with no t, two t, or no v1 is malformed.
+  it("two t elements: malformed-header", async () => {
+    assert.equal(await runSt(st("t=" + ST.t + ",t=" + ST.t + "," + v1)), "malformed-header");
+  });
+  it("no v1 element: malformed-header", async () => {
+    assert.equal(await runSt(st("t=" + ST.t)), "malformed-header");
+    assert.equal(await runSt(st("t=" + ST.t + ",v0=deadbeef")), "malformed-header");
+  });
+  it("no t element: malformed-header, never a throw", async () => {
+    assert.equal(await runSt(st(v1)), "malformed-header");
+  });
+  // Draft l.918-921: missing, then malformed, then stale; a stale t with no v1 is malformed.
+  it("a stale t with no v1: malformed-header, not stale-timestamp", async () => {
+    assert.equal(await runSt(st("t=" + ST.t), ST.now + 301n), "malformed-header");
+    assert.equal(await runSt(st("t=" + ST.t), ST.now - 301n), "malformed-header");
   });
   it("the field on two lines: malformed-header", async () => {
     const v = "t=" + ST.t + "," + v1;
@@ -434,6 +458,24 @@ describe("webhook schemes: grammar vectors, standard-webhooks", () => {
   });
   it("a non-numeric timestamp: malformed-header", async () => {
     assert.equal(await runSw(sw("v1," + SW.sig, SW.id, "12ab")), "malformed-header");
+  });
+  // Draft l.918-921: every missing field is reported before any malformed one.
+  it("a malformed timestamp with the signature missing: missing-header", async () => {
+    const p = sw("v1," + SW.sig, SW.id, "12ab").filter(([k]) => k !== "webhook-signature");
+    assert.equal(await runSw(p), "missing-header");
+  });
+  // Draft l.986-987: base64 is standard, padded and canonical; stray trailing bits are not.
+  it("a v1 with non-canonical trailing bits: mismatch", async () => {
+    const odd = SW.sig.replace("E=", "F=");
+    assert.notEqual(odd, SW.sig);
+    assert.deepEqual(Buffer.from(odd, "base64"), Buffer.from(SW.sig, "base64"));
+    assert.equal(await runSw(sw("v1," + odd)), "mismatch");
+  });
+  it("a 16-byte key with non-canonical trailing bits: key-too-short", async () => {
+    assert.equal(
+      await runSw(sw("v1," + SW.sig), SW.now, "whsec_AQEBAQEBAQEBAQEBAQEBAR=="),
+      "key-too-short",
+    );
   });
   it("stale and future by 301 seconds", async () => {
     assert.equal(await runSw(sw("v1," + SW.sig), SW.now + 301n), "stale-timestamp");

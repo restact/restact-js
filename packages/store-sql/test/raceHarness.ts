@@ -45,9 +45,8 @@ export function racer(
       }
     }
   });
-  // The deadline settles a wait on a live but blocked worker so the test's finally can terminate the workers; node:test's
-  // own timeout reports a timeout but never runs that finally, and the process never exits. The flags snapshot shows
-  // whether a racer is parked at a start flag or at the barrier.
+  // Settles a wait on a live but blocked worker so the finally can terminate it (node:test's timeout never runs that
+  // finally); the flags show whether a racer is parked at a start flag or at the barrier.
   const next = (k: keyof Msg, deadlineMs = 30_000): Promise<Msg> =>
     new Promise<Msg>((res, rej) => {
       const m = seen.get(k);

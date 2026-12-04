@@ -28,7 +28,9 @@ for (const kind of ["objects", "verbs"] as const) {
       const flags = new Int32Array(new SharedArrayBuffer(16));
       const rs: ReturnType<typeof racer>[] = [];
       try {
-        rs.push(racer(file, 0, kind, flags), racer(file, 1, kind, flags));
+        // One push each, so a constructor that throws for racer 1 leaves racer 0 tracked for the finally.
+        rs.push(racer(file, 0, kind, flags));
+        rs.push(racer(file, 1, kind, flags));
         await Promise.all(rs.map((r) => r.next("ready")));
         Atomics.store(flags, 0, 1);
         Atomics.notify(flags, 0);

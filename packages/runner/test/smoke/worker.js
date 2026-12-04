@@ -95,7 +95,17 @@ const queued = async (id) => {
   const o = await shared.invoke(
     "function invoke(i){ return 'done:' + caller.subject() }",
     new TextEncoder().encode(""),
-    { deadlineMs: 20_000, imports: { identity: { subject: async () => (await wait(), id) } } },
+    {
+      deadlineMs: 20_000,
+      imports: {
+        identity: {
+          subject: async () => {
+            await wait();
+            return id;
+          },
+        },
+      },
+    },
   );
   return o.ok ? new TextDecoder().decode(o.value) : `FAIL ${JSON.stringify(o)}`;
 };

@@ -47,9 +47,11 @@ function assertCut(got: string, original: string) {
   assert.ok(n > CAP - 4, "the cut dropped more than one code point: " + n + " bytes kept");
 }
 
-const heldRunner = [...RUNNER_CODES][0] as string;
-// "trap" is left out: its detail is escaped and cut by the older path, covered by its own test below.
-const heldWasm = [...WASM_CODES].find((c) => c === "internal") ?? "internal";
+// "trap" is left out: its detail takes the escape-and-cut path, covered by its own test below.
+const heldRunner = "cpu-budget";
+const heldWasm = "internal";
+assert.ok((RUNNER_CODES as ReadonlySet<string>).has(heldRunner));
+assert.ok((WASM_CODES as ReadonlySet<string>).has(heldWasm));
 
 const cases: [string, string, boolean][] = [
   ["a verb's own code", "my-error", false],
@@ -96,7 +98,7 @@ for (const [name, ch] of [
   ["astral", cp(0x1f600)],
 ] as const) {
   test(
-    "message cap: a " + name + " character straddling byte 4096 is cut on a code point boundary",
+    "message cap: " + name + " characters straddling byte 4096 are cut on a code point boundary",
     () => {
       for (let pad = 0; pad < 4; pad++) {
         const message = "a".repeat(CAP - 4 + pad) + ch.repeat(8);
@@ -130,6 +132,17 @@ test("message cap: a made-up message for a handed code is cut and unminted", () 
   const e = run(pair.code, message, true, pair);
   assertCut(e.message, message);
   assert.equal(e.minted, false);
+});
+
+test("message cap: a handed message with a tail is cut and unminted; the handed message alone stays minted", () => {
+  // `given` is decided on the whole message, so a tail after a handed text never borrows its minted bit.
+  const pair = { code: "quota-exceeded", message: "q".repeat(CAP) };
+  const tailed = run(pair.code, pair.message + "tail", true, pair);
+  assert.equal(tailed.message, pair.message);
+  assert.equal(tailed.minted, false);
+  const exact = run(pair.code, pair.message, true, pair);
+  assert.equal(exact.message, pair.message);
+  assert.equal(exact.minted, true);
 });
 
 test("message cap: a long trap detail is still escaped and at most 4 KiB", () => {

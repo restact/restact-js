@@ -4,7 +4,7 @@
 // It has no node: import, so every transport (thread, child, Worker) shares it.
 import { isU8, RUNNER_CODES } from "./call.ts";
 import type { Outcome } from "./runner.ts";
-import { escapeAndCut, type LogEntry } from "./stubs.ts";
+import { escapeAndCut, type LogEntry, MAX_LINE_BYTES } from "./stubs.ts";
 import { WASM_CODES } from "./wasmCodes.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_TYPES, type WitType } from "./wit.ts";
 
@@ -204,15 +204,15 @@ function envelope(v: unknown): Outcome<Uint8Array> | undefined {
 
 const cutDetail = (text: string) => escapeAndCut(text).line.slice(1, -1);
 
-// The cap on a passed-on error message, the log line's: an executor's text of any size would otherwise reach the core.
-const MAX_MESSAGE_BYTES = 4096;
-const cutBuf = new Uint8Array(MAX_MESSAGE_BYTES);
+// A passed-on error message is capped as a log line is: an executor's text of any size would otherwise reach the core.
+const cutBuf = new Uint8Array(MAX_LINE_BYTES);
 const utf8 = new TextEncoder();
-// A prefix of at most MAX_MESSAGE_BYTES UTF-8 bytes; encodeInto stops before a character that does not fit, so no code
-// point is split and the work is bounded by the cap, not the message.
+// A prefix of at most MAX_LINE_BYTES UTF-8 bytes; encodeInto stops before a character that does not fit, so no code
+// point is split and the work is bounded by the cap, not the message. The copy lets the original be freed: a slice
+// would keep the whole string alive.
 const cutMessage = (text: string) => {
   const { read } = utf8.encodeInto(text, cutBuf);
-  return read === text.length ? text : text.slice(0, read);
+  return read === text.length ? text : structuredClone(text.slice(0, read));
 };
 
 // The outcome's shape, rebuilt; undefined when it is not one. `minted` is the executor's claim and holds only when the
@@ -248,14 +248,14 @@ function checkOutcome(
     return { ok: false, error: { code: "host-error", message: WORKER_FAILED, minted: true } };
   const held = minted && (given || HELD_CODES.has(code));
   // A minted host-error the host did not hand carries a fixed text, so a worker cannot pick a core-owned message.
-  const text =
-    held && !given && code === "host-error"
+  // A handed pair is the host's own text; any other message is cut, after `given` and `held` were decided on all of it.
+  const text = given
+    ? message
+    : held && code === "host-error"
       ? WORKER_FAILED
-      : held && !given && CHILD_TEXT.has(code)
+      : held && CHILD_TEXT.has(code)
         ? cutDetail(message)
-        : given
-          ? message
-          : cutMessage(message);
+        : cutMessage(message);
   return { ok: false, error: { code, message: text, minted: held } };
 }
 

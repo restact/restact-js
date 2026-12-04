@@ -398,6 +398,10 @@ this section says what holds now and where the code is.
   `wouldWait`) and the copies follow them in `pool.ts` (`submit`).
 - Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in
   10 s is a failed start. A slot is free once its executor's exit is observed, and lost after 1 s without one.
+- Section 3, an outcome's message (#351): every error message an executor passes on, other than a pair the host handed
+  over in the job and the fixed texts, is cut to a prefix of at most 4,096 UTF-8 bytes on a code point boundary and is not
+  escaped, so a shorter message passes unchanged. `given` and `minted` are decided on the whole message first. In
+  process a verb's own message is passed whole. The cut is `cutMessage` in `packages/runner/src/dispatch.ts`.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
 

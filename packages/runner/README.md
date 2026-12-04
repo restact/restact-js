@@ -308,7 +308,8 @@ worker's first message), an import name outside the WIT or an argument of the wr
 raw text and the pool escapes them. A `minted` outcome holds only when the pool can derive it: a code the runner build
 attests, or a code and message the pool handed to that call from an import. So a verb's own `timeout` is `minted: false`
 (`422` through the core), and a worker's `minted` claim of `unavailable` is a `minted` `host-error` with a fixed message, since its call may have
-written; an `unavailable` the verb wrote itself stays `minted: false`. A `protocol-breach` is always printed, with or without `onEvent`.
+written; an `unavailable` the verb wrote itself stays `minted: false`. An error message the pool did not hand to the call is cut to its first
+4,096 UTF-8 bytes, on a character boundary and not escaped; in process a verb's message is passed whole. A `protocol-breach` is always printed, with or without `onEvent`.
 
 `start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`

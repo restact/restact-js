@@ -43,6 +43,7 @@ import {
   launcherPath,
   plain,
   reapAll,
+  show,
   startCanary,
   vmDataBytes,
 } from "./process-proof-helpers.ts";
@@ -62,7 +63,7 @@ const mib = (n: number): string => `${(n / MIB).toFixed(1)} MiB`;
 // The one scan every test uses to find its canaries, by the proof's own finder.
 async function find(entries: readonly ProcEntry[], c: { spawned: Spawned }, hello: number) {
   const f = findChild(entries, c.spawned.argv, hello);
-  assert.equal(f.k, "one", JSON.stringify(f));
+  assert.equal(f.k, "one", show(f));
   if (f.k !== "one") throw new Error("not found");
   return f;
 }
@@ -90,7 +91,7 @@ test("6a.R14 B3, 1 idle canary outside its group: the end check says proof-end (
     const pgrp = parseStat(readFileSync(`/proc/${found.pid}/stat`, "utf8"))?.pgrp;
     assert.notEqual(pgrp, c.spawned.pid, "the canary left the spawned process's group");
     const refusal = await endCanary(c, { pid: found.pid, startTime: found.startTime });
-    assert.equal(refusal?.code, "proof-end", JSON.stringify(refusal));
+    assert.equal(refusal?.code, "proof-end", show(refusal));
     const values = (refusal as Refusal).values as Record<string, unknown>;
     assert.equal(values["check"], "gone");
     assert.equal(String(values["pid"]), String(found.pid));
@@ -121,7 +122,7 @@ test("6a.R15 B3, 1 canary with no data limit: it grows to its own stop of 1120 M
     const t0 = performance.now();
     const answer = await awaitAnswer(c, { k: "grow", stopBytes: stop }, 30_000);
     const took = performance.now() - t0;
-    assert.equal(answer.k, "report", JSON.stringify(answer));
+    assert.equal(answer.k, "report", show(answer));
     if (answer.k !== "report") return;
     const r = plain(answer.report) as { k: string; reachedBytes: number; refused: boolean };
     assert.equal(r.k, "grown");
@@ -162,7 +163,7 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     const low = Math.ceil((L - R) / 2);
     const reached: number[] = [];
     for (const [i, answer] of answers.entries()) {
-      assert.equal(answer.k, "report", JSON.stringify(answer));
+      assert.equal(answer.k, "report", show(answer));
       if (answer.k !== "report") return;
       const g = plain(answer.report) as { k: string; reachedBytes: number; refused: boolean };
       assert.equal(g.k, "grown");
@@ -183,7 +184,7 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     // Both still answer, holding what they grew.
     const pongs = await Promise.all(cs.map((c) => awaitAnswer(c, { k: "ping" }, 10_000)));
     for (const [i, answer] of pongs.entries()) {
-      assert.equal(answer.k, "report", JSON.stringify(answer));
+      assert.equal(answer.k, "report", show(answer));
       if (answer.k !== "report") return;
       const p = plain(answer.report) as { k: string; heldBytes: number };
       assert.equal(p.k, "pong");

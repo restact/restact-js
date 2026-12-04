@@ -38,6 +38,7 @@ import {
   launcherPath,
   plain,
   reapAll,
+  show,
   startCanary,
 } from "./process-proof-helpers.ts";
 import { expected, observed, status as ownStatus } from "./process-reach-helpers.ts";
@@ -54,9 +55,9 @@ const valuesOf = (r: Refusal | undefined): Record<string, unknown> => {
 };
 // A value may be a number or a bigint: the tests compare what an operator reads.
 const said = (v: unknown): string => String(v);
-const passes = (r: Refusal | undefined) => assert.equal(r, undefined, JSON.stringify(r));
+const passes = (r: Refusal | undefined) => assert.equal(r, undefined, show(r));
 const refusesWith = (r: Refusal | undefined, code: RefusalCode): Record<string, unknown> => {
-  assert.equal(r?.code, code, JSON.stringify(r));
+  assert.equal(r?.code, code, show(r));
   return valuesOf(r);
 };
 
@@ -720,7 +721,7 @@ test(
       const t0 = performance.now();
       const late = await awaitAnswer(c, { k: "ping" }, 50);
       const waited = performance.now() - t0;
-      assert.equal(late.k, "timeout", JSON.stringify(late));
+      assert.equal(late.k, "timeout", show(late));
       // 49: a timer of 50 ms can fire a rounding step early against a different clock.
       assert.ok(waited >= 49 && waited < 500, "the wait took " + String(waited) + " ms");
     } finally {
@@ -748,7 +749,7 @@ test(
         [b, helloB],
       ] as const) {
         const found = findChild(entries, c.spawned.argv, hello);
-        assert.equal(found.k, "one", JSON.stringify(found));
+        assert.equal(found.k, "one", show(found));
         if (found.k !== "one") return;
         // The test's own reads of the same process: the start time of /proc/<pid>/stat and the last NSpid of status.
         const stat = parseStat(readFileSync("/proc/" + String(found.pid) + "/stat", "utf8"));
@@ -780,7 +781,7 @@ test(
       const entries = readProcEntries();
       const cs = [a, b] as const;
       const found = cs.map((c, i) => findChild(entries, c.spawned.argv, hellos[i] as number));
-      for (const f of found) assert.equal(f.k, "one", JSON.stringify(f));
+      for (const f of found) assert.equal(f.k, "one", show(f));
       for (const c of cs) {
         const e = c.started.channel.probe({ k: "loop" });
         assert.ok(e.ok, "the loop probe encodes");
@@ -796,7 +797,7 @@ test(
       assert.deepEqual(ends, [undefined, undefined], "judgeEnd passed for both");
       // The test's own view, independent of endCanary: both groups are dead and no process holds either id.
       const exits = await Promise.all(spawns.map((s) => s.exited));
-      for (const x of exits) assert.equal(x.signal, "SIGKILL", JSON.stringify(x));
+      for (const x of exits) assert.equal(x.signal, "SIGKILL", show(x));
       for (const c of cs) assert.deepEqual(holders(c.spawned.id), [], c.spawned.id);
     } finally {
       await reapAll(spawns);
@@ -861,7 +862,7 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
   skip:
     process.getuid?.() === 0 ? "the same-uid expectations are for a host that is not root" : LINUX,
   timeout: 10_000,
-}, async () => {
+}, async (t) => {
   // Bounds: class B1, at most 2 processes alive at once (the shell and a readlink it runs; 1 spawn), timeout 10 s,
   // finally group-kills it and waits at most 1 s. The shell exits 3 before it runs Node.
   const spawns: Spawned[] = [];
@@ -884,22 +885,42 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
       "only reach refusals are expected, a static refusal on this machine would show here: " +
         codes.join(","),
     );
-    assert.ok(codes.includes("reach-host-signal"), "the premise: a same-uid host is refused");
-    // The same set, with the same details, as 6a.L16 computes for a host of the test's own uid.
+    // The proof reads the shell's report from the stderr head, which is 4,096 bytes (6a.C15), and a host with no wrapper
+    // makes the shell print far more than that: the list can be shorter than the set 6a.L16 computes, never longer.
     const tree = {
       base: host.root,
       root: host.root,
       node: host.node,
       files: [...host.packageFiles],
     };
-    assert.deepEqual(
-      observed(err.refusals.map((r) => r.raw ?? "").join("\n")),
-      expected(tree, { nnp: ownStatus("NoNewPrivs") === "0", host: process.pid }),
+    const full = expected(tree, { nnp: ownStatus("NoNewPrivs") === "0", host: process.pid });
+    const got = observed(err.refusals.map((r) => r.raw ?? "").join("\n"));
+    const key = (p: readonly [string, string]): string => p[0] + "\0" + p[1];
+    const inFull = new Set(full.map(key));
+    for (const p of got) assert.ok(inFull.has(key(p)), "not in the set of 6a.L16: " + show(p));
+    assert.equal(new Set(got.map(key)).size, got.length, "a refusal appears twice: " + show(got));
+    // The set as the shell prints it, one line each: an approximation of the detail keys, so only a size far from the
+    // bound decides between "equal" and "shorter"; a size near it asserts the subset checks above alone.
+    const detail = (p: readonly [string, string]): string => {
+      if (p[1] === "") return "";
+      if (p[0] === "package-append") return " file=" + p[1];
+      if (p[0].endsWith("-signal") || p[0].endsWith("-environ")) return " pid=" + p[1];
+      if (p[0] === "cap-prm" || p[0] === "dev-null-owner") return "";
+      return " path=" + p[1];
+    };
+    const printed = full.reduce(
+      (n, p) => n + Buffer.byteLength("restact-limit/1 refuse " + p[0] + detail(p)) + 1,
+      0,
+    );
+    if (printed <= 4_096 - 128) assert.deepEqual(got, full);
+    else if (printed > 4_096 + 128) assert.ok(got.length < full.length, "the head bounds the list");
+    t.diagnostic(
+      `refusals held: ${got.length}, full set: ${full.length}, printed size: ${printed} bytes`,
     );
     // The interception fired: one spawn, the control's, and it ended by the shell's exit 3 with no Node behind it.
     assert.equal(spawns.length, 1);
     const exit = await spawns[0]?.exited;
-    assert.equal(exit?.code, 3, JSON.stringify(exit));
+    assert.equal(exit?.code, 3, show(exit));
     assert.deepEqual(holders(spawns[0]?.id ?? "no-spawn"), []);
   } finally {
     await reapAll(spawns);

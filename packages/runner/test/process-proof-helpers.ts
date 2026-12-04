@@ -16,6 +16,9 @@ export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 export const launcherPath = (name: string): string =>
   fileURLToPath(new URL("./fixtures/process/launchers/" + name, import.meta.url));
 // The decoder builds values with a null prototype; strict deep equality compares prototypes.
+// Prints a value for an assertion message: JSON.stringify throws on a bigint, so a bigint is written as its decimal string.
+export const show = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x));
 export const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 
 let facts: HostFacts | undefined;

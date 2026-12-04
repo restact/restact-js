@@ -3,6 +3,7 @@
 // surface of src/dispatch.ts and the raw message shapes.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { GCProfiler } from "node:v8";
 import { createDispatch } from "../src/dispatch.ts";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
@@ -948,20 +949,42 @@ test("dispatch: a good outcome passes through with its bytes", async () => {
 // costs about 12 MiB of heap. The 4 MiB heap bound fails that lookup by 3x and does not depend on timing. The handed-pair
 // behaviour is covered by the tests above that name a handed pair (a pair the host handed over stays minted, a composed
 // child's handed timeout, the unsupported-feature pair, and a handed pair not carrying over to the next job).
+// Bytes allocated while fn runs: heapUsed's growth plus what each collection inside the window freed, so a
+// collection's timing neither hides an allocation nor adds one (#427).
+function allocated(fn: () => void): number {
+  const profiler = new GCProfiler();
+  profiler.start();
+  const before = process.memoryUsage().heapUsed;
+  fn();
+  const after = process.memoryUsage().heapUsed;
+  let freed = 0;
+  for (const gc of profiler.stop()?.statistics ?? [])
+    freed += gc.beforeGC.heapStatistics.usedHeapSize - gc.afterGC.heapStatistics.usedHeapSize;
+  return after - before + freed;
+}
+
 test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of heap", () => {
-  const message = "€".repeat(349_525) + "\x01".repeat(699_051); // 1 MiB of UTF-16 units
-  assert.equal(message.length, 1_048_576);
-  const d = createDispatch();
-  d.begin("bytes");
-  assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
+  // Built flat: a concatenation stays a rope until first read, and flattening it inside a measured call would charge
+  // the check 2 MiB that is the test's.
+  const message = Buffer.from("€".repeat(349_525) + "\x01".repeat(699_051), "utf16le").toString(
+    "utf16le",
+  );
+  assert.equal(message.length, 1_048_576); // 1 MiB of UTF-16 units
   const done = {
     t: "done",
     outcome: { ok: false, error: { code: "trap", message, minted: true } },
     stray: false,
   };
-  const heap = process.memoryUsage().heapUsed;
-  const v = d.accept(done, true);
-  const grew = process.memoryUsage().heapUsed - heap;
-  assert.equal(v.k, "done", JSON.stringify(v).slice(0, 200));
-  assert.ok(grew < 4 * 1024 * 1024, "heapUsed grew by " + grew + " bytes");
+  const check = () => {
+    const d = createDispatch();
+    d.begin("bytes");
+    assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
+    const v = d.accept(done, true);
+    assert.equal(v.k, "done", JSON.stringify(v).slice(0, 200));
+  };
+  // The first call also compiles the check; the least of the next three is what one check allocates. A copy of the
+  // message into a larger heap is in every call.
+  check();
+  const least = Math.min(allocated(check), allocated(check), allocated(check));
+  assert.ok(least < 4 * 1024 * 1024, "the check allocated " + least + " bytes");
 });

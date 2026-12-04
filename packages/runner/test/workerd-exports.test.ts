@@ -1,4 +1,4 @@
-// W5e (#314, packaging decisions sections 0 and 1): what the exported workerd entries hold and how defineExecutor
+// What the exported workerd entries hold and how defineExecutor
 // refuses a wrong setup. Fakes stand in for cloudflare:workers and the loader, so every case runs on Node 22 and no
 // wasm runs. The executor script is loaded by a variable specifier, so its absence fails on one named assertion.
 // biome-ignore-all lint/suspicious/noExplicitAny: the fake loader, the fake bases and the forged bundles are loose on purpose
@@ -131,6 +131,13 @@ const BUNDLES =
 test("defineExecutor refuses a missing or non-function DurableObject or RpcTarget with a TypeError", async () => {
   const define = await loadDefine();
   const { js } = await namespaces();
+  // No options at all must give the fixed text too, not the engine's destructuring message.
+  for (const none of [undefined, null])
+    assert.throws(
+      () => (define as (o?: unknown) => unknown)(none),
+      (e: unknown) => e instanceof TypeError && e.message === BASES,
+      `options ${String(none)}`,
+    );
   for (const bad of [undefined, null, {}, "DurableObject", 1]) {
     for (const o of [
       { DurableObject: bad, RpcTarget: FakeRpc, bundles: { js } },
@@ -172,7 +179,7 @@ test("defineExecutor refuses a bundles map that is not an object, is empty, has 
         assert.ok(!e.message.includes(sentinel));
         return true;
       },
-      JSON.stringify(bundles),
+      `bundles case ${bad.indexOf(bundles)}`,
     );
 });
 
@@ -225,6 +232,50 @@ test("a bundle with one module string changed is refused at admit with the fixed
   assert.deepEqual(fake.gets, [], "a refused bundle must never reach the loader");
 });
 
+test("host-passed build, code and verify are ignored: the integrity check and the build id stay the wrapper's", async () => {
+  const define = await loadDefine();
+  const ns = await namespaces();
+  const { childBuild } = (await loadIntegrity()) as { childBuild?: string };
+  const forged = {
+    build: "host",
+    code: () => () => ({}),
+    verify: async () => {},
+  };
+  const edited = cloneBundle(await loadBundle());
+  edited.modules[edited.mainModule] += "\n// TAMPERED_BY_HOST_OPTIONS";
+  // A host verify that passes must not unlock an edited bundle.
+  const Bad = define({
+    DurableObject: FakeBase,
+    RpcTarget: FakeRpc,
+    bundles: { ...ns, js: edited },
+    ...forged,
+  });
+  const badFake = fakeLoader();
+  const badExec = new Bad({}, { LOADER: badFake.loader });
+  for (let i = 0; i < 2; i++) {
+    const r = await badExec.tryAdmit(ADMIT);
+    assert.equal(r.status, "unavailable", `admit ${i}: ${JSON.stringify(r)}`);
+    assert.match(r.message, /child bundle failed its integrity check/);
+  }
+  assert.deepEqual(badFake.gets, [], "a forged verify let an edited bundle reach the loader");
+  // A host build must not name the child either.
+  const Good = define({ DurableObject: FakeBase, RpcTarget: FakeRpc, bundles: ns, ...forged });
+  const fake = fakeLoader();
+  const exec = new Good({}, { LOADER: fake.loader });
+  const admitted = await exec.tryAdmit(ADMIT);
+  assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
+  const p = admitted.session.run(new Uint8Array([1]), bridge, 1000, "js", { token: "t1" });
+  await settle();
+  assert.equal(fake.gets.length, 1, "the run did not reach the loader");
+  assert.ok(
+    fake.gets[0]?.startsWith(`js:${childBuild}:`),
+    `id ${fake.gets[0]} does not start with js:${childBuild}:`,
+  );
+  fake.children[0]?.done(new Uint8Array());
+  await p;
+  admitted.session.release();
+});
+
 test("every id handed to LOADER.get starts with the kind and the child build of gen/integrity.js", async () => {
   const define = await loadDefine();
   const ns = await namespaces();
@@ -261,10 +312,13 @@ test("bundles without cc admit, and a cc run answers unavailable with the loader
   const exec = new Cls({}, { LOADER: fake.loader });
   const admitted = await exec.tryAdmit(ADMIT);
   assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
-  const r = await admitted.session.run(new Uint8Array([1]), bridge, 1000, "cc", { token: "t1" });
+  const p = admitted.session.run(new Uint8Array([1]), bridge, 1000, "cc", { token: "t1" });
+  // A regression would start a child that stays pending; check the loader before awaiting the run.
+  await settle();
+  assert.deepEqual(fake.gets, [], "a kind left out must not reach the loader");
+  const r = await p;
   assert.equal(r.kind, "error", JSON.stringify(r));
   assert.equal(r.code, "unavailable");
-  assert.deepEqual(fake.gets, [], "a kind left out must not reach the loader");
   admitted.session.release();
 });
 
@@ -279,8 +333,11 @@ test("a kind added to the bundles map after defineExecutor stays unavailable", a
   const exec = new Cls({}, { LOADER: fake.loader });
   const admitted = await exec.tryAdmit(ADMIT);
   assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
-  const r = await admitted.session.run(new Uint8Array([1]), bridge, 1000, "wr", { token: "t1" });
+  const p = admitted.session.run(new Uint8Array([1]), bridge, 1000, "wr", { token: "t1" });
+  // A regression would start a child that stays pending; check the loader before awaiting the run.
+  await settle();
+  assert.deepEqual(fake.gets, [], "a kind added after definition reached the loader");
+  const r = await p;
   assert.equal(r.code, "unavailable", JSON.stringify(r));
-  assert.deepEqual(fake.gets, []);
   admitted.session.release();
 });

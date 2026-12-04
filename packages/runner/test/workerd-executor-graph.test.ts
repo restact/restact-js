@@ -10,7 +10,7 @@ import { ensureGen } from "./helpers.ts";
 import { closure, loadBundle, loadChildCode, loadScan } from "./workerd-ship-helpers.ts";
 
 // durable.ts and retire.ts join the executor script: the Durable Object wrapper and the L1 retire hook.
-// executor-script.ts is the exported entry (W5e, #314): the closure of the `./workerd/executor` subpath.
+// executor-script.ts is the exported entry: the closure of the `./workerd/executor` subpath.
 const ENTRIES = [
   "src/workerd/executor-script.ts",
   "src/workerd/executor.ts",

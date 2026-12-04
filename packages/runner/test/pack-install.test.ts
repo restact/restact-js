@@ -20,7 +20,7 @@ import { closure, loadScan } from "./workerd-ship-helpers.ts";
 
 // Catches "works from src, not from the package": one tarball is packed and installed into a fresh project, and every
 // case below reads or drives that install by package name. Slow (prepack runs the full build), so it is built once.
-// Safety (W5e): only I7 starts workerd, bounded to 60 s, with one tenant tree and plain verbs; nothing here calls
+// Safety: only the local-workerd test starts workerd, bounded to 60 s, with one tenant tree and plain verbs; nothing here calls
 // retire, a hosted service or npm publish.
 const slow = { timeout: 300_000 };
 const NAME = "@restact/runner";
@@ -142,11 +142,8 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// W5e (#314, packaging decisions section 3, I1 to I7)
-
-// The front's and the executor's closures as the packed dist/ holds them: the src sets of the two graph tests, mapped.
-// The front set drops integrityError.js and wire.js: the src closure keeps them through type-only imports, which tsc
-// erases, so the compiled front never reaches them (the decisions' section 1 lists them; it is wrong for dist).
+// The front's and the executor's closures as the packed dist/ holds them. The src and dist front closures are the same
+// files; the design's front list is an allow-list, a superset that this exact set is checked against.
 const FRONT_SET = [
   ...["index", "front", "probe", "slots", "wireVersion", "bridge", "pollk", "digest"].map(
     (f) => `dist/workerd/${f}.js`,
@@ -180,7 +177,7 @@ async function packedWalk(entry: string) {
 }
 
 test(
-  "I1: the tarball lists every export target, both closures, the child bundles, every integrity file and the glue",
+  "the tarball lists every export target, both closures, the child bundles, every integrity file and the glue",
   slow,
   async () => {
     const have = new Set(listing);
@@ -204,41 +201,34 @@ test(
   },
 );
 
-test(
-  "I2: the tarball holds nothing beyond the package files, dist, gen and the two pins",
-  slow,
-  () => {
-    const paths = listing.filter((f) => !f.endsWith("/"));
-    const ok = (f: string) =>
-      [
-        "package/package.json",
-        "package/README.md",
-        "package/LICENSE",
-        "package/LICENSE.md",
-      ].includes(f) ||
-      f.startsWith("package/dist/") ||
-      f.startsWith("package/gen/") ||
-      f === "package/vendor/js_runner.json" ||
-      f === "package/vendor/wasm-runner.pin.json";
-    assert.deepEqual(
-      paths.filter((f) => !ok(f)),
-      [],
-    );
-    assert.deepEqual(
-      paths.filter(
-        (f) =>
-          /\/(test|tests|fixtures|scripts|src)\//.test(f) ||
-          f.includes(".claude/") ||
-          /\.(test\.js|test\.ts|map)$/.test(f) ||
-          (f.endsWith(".wasm") && !f.startsWith("package/gen/")),
-      ),
-      [],
-    );
-  },
-);
+test("the tarball holds nothing beyond the package files, dist, gen and the two pins", slow, () => {
+  const paths = listing.filter((f) => !f.endsWith("/"));
+  const ok = (f: string) =>
+    ["package/package.json", "package/README.md", "package/LICENSE", "package/LICENSE.md"].includes(
+      f,
+    ) ||
+    f.startsWith("package/dist/") ||
+    f.startsWith("package/gen/") ||
+    f === "package/vendor/js_runner.json" ||
+    f === "package/vendor/wasm-runner.pin.json";
+  assert.deepEqual(
+    paths.filter((f) => !ok(f)),
+    [],
+  );
+  assert.deepEqual(
+    paths.filter(
+      (f) =>
+        /\/(test|tests|fixtures|scripts|src)\//.test(f) ||
+        f.includes(".claude/") ||
+        /\.(test\.js|test\.ts|map)$/.test(f) ||
+        (f.endsWith(".wasm") && !f.startsWith("package/gen/")),
+    ),
+    [],
+  );
+});
 
 test(
-  "I3: the packed closures are the expected sets and import no node:, cloudflare: or bare package",
+  "the packed closures are the expected sets and import no node:, cloudflare: or bare package",
   slow,
   async () => {
     for (const [entry, set] of [
@@ -261,7 +251,7 @@ test(
 );
 
 test(
-  "I4: the five subpaths import by package name with only PATH set, and export the same value names",
+  "the five subpaths import by package name with only PATH set, and export the same value names",
   slow,
   () => {
     writeFileSync(
@@ -284,7 +274,7 @@ console.log(JSON.stringify(out));
 );
 
 test(
-  "I5: the packed bundles verify against the packed integrity map, and an edited module is refused with the package's own error class",
+  "the packed bundles verify against the packed integrity map, and an edited module is refused with the package's own error class",
   slow,
   () => {
     writeFileSync(
@@ -325,7 +315,7 @@ const CLOCK_ADVANCED =
   "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
 
 test(
-  "I6: the packed front constructs on Node with a fake namespace, reports preempts false, and refuses an uncontained setup",
+  "the packed front constructs on Node with a fake namespace, reports preempts false, and refuses an uncontained setup",
   slow,
   () => {
     writeFileSync(
@@ -347,7 +337,7 @@ console.log(JSON.stringify({ preempts: d.preempts, reason: d.preemptsReason, nei
   },
 );
 
-// The executor main module of the decisions' section 2, with all three bundles.
+// The executor main module a host writes, with all three bundles.
 const EXECUTOR_MAIN = `
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { defineExecutor } from "./dist/workerd/executor-script.js";
@@ -379,7 +369,7 @@ export default {
 };
 `;
 
-test("I7: local workerd runs a verb through the front and the executor built only from installed files", {
+test("local workerd runs a verb through the front and the executor built only from installed files", {
   timeout: 150_000,
 }, async () => {
   // Paths come from Node's resolver in the consumer project, so the export map is what picks each file.
@@ -395,7 +385,7 @@ console.log(JSON.stringify(out));
     string
   >;
   const real = (u: string) => new URL(u).pathname;
-  const rel = (abs: string) => abs.slice(real(pathToFileURL(pkgDir + "/").href).length);
+  const rel = (abs: string) => abs.slice(real(pathToFileURL(`${pkgDir}/`).href).length);
   const names = (subs: string[]) => subs.map((s) => rel(real(resolved[s] as string)));
   for (const s of SUBPATHS) assert.ok(resolved[s], `no resolution for ${s}`);
 

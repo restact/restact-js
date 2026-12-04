@@ -43,7 +43,7 @@ test("package.json exports ./contract at dist/contract", () => {
   });
 });
 
-// W5e (#314, packaging decisions sections 1 and 3): the export map of the workerd driver. The manifest is the contract a
+// The export map of the workerd driver. The manifest is the contract a
 // bundler reads, so each case reads package.json and nothing else.
 const manifest = () =>
   JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {

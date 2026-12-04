@@ -296,7 +296,10 @@ A `Dialect` supplies `param(i)` (the placeholder, `?` or `$1`), `blob` (the bina
 type) and four fragments the route lookup uses. `segments` is one `?` bound to a JSON array of strings, read as rows
 `(i, s)` in the key collation; on Postgres the parameter is cast through text. `empty` is the empty prefix, in the
 key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
-rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields the columns of the exported `HEADER_COLS`.
+rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields every column of the exported `HEADER_COLS`,
+`extra` included. A header reads the verb's `codeBy` and `declBy` writers from `extra`. A fragment that does not yield
+`extra` fails every route lookup (the store selects `x.extra`), so candidates fail and invocations in that namespace
+answer `503` ([ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md)).
 It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
 `CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value
 without letting the planner choose a sequential scan from the statistics: SQLite writes plain equality, Postgres

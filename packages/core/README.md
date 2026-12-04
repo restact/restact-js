@@ -20,7 +20,7 @@ version of the companion extension the document targets), `features` (`query-inp
 `atomic-conditional`,
 `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; the five `object-*`
 tokens by the tier in [Grant ceiling](#grant-ceiling); `composition` where it is granted; `code-management`,
-`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `object-binding` under strict
+`verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the VerbStore is writable; `object-binding` under strict
 [object binding](#object-binding), and `ancestor-creation-guard` with it when a provider is configured; `verb-http-handler` with the
 `httpVerbs` option; `mcp-facet` with the `mcp` option; `secrets-management` with the `secrets` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
@@ -29,6 +29,26 @@ declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDuration
 caller may read or execute, or owns. The discovery document, the anonymous one included, is
 `Cache-Control: private`. It and any refusal that depends on the caller's credential vary on `Authorization` and
 the provider's identity fields.
+
+### ownedByCaller
+
+A discovery entry for a verb the caller wholly owns, with the token advertised:
+
+```json
+{
+  "route": "animals/dogs/fido:noise",
+  "verb": { "name": "noise", "kind": "action", "capabilities": { "interfaces": [] } },
+  "ownedByCaller": true
+}
+```
+
+`ownedByCaller` is `true` when the caller owns the verb, the owner made the latest code write, and the owner made the
+latest declarations write. A code or declarations write by another principal, or an anonymous write, makes it `false`.
+A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only. A policy write
+does not count, and the anonymous caller always reads `false`. The writers are recorded on create and deploy, and a
+code-only PUT records the code writer alone; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
+With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry carries the member beside `route` and
+`verb`. Without it, the member is absent.
 
 ## Creating a core
 
@@ -904,6 +924,9 @@ list a pin by redeploying while read-only replicas run on another one.
   that pin runs the verb.
 - A custom `VerbStore` must keep `artifactHashes` through `put` and `get` and leave it off the headers `list` returns;
   `@restact/core/contract`'s verb store suite checks both. A store that drops it makes every call compile and write.
+- A custom `VerbStore` must also keep the string fields `codeBy` and `declBy` through `put` and `get`, and put them on the
+  headers `list` and `candidates` return. A put replaces them and does not merge. A store that drops them makes
+  `ownedByCaller` read `false` for every owner ([ownedByCaller](#ownedbycaller)).
 - The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
   the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
   [#173](https://github.com/stackumi/restact-js/issues/173).

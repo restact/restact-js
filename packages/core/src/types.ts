@@ -74,6 +74,9 @@ export type VerbHeader = {
   declarations: Record<string, Json>;
   owner: string | null;
   policy?: ObjectPolicy;
+  // The principals that last wrote the code and the declarations. Absent when unrecorded, which reads as not owned.
+  codeBy?: string;
+  declBy?: string;
   version: string;
 };
 // The hash one runner pin's compiler produced for a component (ADR 0015 section 6).

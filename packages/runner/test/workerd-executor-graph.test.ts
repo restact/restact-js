@@ -1,4 +1,4 @@
-// W5b (ADR 0026 sections 2 and 8, #364): the executor script bundles executor.ts and code.ts and nothing else of the
+// ADR 0026 sections 2 and 8 (#364): the executor script bundles executor.ts and code.ts and nothing else of the
 // package. A leak of load.ts, runner.ts, wasm.ts, dispatch.ts or any generated glue into that closure would ship about
 // 1.6 MB of runner into the script that holds LOADER, and a node: or cloudflare: import would break it on workerd or
 // in a fake. No wasm runs here, so every case runs on Node 22 too.
@@ -9,11 +9,20 @@ import { compileModules, RunnerIntegrityError as FromLoad } from "../src/load.ts
 import { ensureGen } from "./helpers.ts";
 import { closure, loadBundle, loadChildCode, loadScan } from "./workerd-ship-helpers.ts";
 
-const ENTRIES = ["src/workerd/executor.ts", "src/workerd/code.ts"];
+// durable.ts and retire.ts join the executor script: the Durable Object wrapper and the L1 retire hook.
+const ENTRIES = [
+  "src/workerd/executor.ts",
+  "src/workerd/code.ts",
+  "src/workerd/durable.ts",
+  "src/workerd/retire.ts",
+];
 const WITHIN = [
   "src/workerd/executor.ts",
   "src/workerd/code.ts",
   "src/workerd/digest.ts",
+  "src/workerd/durable.ts",
+  "src/workerd/retire.ts",
+  "src/workerd/wireVersion.ts",
   "src/integrityError.ts",
   "gen/integrity.js",
 ];

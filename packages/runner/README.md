@@ -539,11 +539,13 @@ pool only, whose wall-clock deadline preempts a native builtin call, a loop and 
 requires `trustedVerbs: true` for an in-process runner. A Dynamic Workers driver for hosted Cloudflare, which would keep
 promise 2 in two parts, is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
 [#314](https://github.com/stackumi/restact-js/issues/314)); its front half, `createWorkerdDriver` in
-`src/workerd/index.ts`, is written but not yet exported from the package or paired with the executor script, so the
-workerd row above is still the in-process runner. The front reports `preempts: false` until the hosted contract job
-passes (ADR 0026 section 11), and it refuses to construct without exactly one of `externallyContained: true` or
-`uncontained: true` and a `budget`. Across a composition tree in process the overrun is a native builtin call per frame
-(ADR 0003).
+`src/workerd/index.ts`, is written, as is the executor script's Durable Object class, `defineExecutor` in
+`src/workerd/durable.ts`, but neither is exported from the package yet, so the workerd row above is still the in-process
+runner. `defineExecutor` takes `{ build, code, verify }`: `verify` runs once at the first admit, and a rejection makes
+every admit answer unavailable with a fixed text, so a front reports a start-failed event. The executor's env must bind
+`LOADER` and nothing else. The front reports `preempts: false` until the hosted contract job passes (ADR 0026
+section 11), and it refuses to construct without exactly one of `externallyContained: true` or `uncontained: true` and
+a `budget`. Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 

@@ -611,3 +611,128 @@ describe("admission ledger: a seeded random sequence", () => {
     });
   }
 });
+
+describe("admission ledger: the deadline heap", () => {
+  it("AD40 one enter that needs several expired trees freed is admitted once they are all swept", () => {
+    let now = 0;
+    const adm = make({ maxBytes: 100, graceMs: 5, now: () => now });
+    const a = adm.tree(null, 10);
+    const b = adm.tree(callerOf("bob"), 10);
+    const c = adm.tree(callerOf("carol"), 20);
+    frameOf(a.enter(40));
+    frameOf(b.enter(40));
+    frameOf(c.enter(20));
+    assert.equal(adm.totalBytes(), 100);
+    now = 100;
+    const fresh = adm.tree(callerOf("dave"), 500);
+    frameOf(fresh.enter(100));
+    assert.equal(adm.totalBytes(), 100);
+    assert.equal(adm.trees(), 1);
+    assert.deepEqual(adm.usage(callerOf("bob")), { calls: 0, bytes: 0 });
+    assert.deepEqual(adm.usage(callerOf("carol")), { calls: 0, bytes: 0 });
+  });
+
+  it("AD41 many expired trees are all freed by one charge", () => {
+    let now = 0;
+    const adm = make({ maxBytes: 1000, graceMs: 0, now: () => now });
+    const live = frameOf(adm.tree(callerOf("live"), 10_000).enter(1));
+    for (let i = 0; i < 9; i++) frameOf(adm.tree(callerOf(`k${i}`), 10 + (i % 3)).enter(10));
+    assert.equal(adm.trees(), 10);
+    now = 50;
+    assert.equal(live.charge(1), undefined);
+    assert.equal(adm.trees(), 1);
+    assert.equal(adm.totalBytes(), 2);
+  });
+
+  it("AD42 a seeded model with distinct and equal deadlines, middle releases and an advancing clock agrees after every step", () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      let s = seed * 2654435761;
+      const rnd = (n: number): number => {
+        s = (s + 0x6d2b79f5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+      };
+      let now = 0;
+      const grace = 5;
+      const adm = make({ graceMs: grace, now: () => now });
+      const subs: (string | null)[] = [null, "a", "b", "c"];
+      type MF = { bytes: number; live: boolean; f: ReturnType<typeof frameOf> };
+      type MT = { key: string | null; deadline: number; frames: MF[]; t: ReturnType<Adm["tree"]> };
+      const model: MT[] = [];
+      const sweep = (): void => {
+        for (const t of model)
+          if (now > t.deadline + grace) for (const f of t.frames) f.live = false;
+      };
+      const liveOf = (t: MT) => t.frames.filter((f) => f.live);
+      for (let step = 0; step < 300; step++) {
+        const op = rnd(10);
+        const where = `seed ${seed} step ${step}`;
+        if (op < 2) now += rnd(4) === 0 ? 20 + rnd(40) : rnd(4);
+        if (op < 4 || model.length === 0) {
+          // Deadlines on a coarse grid so several trees tie.
+          const deadline = now + rnd(9) * 10 + (rnd(2) === 0 ? 0 : rnd(7));
+          const sub = subs[rnd(subs.length)] as string | null;
+          const t = adm.tree(sub === null ? null : keyOf(sub), deadline);
+          model.push({ key: sub, deadline, frames: [], t });
+        }
+        const m = model[rnd(model.length)] as MT;
+        if (op >= 4 && op < 7) {
+          const bytes = rnd(50);
+          sweep();
+          const r = m.t.enter(bytes);
+          if (now > m.deadline + grace) assert.equal(refusedBy(r), "host", where);
+          else m.frames.push({ bytes, live: true, f: frameOf(r) });
+        } else if (op >= 7 && op < 8) {
+          const f = m.frames[rnd(m.frames.length || 1)];
+          if (f) {
+            sweep();
+            const more = rnd(20);
+            const r = f.f.charge(more);
+            if (f.live) {
+              assert.equal(r, undefined, where);
+              f.bytes += more;
+            } else assert.equal(refusedBy(r as never), "host", where);
+          }
+        } else if (op >= 8) {
+          // A release from anywhere in the heap, not just the top.
+          const all = model.flatMap((t) => liveOf(t));
+          const f = all[rnd(all.length || 1)];
+          if (f) {
+            f.f.release();
+            f.live = false;
+          }
+        }
+        let total = 0;
+        for (const t of model) for (const f of liveOf(t)) total += f.bytes;
+        assert.equal(adm.totalBytes(), total, `${where} total`);
+        for (const sub of subs.filter((x): x is string => x !== null)) {
+          const mine = model.filter((t) => t.key === sub).flatMap(liveOf);
+          assert.deepEqual(
+            adm.usage(keyOf(sub)),
+            { calls: mine.length, bytes: mine.reduce((n, f) => n + f.bytes, 0) },
+            `${where} usage ${sub}`,
+          );
+        }
+        assert.equal(
+          adm.trees(),
+          model.filter((t) => liveOf(t).length > 0).length,
+          `${where} trees`,
+        );
+      }
+    }
+  });
+});
+
+describe("admission ledger: argument validation", () => {
+  it("AD43 a deadline that is not a finite number is a RangeError", () => {
+    const adm = make();
+    for (const bad of [Number.NaN, Infinity, -Infinity])
+      assert.throws(() => adm.tree(callerOf(), bad), RangeError, String(bad));
+  });
+
+  it("AD44 a grace that is not a non-negative safe integer is a RangeError", () => {
+    for (const bad of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])
+      assert.throws(() => make({ graceMs: bad }), RangeError, String(bad));
+  });
+});

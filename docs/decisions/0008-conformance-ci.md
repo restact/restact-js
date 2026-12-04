@@ -512,3 +512,6 @@ left the list.
 
 Amendment line, 2026-11-25 (#288): the core passes a script's `mem_mb` to the runner as its heap cap (ADR 0009 section
 4), so `CORE/LIM-05` passes. The first pass is 91 PASS, 0 FAIL, 1 WARN and 68 SKIP; `EXPECTED_PASSES` is 91.
+
+Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029), so `REC/IDEM-01` is an
+expected pass and leaves the skip list; `expected.ts` carries the counts.

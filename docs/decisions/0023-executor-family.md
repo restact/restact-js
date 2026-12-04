@@ -143,7 +143,8 @@ remaining whole seconds where one is known and 1 s otherwise, and never on a cod
 needs the operator, because every slot is lost or no helper can start, says so and carries none. A lost executor and a
 protocol breach share one client text, and only the permanent `gen/` failure has another. The docs say that restact-js
 ignores `Idempotency-Key`, so a client checks state before it retries the second kind, and a harness's automatic tool
-retries stay off against it.
+retries stay off against it. Amended by ADR 0029 (2026-12-03): the docs say that a core without the `idempotency`
+option ignores the key, and that with it a `504` frees the key, so a retry after one runs the verb again.
 
 An operator learns what happens to executors from a named sink, `onEvent`, on `createPool` and `createProcessPool`, on
 the scheduler seam they share (section 9). Its events are typed: start failed, backoff entered and left, executor lost,

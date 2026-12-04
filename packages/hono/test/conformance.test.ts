@@ -147,7 +147,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 100, failed: 0, warned: 1, skipped: 61 });
+    assert.deepEqual(p.summary, { passed: 101, failed: 0, warned: 1, skipped: 60 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -210,7 +210,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /99 checks passed, expected 100/,
+      /100 checks passed, expected 101/,
     );
   });
 
@@ -230,7 +230,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), pass, EXPECTED).join("\n"),
-      /60 checks skipped, expected 61/,
+      /59 checks skipped, expected 60/,
     );
   });
 

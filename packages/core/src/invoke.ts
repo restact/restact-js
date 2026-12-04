@@ -2,8 +2,9 @@ import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
+import { claimKey, commitClaim, type Held, releaseClaim } from "./idempotency.ts";
 import { frameView, identityImport, type PairwiseCache } from "./identity.ts";
-import { sha256Hex } from "./json.ts";
+import { framed, sha256Hex } from "./json.ts";
 import { objectImport } from "./objectImport.ts";
 import {
   essence,
@@ -432,6 +433,8 @@ async function runFrame(
     until?: number;
     // The root of an HTTP request only: every other frame sees the synthetic request.
     request?: { method: string; headers: Headers };
+    // The root of an HTTP action only (ADR 0029): where the claim it makes is left for the caller to settle.
+    idem?: { held?: Held };
   },
   st: Progress,
 ): Promise<Done> {
@@ -559,6 +562,19 @@ async function runFrame(
   let input = await o.input();
   if (input instanceof Response) return input;
   if (input === null) return problem(413, "payload-too-large");
+  // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
+  // every frame but the HTTP root never reach it, so a key there is ignored.
+  if (o.idem && ctx.idempotency && o.request && p.sub !== null) {
+    const c = await claimKey(ctx.idempotency, ctx.dl, p.sub, routeKey(route), o.request, input);
+    if (c !== undefined) {
+      if ("held" in c) o.idem.held = c.held;
+      else {
+        // A stored answer is the verb's own and goes out as it was sent.
+        if (c.replay) verbOwn.add(c.answer);
+        return c.answer;
+      }
+    }
+  }
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
@@ -900,6 +916,23 @@ export async function serveInvoke(
 }
 
 async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): Promise<Response> {
+  const idem: { held?: Held; settled?: true } = {};
+  try {
+    return await answerInner(ctx, req, p, route, idem);
+  } finally {
+    // Every outcome but a committed success gives the claim back (ADR 0029 section 4).
+    if (idem.held && !idem.settled && ctx.idempotency)
+      await releaseClaim(ctx.idempotency, idem.held);
+  }
+}
+
+async function answerInner(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  route: Route,
+  idem: { held?: Held; settled?: true },
+): Promise<Response> {
   const m = req.method;
   const get = m === "GET" || m === "HEAD";
   const url = new URL(req.url);
@@ -917,6 +950,8 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
   }
   const d = await runVerb(ctx, route, p, {
     request: { method: m, headers: req.headers },
+    // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
+    ...(get ? {} : { idem }),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";
@@ -938,9 +973,24 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
         : readBytes(req, MAX_INPUT, ctx.dl),
   });
   if (d instanceof Response) return d;
-  if (d.http) return httpAnswer(ctx, req, d.rec, d.http, d.output, d.requestHeaders ?? []);
+  // Only a committed success is stored: a plain action's output, or an HTTP verb's status below 400 (its writes committed
+  // before the frame returned).
+  const keep = async (res: Response, bytes: Uint8Array) => {
+    if (!idem.held || !ctx.idempotency) return res;
+    idem.settled = true;
+    await commitClaim(ctx.idempotency, idem.held, {
+      status: res.status,
+      headers: res.headers,
+      body: res.status === 204 ? new Uint8Array() : bytes,
+    });
+    return res;
+  };
+  if (d.http) {
+    const res = await httpAnswer(ctx, req, d.rec, d.http, d.output, d.requestHeaders ?? []);
+    return d.http.status < 400 ? keep(res, d.output) : res;
+  }
   const headers = outputHeaders(contentTypeOf(d.rec));
-  if (!get) return new Response(new Uint8Array(d.output), { headers });
+  if (!get) return keep(new Response(new Uint8Array(d.output), { headers }), d.output);
 
   const etag = `W/"${await sha256Hex(new Uint8Array(d.output))}"`;
   const im = req.headers.get("if-match");
@@ -1029,18 +1079,4 @@ async function httpAnswer(
         },
       })
     : send(200, h);
-}
-
-// Length-prefixed parts then the body, so two different responses never share a tag input.
-function framed(parts: readonly (string | null | undefined)[], body: Uint8Array): Uint8Array {
-  const enc = new TextEncoder();
-  const chunks = [...parts.map((p) => enc.encode(p ?? "")), body];
-  const out = new Uint8Array(chunks.reduce((n, c) => n + 4 + c.length, 0));
-  let at = 0;
-  for (const c of chunks) {
-    new DataView(out.buffer).setUint32(at, c.length);
-    out.set(c, at + 4);
-    at += 4 + c.length;
-  }
-  return out;
 }

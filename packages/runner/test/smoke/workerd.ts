@@ -30,6 +30,8 @@ const code = await withWorkerd(pkg, modules, async (port, signal) => {
   return (
     res.ok &&
     !body.includes("FAIL") &&
+    body.includes("ok asyncImports is true") &&
+    body.includes("ok object imports that return promises") &&
     body.includes("ok wasm loop is cpu-budget") &&
     body.includes("ok wasm http frame sees the request method")
   );

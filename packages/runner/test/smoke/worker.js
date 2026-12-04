@@ -40,6 +40,7 @@ export default {
             artifacts.probe,
             new Uint8Array(handler),
             artifacts["http-handler"],
+            true,
           )
         ).join("\n"),
       );

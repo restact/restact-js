@@ -16,6 +16,7 @@ const log = await smoke(
   artifacts.probe,
   new Uint8Array(readFileSync(new URL("../fixtures/wasm/http-handler.wasm", import.meta.url))),
   artifacts["http-handler"],
+  false,
 );
 r.close();
 console.log(log.join("\n"));

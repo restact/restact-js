@@ -53,8 +53,27 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   } catch {}
   check("mcp tools/list lists four tools", t.status === 200 && tools === 4, t);
 
-  // ADR 0013: the object import runs in process wherever the core does, on a sync store. Deploy a verb bound to
-  // /smoke/obj, call path, get and set, then read the committed result back over the data plane.
+  // ADR 0013 amendment (#15): the in-process runner reports asyncImports where the engine has JSPI, and the smoke
+  // then serves it a store that answers with promises. The expected value per runtime is pinned here, not assumed.
+  const imp = await raw(port, "/__smoke/imports", true);
+  let reported: { asyncImports?: unknown; asyncStore?: unknown } = {};
+  try {
+    reported = JSON.parse(imp.body.slice(imp.body.indexOf("{"), imp.body.lastIndexOf("}") + 1));
+  } catch {}
+  const want = rt !== "bun";
+  check(
+    `asyncImports is ${want} on ${rt}`,
+    imp.status === 200 && reported.asyncImports === want,
+    imp,
+  );
+  check(
+    "the object store is async exactly where asyncImports is true",
+    reported.asyncStore === reported.asyncImports,
+    imp,
+  );
+
+  // ADR 0013: the object import runs in process wherever the core does. Deploy a verb bound to /smoke/obj, call
+  // path, get and set, then read the committed result back over the data plane.
   const src =
     "function invoke(input) { const before = obj.get('n'); obj.set('n', 7); obj.set('s', 'hi');" +
     " return JSON.stringify([obj.path(), before, obj.get('n')]); }";

@@ -17,6 +17,7 @@ import {
   filler,
   freshDb,
   idsOf,
+  matches,
   mixedCatalog,
   rawRow,
   recorder,
@@ -26,17 +27,26 @@ import {
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] as number;
 const bad = "not json{";
 
-// The cost of reading every row of the name (or of the namespace) in this process, which the lookup must stay far under.
-function plainRead(db: DatabaseSync, name?: string): number {
+// The naive lookup: read every row of the name (or of the namespace), match each in JS and parse the matches. It does
+// the same kind of work per row as the store, so coverage instrumentation and a loaded runner slow both alike, where a
+// bare SELECT stays native and fast (#453).
+function fullScan(db: DatabaseSync, path: string, name?: string): { ms: number; ids: string[] } {
   const sql =
     "SELECT pattern, name, declarations, owner, policy, version FROM restact_verbs WHERE ns = ?" +
     (name === undefined ? "" : " AND name = ?");
   const t = performance.now();
   const rows = db.prepare(sql).all(...(name === undefined ? [""] : ["", name])) as {
+    pattern: string;
+    name: string;
     declarations: string;
   }[];
-  for (const r of rows) JSON.parse(r.declarations);
-  return performance.now() - t;
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (!matches(r.pattern, path)) continue;
+    JSON.parse(r.declarations);
+    ids.push(`${r.name}@${r.pattern}`);
+  }
+  return { ms: performance.now() - t, ids: ids.sort() };
 }
 
 const CASES: { label: string; cat: Catalog }[] = [
@@ -59,22 +69,32 @@ for (const kind of ["sync", "async"] as const) {
           const cand = candidatesOf(sqlStore(rec.driver, sqliteDialect).verbs);
           const path = aPath(512);
           await cand("a", name); // the first call on an async driver also runs the memoised schema check
+          const want = expectedFor(cat, path, name);
+          assert.deepEqual(
+            fullScan(db, path, name).ids,
+            want,
+            "the reference gives the same answer",
+          );
           rec.reads.length = 0;
+          // Each lookup is paired with a scan, so both medians sample the same load.
           const runs: number[] = [];
+          const scans: number[] = [];
           let got: Awaited<ReturnType<typeof cand>> = [];
-          for (let i = 0; i < 5; i++) {
+          for (let i = 0; i < 7; i++) {
             const t = performance.now();
             got = await cand(path, name);
             runs.push(performance.now() - t);
+            scans.push(fullScan(db, path, name).ms);
           }
-          assert.deepEqual(idsOf(got), expectedFor(cat, path, name), "the answer is exact");
-          assert.equal(rec.reads.length, 5, "one statement per call");
-          const plain = median(Array.from({ length: 5 }, () => plainRead(db, name)));
+          assert.deepEqual(idsOf(got), want, "the answer is exact");
+          assert.equal(rec.reads.length, 7, "one statement per call");
+          const scan = median(scans);
           const lookup = median(runs);
-          // A generous factor and a floor, so a loaded machine does not flake; reading every row of a large catalog is orders above both.
+          // The lookup runs at about the scan's cost (0.5 to 1.5 times, with or without coverage); a superlinear one is
+          // orders past the factor. The floor covers timer and scheduler noise on the smallest catalog.
           assert.ok(
-            lookup <= 10 * plain + 100,
-            `lookup ${lookup.toFixed(1)} ms against ${plain.toFixed(1)} ms to read every row of the name`,
+            lookup <= 10 * scan + 50,
+            `lookup ${lookup.toFixed(1)} ms against ${scan.toFixed(1)} ms to scan every row of the name`,
           );
         });
       }

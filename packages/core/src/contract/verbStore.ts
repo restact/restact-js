@@ -167,6 +167,13 @@ const PATHS = [
   "p/q/r",
 ];
 
+// Read through a local type so the suite compiles whether or not VerbHeader names the fields yet.
+const WRITERS = { codeBy: "bob", declBy: "carol" } as Partial<VerbRecord>;
+const writersOf = (h: unknown) => {
+  const { codeBy, declBy } = (h ?? {}) as { codeBy?: unknown; declBy?: unknown };
+  return { codeBy, declBy };
+};
+
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
   return {
     pattern: "/animals/dogs",
@@ -248,6 +255,32 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       const s = await make();
       assert.equal(await s.put?.(rec(), "no-such-version"), false);
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
+    });
+
+    // #396: who last wrote a verb's code and declarations rides on the record, in get, list and candidates.
+    t.it("round-trips codeBy and declBy through get and list", async () => {
+      const s = await make();
+      await s.put?.(rec(WRITERS), null);
+      assert.deepEqual(writersOf(await s.get("/animals/dogs", "noise")), WRITERS, "get");
+      assert.deepEqual(writersOf((await flat(s))[0]), WRITERS, "list");
+    });
+
+    // Named for candidates so the suite's own sabotage checks attribute a store that drops it to a candidates case.
+    t.it("candidates: carries codeBy and declBy", async () => {
+      const s = await make();
+      // pattern form has no leading slash; a store that matches strictly would answer nothing for rec()'s default
+      await s.put?.(rec({ ...WRITERS, pattern: "animals/dogs" }), null);
+      const got = await ask(s, "animals/dogs/fido", "noise");
+      assert.equal(got.length, 1, "the record is a candidate for its own path");
+      assert.deepEqual(writersOf(got[0]), WRITERS);
+    });
+
+    t.it("a record put without writers reads none back", async () => {
+      const s = await make();
+      await s.put?.(rec(), null);
+      const none = { codeBy: undefined, declBy: undefined };
+      assert.deepEqual(writersOf(await s.get("/animals/dogs", "noise")), none, "get");
+      assert.deepEqual(writersOf((await flat(s))[0]), none, "list");
     });
 
     // One trusted hash per runner pin (ADR 0015); the order is part of the data, the oldest pin first.

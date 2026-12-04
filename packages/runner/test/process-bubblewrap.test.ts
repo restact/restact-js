@@ -187,6 +187,21 @@ describe("6b.A01 bwrapArgv is section 4's argv", () => {
       bwrapArgv({ node: NODE, root: ROOT, layout: HERE }),
     );
   });
+  // Negative: a relative path would resolve against the host's working directory, not the one the host checked.
+  test("a relative node or root path is an internal error", () => {
+    for (const [node, root] of [
+      ["node", ROOT],
+      [NODE, "srv/app/runner"],
+      ["", ROOT],
+      [NODE, ""],
+    ] as const) {
+      assert.throws(
+        () => bwrapArgv({ node, root, layout: HERE }),
+        restactTypeError,
+        node + " " + root,
+      );
+    }
+  });
   test("the status descriptor is --json-status-fd 4, and no --info-fd is passed", () => {
     const argv = bwrapArgv({ node: NODE, root: ROOT, layout: HERE });
     const at = argv.indexOf("--json-status-fd");
@@ -227,7 +242,7 @@ describe("6b.A02 judgeLayout", () => {
       assert.deepEqual(judgeLayout(withEntries({ path: "/lib64", kind: { link } })), [], link);
     }
   });
-  // Negative: a root link that leaves /usr would bind a library directory the host did not choose.
+  // Negative: a root link that leaves /usr would give the sandbox a library path the host did not choose.
   test("a target that resolves outside /usr refuses", () => {
     for (const link of ["/opt/lib", "../opt/lib", "usr/../opt/lib", "/usrx/lib", "opt/lib"]) {
       const rs = judgeLayout(withEntries({ path: "/lib64", kind: { link } }));
@@ -245,17 +260,63 @@ describe("6b.A02 judgeLayout", () => {
       ["bwrap-layout"],
     );
   });
-  test("a target with a newline refuses, on a root link and on a /usr link", () => {
-    for (const [path, link] of [
-      ["/lib64", "usr/li\nb"],
-      ["/lib64", "usr/lib\n"],
-      ["/usr/lib64", "li\nb"],
-    ] as const) {
-      const rs = judgeLayout(withEntries({ path, kind: { link } }));
-      assert.equal(rs.length, 1, JSON.stringify(link));
-      assert.equal(rs[0]?.code, "bwrap-layout");
-      assert.equal(valuesOf(rs[0] as Refusal).path, path);
+  // The 4096-byte bound counts UTF-8 bytes: "é" is two, so 2046 of them after "usr/" fill it exactly.
+  test("the byte bound is on UTF-8 bytes, not characters", () => {
+    const at = (n: number) => "usr/" + "é".repeat(n);
+    assert.deepEqual(judgeLayout(withEntries({ path: "/lib64", kind: { link: at(2046) } })), []);
+    const rs = judgeLayout(withEntries({ path: "/lib64", kind: { link: at(2047) } }));
+    assert.deepEqual(
+      rs.map((r) => r.code),
+      ["bwrap-layout"],
+    );
+  });
+  test("a target with a control character refuses, on a root link and on a /usr link", () => {
+    // Every C0 control character and DEL reaches argv or a line of text; each is refused, a high character is not.
+    const bad = [
+      "usr/li\nb",
+      "usr/lib\n",
+      "usr/li\0b",
+      "usr/li\tb",
+      "usr/li\rb",
+      "usr/li\x01b",
+      "usr/li\x7fb",
+    ];
+    for (const path of ["/lib64", "/usr/lib64"]) {
+      for (const link of bad) {
+        const rs = judgeLayout(withEntries({ path, kind: { link } }));
+        assert.equal(rs.length, 1, path + " " + JSON.stringify(link));
+        assert.equal(rs[0]?.code, "bwrap-layout");
+        assert.equal(valuesOf(rs[0] as Refusal).path, path);
+      }
     }
+    assert.deepEqual(judgeLayout(withEntries({ path: "/lib64", kind: { link: "usr/lié" } })), []);
+  });
+  // Negative: found names the fault and never the target, which is text from the host's disk.
+  test("found holds the fault text and not the link target", () => {
+    const over = judgeLayout(
+      withEntries({ path: "/lib64", kind: { link: "usr/" + "a".repeat(4097) } }),
+    );
+    assert.deepEqual(
+      over.map((r) => valuesOf(r)),
+      [{ path: "/lib64", found: "link target over 4096 bytes" }],
+    );
+    const ctl = judgeLayout(withEntries({ path: "/lib64", kind: { link: "usr/li\nb" } }));
+    assert.deepEqual(
+      ctl.map((r) => valuesOf(r)),
+      [{ path: "/lib64", found: "link target with a control character" }],
+    );
+  });
+  test("a /usr path that is a file is one refusal; a directory, a link anywhere or an absent entry passes", () => {
+    const rs = judgeLayout(withEntries({ path: "/usr/lib", kind: "other" }));
+    assert.deepEqual(
+      rs.map((r) => ({ code: r.code, ...valuesOf(r) })),
+      [{ code: "bwrap-layout", path: "/usr/lib", found: "other" }],
+    );
+    assert.deepEqual(
+      judgeLayout(withEntries({ path: "/usr/lib64", kind: { link: "/opt/lib" } })),
+      [],
+    );
+    assert.deepEqual(judgeLayout(withEntries({ path: "/usr/lib64", kind: "absent" })), []);
   });
   test("an absent root link passes: it is left out of the argv", () => {
     assert.deepEqual(judgeLayout(withEntries({ path: "/lib64", kind: "absent" })), []);
@@ -319,6 +380,18 @@ describe("6b.A03 probeArgv", () => {
     ]);
     assert.deepEqual(probeArgv(["/usr/bin/bwrap", "--", "extra"]), ["/usr/bin/bwrap", "--version"]);
   });
+  // Negative: a /usr link target is any text, so a target of exactly "--" must not end the prefix early.
+  test("a link target of -- does not cut the prefix", () => {
+    const layout = HERE.map((e) =>
+      e.path === "/usr/lib64" ? { path: e.path, kind: { link: "--" } } : e,
+    );
+    const argv = bwrapArgv({ node: NODE, root: ROOT, layout });
+    assert.ok(
+      argv.indexOf("--") < argv.length - 1,
+      "the target is in the argv before the real terminator",
+    );
+    assert.deepEqual(probeArgv(argv), [...argv.slice(0, -1), "--version"]);
+  });
   test("a prefix with no -- is an internal error, not an argv that would run a command", () => {
     assert.throws(() => probeArgv(["/usr/bin/bwrap", "--unshare-user"]), restactTypeError);
     assert.throws(() => probeArgv([]), restactTypeError);
@@ -356,8 +429,9 @@ describe("6b.A04 insidePath", () => {
 });
 
 describe("6b.A05 parseStatusStream", () => {
-  // The two objects as bubblewrap writes them: the first once the namespaces exist, the second only if the command
-  // was exec'd and exited. The second form is the same members on one line.
+  // The first object is written once the namespaces exist: --json-status-fd writes it on one line, as
+  // `{ "child-pid": N, "<ns>-namespace": N, ... }`, and --info-fd writes the members on lines of their own. The exit
+  // object `{ "exit-code": N }` follows only after an exec; both end in a newline.
   const NS = [
     '"cgroup-namespace": 4026531835',
     '"ipc-namespace": 4026532297',
@@ -367,8 +441,9 @@ describe("6b.A05 parseStatusStream", () => {
     '"uts-namespace": 4026532296',
   ];
   const FORMS = {
-    "members on lines": '{ "child-pid": 4243,\n    ' + NS.join(",\n    ") + "\n}\n",
-    "members on one line": '{ "child-pid": 4243, ' + NS.join(", ") + " }\n",
+    "members on lines (--info-fd)":
+      '{\n    "child-pid": 4243,\n    ' + NS.join(",\n    ") + "\n}\n",
+    "members on one line (--json-status-fd)": '{ "child-pid": 4243, ' + NS.join(", ") + " }\n",
   };
   const EXIT = '{ "exit-code": 0 }\n';
   const fields = (s: BwrapStatus) => {
@@ -415,6 +490,10 @@ describe("6b.A05 parseStatusStream", () => {
   test("no text is ok with neither field: a clone that failed dies before both", () => {
     assert.deepEqual(fields(parseStatusStream("")), { childPid: undefined, exitCode: undefined });
   });
+  test("an exit-code of 255 is ok and 256 is malformed", () => {
+    assert.equal(fields(parseStatusStream('{ "exit-code": 255 }\n')).exitCode, 255);
+    assert.equal(parseStatusStream('{ "exit-code": 256 }\n').k, "malformed");
+  });
   test("the smallest and the largest pid pass", () => {
     assert.equal(fields(parseStatusStream('{ "child-pid": 2 }\n')).childPid, 2);
     assert.equal(fields(parseStatusStream('{ "child-pid": 2147483647 }\n')).childPid, 2147483647);
@@ -437,9 +516,40 @@ describe("6b.A05 parseStatusStream", () => {
     );
     assert.equal(parseStatusStream('{ "exit-code": 0 }\n{ "exit-code": 1 }\n').k, "malformed");
   });
-  test("a third object is malformed", () => {
+  // bubblewrap's manual tells readers of the status descriptor to ignore members and objects they do not understand.
+  test("an object with neither key is ignored, a third one included", () => {
+    assert.deepEqual(
+      fields(parseStatusStream('{ "child-pid": 4243 }\n{ "exit-code": 0 }\n{ "ignored": 1 }\n')),
+      { childPid: 4243, exitCode: 0 },
+    );
+    assert.deepEqual(
+      fields(
+        parseStatusStream(
+          '{ "x": 1 }\n{ "child-pid": 4243 }\n{ "y": [1, 2] }\n{ "exit-code": 7 }\n{}\n',
+        ),
+      ),
+      { childPid: 4243, exitCode: 7 },
+    );
+    assert.deepEqual(fields(parseStatusStream('{ "ignored": 1 }\n{ "ignored": 2 }\n')), {
+      childPid: undefined,
+      exitCode: undefined,
+    });
+  });
+  test("a repeated child-pid or exit-code is malformed, in a third object too", () => {
     assert.equal(
-      parseStatusStream('{ "child-pid": 4243 }\n{ "exit-code": 0 }\n{ "ignored": 1 }\n').k,
+      parseStatusStream('{ "child-pid": 4243 }\n{ "exit-code": 0 }\n{ "child-pid": 4244 }\n').k,
+      "malformed",
+    );
+    assert.equal(
+      parseStatusStream(
+        '{ "child-pid": 4243 }\n{ "x": 1 }\n{ "exit-code": 0 }\n{ "exit-code": 1 }\n',
+      ).k,
+      "malformed",
+    );
+  });
+  test("a cut third object is malformed", () => {
+    assert.equal(
+      parseStatusStream('{ "child-pid": 4243 }\n{ "exit-code": 0 }\n{ "ignored"').k,
       "malformed",
     );
   });
@@ -468,7 +578,7 @@ describe("6b.A05 parseStatusStream", () => {
   test("a __proto__ member changes no prototype and does not hide the pid", () => {
     const s = parseStatusStream('{ "__proto__": { "x": 1 }, "child-pid": 4243 }\n');
     assert.equal(({} as Record<string, unknown>).x, undefined);
-    if (s.k === "ok") assert.equal(s.childPid, 4243);
+    assert.equal(fields(s).childPid, 4243);
   });
 });
 
@@ -517,6 +627,23 @@ describe("6b.A06 classifyPresetStart", () => {
       assert.equal(r.code, "bwrap-setup");
       assert.deepEqual(valuesOf(r), { status: "no exit-code" });
       assert.equal(r.raw, RAW);
+    }
+  });
+  // A stream the parser refused carries no usable child-pid; the refusal says so and never reads bubblewrap's text.
+  test('a malformed status is bwrap-userns with the status "malformed status", or bwrap-apparmor at 1', () => {
+    const MALFORMED: BwrapStatus = { k: "malformed" };
+    for (const a of [0, "absent"] as const) {
+      const r = asRefusal(classifyPresetStart(MALFORMED, host(a), RAW));
+      assert.equal(r.code, "bwrap-userns", String(a));
+      assert.deepEqual(valuesOf(r), { status: "malformed status", maxUserNamespaces: 15000 });
+      assert.equal(r.raw, undefined);
+    }
+    const ap = asRefusal(classifyPresetStart(MALFORMED, host(1, { release: "ubuntu 24.04" }), RAW));
+    assert.equal(ap.code, "bwrap-apparmor");
+    assert.deepEqual(valuesOf(ap), { sysctl: 1, release: "ubuntu 24.04" });
+    assert.equal(ap.raw, undefined);
+    for (const a of [0, 1, "absent"] as const) {
+      assert.notEqual(classifyPresetStart(MALFORMED, host(a), ""), "ran", String(a));
     }
   });
   test("an exit-code is ran, whatever the sysctl and the exit code", () => {

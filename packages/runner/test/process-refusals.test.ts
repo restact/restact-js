@@ -95,7 +95,7 @@ const textOf = (code: string) => refusalText(refusalOf(code));
 // A value as the Cause line shows it: a string through escapeAndCut (quotes or not), a number as decimal digits.
 const shown = (v: string | number | bigint) =>
   typeof v === "string" ? escapeAndCut(v).line.slice(1, -1) : String(v);
-// 6b adds nine codes with the general opt-out: host-pid-one, the seven bwrap codes and proof-reap.
+// Nine codes offer the launcher opt-out: host-pid-one, the seven bwrap codes and proof-reap.
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
   (c) =>
     c.startsWith("reach-") ||
@@ -114,7 +114,20 @@ const PRIVILEGE = [
   "reach-dev-null-owner",
 ];
 const ROOT_HOST = ["reach-core-pattern", "reach-dev-null-owner"];
-const NO_WRAPPER = ["cgroup-pids", "task-limit"];
+// Each is cleared by dropping the launcher, and the preset is a launcher: `{ launcher: "bubblewrap", uncontained: true }`
+// keeps the preset and each of these still fires there.
+const SLICE_6B_LAUNCHER = [
+  "host-pid-one",
+  "bwrap-absent",
+  "bwrap-options",
+  "bwrap-layout",
+  "bwrap-userns",
+  "bwrap-apparmor",
+  "bwrap-setup",
+  "bwrap-init",
+  "proof-reap",
+];
+const NO_WRAPPER = ["cgroup-pids", "task-limit", ...SLICE_6B_LAUNCHER];
 // One base cost, plus one sentence on the codes below.
 const COST_BASE =
   "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
@@ -964,14 +977,94 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
       );
     }
   });
-  test("the opt-outs: nine general, and none for shell-report-cut", () => {
+  test("bwrap-apparmor's Cause is true for a start with a child-pid too, and names the release only when it is known", () => {
+    const causeOf = (release: string) =>
+      refusalText(
+        refusalOf("bwrap-apparmor", {
+          values: { sysctl: 1, release },
+        } as unknown as Partial<Refusal>),
+      ).split("\n")[1];
+    assert.equal(
+      causeOf("ubuntu 24.04"),
+      'Cause: bubblewrap exited before its command ran, and the host\'s AppArmor restriction on unprivileged user namespaces is 1 on "ubuntu 24.04".',
+    );
+    assert.equal(
+      causeOf("other"),
+      "Cause: bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is 1.",
+    );
+    assert.ok(!(causeOf("ubuntu 24.04") as string).includes("made no user namespace"));
+  });
+  test("bwrap-layout's Cause names both rules, for a /usr path as for a root link", () => {
+    for (const [path, found] of [
+      ["/usr/lib", "other"],
+      ["/lib64", "link to /opt/lib"],
+    ]) {
+      const cause = refusalText(
+        refusalOf("bwrap-layout", { values: { path, found } } as unknown as Partial<Refusal>),
+      ).split("\n")[1] as string;
+      assert.ok(cause.includes("/bin, /lib and /lib64 must be links into /usr"), cause);
+      assert.ok(
+        cause.includes("/usr/bin, /usr/lib and /usr/lib64 must be a directory or a link"),
+        cause,
+      );
+      assert.ok(cause.includes("any of the six may be absent"), cause);
+    }
+  });
+  test("bwrap-setup's Fix holds for a start where bubblewrap wrote nothing: the Raw line is conditional", () => {
+    const bare = refusalText({
+      code: "bwrap-setup",
+      values: { status: "no exit-code" },
+    } as unknown as Refusal);
+    assert.ok(!bare.includes("Raw:"));
+    const fix = bare.split("\n").find((l) => l.startsWith("Fix: "));
+    assert.equal(
+      fix,
+      "Fix: read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset.",
+    );
+    assert.equal(
+      textOf("bwrap-setup")
+        .split("\n")
+        .find((l) => l.startsWith("Fix: ")),
+      fix,
+    );
+  });
+  // Both Fix lines tell the operator the same thing about an init, so one sentence serves them.
+  test("host-pid-one and proof-reap share one init sentence in their Fix", () => {
+    const INIT =
+      "start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`";
+    const fixOf = (c: string) =>
+      textOf(c)
+        .split("\n")
+        .find((l) => l.startsWith("Fix: "));
+    assert.equal(fixOf("host-pid-one"), "Fix: " + INIT + ", so that the host is not pid 1.");
+    assert.equal(
+      fixOf("proof-reap"),
+      "Fix: " +
+        INIT +
+        "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes.",
+    );
+  });
+  test("the opt-outs: nine name the launcher form, and none for shell-report-cut", () => {
     const optOut = (c: string) =>
       textOf(c)
         .split("\n")
         .filter((l) => l.startsWith("Opt-out: "));
     for (const c of PLACE.map(([code]) => code).filter((code) => code !== "shell-report-cut")) {
       assert.deepEqual(optOut(c), [expectedOptOut(c)], c);
+      // Negative: the general form would send an operator to a setting under which the code fires again.
+      assert.ok(
+        (optOut(c)[0] as string).startsWith(
+          "Opt-out: `uncontained: true` with no `launcher`. Its cost: ",
+        ),
+        c,
+      );
     }
+    assert.deepEqual(
+      [...SLICE_6B_LAUNCHER].sort(),
+      PLACE.map(([code]) => code)
+        .filter((code) => code !== "shell-report-cut")
+        .sort(),
+    );
     assert.deepEqual(optOut("shell-report-cut"), ["Opt-out: none clears this."]);
   });
   test("bwrap-setup carries bubblewrap's line last, and bwrap-userns and bwrap-apparmor carry none", () => {

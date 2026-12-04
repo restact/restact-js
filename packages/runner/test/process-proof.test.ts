@@ -750,6 +750,33 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
   });
 });
 
+// The parent pid is in both /proc/<pid>/status and /proc/<pid>/stat. Two files that disagree are one process caught
+// between reads or a forged file, so the host has no parent pid to trust. Loaded inside the tests so a missing helper
+// fails these tests and not the file.
+describe("6b.R00 mergePpid takes the parent pid from the two files and trusts neither when they differ", () => {
+  const merge = async (a: number | undefined, b: number | undefined) => {
+    const mod = (await import("../src/process/proof.ts")) as unknown as {
+      mergePpid: (status: number | undefined, stat: number | undefined) => number | undefined;
+    };
+    return mod.mergePpid(a, b);
+  };
+  test("equal values give that value", async () => {
+    assert.equal(await merge(4242, 4242), 4242);
+  });
+  // Negative: a status file that says 1 must not win over a stat file that says another, or a judge reads init.
+  test("different values give undefined, whichever file is larger", async () => {
+    assert.equal(await merge(4242, 1), undefined);
+    assert.equal(await merge(1, 4242), undefined);
+  });
+  test("one file alone gives its value", async () => {
+    assert.equal(await merge(4242, undefined), 4242);
+    assert.equal(await merge(undefined, 4243), 4243);
+  });
+  test("neither file gives undefined", async () => {
+    assert.equal(await merge(undefined, undefined), undefined);
+  });
+});
+
 // ============================== the tests that start processes ==============================
 //
 // Bounds common to R09 to R13, by construction:
@@ -770,6 +797,18 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
 //      prove(i): ProofInput gains onSpawn?: (s: Spawned) => void, called once per canary right after its spawn
 const loadProof = () => import("../src/node/process/proof.ts");
 const live = { skip: LINUX, timeout: 30_000 } as const;
+
+test(
+  "6b.R01 B0, no process started: the host's own entry carries the pid of its parent, as process.ppid reads it",
+  live,
+  async () => {
+    // Bounds: class B0, 0 processes started, one scan of /proc, timeout 30 s.
+    const { readProcEntries } = await loadProof();
+    const me = readProcEntries([]).find((e) => e.pid === process.pid);
+    assert.ok(me !== undefined, "the scan holds the host's own pid");
+    assert.equal(me.ppid, process.ppid);
+  },
+);
 
 test(
   "6a.R09 B2, 1 canary: awaitAnswer returns a pong, then times out in 50 to 500 ms on a canary that is looping",

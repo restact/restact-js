@@ -60,6 +60,7 @@ const FEATURES = [
   "data-plane",
   "data-properties",
   "identity-subject-kind",
+  "invocation-write-scope",
   "mcp-facet",
   "object-cas",
   "object-data-access",

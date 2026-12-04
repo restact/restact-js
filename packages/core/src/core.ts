@@ -12,7 +12,7 @@ import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
 import { checkIdempotency } from "./idempotency.ts";
 import { checkIdentity, identityTokens } from "./identity.ts";
-import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT, tagged, verbTag } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
@@ -24,6 +24,13 @@ import { checkSecrets } from "./secrets.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import {
+  applyScope,
+  readWriteScope,
+  SCOPE_DETAIL,
+  WRITE_SCOPE_HEADER,
+  type WriteScope,
+} from "./writeScope.ts";
 
 // Default and floor of `queryExaminedLimit` (ADR 0031 section 6).
 const MIN_QUERY_EXAMINED = 10_000;
@@ -334,7 +341,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbs: opts.verbs,
     verbsWritable,
   });
-  const objectsCtx: Omit<ObjectsCtx, "dl"> = {
+  const objectsCtx: Omit<ObjectsCtx, "dl" | "writeScope"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
     provider,
@@ -428,6 +435,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
+    "invocation-write-scope",
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),
@@ -435,7 +443,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(secrets ? ["secrets-management"] : []),
   ];
   const executors = createExecutors();
-  const verbsCtx: Omit<VerbsCtx, "dl"> = {
+  const verbsCtx: Omit<VerbsCtx, "dl" | "writeScope"> = {
     ...objectsCtx,
     executors,
     verbs: opts.verbs,
@@ -489,12 +497,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     async fetch(request, host, target) {
       // Fixed before the Host check, so every step of the request counts against it (#240).
       const { dl, done } = startDeadline(requestTimeoutMs);
+      // Set once the field is read and valid, and reset from the stored record on an Idempotency-Key replay; every
+      // answer leaves through applyScope, so the echo and its Vary entry are present exactly when a scope applied.
+      const applied: { text: string | null } = { text: null };
       try {
-        const res = await serve(request, host, target, dl);
+        const res = applyScope(await serve(request, host, target, dl, applied), applied.text);
         // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
         return request.method === "HEAD" && res.body ? new Response(null, res) : res;
       } catch (e) {
-        if (e instanceof RequestTimeout) return requestTimeout();
+        if (e instanceof RequestTimeout) return applyScope(requestTimeout(), applied.text);
         throw e;
       } finally {
         done();
@@ -515,7 +526,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       input = null as never;
       const { dl, done } = startDeadline(requestTimeoutMs);
       try {
-        return await invokeRoute({ ...verbsCtx, dl }, r, give, p, o.onLog);
+        return await invokeRoute({ ...verbsCtx, dl, writeScope: undefined }, r, give, p, o.onLog);
       } catch (e) {
         if (e instanceof RequestTimeout)
           return { ok: false, status: 504, code: "timeout", detail: TIMEOUT_DETAIL };
@@ -531,11 +542,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     host: H,
     target: string | null,
     dl: Deadline,
+    applied: { text: string | null },
   ): Promise<Response> {
     {
-      // Shallow copies: the flight map and the stores are shared, only the deadline is the request's.
-      const octx: ObjectsCtx = { ...objectsCtx, dl };
-      const vctx: VerbsCtx = { ...verbsCtx, dl };
+      // Shallow copies: the flight map and the stores are shared, only the deadline and the scope are the request's.
+      const contexts = (writeScope: WriteScope | undefined) => ({
+        octx: { ...objectsCtx, dl, writeScope } satisfies ObjectsCtx,
+        vctx: { ...verbsCtx, dl, writeScope, applied } satisfies VerbsCtx,
+      });
       // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
       // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
       const hostField = request.headers.get("host");
@@ -566,7 +580,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = {
-          verbs: vctx,
+          // The facet reads the field itself: only a tools/call of invoke_verb takes it, and it sets the scope on a
+          // copy of this context, so the verbs here run unscoped until then.
+          verbs: contexts(undefined).vctx,
+          scopeField: request.headers.get(WRITE_SCOPE_HEADER),
+          applied,
           maxRequestBytes,
           origin: url.origin,
           publicOrigin: publicOrigin ?? url.origin,
@@ -585,6 +603,28 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // Before authentication's 401 (§grammar, order of refusals).
       const refusal = grammarRefusal(route);
       if (refusal) return refusal;
+
+      // After the grammar and before authentication: the answer depends on the request alone, so it is the same
+      // for every credential and the principal provider never sees a request refused here.
+      const field = request.headers.get(WRITE_SCOPE_HEADER);
+      let writeScope: WriteScope | undefined;
+      if (field !== null) {
+        const takes =
+          (route?.kind === "verb" && route.prop === undefined && !route.extra) ||
+          (route?.kind === "object" && route.path !== "/modules");
+        if (!takes) {
+          const res = problem(400, "invalid-input", {}, { detail: SCOPE_DETAIL.route });
+          return route?.kind === "verb" ? tagged(res, verbTag(route)) : res;
+        }
+        const read = readWriteScope(field, maxPathBytes);
+        if ("detail" in read) {
+          const res = problem(400, "invalid-input", {}, { detail: read.detail });
+          return route?.kind === "verb" ? tagged(res, verbTag(route)) : res;
+        }
+        writeScope = read.scope;
+        applied.text = read.scope.echo;
+      }
+      const { octx, vctx } = contexts(writeScope);
 
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
       if (auth instanceof Response) return auth;

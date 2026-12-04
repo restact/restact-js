@@ -4,6 +4,8 @@ Status: Accepted by Nathan, 2026-11-29, for #265. It encodes Nathan's rulings D7
 builds on the ruling of 2026-11-24 on #243 (explicit idempotency in the verb is the release contract). ADR 0032 builds
 the webhook replay guard of #76 on the seam this record defines.
 
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line under "Context" that restact-js does not advertise the write scope is replaced, as marked there.
+
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
@@ -31,8 +33,9 @@ What the draft requires of a server that honors `Idempotency-Key`:
   verb is its status, the header fields as the server built them, its content type and its body (H l.688-691).
 - A server MUST ignore the key on a request to a verify-gated verb, whose replay guard is its deduplication (H l.1039).
 - An operator reset discards idempotency records (P l.2140-2142) but keeps webhook replay identities (H l.1017-1020).
-- A replayed result carries the write scope the original ran under (P l.1816). restact-js does not advertise
-  `write-scope`, so this has nothing to carry today.
+- A replayed result carries the write scope the original ran under (P {#write-scope}). restact-js advertises
+  `invocation-write-scope` (ADR 0035, 2026-12-04): the ledger stores the response with the field applied, a replay sets
+  it from the record, and a repeat with another scope replays.
 
 No feature token says that a server honors the header (SQ6 below). The conformance check `REC/IDEM-01` skips on
 restact-js today with "the repeat re-executed" (ADR 0008).
@@ -248,7 +251,7 @@ expire. The total caps bound the ledger for all callers.
 A `done` answer is sent as stored: the status, the header fields the core set and the body. For a plain action that
 is `200` with the content type of `outputHeaders`; for an HTTP verb, its status, its validated fields after the
 core's hardening and its content type, which H l.688-691 requires. A stored field list never holds `Set-Cookie` or a
-field the core does not build, because only `httpAnswer` and `outputHeaders` fill it. No replay header exists for
+field the core does not build, because only `httpAnswer`, `outputHeaders` and the write-scope echo (`Restact-Write-Scope` and its `Vary` entry, ADR 0035) fill it. No replay header exists for
 this feature, and none is added: `Restact-Webhook-Replay` belongs to `webhook-verification` (H l.1042-1044).
 
 ### 7. store-sql
@@ -405,3 +408,21 @@ The L3 build (#265) and the sweep rule of #368. Where the sections above differ,
 - Section 8. `REC/IDEM-01` is an expected pass of the conformance run (ADR 0008).
 - Slices L3 and L4 are built. The amendment notes this record lists are on ADR 0009 section 6, ADR 0022 section 5 and ADR
   0023 section 5.
+
+## Amendment, 2026-12-04
+
+The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry holds its result in one row, so a
+`maxResultBytes` near that size made `accept` fail and left the key held until the lease ended.
+
+- Section 1: `RequestLedger` gains an optional `maxResultBytes`, the largest result one entry can store, counted as the
+  option counts it: the body plus the headers as JSON text in UTF-8, escapes included, as a store keeps them. A test pins this with a content type of escaped quotes that an HTTP verb may send.
+- Section 9: `createCore` refuses a ledger `maxResultBytes` that is not a positive safe integer, and an
+  `idempotency.maxResultBytes` above it, the default of 1 MiB included. Each `TypeError` names the member.
+- Section 7: a store-sql `Driver` may set `maxRowBytes`. The ledger's `maxResultBytes` is then 131,072 bytes less,
+  which covers the rest of the row: the scope, holder and fingerprint, the fixed-size columns and the owner. The D1
+  driver sets 2,000,000, so its ledger stores results up to 1,868,928 bytes. A test stores a result of that size with a
+  content type of escaped quotes and a 120 KiB owner and measures the row under 2,000,000 bytes. SQLite and Postgres
+  set no limit.
+- The owner is the caller's subject, which has no length cap. On D1 a subject longer than about 120 KiB can make its
+  own results too large to store, which holds that caller's key until the lease ends; no other caller is affected.
+- `requestLedgerContract` checks that a ledger which sets `maxResultBytes` stores a result of that size.

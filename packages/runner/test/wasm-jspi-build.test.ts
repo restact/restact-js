@@ -134,4 +134,9 @@ test("the JSPI build's async imports are exactly the plugin functions and fuel#c
     "the glue is not the one the exact async list gives",
   );
   for (const n of wasmFiles(tmp)) assert.equal(sha(join(shipped, n)), sha(join(tmp, n)), n);
+  // A name jco does not match is left synchronous without an error, so count the suspending imports in the glue itself.
+  const suspending = (
+    readFileSync(join(shipped, `${DIR}.js`), "utf8").match(/\.manuallyAsync = true;/g) ?? []
+  ).length;
+  assert.equal(suspending, asyncImports.length, "a listed import is not suspending in the glue");
 });

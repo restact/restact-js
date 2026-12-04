@@ -80,8 +80,8 @@ export function hostGrants(o: {
       : async && o.runner.preempts === true
         ? "full"
         : "unadvertised";
-  // In process a read must answer synchronously, so only a sync store binds. `shape` asks the VerbStore, so the full
-  // tier needs it to answer in step too.
+  // On the synchronous build a read must answer synchronously, so only a sync store binds; on the JSPI build any store
+  // does. `shape` asks the VerbStore, so the full tier needs it to answer in step too.
   const reads = o.ceiling.object !== "deny" && (async || o.objects.sync);
   const full = o.objects.writable && o.objects.children && (async || o.verbs.sync);
   return Object.freeze({

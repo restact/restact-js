@@ -45,49 +45,65 @@ import probe from "../fixtures/wasm/probe.wasm";
 import { smoke } from "./checks.ts";
 import { ASYNC_IMPORTS } from "./expect.ts";
 
+const modules = {
+  "js_runner.core.wasm": c1,
+  "js_runner.core2.wasm": c2,
+  "js_runner.core3.wasm": c3,
+  // Keyed by gen-relative name, in the same map: the runner accepts a superset.
+  "wasm_compiler/wasm_compiler.core.wasm": compiler_1,
+  "wasm_compiler/wasm_compiler.core2.wasm": compiler_2,
+  "wasm_compiler/wasm_compiler.core3.wasm": compiler_3,
+  "wasm_runner/wasm_runner.core.wasm": runner_1,
+  "wasm_runner/wasm_runner.core2.wasm": runner_2,
+  "wasm_runner/wasm_runner.core3.wasm": runner_3,
+  // The JSPI builds, which workerd selects: the check for a modules source is exact per build.
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-0.wasm": jspi_0,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-1.wasm": jspi_1,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-2.wasm": jspi_2,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-3.wasm": jspi_3,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-4.wasm": jspi_4,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-5.wasm": jspi_5,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-6.wasm": jspi_6,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-7.wasm": jspi_7,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm": jspi_8,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm": jspi_9,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm": jspi_10,
+  "js_runner_jspi/js_runner_jspi.core.wasm": jspi_11,
+  "js_runner_jspi/js_runner_jspi.core2.wasm": jspi_12,
+  "js_runner_jspi/js_runner_jspi.core3.wasm": jspi_13,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-0.wasm": wrjspi_0,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-1.wasm": wrjspi_1,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-2.wasm": wrjspi_2,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-3.wasm": wrjspi_3,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-4.wasm": wrjspi_4,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-5.wasm": wrjspi_5,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-6.wasm": wrjspi_6,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-7.wasm": wrjspi_7,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-8.wasm": wrjspi_8,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-9.wasm": wrjspi_9,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-10.wasm": wrjspi_10,
+  "wasm_runner_jspi/wasm_runner_jspi.core.wasm": wrjspi_11,
+  "wasm_runner_jspi/wasm_runner_jspi.core2.wasm": wrjspi_12,
+  "wasm_runner_jspi/wasm_runner_jspi.core3.wasm": wrjspi_13,
+};
+
+// One runner for every /queue request, so a call that waits for a place is woken by another request's call finishing.
+let shared;
+const queued = async (id) => {
+  shared ??= createRunner({ wasm: { modules }, maxSuspended: 1 });
+  const wait = () => new Promise((res) => setTimeout(res, 300));
+  const o = await shared.invoke(
+    "function invoke(i){ return 'done:' + caller.subject() }",
+    new TextEncoder().encode(""),
+    { deadlineMs: 20_000, imports: { identity: { subject: async () => (await wait(), id) } } },
+  );
+  return o.ok ? new TextDecoder().decode(o.value) : `FAIL ${JSON.stringify(o)}`;
+};
+
 export default {
-  async fetch() {
-    const modules = {
-      "js_runner.core.wasm": c1,
-      "js_runner.core2.wasm": c2,
-      "js_runner.core3.wasm": c3,
-      // Keyed by gen-relative name, in the same map: the runner accepts a superset.
-      "wasm_compiler/wasm_compiler.core.wasm": compiler_1,
-      "wasm_compiler/wasm_compiler.core2.wasm": compiler_2,
-      "wasm_compiler/wasm_compiler.core3.wasm": compiler_3,
-      "wasm_runner/wasm_runner.core.wasm": runner_1,
-      "wasm_runner/wasm_runner.core2.wasm": runner_2,
-      "wasm_runner/wasm_runner.core3.wasm": runner_3,
-      // The JSPI builds, which workerd selects: the check for a modules source is exact per build.
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-0.wasm": jspi_0,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-1.wasm": jspi_1,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-2.wasm": jspi_2,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-3.wasm": jspi_3,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-4.wasm": jspi_4,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-5.wasm": jspi_5,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-6.wasm": jspi_6,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-7.wasm": jspi_7,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm": jspi_8,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm": jspi_9,
-      "js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm": jspi_10,
-      "js_runner_jspi/js_runner_jspi.core.wasm": jspi_11,
-      "js_runner_jspi/js_runner_jspi.core2.wasm": jspi_12,
-      "js_runner_jspi/js_runner_jspi.core3.wasm": jspi_13,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-0.wasm": wrjspi_0,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-1.wasm": wrjspi_1,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-2.wasm": wrjspi_2,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-3.wasm": wrjspi_3,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-4.wasm": wrjspi_4,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-5.wasm": wrjspi_5,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-6.wasm": wrjspi_6,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-7.wasm": wrjspi_7,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-8.wasm": wrjspi_8,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-9.wasm": wrjspi_9,
-      "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-10.wasm": wrjspi_10,
-      "wasm_runner_jspi/wasm_runner_jspi.core.wasm": wrjspi_11,
-      "wasm_runner_jspi/wasm_runner_jspi.core2.wasm": wrjspi_12,
-      "wasm_runner_jspi/wasm_runner_jspi.core3.wasm": wrjspi_13,
-    };
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === "/queue") return new Response(await queued(url.searchParams.get("id")));
     const r = createRunner({ wasm: { modules } });
     try {
       return new Response(

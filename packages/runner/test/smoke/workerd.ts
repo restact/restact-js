@@ -27,7 +27,17 @@ const code = await withWorkerd(pkg, modules, async (port, signal) => {
   const res = await fetch(`http://127.0.0.1:${port}/`, { signal });
   const body = await res.text();
   console.log(body);
+  // maxSuspended 1 and two requests at once: the second waits for a place that the first request's call frees.
+  const [qa, qb] = await Promise.all(
+    ["a", "b"].map(async (id) => {
+      const r = await fetch(`http://127.0.0.1:${port}/queue?id=${id}`, { signal });
+      return r.ok ? r.text() : `status ${r.status}`;
+    }),
+  );
+  console.log(`queue: ${qa} ${qb}`);
   return (
+    qa === "done:a" &&
+    qb === "done:b" &&
     res.ok &&
     !body.includes("FAIL") &&
     body.includes("ok asyncImports is true") &&

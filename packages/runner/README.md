@@ -68,8 +68,8 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
 
 The runner loads only the build it uses, so a `modules` map must hold that build's modules. Where the engine has JSPI that is
 the JSPI build: the names under `gen/js_runner_jspi/`, and `gen/wasm_runner_jspi/` for wasm verbs, keyed by their
-gen-relative path. A map that holds only the synchronous build's modules there fails every call with `host-error`; build
-the runner with `asyncImports: false` to use it. A map may hold several builds.
+gen-relative path. A map that holds only the synchronous build's modules there fails every script call with `host-error`
+(a component call is `unavailable`); build the runner with `asyncImports: false` to use it. A map may hold several builds.
 
 ## Wasm verbs
 
@@ -403,7 +403,8 @@ no copy of its input. `validate` makes no import call, so it does not wait for a
 a valid value is accepted and unused.
 
 Memory peaks at about (`maxSuspended` + 1) instances, the spare being one more: each has a 24 MiB QuickJS heap plus the
-memory outside it. At the default that is nine instances on one thread, over 200 MiB when every heap is full. On workerd's
+memory outside it. `validate` takes a spare outside the cap, so each `validate` running beside a full set of calls adds one
+more instance. At the default that is nine instances on one thread, over 200 MiB when every heap is full. On workerd's
 128 MB isolate lower `maxSuspended`, or each call's `heapBytes`, to fit.
 
 ## Driver contract suite

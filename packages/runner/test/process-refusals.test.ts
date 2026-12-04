@@ -626,19 +626,19 @@ describe("6a.O19 the fixture's values are told apart and its raw lines are the s
   const pairs: [string, string, string, string][] = [
     ["shell-limits", "soft", "hard", "at soft 60 and hard 120"],
     ["proof-limits", "soft", "hard", "at soft 1048576 and hard 2097152"],
-    // A grower stops itself at the limit plus 16 MiB, so the sample reaches 1032 MiB of its 1040 MiB stop: reached, stop
-    // and limit all differ, and a swap of any two shows.
+    // A granted final request puts reached at the stop plus 64 MiB (832 MiB of a 768 MiB stop): reached, stop and limit
+    // all differ, and a swap of any two shows.
     [
       "proof-memory-unlimited",
       "reached",
       "stop",
-      "a canary reached 1082130432 bytes (1032 MiB) and was stopped at 1090519040 bytes (1040 MiB)",
+      "a canary reached 872415232 bytes (832 MiB), more than its stop of 805306368 bytes (768 MiB)",
     ],
     [
       "proof-memory-unlimited",
       "stop",
       "limit",
-      "was stopped at 1090519040 bytes (1040 MiB), above the limit of 1073741824 bytes (1024 MiB)",
+      "its stop of 805306368 bytes (768 MiB) or the limit of 1073741824 bytes (1024 MiB) allows",
     ],
     ["cgroup-pids", "pidsMax", "pidsCurrent", "allows 256 pids and holds 7"],
   ];

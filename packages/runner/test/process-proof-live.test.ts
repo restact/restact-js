@@ -1,5 +1,5 @@
 // B3 tests of the startup proof (ADR 0024 section 6, slice 6a, task 6a.7, tests 6a.R14 to 6a.R17): canaries that grow
-// memory until the data limit refuses them, a deliberate survivor, and the whole proof. Figures are the 896 to 2688 MiB
+// memory to a stop and are refused one 64 MiB request, a deliberate survivor, and the whole proof. Figures are the 896 to 2688 MiB
 // range's, at the least limit, 896 MiB.
 //
 // Who may run them: the orchestrator, on the maintainer's approval (ruling R10), never an agent. Every test is skipped
@@ -16,8 +16,10 @@
 //   RESTACT_PROOF_LIVE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemoryMax=3G -p MemorySwapMax=0 -p RuntimeMaxSec=420 timeout -k 10 360 node --test test/process-proof-live.test.ts
 //
 // Bounds, by construction:
-//  - No test grows past its own stop: a canary stops itself at the stop it is given (R15 1120 MiB with no data limit by
-//    design; R16 912 MiB, the limit plus 16 MiB, under a data limit of 896 MiB), and the data limit refuses it first.
+//  - No test grows past its own stop plus one 64 MiB request: a canary stops itself at the stop it is given (R15 1120 MiB
+//    with no data limit by design, then its 64 MiB request is granted: about 1481 MiB resident in the 2 GiB scope; R16
+//    growerStop(896 MiB, V0) from the host's read of each canary's VmData, 32 MiB short of the limit, and the data limit
+//    refuses the 64 MiB request that follows: about 2058 MiB resident in the 3 GiB scope when it fails).
 //  - At most 3 canaries alive at once in every test (R17's proof: 6 in all), each with a process group of its own, ended
 //    by a group SIGKILL; RLIMIT_CPU 300 s is only the backstop of a looping canary. The finally of each test group-kills
 //    every canary it started and waits at most 1 s for each.
@@ -57,6 +59,8 @@ const GATE =
 const L = MEMORY_LIMIT.min; // 896 MiB
 const R = 512 * MIB; // the code range allowance of ADR 0024 section 5
 const STEP = 16 * MIB;
+const FINAL = 64 * MIB; // the request the kernel refuses a grower and grants the control
+const STEP_COST = STEP + 4096; // a step's VmData cost, for the drift figure
 const loadProof = () => import("../src/node/process/proof.ts");
 const mib = (n: number): string => `${(n / MIB).toFixed(1)} MiB`;
 
@@ -104,12 +108,12 @@ test("6a.R14 B3, 1 idle canary outside its group: the end check says proof-end (
   assert.deepEqual(holders(id ?? "no-spawn"), [], "no process holds the proof's id");
 });
 
-test("6a.R15 B3, 1 canary with no data limit: it grows to its own stop of 1120 MiB and reports refused false", {
+test("6a.R15 B3, 1 canary with no data limit: it grows to its own stop of 1120 MiB, is granted its 64 MiB final request and reports refused false", {
   skip: GATE,
   timeout: 60_000,
 }, async (t) => {
   // Bounds: class B3, 1 canary alive at once (1 in all), no data limit by design, its own stop at 1120 MiB (1.25 times
-  // 896 MiB), about 1.4 GiB resident with Node and the harness, in a 2 GiB scope; timeout 60 s (hello 10 s, grow 30 s).
+  // 896 MiB) plus a granted 64 MiB request, about 1481 MiB resident with Node and the harness, in a 2 GiB scope; timeout 60 s (hello 10 s, grow 30 s).
   // The finally group-kills it and waits at most 1 s.
   const spawns: Spawned[] = [];
   try {
@@ -127,7 +131,11 @@ test("6a.R15 B3, 1 canary with no data limit: it grows to its own stop of 1120 M
     const r = plain(answer.report) as { k: string; reachedBytes: number; refused: boolean };
     assert.equal(r.k, "grown");
     assert.equal(r.refused, false, "no limit held it, so nothing refused it");
-    assert.ok(r.reachedBytes >= stop, `reached ${mib(r.reachedBytes)} of the stop ${mib(stop)}`);
+    assert.equal(
+      r.reachedBytes,
+      stop + FINAL,
+      `reached ${mib(r.reachedBytes)}, the stop ${mib(stop)} plus the granted 64 MiB request`,
+    );
     // The host's own read: every byte written counts in VmData.
     assert.ok(vmDataBytes(found.pid) >= r.reachedBytes);
     // The growth time is what the deadline of 30 s is sized from.
@@ -141,9 +149,9 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
   skip: GATE,
   timeout: 60_000,
 }, async (t) => {
-  // Bounds: class B3, 2 canaries alive at once (2 in all), a data limit of 896 MiB each so each is refused at 752 to 800
-  // MiB on Node 22 and 240 to 288 MiB on Node 24, and a stop of its own at 912 MiB should the limit not hold; about
-  // 2.0 GiB resident on Node 22 in a 3 GiB scope; timeout 60 s. The finally group-kills both, at most 1 s each.
+  // Bounds: class B3, 2 canaries alive at once (2 in all), a data limit of 896 MiB each, a stop that growerStop plans from
+  // each canary's own VmData (768 MiB on Node 22, 224 to 256 MiB on Node 24), then one 64 MiB request that the limit
+  // refuses; a failure (the request granted) is about 2058 MiB resident in a 3 GiB scope; timeout 60 s. The finally group-kills both, at most 1 s each.
   const spawns: Spawned[] = [];
   try {
     const { readProcEntries, awaitAnswer } = await loadProof();
@@ -155,10 +163,12 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     const hellos = await Promise.all(cs.map((c) => awaitReady(c)));
     const entries = readProcEntries();
     const found = await Promise.all(cs.map((c, i) => find(entries, c, hellos[i] as number)));
-    // Node 24's margin at the band's floor is measured from this output: VmData before the grow, then reached.
+    // The host plans each stop from its own read of the canary's VmData, the read the proof makes after the state.
+    const { growerStop } = await loadProof();
     const before = found.map((f) => vmDataBytes(f.pid));
+    const stops = before.map((v0) => growerStop(L, v0));
     const answers = await Promise.all(
-      cs.map((c) => awaitAnswer(c, { k: "grow", stopBytes: L + STEP }, 30_000)),
+      cs.map((c, i) => awaitAnswer(c, { k: "grow", stopBytes: stops[i] as number }, 30_000)),
     );
     const low = Math.ceil((L - R) / 2);
     const reached: number[] = [];
@@ -171,10 +181,20 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
       if (answer.k !== "report") return;
       const g = plain(answer.report) as { k: string; reachedBytes: number; refused: boolean };
       assert.equal(g.k, "grown");
+      const v0 = before[i] as number;
+      const stop = stops[i] as number;
+      const v1 = vmDataBytes((found[i] as { pid: number }).pid);
+      // The drift is what VmData changed beyond the steps' cost; the plan's headroom has to absorb it.
+      const drift = v1 - v0 - (stop / STEP) * STEP_COST;
       t.diagnostic(
-        `R16 grower ${String(i)} reached ${mib(g.reachedBytes)}, VmData before the grow ${mib(before[i] as number)}, band ${mib(low)} to ${mib(L)}`,
+        `R16 grower ${String(i)} stop ${mib(stop)}, reached ${mib(g.reachedBytes)}, V0 ${mib(v0)}, V1 ${mib(v1)}, L - V1 ${mib(L - v1)}, drift ${mib(drift)}, band ${mib(low)} to ${mib(L)}`,
       );
-      assert.equal(g.refused, true, "the data limit has to refuse the grow before its own stop");
+      assert.equal(
+        g.refused,
+        true,
+        "the data limit has to refuse the 64 MiB request that follows the stop",
+      );
+      assert.equal(g.reachedBytes, stop, "a refused grower reports the stop the host planned");
       assert.ok(g.reachedBytes <= L, `reached ${mib(g.reachedBytes)}, above the limit ${mib(L)}`);
       assert.ok(
         g.reachedBytes >= low,

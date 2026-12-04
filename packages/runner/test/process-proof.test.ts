@@ -1,15 +1,18 @@
 // Task 6a.7: the pure part of the startup proof (ADR 0024 section 6): the plan, the judges and the finder that decide
 // from numbers and synthetic /proc entries. Nothing here starts a process, a worker or a timer. The tests that start
 // canaries go below the marked line. Figures follow the 896 to 2688 MiB range: the control's stop and pass mark is
-// ceil(1.25 L); the growers' band is ceil((L - 512 MiB) / 2) to L, compared in whole bytes; a grower's own stop is
-// L + 16 MiB; the host compares the data row of its own /proc/<pid>/limits with the configured limit.
+// ceil(1.25 L); the growers' band is ceil((L - 512 MiB) / 2) to L, compared in whole bytes; a grower's stop is
+// growerStop(L, V0), planned by the host from the canary's own VmData; the host compares the data row of its own /proc/<pid>/limits with the configured limit.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type { Spawned } from "../src/node/process/spawn.ts";
+// Namespaces for the names the proof adds: a missing export fails its own test, not the whole file's link.
+import * as framesModule from "../src/process/frames.ts";
 import { encodeProbe } from "../src/process/frames.ts";
 import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import { type ProcLimits, parseLimits, parseStat, parseStatus } from "../src/process/procfs.ts";
+import * as proofModule from "../src/process/proof.ts";
 import {
   type CanaryPlan,
   findChild,
@@ -48,6 +51,15 @@ import { expected, observed, status as ownStatus } from "./process-reach-helpers
 const L = MEMORY_LIMIT.min; // 896 MiB, the value every test of this block uses unless it says otherwise
 const R = 512 * MIB; // the code range allowance of ADR 0024 section 5
 const STEP = 16 * MIB; // the canary's growth step
+const FINAL = 64 * MIB; // the one request the kernel has to refuse
+const HEADROOM = 32 * MIB;
+const STEP_COST = 16 * MIB + 4096; // a 16 MiB step's VmData cost: the buffer and a page of allocator overhead
+// growerStop is new: read through the namespace so its absence is this test's failure.
+const growerStop = (limit: number, v0: number): number =>
+  (proofModule as unknown as { growerStop: (l: number, v: number) => number }).growerStop(
+    limit,
+    v0,
+  );
 
 const valuesOf = (r: Refusal | undefined): Record<string, unknown> => {
   assert.ok(r !== undefined, "a refusal was expected");
@@ -69,14 +81,26 @@ describe("6a.R01 planProof", () => {
     assert.equal(plan.control.stopBytes, 1120 * MIB);
     assert.equal(plan.control.loops, false);
   });
-  test("two growers sit at the limit and stop themselves at the limit plus 16 MiB (912 MiB)", () => {
+  test("two growers sit at the limit and the plan fixes no stop for them: the host plans it from VmData", () => {
     assert.equal(plan.growers.length, 2);
     for (const g of plan.growers) {
       assert.equal(g.role, "grower");
       assert.equal(g.dataBytes, L);
-      assert.equal(g.stopBytes, 912 * MIB);
+      assert.equal(
+        g.stopBytes,
+        undefined,
+        "a grower's stop comes from growerStop, after its state",
+      );
       assert.equal(g.loops, false);
     }
+  });
+  test("the step, final request, headroom and step cost are 16 MiB, 64 MiB, 32 MiB and 16 MiB + 4096", () => {
+    const f = framesModule as unknown as Record<string, unknown>;
+    const p = proofModule as unknown as Record<string, unknown>;
+    assert.equal(f["CANARY_STEP_BYTES"], STEP);
+    assert.equal(f["CANARY_FINAL_BYTES"], FINAL);
+    assert.equal(p["CANARY_HEADROOM_BYTES"], HEADROOM);
+    assert.equal(p["CANARY_STEP_COST_BYTES"], STEP_COST);
   });
   test("maxProcesses end canaries come in batches of at most size: [2, 1], and size of them loop", () => {
     assert.deepEqual(
@@ -106,11 +130,11 @@ describe("6a.R01 planProof", () => {
     );
     assert.equal(one.batches.flat().filter((c: CanaryPlan) => c.loops).length, 3);
   });
-  test("at the default 1024 MiB the stops are 1280 MiB and 1040 MiB", () => {
+  test("at the default 1024 MiB the control's stop is 1280 MiB and the growers have none", () => {
     const d = planProof({ memoryLimitBytes: MEMORY_LIMIT.default, size: 2, maxProcesses: 3 });
     assert.equal(d.control.stopBytes, 1280 * MIB);
-    assert.equal(d.growers[0].stopBytes, 1040 * MIB);
-    assert.equal(d.growers[1].stopBytes, 1040 * MIB);
+    assert.equal(d.growers[0].stopBytes, undefined);
+    assert.equal(d.growers[1].stopBytes, undefined);
     assert.equal(d.growers[0].dataBytes, MEMORY_LIMIT.default);
   });
   test("an odd byte count rounds the control's stop up to ceil(5L/4)", () => {
@@ -123,7 +147,6 @@ describe("6a.R01 planProof", () => {
         Math.ceil((5 * limit) / 4),
         "L = 896 MiB + " + String(extra),
       );
-      assert.equal(p.growers[0].stopBytes, limit + STEP);
       assert.equal(p.growers[0].dataBytes, limit);
     }
     assert.equal(
@@ -134,11 +157,46 @@ describe("6a.R01 planProof", () => {
   });
 });
 
+describe("6a.R01 growerStop", () => {
+  test("at 896 MiB it plans whole steps short of the limit by the headroom: V0 88709120, 629145600 and 662700032", () => {
+    assert.equal(growerStop(L, 88_709_120), 805_306_368);
+    assert.equal(growerStop(L, 629_145_600), 268_435_456);
+    assert.equal(growerStop(L, 662_700_032), 234_881_024);
+  });
+  test("at 2688 MiB, V0 629145600 gives 2147483648", () => {
+    assert.equal(growerStop(2688 * MIB, 629_145_600), 2_147_483_648);
+  });
+  test("the byte either side of a step boundary: 48 steps fit exactly at V0 100466688, 47 one byte later", () => {
+    // L - V0 - headroom is 48 step costs (805502976) at V0 100466688.
+    assert.equal(L - 100_466_688 - HEADROOM, 48 * STEP_COST);
+    assert.equal(growerStop(L, 100_466_688), 48 * STEP);
+    assert.equal(growerStop(L, 100_466_687), 48 * STEP);
+    assert.equal(growerStop(L, 100_466_689), 47 * STEP);
+  });
+  test("it never plans less than one step, however little room the start leaves", () => {
+    assert.equal(growerStop(L, L - HEADROOM), STEP);
+    assert.equal(growerStop(L, L), STEP);
+    assert.equal(growerStop(L, L + 1), STEP);
+    assert.equal(growerStop(L, 2 ** 40), STEP);
+  });
+  test("every stop is a whole number of steps", () => {
+    // 6 fixed starts, no loop over the range.
+    for (const v0 of [0, 1, 88_709_120, 400_000_001, 700_000_000, 900_000_000]) {
+      const s = growerStop(L, v0);
+      assert.ok(
+        Number.isInteger(s) && s % STEP === 0 && s >= STEP,
+        `V0 ${String(v0)} gave ${String(s)}`,
+      );
+    }
+  });
+});
+
 describe("6a.R02 judgeControl", () => {
   const need = 1120 * MIB; // ceil(5 * 896 MiB / 4)
   test("reaching 1120 MiB without a refusal passes; one byte less fails with both figures", () => {
     passes(judgeControl({ reachedBytes: need, refused: false }, L));
-    passes(judgeControl({ reachedBytes: need + STEP, refused: false }, L));
+    // The final 64 MiB request is granted to the control, so its answer is the stop plus 64 MiB.
+    passes(judgeControl({ reachedBytes: need + FINAL, refused: false }, L));
     const v = refusesWith(
       judgeControl({ reachedBytes: need - 1, refused: false }, L),
       "proof-control",
@@ -179,14 +237,16 @@ describe("6a.R02 judgeControl", () => {
 });
 
 describe("6a.R03 judgeGrower", () => {
+  // The planned stop is the third argument: the host computes it from V0, and the judge reports it.
+  const stop = 768 * MIB;
   test("refused at 192, 544 and 896 MiB passes (0.5 times 384 MiB, a middle figure, the limit)", () => {
     for (const mib of [192, 544, 896]) {
-      passes(judgeGrower({ reachedBytes: mib * MIB, refused: true }, L));
+      passes(judgeGrower({ reachedBytes: mib * MIB, refused: true }, L, stop));
     }
   });
   test("one byte below 192 MiB is proof-memory-low with bandLow and bandHigh", () => {
     const v = refusesWith(
-      judgeGrower({ reachedBytes: 192 * MIB - 1, refused: true }, L),
+      judgeGrower({ reachedBytes: 192 * MIB - 1, refused: true }, L, stop),
       "proof-memory-low",
     );
     assert.equal(said(v.reached), String(192 * MIB - 1));
@@ -195,55 +255,60 @@ describe("6a.R03 judgeGrower", () => {
   });
   test("refused one byte above the limit is proof-memory-unlimited with reached, the grower's stop and the limit", () => {
     const v = refusesWith(
-      judgeGrower({ reachedBytes: L + 1, refused: true }, L),
+      judgeGrower({ reachedBytes: L + 1, refused: true }, L, stop),
       "proof-memory-unlimited",
     );
     assert.equal(said(v.reached), String(L + 1));
-    assert.equal(said(v.stop), String(912 * MIB));
+    assert.equal(said(v.stop), String(stop));
     assert.equal(said(v.limit), String(L));
   });
-  test("not refused at its stop of 912 MiB is proof-memory-unlimited", () => {
+  test("refused at exactly the planned stop passes", () => {
+    passes(judgeGrower({ reachedBytes: stop, refused: true }, L, stop));
+  });
+  test("a granted final request is proof-memory-unlimited even when reached is below the limit", () => {
+    // stop + 64 MiB is 832 MiB, under L: the grant alone shows that no limit held.
     const v = refusesWith(
-      judgeGrower({ reachedBytes: 912 * MIB, refused: false }, L),
+      judgeGrower({ reachedBytes: stop + FINAL, refused: false }, L, stop),
       "proof-memory-unlimited",
     );
-    assert.equal(said(v.reached), String(912 * MIB));
-    assert.equal(said(v.stop), String(912 * MIB));
+    assert.equal(said(v.reached), String(stop + FINAL));
+    assert.equal(said(v.stop), String(stop));
     assert.equal(said(v.limit), String(L));
+    assert.ok(stop + FINAL < L);
   });
   test("a death is proof-canary-lost and carries the host's own status", () => {
-    const v = refusesWith(judgeGrower({ died: "signal SIGKILL" }, L), "proof-canary-lost");
+    const v = refusesWith(judgeGrower({ died: "signal SIGKILL" }, L, stop), "proof-canary-lost");
     assert.equal(v.status, "signal SIGKILL");
   });
   test("whole bytes: at L = 896 MiB + 1 the low edge is 201326593", () => {
     // (L - 512 MiB) / 2 = 192 MiB + 0.5 bytes, printed rounded up, compared exactly.
     const odd = L + 1;
-    passes(judgeGrower({ reachedBytes: 201326593, refused: true }, odd));
+    passes(judgeGrower({ reachedBytes: 201326593, refused: true }, odd, stop));
     const v = refusesWith(
-      judgeGrower({ reachedBytes: 201326592, refused: true }, odd),
+      judgeGrower({ reachedBytes: 201326592, refused: true }, odd, stop),
       "proof-memory-low",
     );
     assert.equal(said(v.bandLow), "201326593");
     assert.equal(said(v.bandHigh), String(odd));
-    passes(judgeGrower({ reachedBytes: odd, refused: true }, odd));
+    passes(judgeGrower({ reachedBytes: odd, refused: true }, odd, stop));
     refusesWith(
-      judgeGrower({ reachedBytes: odd + 1, refused: true }, odd),
+      judgeGrower({ reachedBytes: odd + 1, refused: true }, odd, stop),
       "proof-memory-unlimited",
     );
   });
-  test("at the default the band is 256 MiB to 1024 MiB and the stop 1040 MiB", () => {
+  test("at the default the band is 256 MiB to 1024 MiB and a granted final request is reported with its stop", () => {
     const d = MEMORY_LIMIT.default;
-    passes(judgeGrower({ reachedBytes: 256 * MIB, refused: true }, d));
+    passes(judgeGrower({ reachedBytes: 256 * MIB, refused: true }, d, stop));
     const low = refusesWith(
-      judgeGrower({ reachedBytes: 256 * MIB - 1, refused: true }, d),
+      judgeGrower({ reachedBytes: 256 * MIB - 1, refused: true }, d, stop),
       "proof-memory-low",
     );
     assert.equal(said(low.bandLow), String(256 * MIB));
     const high = refusesWith(
-      judgeGrower({ reachedBytes: 1040 * MIB, refused: false }, d),
+      judgeGrower({ reachedBytes: 800 * MIB + FINAL, refused: false }, d, 800 * MIB),
       "proof-memory-unlimited",
     );
-    assert.equal(said(high.stop), String(1040 * MIB));
+    assert.equal(said(high.stop), String(800 * MIB));
   });
 });
 
@@ -665,7 +730,7 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
     assert.deepEqual(calls, ["control", "growers", "end"]);
   });
   test("with a failure in the second step the first ran and the third did not", () => {
-    const grower = judgeGrower({ reachedBytes: 1, refused: true }, L) as Refusal;
+    const grower = judgeGrower({ reachedBytes: 1, refused: true }, L, 768 * MIB) as Refusal;
     assert.equal(grower.code, "proof-memory-low");
     const calls: string[] = [];
     const step = (name: string, r?: Refusal) => () => {

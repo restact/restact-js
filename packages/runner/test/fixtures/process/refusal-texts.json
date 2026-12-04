@@ -324,11 +324,11 @@
   },
   "proof-memory-unlimited": {
     "values": {
-      "reached": 1082130432,
-      "stop": 1090519040,
+      "reached": 872415232,
+      "stop": 805306368,
       "limit": 1073741824
     },
-    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1082130432 bytes (1032 MiB) and was stopped at 1090519040 bytes (1040 MiB), above the limit of 1073741824 bytes (1024 MiB), so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
+    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 872415232 bytes (832 MiB), more than its stop of 805306368 bytes (768 MiB) or the limit of 1073741824 bytes (1024 MiB) allows, so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
   },
   "proof-canary-lost": {
     "values": {

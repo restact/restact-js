@@ -8,6 +8,8 @@ pass (ADR 0008, #191) runs them against a core with `mcp: true` and `httpVerbs` 
 Done, Tasks 1 to 4: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfab), HTTP verbs (1870557,
 22d041a, 552b4a9, 127a201), adapters and runtimes (727166c), docs (177b80c) and the conformance harness (15978d4).
 
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: a `tools/call` of `invoke_verb` reads the `Restact-Write-Scope` field of the HTTP request and the response carries its echo. On any other tool, or on any other message, the field is `400`. Section 7 of that record has the answer forms.
+
 ## Context
 
 A host that mounts restact-js cannot offer its verbs to a Model Context Protocol client, such as an agent. The MCP

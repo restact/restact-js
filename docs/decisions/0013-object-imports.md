@@ -6,6 +6,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 6 gains the write scope check, step 5a of ADR 0018 section 7, after the path and name check and before the value check.
+
 Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
 answer can be `quota`, and the code table gains a `quota` row (`429`).
 

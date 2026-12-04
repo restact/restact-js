@@ -22,7 +22,8 @@ version of the companion extension the document targets), `features` (`query-inp
 tokens by the tier in [Grant ceiling](#grant-ceiling); `composition` where it is granted; `code-management`,
 `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the VerbStore is writable; `object-binding` under strict
 [object binding](#object-binding), and `ancestor-creation-guard` with it when a provider is configured; `verb-http-handler` with the
-`httpVerbs` option; `mcp-facet` with the `mcp` option; `secrets-management` with the `secrets` option; nothing the core refuses),
+`httpVerbs` option; `mcp-facet` with the `mcp` option; `secrets-management` with the `secrets` option; `invocation-write-scope` always, see
+[Write scope](#write-scope); nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
@@ -940,7 +941,7 @@ that `get` reads back and that commits as one conditional write, decided again, 
 `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
 property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
 read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected` is. A write refused
-returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`,
+(a write outside the request's [write scope](#write-scope) included) returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`,
 `object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is `forbidden-side-effect`, a
 write under `object=deny`, or on the read tier, is `forbidden`, and an HTTP verb's `setAtIf` is
 `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset property succeeds and changes
@@ -1228,7 +1229,7 @@ as a function's; an edge to a deployed action is `400` `invalid-call-graph`.
 The ceiling is the reference default (`accept`, `accept-language`, `content-type`, the GitHub, Stripe, Slack and
 Standard Webhooks signature and delivery fields; the list is `DEFAULT_CEILING` in `src/http.ts`) plus `requestHeaders`.
 `service.httpVerbs.requestHeaders` lists it, lowercase and sorted. A name on the fixed deny (credentials, the proxy
-token fields, connection-specific fields, `idempotency-key`) or in the principal provider's `identityFields` makes `createCore` throw when
+token fields, connection-specific fields, `idempotency-key`, `restact-write-scope`) or in the principal provider's `identityFields` makes `createCore` throw when
 it is in `requestHeaders`, and leaves the default ceiling quietly. A deploy that declares a name outside the ceiling is
 `400` naming `request_headers`; `authorization` is refused the same way.
 
@@ -1513,7 +1514,9 @@ Options, each checked by `createCore`, which throws a `TypeError` that names the
 
 `caps` is a plain object. A name other than the four, including one inherited from a prototype, throws. Every claim
 reserves `maxResultBytes` against the byte caps until its result is stored, so the caps bound the ledger whatever the
-answers turn out to be.
+answers turn out to be. A ledger that sets its own `maxResultBytes` caps the option: `createCore` throws when the
+option, the default included, is above it. The D1 store's ledger sets one (see
+[`@restact/store-sql`](../store-sql#the-request-ledger)).
 
 **Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
 or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or
@@ -1561,7 +1564,68 @@ alive once the response is sent, so a Worker host sweeps from a Cron Trigger (se
 **The header and verbs.** `idempotency-key` is on the fixed deny of request headers. `createCore` throws if
 `httpVerbs.requestHeaders` lists it, and a stored verb that declares it in `request_headers` answers `501`.
 
+**The write scope.** A replay carries the write scope of the original: the stored answer holds the `Restact-Write-Scope`
+field when the original had one, and the replay sends it and lists it in `Vary`. The scope is not part of the request's
+identity, so a repeat with another scope, or none, replays. A malformed field is `400` before any claim.
+
 The conformance check `REC/IDEM-01` is an expected pass.
+
+### Write scope
+
+A caller bounds what a verb can write for one request with the `Restact-Write-Scope` field. The field names up to 16
+object paths, as written after `/v1/` with no leading `/`, or the token `none`:
+
+```sh
+# BASE is the server's base URL and TOKEN a bearer token. The verb may write under shelters/s1 and nowhere else.
+curl -si -X POST "$BASE/v1/shelters/s1:adopt" -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -H 'Restact-Write-Scope: "shelters/s1"' -d '{"animal":"a7"}'
+# HTTP/1.1 200 OK
+# restact-write-scope: "shelters/s1"
+# The response's Vary field also lists Restact-Write-Scope.
+```
+
+A write the verb makes with the caller's authority whose target is outside every member is refused `403` `forbidden`.
+A member covers the object at that path and everything below it. `none` covers nothing, so the invocation writes
+nothing. The refusal is decided from the target path and the scope alone, before the core reads anything stored at the
+target, so it reveals nothing about what exists. A verb that catches the catchable `forbidden` of its call carries on;
+one that lets it out answers `403`. Every write through the [object import](#the-object-import) is checked (`set`,
+`setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, and a creation), after the path and name check and
+before the value check. For a `shared` name the target is the object the property is declared on. A scope never admits a
+write that policy refuses.
+
+The scope belongs to the request and covers its whole invocation tree: a composed child runs under its parent's scope
+and no verb can read, widen or replace it. A `PUT` or `DELETE` on an object path under a scope is checked the same way
+(`PATCH` and `POST` stay `405`), after the anonymous refusal and before the body is read. `core.invoke` runs with no
+scope.
+
+**Where the field is read.** On a verb invocation (any method on a verb route with no property) and on an object path.
+Any other request that carries it is `400` `invalid-input`: discovery, deploy (`/v1/modules`), a verb property, `<base>/v1`,
+an unknown path, and `/mcp` when the facet is off. The `400` comes before authentication and has a fixed detail that
+names no member.
+
+**The value.** A list of 1 to 16 quoted strings with no parameters, separated by commas, or the token `none` alone. Each
+member is an object path with every segment concrete and no verb. It is percent-decoded once and must name an object a
+client can address at `<base>/v1/<member>`, so the member `a%20b` is the object `a b`. A member that holds `*`, `{` or
+`}` after decoding, `modules`, a 17th member, a parameter, an empty value or any other token is `400` `invalid-input` and
+nothing runs.
+
+**The echo.** A response to a request that applied a scope carries the field with the members as received, and lists
+`Restact-Write-Scope` in `Vary`. The `400` for a bad field carries neither. A response with no field in it was not
+bounded, which is how a client tells that an intermediary removed the field. A host that serves browsers cross-origin
+lists the field in its CORS `Access-Control-Allow-Headers` and, to let a script read the echo, in
+`Access-Control-Expose-Headers`; the core sends no CORS field.
+
+**MCP.** Only a `tools/call` of `invoke_verb` reads the field, from the HTTP request of `/mcp`, and it scopes that call as
+above. On any other tool the field is a `400` tool error, and on any other message or HTTP method, an HTTP `400`. A
+malformed value on `invoke_verb` is a `400` tool error with no echo. Arguments that fail the JSON-RPC check (non-object
+`arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field is malformed;
+nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo, where HTTP
+answers `400`.
+
+**What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
+it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, so every frame is
+bound; verbs do not publish events or call connectors here, so nothing else needs a check. See
+[ADR 0035](../../docs/decisions/0035-write-scope.md).
 
 ### Invoking from host code
 
@@ -1661,6 +1725,8 @@ Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize
 newest. An `MCP-Protocol-Version` header naming another revision is `400`; a request with no header is read as
 `2025-06-18`.
 
+`invoke_verb` honors `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers `400` to it.
+
 `maxRequestBytes` caps the request body, 4 MiB by default. The body is read before authentication, so a body over
 the cap is `413` (`payload-too-large`) as an HTTP response, not a tool error. This leaves a gap: verb input between
 4 MiB and the 12 MiB HTTP limit works over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it, which
@@ -1732,6 +1798,10 @@ replay guard.
 - `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose
   `charge` can run beside a sweep keeps one more window, as store-sql does
   ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so correctness never depends on it.
+- `maxResultBytes` is optional: the largest result, counted as the core's option counts it (the body plus the
+  headers as JSON text, escapes included), that one entry can store. A ledger on a
+  backend with a row limit sets it, so a host learns at `createCore` and not from a failed `accept`, which would hold
+  the key until its lease ends.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
   (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
   `accept` replaces it with the result's size.

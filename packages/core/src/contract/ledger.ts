@@ -61,6 +61,31 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       assert.equal(typeof (await make()).durable, "boolean");
     });
 
+    it("stores a result of its own maxResultBytes, when it sets one, counted as the core counts it", async () => {
+      const l = await make();
+      const most = l.maxResultBytes;
+      if (most === undefined) return;
+      assert.ok(
+        Number.isSafeInteger(most) && most >= 1,
+        `maxResultBytes is a positive safe integer: ${most}`,
+      );
+      // The body plus the headers as JSON; no headers count as the 2 bytes of "[]".
+      const result = replay({
+        headers: [],
+        body: new Uint8Array(Math.max(0, most - 2)).map((_, i) => i % 251),
+      });
+      const caps = {
+        ...BIG,
+        ownerBytes: Math.max(BIG.ownerBytes, 2 * most),
+        totalBytes: Math.max(BIG.totalBytes, 2 * most),
+      };
+      assert.equal((await l.claim(claimOf({ reserveBytes: most, caps }))).state, "claimed");
+      assert.equal(await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, result), true);
+      const done = await l.claim(claimOf({ holder: "holder-b", caps }));
+      assert.equal(done.state, "done");
+      assertBytes(done.state === "done" ? done.result?.body : undefined, result.body);
+    });
+
     describe("claim", () => {
       it("answers claimed for an absent entry, then in-flight for a second holder", async () => {
         const l = await make();

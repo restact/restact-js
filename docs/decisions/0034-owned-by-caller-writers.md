@@ -1,15 +1,14 @@
 # 0034. ownedByCaller writers
 
-Status: Accepted, 2026-12-04, for #396. The storage choice was Nathan Byrd's, 2026-12-03. The language-switch case in
+Status: Accepted, 2026-12-03, for #396. The storage choice was Nathan Byrd's, 2026-12-03. The language-switch case in
 section 2 is open as a spec question for stackumi/restact.
 
 ## Context
 
 A discovery entry reads `ownedByCaller: true` when the caller owns the verb, the owner made the latest code write, and the
 owner made the latest declarations write (stackumi/restact#242, advertised as `verb-owned-by-caller`). The core therefore
-stores who made each of the last two writes: `codeBy` and `declBy` on the verb header. See the
-[core README](../../packages/core/README.md#ownedbycaller) for the member and
-[the design](../superpowers/specs/2026-12-03-owned-by-caller-design.md) for the write table.
+stores who made the latest code write and who made the latest declarations write (one write can be both): `codeBy` and
+`declBy` on the verb header. See the [core README](../../packages/core/README.md#ownedbycaller) for the member.
 
 ## Decision
 
@@ -40,5 +39,20 @@ creation, so the create write sets that writer to the owner and it never differs
 
 ### 4. An anonymous write leaves the writer unset
 
-A write with no recorded author drops the writer instead of keeping the previous one, so the owner reads `false` until the
-owner rewrites the verb. A policy write and an artifact repin keep both writers.
+A write with no recorded author drops the writer instead of keeping the previous one, so the owner reads `false` until
+the owner restores it: a full deploy by the owner restores both writers, and a code PUT restores the code writer only.
+`replaced()` in `verbRecord.ts` keeps `codeBy` only when no code is written, as it does `artifactHashes`. A policy write
+and an artifact repin keep both writers.
+
+## Writes
+
+| Write                                           | codeBy | declBy |
+| ----------------------------------------------- | ------ | ------ |
+| Create (POST deploy or PUT code to a new route) | p.sub  | p.sub  |
+| Full deploy (POST) of an existing verb          | p.sub  | p.sub  |
+| Code-only replacement (PUT `.../code`)          | p.sub  | kept   |
+| Policy write                                    | kept   | kept   |
+| Artifact repin                                  | kept   | kept   |
+
+Here `p.sub` is the authenticated principal's subject; for a delegated token it is the grant's subject. An anonymous
+write leaves the writer unset instead of writing `p.sub`.

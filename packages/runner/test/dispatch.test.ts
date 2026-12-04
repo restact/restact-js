@@ -3,6 +3,7 @@
 // surface of src/dispatch.ts and the raw message shapes.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { GCProfiler } from "node:v8";
 import { createDispatch } from "../src/dispatch.ts";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
@@ -943,25 +944,56 @@ test("dispatch: a good outcome passes through with its bytes", async () => {
   await r.finish();
 });
 
+// Bytes allocated while fn runs: heapUsed's growth plus what each collection inside the window freed, so a
+// collection's timing neither hides an allocation nor adds one.
+function allocated(fn: () => void): number {
+  const profiler = new GCProfiler();
+  profiler.start();
+  const before = process.memoryUsage().heapUsed;
+  fn();
+  const after = process.memoryUsage().heapUsed;
+  let freed = 0;
+  for (const gc of profiler.stop().statistics)
+    freed += gc.beforeGC.heapStatistics.usedHeapSize - gc.afterGC.heapStatistics.usedHeapSize;
+  return after - before + freed;
+}
+
 // A done frame's error message is whatever the executor wrote, up to the frame cap. The host looks a message up against
 // the pairs it handed over without serializing it: serializing 1 MiB of a three-byte character and control characters
-// costs about 12 MiB of heap. The 4 MiB heap bound fails that lookup by 3x and does not depend on timing. The handed-pair
-// behaviour is covered by the tests above that name a handed pair (a pair the host handed over stays minted, a composed
-// child's handed timeout, the unsupported-feature pair, and a handed pair not carrying over to the next job).
+// costs about 9 MB of heap. The handed-pair behaviour is covered by the tests above that name a handed pair (a pair the
+// host handed over stays minted, a composed child's handed timeout, the unsupported-feature pair, and a handed pair not
+// carrying over to the next job).
 test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of heap", () => {
-  const message = "€".repeat(349_525) + "\x01".repeat(699_051); // 1 MiB of UTF-16 units
-  assert.equal(message.length, 1_048_576);
-  const d = createDispatch();
-  d.begin("bytes");
-  assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
-  const done = {
-    t: "done",
-    outcome: { ok: false, error: { code: "trap", message, minted: true } },
-    stray: false,
+  const checkOf = (message: string) => () => {
+    const d = createDispatch();
+    d.begin("bytes");
+    assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
+    const error = { code: "trap", message, minted: true };
+    const v = d.accept({ t: "done", outcome: { ok: false, error }, stray: false }, true);
+    if (v.k !== "done") assert.fail(JSON.stringify(v).slice(0, 200));
   };
-  const heap = process.memoryUsage().heapUsed;
-  const v = d.accept(done, true);
-  const grew = process.memoryUsage().heapUsed - heap;
-  assert.equal(v.k, "done", JSON.stringify(v).slice(0, 200));
-  assert.ok(grew < 4 * 1024 * 1024, "heapUsed grew by " + grew + " bytes");
+  // structuredClone gives flat, on-heap strings, as a posted frame is; each big message is fresh (its last character
+  // differs), so nothing a check keeps per message carries over. The short message has the same first 4 KiB of UTF-8,
+  // so the cut does the same work.
+  const big = (i: number) =>
+    structuredClone("€".repeat(349_525) + "\x01".repeat(699_050) + String.fromCharCode(0x41 + i));
+  const bigs = [0, 1, 2, 3].map((i) => checkOf(big(i)));
+  assert.equal(big(0).length, 1_048_576); // 1 MiB of UTF-16 units
+  const small = checkOf(structuredClone("€".repeat(8_192)));
+  // What one check costs depends on whether V8 has optimized it yet (unoptimized, the cut alone is over 4 MiB), so each
+  // big call is measured against a short one just before it and only the difference counts. A tier-up between the two
+  // can only lower a difference, so the least of three never fails a correct check. A cost that scales with the
+  // message, such as serializing it (about 9 MB), is in every big call; a tier-up inside a pair can hide up to about
+  // 4 MB of it (#427).
+  bigs[0]?.();
+  small();
+  let extra = Number.POSITIVE_INFINITY;
+  for (const check of bigs.slice(1)) {
+    const s = allocated(small);
+    extra = Math.min(extra, allocated(check) - s);
+  }
+  assert.ok(
+    extra < 4 * 1024 * 1024,
+    "the 1 MiB message cost " + extra + " bytes more than a short one",
+  );
 });

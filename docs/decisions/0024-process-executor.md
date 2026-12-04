@@ -5,7 +5,8 @@ main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). The range of `memoryLimitBytes` amended by Nathan, 2026-12-03, issue
 #424 (section 5). The limit shell's kind amended by Nathan, 2026-12-03, issue #434 (sections 2, 4 and 7), with a probe
 that would let busybox stay left to issue #435, for slice 8. The growers' stop and the data-limit comparison of
-section 6 amended by Nathan, 2026-12-04, issue #247.
+section 6 amended by Nathan, 2026-12-04, issue #247. The stack limit and the `proof-memory-start` refusal ruled by
+Nathan, 2026-12-04, issue #247 (sections 2 and 6).
 
 ## Context
 
@@ -37,13 +38,18 @@ One child runs one job, with no reuse option (ruling 1). `size` warm spares that
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
 and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
 runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root. It makes the reach test
-(section 4), sets `ulimit -d`, `-t` 300, `-c` 0, in a preset the task limit (section 5) and, if slice 8 passes it, `-f`
-0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node through `/usr/bin/env -i`, so no
-variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
+(section 4), sets `ulimit -d`, `-s` 8192, `-t` 300, `-c` 0, in a preset the task limit (section 5) and, if slice 8
+passes it, `-f` 0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node through
+`/usr/bin/env -i`, so no variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
 `--disallow-code-generation-from-strings`, `--max-old-space-size=128` and `--openssl-config=/dev/null`, which do not
 hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`, and where `/etc/ssl` stays writable a library one
 child planted ran in the next (measured). A core file would hold a caller's input; a piped `core_pattern` ignores a
-limit of 0, and its handler decides (source; systemd-coredump 257 stores none). A shell without these limits (POSIX 2017
+limit of 0, and its handler decides (source; systemd-coredump 257 stores none). The stack limit is 8 MiB, soft and hard,
+for every child, whatever the host sets (ruling, Nathan, 2026-12-04, issue #247). Node's thread stacks follow
+`RLIMIT_STACK` and count against `RLIMIT_DATA`: on a host whose stack limit was 16 MiB a Node 24 child counted 638 to
+640 MiB at start against 600 MiB at 8 MiB, and the proof at the 896 MiB floor refused. With one stack limit the memory a
+child counts at start does not depend on the host's setting. A hard stack limit under 8 MiB fails the start
+(`shell-ulimit`), and a real child's main thread stack is capped at 8 MiB. A shell without these limits (POSIX 2017
 requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `gen/integrity.js` digest and
 protocol version; one of the last three that differs from the host's fails the start, so the core never records one
 compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself.
@@ -196,6 +202,9 @@ the JavaScript heap, to a stop the host plans.
    the limit, and are then refused one 64 MiB request. Each holds between 0.5 times (limit − 512 MiB) and 1 times the
    limit when refused, and both answer while both hold it. A death fails, so neither a heap abort nor one cgroup around
    all children passes.
+   When the host sees, before a canary grows, that what the canary counts at start leaves a stop below the band's low
+   edge, it refuses with `proof-memory-start` and does not grow it (ruling, Nathan, 2026-12-04, issue #247). The
+   catalogue holds 50 codes.
    The 32 MiB and the 64 MiB are constants of the proof, not options. V8 runs garbage collections when an allocation
    is refused, and a collection that has to map pages while less than one 16 MiB step of the data limit is left aborts
    the process ("Committing semi space failed"): a grower that grew until a step was refused died in 3 runs of 5 on
@@ -210,8 +219,9 @@ the JavaScript heap, to a stop the host plans.
 4. Each was given one descriptor too many and reports it closed, by `fstat`. Each reports an empty environment and, once
    it has used Node's thread pool, so that all its threads are up, CPU and core limits of 300 s and 0 and the task
    limit, from `/proc/self/limits`, which its permission flags name. The host also compares the data-limit row of its
-   own `/proc/<pid>/limits` read with the configured limit, soft and hard (`unlimited` for the control), and refuses
-   with `proof-limits` when they differ.
+   own `/proc/<pid>/limits` read with the configured limit, soft and hard (`unlimited` for the control), and the stack
+   row with 8 MiB, soft and hard, for every canary, the control's too, and refuses with `proof-limits` when either
+   differs.
 5. In the uid preset the helper (section 8) first reports its uids and capability sets, and makes each end. A shell run
    as a slot leaves a background process and exits, and the helper's kill has to leave no process of that uid, zombies
    included, within 1 s. Where pid 1 does not reap, startup refuses (ruling 14), so a default container whose host is
@@ -468,7 +478,8 @@ or stock Ubuntu.
 Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
 22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope. The growers' runs of
 2026-12-04 were 10 of 10 passes on Node 22.23.4 and on Node 24.22.3, each grower refused with 46.8 to 51.1 MiB of
-its limit free.
+its limit free. The stack limit's figures are from the design notes of 2026-12-04: five thread stacks at 16 MiB count
+40 MiB more than at 8 MiB, and 37 to 40 more were measured on Node 24 and 35 to 42 on Node 22.
 
 ## What slice 8 checks
 

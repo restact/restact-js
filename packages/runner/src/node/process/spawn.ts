@@ -1,0 +1,220 @@
+// The spawn of one child (ADR 0024 sections 2, 3 and 8, slice 6a): the limit shell with the child entry as its command,
+// started with no shell of the host's, an empty environment, "/" as its directory and a process group of its own, and
+// the start window that turns what the host sees of it into one outcome. Everything a child writes is hostile data.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, openSync, readFileSync } from "node:fs";
+import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
+import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
+import type { StartOutcome } from "../../process/start.ts";
+import type { HostFacts } from "./host.ts";
+import type { Launcher } from "./launchers.ts";
+
+export type SpawnSpec = Readonly<{
+  launcher: Launcher;
+  host: HostFacts;
+  mode: "test" | "skip";
+  dataBytes: number | "unlimited";
+  taskLimit?: number;
+  helperPid?: number;
+  extraDescriptor: boolean; // section 6 step 4: canaries only
+}>;
+
+export type Exit = { code: number | null; signal: string | null; atMs: number };
+export type Spawned = Readonly<{
+  id: string; // the random id
+  pid: number; // the spawned process's pid
+  argv: readonly string[]; // childArgv's output: what the host's /proc must show
+  write(bytes: Uint8Array): void;
+  closeStdin(): void;
+  onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
+  stderrHead(): string; // the first 4,096 bytes, raw
+  stderrBytes(): number; // every stderr byte seen, kept or not
+  exited: Promise<Exit>;
+  killGroup(): void; // SIGKILL to the process group
+}>;
+
+// The time and the timers the spawn module uses, so the start window is testable without a real wait.
+export type Clock = Readonly<{
+  now(): number;
+  setTimer(ms: number, fn: () => void): () => void; // returns the cancel function
+}>;
+const REAL_CLOCK: Clock = {
+  now: () => Date.now(),
+  setTimer(ms, fn) {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  },
+};
+
+export const STDERR_HEAD_BYTES = 4096;
+export const HELLO_MS = 10_000;
+// After the exit, how long the host waits for the pipes to close so the last stderr bytes arrive; a descendant that
+// keeps a pipe open cannot hold the caller.
+const DRAIN_MS = 200;
+
+let limitShell: string | undefined;
+// The script ships beside this module (dist/ or src/) and travels as one argument; it is never run as a file.
+function limitShellText(): string {
+  limitShell ??= readFileSync(new URL("./limit.sh", import.meta.url), "utf8");
+  return limitShell;
+}
+
+const noop = (): void => {};
+
+export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
+  const id = randomBytes(16).toString("hex");
+  const child = childArgv({
+    node: s.launcher.node,
+    root: s.launcher.root,
+    entry: s.host.entry,
+    id,
+  });
+  const input: ShellInput = {
+    mode: s.mode,
+    dataBytes: s.dataBytes,
+    ...(s.taskLimit === undefined ? {} : { taskLimit: s.taskLimit }),
+    hostPid: s.host.pid,
+    hostPidNamespace: s.host.pidNamespace,
+    ...(s.helperPid === undefined ? {} : { helperPid: s.helperPid }),
+    node: s.launcher.node,
+    root: s.launcher.root,
+    packageFiles: s.host.packageFiles,
+  };
+  const argv = spawnArgv(s.launcher.prefix, limitShellText(), shellArgs(input), child);
+  const [file, ...args] = argv;
+  if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");
+
+  // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
+  const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
+  let proc: ReturnType<typeof spawn>;
+  try {
+    // An argv array and no shell: no value is ever interpolated into a command line.
+    proc = spawn(file, args, {
+      cwd: "/",
+      // An undefined key keeps Node from adding NODE_V8_COVERAGE itself; an empty object would let it copy the variable in.
+      env: { NODE_V8_COVERAGE: undefined },
+      detached: true,
+      stdio: extra === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", extra],
+      shell: false,
+    });
+  } finally {
+    if (extra !== undefined) closeSync(extra);
+  }
+  proc.on("error", noop);
+  const pid = proc.pid;
+  const stdin = proc.stdin;
+  const stdout = proc.stdout;
+  const stderr = proc.stderr;
+  if (pid === undefined || stdin === null || stdout === null || stderr === null) {
+    throw new Error("restact: the child process did not start");
+  }
+  for (const stream of [stdin, stdout, stderr]) stream.on("error", noop);
+
+  const head: Buffer[] = [];
+  let kept = 0;
+  let seen = 0;
+  stderr.on("data", (chunk: Buffer) => {
+    seen += chunk.length;
+    const room = STDERR_HEAD_BYTES - kept;
+    if (room <= 0) return;
+    const part = chunk.length <= room ? chunk : chunk.subarray(0, room);
+    head.push(Buffer.from(part));
+    kept += part.length;
+  });
+
+  let gone = false;
+  const exited = new Promise<Exit>((resolve) => {
+    proc.once("exit", (code, signal) => {
+      gone = true;
+      const atMs = clock.now();
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        cancel();
+        resolve({ code, signal, atMs });
+      };
+      const cancel = clock.setTimer(DRAIN_MS, finish);
+      proc.once("close", finish);
+    });
+  });
+
+  return {
+    id,
+    pid,
+    argv: child,
+    write(bytes) {
+      stdin.write(bytes);
+    },
+    closeStdin() {
+      stdin.end();
+    },
+    onStdout(fn) {
+      stdout.on("data", (chunk: Buffer) => fn(chunk));
+    },
+    stderrHead: () => Buffer.concat(head).toString("utf8"),
+    stderrBytes: () => seen,
+    exited,
+    killGroup() {
+      // A negative pid signals a group: only the pid of the child spawned here, above 1, and only while the host has not
+      // seen it exit, since a pid can be reused once the child is reaped.
+      if (gone || !Number.isInteger(pid) || pid <= 1) return;
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // The group is already gone.
+      }
+    },
+  };
+}
+
+export type Started = Readonly<{
+  outcome: Promise<StartOutcome>;
+  // Every result the channel gave after "more", in order: ready, then reports, until a breach.
+  events: readonly FromCanary[];
+  channel: ProofChannel;
+}>;
+
+// Waits for the first child's hello. The outcome is the first of: the channel's ready or not-started, the child's
+// exit, or the window. A refused start has had its group killed; a child that has already exited is not signalled, and
+// a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
+export function awaitStart(
+  sp: Spawned,
+  host: Pick<HostFacts, "pin" | "integrity">,
+  o: { windowMs?: number; clock?: Clock } = {},
+): Started {
+  const clock = o.clock ?? REAL_CLOCK;
+  const windowMs = o.windowMs ?? HELLO_MS;
+  const channel = createProofChannel({ pin: host.pin, integrity: host.integrity });
+  const events: FromCanary[] = [];
+  let settle: (r: StartOutcome) => void = noop;
+  let settled = false;
+  const outcome = new Promise<StartOutcome>((resolve) => {
+    settle = (r) => {
+      if (settled) return;
+      settled = true;
+      cancelWindow();
+      if (r.k !== "ready" && r.k !== "exited") sp.killGroup();
+      resolve(r);
+    };
+  });
+  const cancelWindow = clock.setTimer(windowMs, () => {
+    settle({ k: "timeout", step: "hello", ms: windowMs });
+  });
+  sp.onStdout((chunk) => {
+    channel.push(chunk);
+    for (;;) {
+      const r = channel.next();
+      if (r.k === "more") return;
+      events.push(r);
+      if (r.k === "ready") settle({ k: "ready", pid: r.pid });
+      else if (r.k === "not-started") settle({ k: "not-started", why: r.why });
+      if (r.k === "not-started" || r.k === "breach") return;
+    }
+  });
+  void sp.exited.then((x) => {
+    settle({ k: "exited", code: x.code, signal: x.signal, stderrHead: sp.stderrHead() });
+  });
+  return { outcome, events, channel };
+}

@@ -42,6 +42,15 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
+import {
+  can,
+  expected,
+  observed,
+  type Pair,
+  shellLines,
+  status,
+  type Tree,
+} from "./process-reach-helpers.ts";
 
 const LINUX = process.platform === "linux" ? false : "the limit shell runs on Linux only";
 const OPTS = { skip: LINUX, timeout: 30_000 };
@@ -199,9 +208,6 @@ const skipInput = (over: Partial<ShellInput> = {}): ShellInput => ({
   ...over,
 });
 const CHILD = ["/bin/sh", REPORTER, "a b", "$HOME", "*"];
-
-const shellLines = (stderr: string): string[] =>
-  stderr.split("\n").filter((l) => l.startsWith("restact-limit/1 "));
 
 function reporterState(stderr: string) {
   const rows = stderr
@@ -442,7 +448,6 @@ test(
 
 // ---- Reach mode, on a fake package tree in the test's own temporary directory ----
 
-type Tree = { base: string; root: string; node: string; files: string[] };
 const bases: string[] = [];
 
 // A directory that is not /, for a spawn's working directory.
@@ -508,110 +513,6 @@ after(() => {
     rmSync(b, { recursive: true, force: true });
   }
 });
-
-const status = (key: string): string => {
-  const m = new RegExp("^" + key + ":\\s*(\\S+)", "m").exec(
-    readFileSync("/proc/self/status", "utf8"),
-  );
-  return m?.[1] ?? "";
-};
-const can = (p: string, mode: number): boolean => {
-  try {
-    accessSync(p, mode);
-    return true;
-  } catch {
-    return false;
-  }
-};
-const above = (p: string): string[] => {
-  const out: string[] = [];
-  for (let d = dirname(p); ; d = dirname(d)) {
-    out.push(d);
-    if (d === dirname(d)) return out;
-  }
-};
-
-// Every directory from a package file up to the root, the ones that hold only a subdirectory included.
-function dirsUnder(file: string, root: string): string[] {
-  const out: string[] = [];
-  for (let d = dirname(file); d.startsWith(root + "/"); d = dirname(d)) out.push(d);
-  return out;
-}
-
-// The regular files, to a depth of 4, that open to read under the two secret roots, hidden ones included.
-function secretFiles(): string[] {
-  const out: string[] = [];
-  const walk = (dir: string, depth: number): void => {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const n of names) {
-      const p = join(dir, n);
-      let st: ReturnType<typeof statSync>;
-      try {
-        st = statSync(p);
-      } catch {
-        continue;
-      }
-      if (st.isFile() && can(p, constants.R_OK)) out.push(p);
-      if (st.isDirectory() && depth < 4) walk(p, depth + 1);
-    }
-  };
-  for (const sr of ["/run/secrets", "/var/run/secrets"]) walk(sr, 1);
-  return out;
-}
-
-type Pair = [string, string];
-const byPair = (a: Pair, b: Pair): number => (a[0] + "\0" + a[1] < b[0] + "\0" + b[1] ? -1 : 1);
-
-// What the shell has to refuse for a same-uid host, computed in JavaScript from the test's own state: the id and
-// its detail (a path, a file index or a pid; "*" where only presence is pinned).
-function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: number }): Pair[] {
-  const out: Pair[] = [];
-  if (o.nnp) out.push(["no-new-privs", ""]);
-  if (/[^0]/.test(status("CapPrm"))) out.push(["cap-prm", "*"]);
-  const overflow = Number(readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim());
-  if (statSync("/dev/null").uid === UID && UID !== overflow) out.push(["dev-null-owner", "*"]);
-  for (const [who, pid] of [
-    ["host", o.host],
-    ["helper", o.helper],
-  ] as const) {
-    if (pid === undefined) continue;
-    out.push([who + "-signal", String(pid)], [who + "-environ", String(pid)]);
-  }
-  t.files.forEach((f, i) => {
-    if (can(f, constants.W_OK)) out.push(["package-append", String(i)]);
-  });
-  const holders = t.files.flatMap((f) => dirsUnder(f, t.root));
-  const others = [...new Set([t.root, t.node, ...holders, ...above(t.root), ...above(t.node)])];
-  for (const p of [...t.files, ...others]) {
-    if (lstatSync(p).isSymbolicLink()) out.push(["path-symlink", p]);
-    if (statSync(p).uid === UID) out.push(["owned-mount", p]);
-  }
-  for (const p of others) if (can(p, constants.W_OK)) out.push(["path-writable", p]);
-  for (const p of secretFiles()) out.push(["secret-readable", p]);
-  return out.sort(byPair);
-}
-
-function observed(stderr: string): Pair[] {
-  const out: Pair[] = [];
-  for (const l of shellLines(stderr)) {
-    const m = /^restact-limit\/1 refuse (\S+)(.*)$/.exec(l);
-    if (!m?.[1]) continue;
-    const rest = m[2] ?? "";
-    const path = /(?:^| )path=(.*)$/.exec(rest)?.[1];
-    const file = /(?:^| )file=(\d+)(?: |$)/.exec(rest)?.[1];
-    const pid = /(?:^| )pid=(\d+)(?: |$)/.exec(rest)?.[1];
-    out.push([
-      m[1],
-      m[1] === "cap-prm" || m[1] === "dev-null-owner" ? "*" : (path ?? file ?? pid ?? ""),
-    ]);
-  }
-  return out.sort(byPair);
-}
 
 const CONTROL_IDS = new Set(SPEC.attempts.filter((a) => a.kind === "control").map((a) => a.id));
 

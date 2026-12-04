@@ -277,13 +277,24 @@ describe("a non-reader's import write gets the free path's answer (#404)", () =>
 
   // The anonymous branches the unheld short-name test above never reaches. Each compares the hidden path with a live
   // free-path baseline, so the hidden answer is pinned to the free path's, not to a literal.
-  const HTTP = { kind: "action", httpVerb: { requestHeaders: [], produces: [], redirects: "none" } };
+  const HTTP = {
+    kind: "action",
+    httpVerb: { requestHeaders: [], produces: [], redirects: "none" },
+  };
   // An HTTP verb holds every write until return; it sets a subject at a free and at a hidden path.
   const heldPair = async (max: number | undefined, name: string) => {
-    const r = sRig(PAIR, { configured: false, http: true, ...(max ? { maxObjectBytes: max } : {}) });
+    const r = sRig(PAIR, {
+      configured: false,
+      http: true,
+      ...(max ? { maxObjectBytes: max } : {}),
+    });
     await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN });
     await seed(r.inner, "/hid/x", { owner: "alice", policy: HIDDEN });
-    await putRaw(r, "a/b:h", { owner: "alice", policy: { execute: ["public"] }, declarations: HTTP });
+    await putRaw(r, "a/b:h", {
+      owner: "alice",
+      policy: { execute: ["public"] },
+      declarations: HTTP,
+    });
     let seen: string[] = [];
     r.use(async (o: Obj, c) => {
       seen = [
@@ -294,20 +305,27 @@ describe("a non-reader's import write gets the free path's answer (#404)", () =>
       return "made";
     });
     const res = await r.call("POST", "/a/b:h", { body: "x" });
-    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired): " + (await res.clone().text()));
-    return seen;
+    assert.equal(
+      r.imports().length,
+      1,
+      "the verb ran (the intercept fired): " + (await res.clone().text()),
+    );
+    // The refusal must leave the verb's own answer; a frame-ending refusal would turn the hidden path into a 403.
+    return [...seen, res.status] as [string, string, number];
   };
 
   it("a held anonymous setSubjectAt gets the free path's forbidden at a hidden path", async () => {
-    const [free, hidden] = await heldPair(undefined, "for");
+    const [free, hidden, status] = await heldPair(undefined, "for");
     assert.equal(free, "forbidden");
     assert.equal(hidden, free);
+    assert.equal(status, 201);
   });
 
   it("a held anonymous name too big for an object gets the free path's forbidden at a hidden path", async () => {
-    const [free, hidden] = await heldPair(64, "n".repeat(60));
+    const [free, hidden, status] = await heldPair(64, "n".repeat(60));
     assert.equal(free, "forbidden");
     assert.equal(hidden, free);
+    assert.equal(status, 201);
   });
 
   it("an unheld anonymous name too big for an object gets the free path's forbidden at a hidden path", async () => {

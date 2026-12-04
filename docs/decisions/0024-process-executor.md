@@ -4,7 +4,8 @@ Status: Accepted by Nathan, 2026-11-28, for #247, under [ADR 0023](0023-executor
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). The range of `memoryLimitBytes` amended by Nathan, 2026-12-03, issue
 #424 (section 5). The limit shell's kind amended by Nathan, 2026-12-03, issue #434 (sections 2, 4 and 7), with a probe
-that would let busybox stay left to issue #435, for slice 8.
+that would let busybox stay left to issue #435, for slice 8. The growers' stop and the data-limit comparison of
+section 6 amended by Nathan, 2026-12-04, issue #247.
 
 ## Context
 
@@ -187,11 +188,18 @@ before #279; slice 7 measures it. The clamp has to bind first: a verb that meets
 
 A limit is shown by behaviour, never read from configuration. Canaries run the argv of real children, but for the
 control's limit argument, `unlimited`. They learn their mode over the channel, and grow in touched 16 MiB buffers off
-the JavaScript heap.
+the JavaScript heap, to a stop the host plans.
 
-1. The control, without `-d`, reaches 1.25 times the limit, so no refusal for another cause passes for ours.
-2. Two canaries at once each grow until refused, between 0.5 times (limit − 512 MiB) and 1 times the limit, and both
-   answer while both hold it. A death fails, so neither a heap abort nor one cgroup around all children passes.
+1. The control, without `-d`, reaches 1.25 times the limit, so no refusal for another cause passes for ours. It is
+   granted the same 64 MiB request.
+2. Two canaries at once each grow to a stop the host plans from its own read of the canary's `VmData`, 32 MiB short of
+   the limit, and are then refused one 64 MiB request. Each holds between 0.5 times (limit − 512 MiB) and 1 times the
+   limit when refused, and both answer while both hold it. A death fails, so neither a heap abort nor one cgroup around
+   all children passes.
+   The 32 MiB and the 64 MiB are constants of the proof, not options. V8 runs garbage collections when an allocation
+   is refused, and a collection that has to map pages while less than one 16 MiB step of the data limit is left aborts
+   the process ("Committing semi space failed"): a grower that grew until a step was refused died in 3 runs of 5 on
+   Node 22.23.4 (measured).
 3. One is sent into a loop and ended as in section 8, and the other still answers. Then `maxProcesses` canaries are up,
    `size` of them looping, and all are ended at once. Before an end the host finds the child itself in its own `/proc`:
    one process whose command line begins with the child's own, Node first and the random id in it (a launcher's client
@@ -201,7 +209,9 @@ the JavaScript heap.
    by its start time in the host's `/proc`, and in the bubblewrap preset the namespace's init is gone too.
 4. Each was given one descriptor too many and reports it closed, by `fstat`. Each reports an empty environment and, once
    it has used Node's thread pool, so that all its threads are up, CPU and core limits of 300 s and 0 and the task
-   limit, from `/proc/self/limits`, which its permission flags name.
+   limit, from `/proc/self/limits`, which its permission flags name. The host also compares the data-limit row of its
+   own `/proc/<pid>/limits` read with the configured limit, soft and hard (`unlimited` for the control), and refuses
+   with `proof-limits` when they differ.
 5. In the uid preset the helper (section 8) first reports its uids and capability sets, and makes each end. A shell run
    as a slot leaves a background process and exits, and the helper's kill has to leave no process of that uid, zombies
    included, within 1 s. Where pid 1 does not reap, startup refuses (ruling 14), so a default container whose host is
@@ -456,7 +466,9 @@ shell in skip mode, a shell of another kind installed under the name dash or bas
 or stock Ubuntu.
 
 Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
-22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope.
+22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope. The growers' runs of
+2026-12-04 were 10 of 10 passes on Node 22.23.4 and on Node 24.22.3, each grower refused with 47 to 51 MiB of its limit
+free.
 
 ## What slice 8 checks
 

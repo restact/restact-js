@@ -410,9 +410,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "reach-limit-shell": {
     cause: (v) =>
-      "the limit shell at " +
+      "the limit shell's /proc/$$/exe reads " +
       val(v, "path") +
-      " is neither dash nor bash, and the reach test trusts only those two",
+      ", whose last component is not exactly dash or bash; the reach test trusts only those two",
     fix: () => "make `/bin/sh` dash or bash; on Alpine, `apk add dash-binsh`",
     optOut: "general",
   },

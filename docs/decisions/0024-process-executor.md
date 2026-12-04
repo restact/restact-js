@@ -123,17 +123,18 @@ path and its fixes (ruling 18). bubblewrap, which binds no `/run`, meets it triv
 a uid-preset pod that exposes the commonest credentials, and is a tripwire, not a boundary, as the docs say.
 
 What the shell cannot tell apart it refuses: a limit shell that is neither dash nor bash (`readlink /proc/$$/exe`, the
-last component exactly `dash` or `bash`; code `reach-limit-shell`), a capability that gives no reach, a layer the wrapper discards, an
-unrelated writable mount of the package's file system, a `chroot` into a plain directory, a sticky directory above the
-package, a symbolic link, the machine's root in a container with nodes of its own. An attempt that works, or a control
-that does not, ends the shell before Node runs, with a line on stderr: the pool rejects at startup, and later that start
-has failed. #247 has each way by which an escape got past an earlier form of the test, every one refused, and what
-started.
+last component exactly `dash` or `bash`; code `reach-limit-shell`), a capability that gives no reach, a layer the
+wrapper discards, an unrelated writable mount of the package's file system, a `chroot` into a plain directory, a sticky
+directory above the package, a symbolic link, the machine's root in a container with nodes of its own. An attempt that
+works, or a control that does not, ends the shell before Node runs, with a line on stderr: the pool rejects at startup,
+and later that start has failed. #247 has each way by which an escape got past an earlier form of the test, every one
+refused, and what started.
 
 The limit shell has to be dash or bash because busybox 1.38.0 decides `test -r`, `-w` and `-x` from mode bits without
 asking the kernel (source): it passes a directory or the Node binary that an ACL makes writable and calls a path on a
-read-only mount writable. dash and bash call `faccessat` with `AT_EACCESS` (source). On Alpine the fix is `apk add
-dash-binsh`; elsewhere `/bin/sh` is made dash or bash. A `touch -c` probe that would let busybox stay is #435, for slice 8.
+read-only mount writable. dash built with `HAVE_FACCESSAT` and bash's `sh_eaccess` call `faccessat` with `AT_EACCESS`
+(source; that a musl build of dash defines it is inferred). On Alpine the fix is `apk add dash-binsh`; elsewhere
+`/bin/sh` is made dash or bash. A `touch -c` probe that would let busybox stay is #435, for slice 8.
 
 Not shown: the network, loopback services included; sibling children; survivors; a cgroup file system the child can
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
@@ -327,10 +328,11 @@ wrapper's own and holds no secret: in bubblewrap the child reads it in `/proc/1/
 name Node and the package inside it, by default the host's real paths, absolute, normalised (no empty segment, `.` or
 `..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
 
-It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`, `readlink`, a `/proc` of its own, Node
-and the host's version of the package, read-only, and has everything inside gone within 1 s of a group `SIGKILL`, or of
-`end`. With `end`, the spawned process exits only once the command inside has ended, unless it is killed itself. The
-deployment docs hold a container recipe (#247 has its flags and `end`), and say that it needs `trustedLauncher`.
+It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`,
+`readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything inside gone
+within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command inside has
+ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and `end`), and say
+that it needs `trustedLauncher`.
 
 ### 8. The end
 
@@ -406,7 +408,7 @@ escaped verb can write the line, and it gains a wrong code for its own call.
 | Channel       | stdin and stdout, a blocking read; stray output kills a call                                                                                        | descriptor 3: containers and sudo drop it. Node IPC: no synchronous read, and the V8 deserializer. Threads in the child: still need this channel                                                                                                                    |
 | Reuse         | one job per child; about 200 ms of CPU a frame                                                                                                      | shared children: an escape stays for later callers. Per tenant: idle tenants hold memory                                                                                                                                                                            |
 | Memory        | `RLIMIT_DATA` a process and `taskLimit` processes; more is not bounded                                                                              | cgroup: often not delegated in containers. `RLIMIT_AS`: stops Node before it bounds. Polling RSS: no limit. `--v8-pool-size=1`: slower compiles                                                                                                                     |
-| Reach test    | the limit shell, in every child; about 5 ms, and an unrelated writable mount is refused                                                             | JavaScript: its flags fail the attempts. A second Node: another start. Canaries alone: a wrapper can change later. `chmod` or error text: changes what is tested, or varies by libc                                                                                 |
+| Reach test    | the limit shell, in every child; about 5 ms and one `readlink` for its own kind (3 ms), and an unrelated writable mount is refused                  | JavaScript: its flags fail the attempts. A second Node: another start. Canaries alone: a wrapper can change later. `chmod` or error text: changes what is tested, or varies by libc                                                                                 |
 | Identity      | the host's pid namespace, the child's command line and `NSpid`; a host that cannot see its children is refused                                      | start times: a time namespace shifts them. The id alone: the launcher's client has it too                                                                                                                                                                           |
 | Launcher      | presets, whose argv the package owns, and the operator's own behind an opt-out; distributions' faults are the package's                             | the test alone: nothing shows its list complete. The attempts alone: an escape writes what later children run. A function per spawn: unproven answers. A group kill only: no containers. A supervisor in the wrapper: an escape kills it                            |
 | Preset        | by name, `"bubblewrap"` unless named                                                                                                                | falling back from bubblewrap to the uid: a host loses containment with no change of its own                                                                                                                                                                         |
@@ -448,9 +450,10 @@ Throwaway probes on one Linux x64 machine, 2026-11-24, as uid 1000 at Yama scope
 bubblewrap 0.13.1 (not set-uid), rootless podman 6.1.4, systemd 262, and a stand-in package. The uid preset and its
 helper ran as a Debian container's root there, the helper on 2026-11-25. "Source" is bubblewrap 0.13.1 and Linux 6.12,
 or the version named, read and not run. Not shown: other distributions, bubblewrap versions and `/usr` layouts, a
-distribution's Node in the preset, AppArmor's limit on user namespaces, dash as the limit shell, busybox as the limit shell in skip mode, Docker,
-Kubernetes, sudo, `memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the
-CI runner's image or stock Ubuntu.
+distribution's Node in the preset, AppArmor's limit on user namespaces, dash as the limit shell, busybox as the limit
+shell in skip mode, a shell of another kind installed under the name dash or bash, Docker, Kubernetes, sudo,
+`memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the CI runner's image
+or stock Ubuntu.
 
 Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
 22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope.

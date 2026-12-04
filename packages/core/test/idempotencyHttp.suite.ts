@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { connect } from "node:net";
 import { after, before, describe, it, mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type {
@@ -893,6 +894,63 @@ export function idempotencySuite(a: Adapter) {
       } finally {
         await r.close();
       }
+    });
+
+    // The core waits for a claim that may still land, then releases again; a store that never answers must not hold the
+    // response past requestTimeoutMs plus the 5 s settle bound. The timer backstop fails the test instead of hanging it.
+    const NEVER = new Promise<never>(() => {});
+    const BOUND_MS = 200 + 5000 + 4000;
+    const bounded504 = async (ledger: RequestLedger, why: string) => {
+      const r = await rig(a, "runner", { ledger, requestTimeoutMs: 200 });
+      let backstop: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await r.deploy("a:rand", Q, SRC.rand);
+        const t0 = Date.now();
+        const first = await Promise.race([
+          call(r, "a:rand", { key: key() }),
+          new Promise<never>((_, rej) => {
+            backstop = setTimeout(
+              () => rej(new Error(`no response within ${BOUND_MS} ms: ${why}`)),
+              BOUND_MS,
+            );
+          }),
+        ]);
+        assert.equal(first.status, 504, first.text);
+        assert.ok(Date.now() - t0 < BOUND_MS, "answered within the deadline plus the settle bound");
+        // The host is still responsive: an unkeyed request does not touch the ledger.
+        const plain = await call(r, "a:rand");
+        assert.equal(plain.status, 200, plain.text);
+      } finally {
+        clearTimeout(backstop);
+        // A core that holds the request forever must fail on the assertion above, not hang the close.
+        await Promise.race([r.close(), sleep(3000)]);
+      }
+    };
+
+    it("a claim that never settles: 504 within the deadline plus the settle bound, the host still answers", async () => {
+      const rec = recordingLedger({ claim: () => NEVER });
+      await bounded504(rec.ledger, "claim never settles");
+      assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
+      assert.ok(rec.releases.length >= 1, "the core released the claim it could not see");
+    });
+
+    it("a release that never settles: 504 within the deadline plus the settle bound, the host still answers", async () => {
+      const rec = recordingLedger({
+        claim: async (c, inner) => {
+          await inner.claim(c);
+          return NEVER;
+        },
+      });
+      const ledger: RequestLedger = {
+        ...rec.ledger,
+        release: (...x) => {
+          rec.ledger.release(...x); // record the call, then never answer
+          return NEVER;
+        },
+      };
+      await bounded504(ledger, "release never settles");
+      assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
+      assert.ok(rec.releases.length >= 1, "the hanging release was reached");
     });
   });
 

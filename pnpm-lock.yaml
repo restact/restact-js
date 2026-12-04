@@ -230,6 +230,18 @@ importers:
         specifier: 6.2.18
         version: 6.2.18
 
+  examples/two-principal-node:
+    dependencies:
+      '@restact/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@restact/runner':
+        specifier: workspace:*
+        version: link:../../packages/runner
+      jose:
+        specifier: 6.2.18
+        version: 6.2.18
+
   packages/core:
     dependencies:
       jose:

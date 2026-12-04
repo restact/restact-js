@@ -50,8 +50,9 @@ export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   declarations: over.code === undefined ? cur.declarations : asScript(cur.declarations),
   owner: cur.owner,
   ...(cur.policy ? { policy: cur.policy } : {}),
-  // Carried so a policy write or a repin does not erase who wrote the code and declarations.
-  ...(cur.codeBy === undefined ? {} : { codeBy: cur.codeBy }),
+  // Carried so a policy write or a repin keeps the writers. A code write drops codeBy: the caller sets it, and a
+  // write by a caller the server did not record must not leave the previous author standing (restact#242).
+  ...(over.code === undefined && cur.codeBy !== undefined ? { codeBy: cur.codeBy } : {}),
   ...(cur.declBy === undefined ? {} : { declBy: cur.declBy }),
   lang: cur.lang,
   code: cur.code,

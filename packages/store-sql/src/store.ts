@@ -436,14 +436,26 @@ export function sqlStore(
     },
   };
 
-  // The writers sit in `extra`; only a string counts, so a malformed row reads as unrecorded (not owned).
+  // The writers sit in `extra`; only a string counts, and an extra that is missing or unparseable reads as no writers
+  // (not owned) rather than failing the listing.
   const writers = (r: Row): { codeBy?: string; declBy?: string } => {
     if (r.extra == null) return {};
-    const x = json(r.extra) as { codeBy?: unknown; declBy?: unknown } | null;
+    let x: { codeBy?: unknown; declBy?: unknown } | null;
+    try {
+      x = json(r.extra) as typeof x;
+    } catch {
+      return {};
+    }
     return {
       ...(typeof x?.codeBy === "string" ? { codeBy: x.codeBy } : {}),
       ...(typeof x?.declBy === "string" ? { declBy: x.declBy } : {}),
     };
+  };
+
+  // A stored writer that is not a string must not reach a record; header() adds the string ones back.
+  const withoutWriters = (x: unknown): object => {
+    const { codeBy: _c, declBy: _d, ...rest } = (x ?? {}) as Record<string, unknown>;
+    return rest;
   };
 
   const header = (r: Row): VerbHeader => ({
@@ -698,7 +710,7 @@ export function sqlStore(
             ([r]): VerbRecord | undefined =>
               r && {
                 // `extra` first, so a stored field can never replace a column's.
-                ...(json(r.extra) as object),
+                ...withoutWriters(json(r.extra)),
                 ...header(r),
                 lang: r.lang as string,
                 code: bytes(r.code),

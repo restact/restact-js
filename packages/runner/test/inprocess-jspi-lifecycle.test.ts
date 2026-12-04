@@ -75,7 +75,15 @@ test("close() answers a queued call unavailable, ends a suspended one at its dea
   skip,
 }, async () => {
   const r = await makeJ({ asyncImports: true, maxSuspended: 1 });
+  // One completed call first, so the suspended call's 600 ms deadline does not pay the cold load.
+  okV(
+    await r.invoke(GET, enc(""), {
+      deadlineMs: D,
+      imports: { object: { get: async () => text("warm") } },
+    }),
+  );
   const entered: string[] = [];
+  const start = performance.now();
   const running = held(r, entered, "running", 600);
   await until(() => entered.length === 1, "the first call to suspend");
   const queued = held(r, entered, "queued");
@@ -88,7 +96,7 @@ test("close() answers a queued call unavailable, ends a suspended one at its dea
   assert.ok(performance.now() - t0 < 1_500, "the queued call waited past close()");
   const e = err((await within(running.p, 5_000)) as never);
   assert.equal(e.code, "timeout");
-  assert.ok(performance.now() - t0 >= 400, "the suspended call ended before its deadline");
+  assert.ok(performance.now() - start >= 550, "the suspended call ended before its deadline");
   assert.deepEqual(entered, ["running"], "the queued call started");
   assert.equal(err(await r.invoke(GET, enc(""), { deadlineMs: D })).code, "unavailable");
   await r.close();
@@ -122,24 +130,22 @@ async function jspiModules() {
   return { modules, state };
 }
 
-test("a JSPI spare that fails to build costs at most one call, and frees its place", {
+test("a JSPI call whose own build fails answers the load failure and frees its place", {
   skip,
 }, async () => {
   const { modules, state } = await jspiModules();
   const r = await makeJ({ asyncImports: true, maxSuspended: 1, wasm: { modules } });
-  okV(await r.invoke(verb("return 'up'"), enc(""), { deadlineMs: 5_000 }));
-  await settle(1_000); // the first spare finishes building
+  // Armed before the first call, so that call's own take() hits the failure; the cold runner has no spare yet.
   state.armed = true;
-  const outcomes = [];
-  for (let i = 0; i < 4; i++) {
-    outcomes.push(await r.invoke(verb("return 'up'"), enc(""), { deadlineMs: 5_000 }));
-  }
-  assert.equal(state.thrown, 1, "the injected failure must have fired once");
-  const failures = outcomes.filter((o) => !o.ok);
-  assert.ok(failures.length <= 1, "one failed build must not poison later calls");
-  for (const o of failures) assert.equal(err(o).code, "unavailable");
-  // With one place, a leaked place would have made the later calls wait out their deadlines.
-  assert.equal(outcomes.at(-1)?.ok, true);
+  const first = err(await r.invoke(verb("return 'up'"), enc(""), { deadlineMs: 5_000 }));
+  assert.equal(state.thrown, 1, "the injected failure was not hit by the call's own build");
+  assert.equal(first.code, "unavailable");
+  assert.equal(first.minted, true);
+  // With one place, a leaked place would make this call wait out its deadline.
+  const t0 = performance.now();
+  assert.equal(okV(await r.invoke(verb("return 'up'"), enc(""), { deadlineMs: 5_000 })), "up");
+  assert.ok(performance.now() - t0 < 4_000, "the next call waited for a place");
+  assert.equal(state.thrown, 1);
   await r.close();
 });
 

@@ -89,6 +89,8 @@ const modules = {
 
 // One runner for every /queue request, so a call that waits for a place is woken by another request's call finishing.
 let shared;
+let active = 0;
+let peak = 0;
 const queued = async (id) => {
   shared ??= createRunner({ wasm: { modules }, maxSuspended: 1 });
   const wait = () => new Promise((res) => setTimeout(res, 300));
@@ -99,9 +101,12 @@ const queued = async (id) => {
       deadlineMs: 20_000,
       imports: {
         identity: {
+          // Calls inside an import at once: with one place the peak is 1 only if the cap held.
           subject: async () => {
+            peak = Math.max(peak, ++active);
             await wait();
-            return id;
+            active--;
+            return `${id}:${peak}`;
           },
         },
       },

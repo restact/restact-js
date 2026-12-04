@@ -36,8 +36,8 @@ const code = await withWorkerd(pkg, modules, async (port, signal) => {
   );
   console.log(`queue: ${qa} ${qb}`);
   return (
-    qa === "done:a" &&
-    qb === "done:b" &&
+    qa === "done:a:1" &&
+    qb === "done:b:1" &&
     res.ok &&
     !body.includes("FAIL") &&
     body.includes("ok asyncImports is true") &&

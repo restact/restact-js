@@ -1,5 +1,6 @@
-// The workerd side of the core smoke. The runner's wasm cores (both builds of the js runner) arrive as WebAssembly.Module through the capnp
-// config; createRunner rejects a set that differs from gen/integrity.js. Built once, at module scope.
+// The workerd side of the core smoke. The runner's wasm cores (both builds of the js runner) arrive as
+// WebAssembly.Module through the capnp config; createRunner rejects a set that differs from gen/integrity.js. Built
+// once, at module scope.
 import c1 from "../../../runner/gen/js_runner.core.wasm";
 import c2 from "../../../runner/gen/js_runner.core2.wasm";
 import c3 from "../../../runner/gen/js_runner.core3.wasm";

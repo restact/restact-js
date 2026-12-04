@@ -43,6 +43,7 @@ export const REQUIRED_FEATURES: string[] = [
   "source-languages",
   "typed-values",
   "verb-object-query",
+  "verb-owned-by-caller",
   "verb-reference-deployment",
 ];
 

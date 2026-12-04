@@ -80,7 +80,11 @@ describe("readHostState, the host's own reads of the found process", () => {
         const h = readHostState({ pid, startTime: startTimeOf(pid) });
         assert.equal(h.pid, pid);
         assert.equal(h.fd3, "closed", show(h));
-        assert.equal(h.environ, "", show(h));
+        // Node hands NODE_V8_COVERAGE to every child of a process run for coverage, whatever env it is given, so the
+        // expected text is the test's own read; without coverage it is empty.
+        const environ = readFileSync("/proc/" + String(pid) + "/environ", "latin1");
+        assert.equal(h.environ, environ, show(h));
+        if (process.env["NODE_V8_COVERAGE"] === undefined) assert.equal(h.environ, "", show(h));
         const own = parseLimits(readFileSync("/proc/" + String(pid) + "/limits", "utf8"));
         assert.ok(own !== undefined, "the test's own parse of the limits table");
         assert.deepEqual(h.limits, own);

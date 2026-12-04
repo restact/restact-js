@@ -56,7 +56,18 @@ const MINTED: Record<string, [number, string?]> = {
   unavailable: [503, UNAVAILABLE],
 };
 
-export function settle(e: { code: string; message: string; minted: boolean }): Settled {
+// ADR 0032 section 4: the four deploy refusals of a verify-gated verb, the server's alone while webhook verification is on.
+const WEBHOOK_ONLY = new Set([
+  "secret-not-mount",
+  "secret-denied",
+  "secret-not-bound",
+  "secret-too-short",
+]);
+
+export function settle(
+  e: { code: string; message: string; minted: boolean },
+  webhooks = false,
+): Settled {
   const { code, message } = e;
   // Minted or not, an undeployed verb is the caller's miss (l.1233-1235).
   if (code === "verb-not-deployed") return { status: 404, code: "not-found", detail: message };
@@ -78,7 +89,7 @@ export function settle(e: { code: string; message: string; minted: boolean }): S
   if (Object.hasOwn(OWN, code)) {
     return { status: OWN[code as keyof typeof OWN], code, detail: message };
   }
-  if (SERVER_ONLY.has(code)) {
+  if (SERVER_ONLY.has(code) || (webhooks && WEBHOOK_ONLY.has(code))) {
     return {
       status: 422,
       code: "invalid-input",

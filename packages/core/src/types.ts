@@ -140,6 +140,13 @@ export interface ArtifactStore {
 
 // ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a
 // ledger reads no clock.
+export type WebhookAudit = { route: string; scheme: string; reason: string };
+export type WebhooksOptions = {
+  ledger: RequestLedger;
+  maxBytes?: number;
+  deliveriesPerDay?: number;
+  audit?: (record: WebhookAudit) => void;
+};
 export type LedgerKind = "idempotency" | "webhook";
 export type LedgerReplay = { status: number; headers: [string, string][]; body: Uint8Array };
 export type IdempotencyOptions = {
@@ -409,6 +416,10 @@ export type CoreOptions<H = unknown> = {
   // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
   // 65536 entries and 256 MiB in total.
   idempotency?: IdempotencyOptions;
+  // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
+  // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
+  // default); deliveriesPerDay a safe integer from 1 (default 65536).
+  webhooks?: WebhooksOptions;
   // ADR 0027: whether a verb definition needs an existing object it is bound to. Absent: "strict" when the provider is
   // configured, "implicit" otherwise. "strict" needs a store pair with putBound, anchors, anchored and (with
   // authentication) foreignBelow; "implicit" with authentication lets any deployer bind a verb above another

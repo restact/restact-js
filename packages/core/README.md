@@ -249,6 +249,8 @@ A stored record can come from another host, so every rule fails closed. A `grant
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
 value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
 `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
+Setting `webhooks` accepts the `verify` deploy parameters, but a verify-gated verb stays `501` and out of discovery
+until the delivery pipeline is advertised (see [Webhook verification](#webhook-verification)).
 A record whose `declarations` is null or not an object is malformed: `500` `internal` for a caller with authority, before
 the two `501` holds; one whose `lang` and `imports` disagree is `500` after them. A record whose header getter throws is
 a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them
@@ -256,7 +258,7 @@ answers `500` or `503`, and a deploy whose `calls` names one is refused with the
 does not reject on either. Invocation and a write-policy change on a record with a throwing getter answer `503`.
 
 A redeploy (`POST /v1/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
-carries `verify` is `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
+carries `verify` is, on a core without `webhooks`, `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
 every authority decision (write policy, strict binding), so a caller refused earlier learns nothing of the record. A
 record whose declarations cannot be read answers `503` `unavailable`. A redeploy or code replacement over a record whose
 `declarations` is null or not an object proceeds, since it cannot carry `verify`. The redeploy writes the new
@@ -1205,8 +1207,8 @@ curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
 
 Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
 below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is
-a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; the core never advertises it, and
-a redeploy or code replacement of such a record is `501` too. `httpVerb` in discovery and `meta` is what the frame
+a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; a core without `webhooks` never advertises it, and
+a redeploy or code replacement of such a record is `501` too (while `webhooks` is unset). `httpVerb` in discovery and `meta` is what the frame
 enforces: a stored redirect grant that is not one of the three shows `none`. On a host without `httpVerbs`, `meta` omits
 `httpVerb`.
 `createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
@@ -1404,6 +1406,54 @@ delete such objects. A crash between a backend `put` and the end of the request 
 which the host's backend sweeps. So can a store write that throws or runs past the deadline (one unreferenced version
 in the backend): the request answers `503` or `504` while the write may still land. The rules are in
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
+
+## Webhook verification
+
+```ts
+const core = createCore({
+  // ...
+  httpVerbs: {},
+  secrets: { mounts: ["ws/{id}/secrets/{id}"], backend },
+  webhooks: { ledger: store.ledger }, // a durable RequestLedger
+});
+```
+
+`webhooks` turns on the deploy parameters `verify` and `verify_secret`, which declare a verb as a signed-delivery receiver.
+Gated verbs answer `501` and stay out of discovery until the delivery pipeline is advertised; this section covers the
+option and the deploy checks.
+
+Options:
+
+- `ledger`: a [request ledger](#the-request-ledger) whose `durable` is `true`. `memoryLedger()` is refused, since a
+  replay record a restart forgets would run a captured delivery again.
+- `maxBytes`: an integer from 1 to 12 MiB (the default) for the content a delivery may carry.
+- `deliveriesPerDay`: a safe integer of at least 1 (default 65536), the owner's account of deliveries per UTC day.
+- `audit`: a function that receives `{ route, scheme, reason }`.
+
+`createCore` throws a `TypeError` naming the cause when `webhooks` is not an object, `httpVerbs` or `secrets` is absent,
+the ledger is missing or not durable, or a member is out of range.
+
+Deploy parameters, recognized only while `webhooks` is set (otherwise they are `400` unrecognized parameters):
+`verify=<github|slack|standard-webhooks|stripe>` with `verify_secret=<reference>`, or `verify=none` to clear the gate.
+A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
+
+1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
+   route, `redirects` is `none`, `exec` is `public` (the signature check is the sender's authentication), the deployer is
+   not anonymous, and the scheme is one the core implements.
+2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
+3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
+   `verify=none`.
+4. `403` with the first that applies: `secret-not-mount` (the reference is not under a mount), `secret-denied` (the
+   deployer may not read it, or it does not exist), `secret-not-bound` (the reference's `verifiers` member does not list
+   this route and the deployer) or `secret-too-short` (the key is under 16 bytes, or a `standard-webhooks` key that does
+   not decode). A secrets backend that fails is `503` and nothing deploys.
+
+A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration and checks items 1 and 4 again,
+so an owner who removes the route from `verifiers` stops the next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
+When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
+`meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
+while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`. The design is in
+[ADR 0032](../../docs/decisions/0032-webhook-verification.md).
 
 ## Verbs: resolution and invocation
 

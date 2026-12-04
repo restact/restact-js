@@ -34,7 +34,7 @@ const storedVerify = (rec: Awaited<ReturnType<typeof verbRecord>>) =>
     ?.verify;
 const NEW = prog(["out", "new"]);
 const bobMayWrite = async (r: ReturnType<typeof whRig>) => {
-  assert.equal((await putPolicy(r, PATH, { write: ["sub:bob"] })).status, 200);
+  assert.equal((await putPolicy(r, PATH, { write: ["owner", "sub:bob"] })).status, 200);
 };
 
 describe("a deployment that passes every check", () => {
@@ -340,7 +340,7 @@ describe("a replacement that keeps verify re-checks the reference", () => {
   it("PUT code by the owner keeps the gate and the HTTP declaration", async () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
-    const res = await putCode(r, PATH, { src: NEW });
+    const res = await putCode(r, PATH, { as: "alice", src: NEW });
     assert.equal(res.status, 200, await res.clone().text());
     const hv = (await metaOf(r)).httpVerb as Record<string, unknown>;
     assert.deepEqual(hv.verify, { scheme: "github" });
@@ -363,7 +363,7 @@ describe("a replacement that keeps verify re-checks the reference", () => {
     await putRef(r, { verifiers: "[]" });
     const before = await verbRecord(r);
     for (const res of [
-      await putCode(r, PATH, { src: NEW }),
+      await putCode(r, PATH, { as: "alice", src: NEW }),
       await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW }),
     ]) {
       await assertProblem(res, 403, "secret-not-bound");
@@ -375,7 +375,7 @@ describe("a replacement that keeps verify re-checks the reference", () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
     assert.ok((await r.call("DELETE", REF, { as: "alice" })).status < 300);
-    await assertProblem(await putCode(r, PATH, { src: NEW }), 403, "secret-denied");
+    await assertProblem(await putCode(r, PATH, { as: "alice", src: NEW }), 403, "secret-denied");
   });
 });
 

@@ -127,7 +127,9 @@ export const snapshotOf = async (res: Response) => {
 export async function metaOf(r: Rig, path = PATH, as = "alice") {
   const res = await r.call("GET", `${path}/meta`, { as });
   assert.equal(res.status, 200, await res.clone().text());
-  return (await res.json()) as Record<string, unknown>;
+  // The descriptor nests the verb's declarations under `verb`; the tests read them from the top.
+  const d = (await res.json()) as Record<string, unknown>;
+  return { ...d, ...(d.verb as Record<string, unknown>) };
 }
 
 export const verbRecord = (r: Rig) => r.innerVerbs.get("a/b", "v");

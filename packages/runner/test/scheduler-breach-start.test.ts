@@ -101,7 +101,7 @@ test("scheduler: a valid log line then a breach before ready is still a failed s
   const first = await startAndPost(r, "c1", wrongId());
   assert.equal(error(first.w).retryAfterMs, 1000);
   await r.clock.advance(1000);
-  const second = await startAndPost(r, "c2", logMsg("stdout", "info", "hello"), wrongId());
+  const second = await startAndPost(r, "c2", logMsg("log", "info", "hello"), wrongId());
   assert.equal(second.exec.endCalls, 1, "the executor was not destroyed");
   const e = error(second.w);
   assert.equal(e.code, "unavailable");
@@ -117,13 +117,29 @@ test("scheduler: a message before ready that is no breach still carries the job 
   assert.equal(error(first.w).retryAfterMs, 1000);
   await r.clock.advance(1000);
   // This executor is up by its own message: the job finishes on it, ready never resolves.
-  const second = await startAndPost(r, "c2", logMsg("stdout", "info", "hi"), doneMsg(okOut()));
+  const second = await startAndPost(r, "c2", logMsg("log", "info", "hi"), doneMsg(okOut()));
   assert.equal(second.w.done, true);
   assert.equal((second.w.value as { ok: boolean }).ok, true, "the job did not finish");
   second.exec.crash();
   await flush();
   const third = await startAndPost(r, "c3", wrongId());
   assert.equal(error(third.w).retryAfterMs, 2000, "a message before ready reset the ladder");
+  await r.finish();
+});
+
+test("scheduler: a breach before ready after a bridge request answers host-error, since the request may have written", async () => {
+  const r = await unready();
+  const { w } = await startAndPost(r, "c1", bridgeMsg(1, "object", "get", ["a"]));
+  assert.equal(w.done, false, "the bridge request alone ended the call");
+  const exec = r.f.execs[0];
+  assert.ok(exec);
+  exec.post(wrongId());
+  await flush();
+  const e = error(w);
+  assert.equal(e.code, "host-error");
+  assert.equal(e.message, "the worker failed during the call");
+  assert.equal(e.retryAfterMs, undefined, "a call that may have written is not told to retry");
+  assert.deepEqual(kinds(r.events), ["protocol-breach", "start-failed", "backoff-entered"]);
   await r.finish();
 });
 

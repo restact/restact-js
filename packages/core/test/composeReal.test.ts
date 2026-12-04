@@ -16,6 +16,8 @@ const TIMING_MS = 120_000;
 const pr = (pool: Pool, requestTimeoutMs?: number) =>
   rig({ runner: pool as never, ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }) });
 const edges = (...r: string[]) => (r.length ? calls(...r) : "");
+// A root waits on its composed pool children under its own wall, so it takes the maximum.
+const ROOT_WALL = (...r: string[]) => [edges(...r), "wall_ms=30000"].filter(Boolean).join("&");
 const post = (r: { call: CRig["call"] }, route: string, as: string | null = "alice") =>
   r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x" });
 
@@ -29,14 +31,14 @@ describe("composition on the Node pool", () => {
   it("a child that throws forge('timeout', 'x') under a parent returning compose('c:v', '') answers 422 invalid-input (#19)", async () => {
     const r = pr(pool);
     await put(r, "c:v", { src: verb(forge("timeout", "x")) });
-    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
     await verbProblem(await post(r, "p:v"), 422, "invalid-input");
   });
 
   it("a parent passing up a plain child's method() trap answers 500 trap with the child's detail", async () => {
     const r = rig({ runner: pool as never, httpVerbs: {} });
     await put(r, "c:v", { src: verb("request.method(); return 'c'") });
-    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
     const b = await verbProblem(await post(r, "p:v"), 500, "trap");
     assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
   });
@@ -73,7 +75,7 @@ describe("composition on the Node pool", () => {
       await put(r, `m/c${n}:v`, { src: verb(`log('child${n}'); return 'ok'`) });
       await put(r, `m/r${n}:v`, {
         src: verb(`log('root${n}'); return compose('m/c${n}:v', '')`),
-        query: edges(`m/c${n}:v`),
+        query: ROOT_WALL(`m/c${n}:v`),
       });
     }
     const seen: Record<string, string[]> = { 1: [], 2: [] };
@@ -106,7 +108,7 @@ describe("timing: a chain of 8 frames on the Node pool", () => {
       const last = i === 7;
       await put(r, `k${i}:v`, {
         src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
-        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
+        query: ROOT_WALL(...(last ? [] : [`k${i + 1}:v`])),
       });
     }
     const res = await post(r, "k0:v");
@@ -148,7 +150,7 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
       assert.ok(warm, "the pool never warmed");
       const r = pr(pool);
       await put(r, "c:v", { src: verb("return 'ok'") });
-      await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+      await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
       const body = await verbProblem(await post(r, "p:v"), 503, "unavailable");
       // The child's refusal passed up by a parent that ran: the cause plus the may-have-written clause.
       assert.equal(body.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
@@ -210,6 +212,8 @@ type Scn = {
   name: string;
   status: number;
   get?: true;
+  // The root only runs, with no composed pool call, so the slow pool adds nothing.
+  noPoolChild?: true;
   as?: string | null;
   setup: (r: CRig, m: Mode) => Promise<void>;
 };
@@ -234,7 +238,7 @@ const chainOf =
       const last = i === n - 1;
       await put(r, `k${i}:v`, {
         src: last ? src.out(m, "leaf") : src.call(m, `k${i + 1}:v`),
-        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
+        query: ROOT_WALL(...(last ? [] : [`k${i + 1}:v`])),
       });
     }
   };
@@ -243,13 +247,14 @@ const scenarios: Scn[] = [
   {
     name: "not-declared",
     status: 403,
+    noPoolChild: true,
     setup: async (r, m) => void (await put(r, "k0:v", { src: src.call(m, "zz:u") })),
   },
   {
     name: "a cycle",
     status: 508,
     setup: async (r, m) => {
-      await put(r, "k0:v", { src: src.call(m, "b:v"), query: edges("b:v") });
+      await put(r, "k0:v", { src: src.call(m, "b:v"), query: ROOT_WALL("b:v") });
       await put(r, "b:v", { src: src.call(m, "k0:v"), query: edges("k0:v") });
     },
   },
@@ -259,17 +264,15 @@ const scenarios: Scn[] = [
     status: 508,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.out(m, "ok") });
-      // 16 composed calls share k0's own wall, which the 2 s default lets a slow worker start exhaust.
-      await put(r, "k0:v", {
-        src: src.call(m, "c:v", 17),
-        query: `${edges("c:v")}&wall_ms=30000`,
-      });
+      // 16 composed calls in a row share k0's own wall, which the 2 s default lets a starved CPU exhaust.
+      await put(r, "k0:v", { src: src.call(m, "c:v", 17), query: ROOT_WALL("c:v") });
     },
   },
   {
     name: "forbidden-side-effect",
     status: 403,
     get: true,
+    noPoolChild: true,
     setup: async (r, m) => {
       await putFn(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
       await put(r, "c:v", { src: src.out(m, "effect") });
@@ -279,6 +282,7 @@ const scenarios: Scn[] = [
     name: "a child's 403",
     status: 403,
     as: "bob",
+    noPoolChild: true,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.out(m, "secret"), query: "exec=owner" });
       await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
@@ -289,7 +293,7 @@ const scenarios: Scn[] = [
     status: 422,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.forge(m, "timeout") });
-      await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+      await put(r, "k0:v", { src: src.call(m, "c:v"), query: ROOT_WALL("c:v") });
     },
   },
 ];
@@ -305,28 +309,8 @@ const answer = async (r: CRig, s: Scn) => {
   };
 };
 
-describe("timing: one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
-  let pool: Pool;
-  before(async () => {
-    pool = await makePool();
-  });
-  after(() => pool.close());
-
-  for (const s of scenarios) {
-    it(s.name, async () => {
-      const stub = composeRig();
-      await s.setup(stub, "stub");
-      const real = { ...pr(pool, TIMING_MS), stub: stub.stub } as CRig;
-      await s.setup(real, "js");
-      const [a, b] = [await answer(stub, s), await answer(real, s)];
-      assert.deepEqual(b, a);
-      assert.equal(a.status, s.status);
-    });
-  }
-});
-
-// A slow pool stands in for a starved machine: every call waits before it runs, as a cold worker start does under load.
-// A tree's verbs share their root's wall, so each scenario must give the root a wall that no start time can exhaust.
+// A slow pool stands in for a starved CPU: each call waits before it runs, so many composed calls in a row cost the
+// ancestors above them (not the frame's own wall) more than the 2 s default.
 const slow = (pool: Pool, ms: number): Pool =>
   Object.create(pool, {
     invoke: {
@@ -337,22 +321,39 @@ const slow = (pool: Pool, ms: number): Pool =>
     },
   });
 
-describe("timing: the pool and the stub agree however slowly a worker starts (#459)", () => {
-  let pool: Pool;
-  before(async () => {
-    pool = await makePool();
-  });
-  after(() => pool.close());
+const pools = [
+  {
+    title:
+      "timing: one tree gives the same status, code and body on the pool and on the stub (#32)",
+    delayMs: 0,
+  },
+  {
+    title: "timing: the pool and the stub agree when every pool call is slow (#459)",
+    delayMs: 300, // 7 calls above a chain's 2 s default, so a root without its own wall fails on an idle machine too
+  },
+];
 
-  for (const s of scenarios) {
-    it(s.name, async () => {
-      const stub = composeRig();
-      await s.setup(stub, "stub");
-      const real = { ...pr(slow(pool, 250), TIMING_MS), stub: stub.stub } as CRig;
-      await s.setup(real, "js");
-      const [a, b] = [await answer(stub, s), await answer(real, s)];
-      assert.deepEqual(b, a);
-      assert.equal(a.status, s.status);
+for (const { title, delayMs } of pools) {
+  describe(title, () => {
+    let pool: Pool;
+    before(async () => {
+      pool = await makePool();
     });
-  }
-});
+    after(() => pool.close());
+
+    for (const s of scenarios.filter((x) => delayMs === 0 || !x.noPoolChild)) {
+      it(s.name, async () => {
+        const stub = composeRig();
+        await s.setup(stub, "stub");
+        const real = {
+          ...pr(delayMs === 0 ? pool : slow(pool, delayMs), TIMING_MS),
+          stub: stub.stub,
+        } as CRig;
+        await s.setup(real, "js");
+        const [a, b] = [await answer(stub, s), await answer(real, s)];
+        assert.deepEqual(b, a);
+        assert.equal(a.status, s.status);
+      });
+    }
+  });
+}

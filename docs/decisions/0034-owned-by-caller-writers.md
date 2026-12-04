@@ -1,7 +1,7 @@
 # 0034. ownedByCaller writers
 
 Status: Accepted, 2026-12-03, for #396. The storage choice was Nathan Byrd's, 2026-12-03. The language-switch case in
-section 2 is open as a spec question for stackumi/restact.
+section 2 is open as stackumi/restact#249.
 
 ## Context
 
@@ -27,7 +27,7 @@ declarations (the imports, through `componentOver`). On a language switch it cla
 (`asScript` and `componentOver`). Neither changes `declBy`. This follows stackumi/restact#242: a code-only
 replacement sets the code alone.
 
-Open question for stackumi/restact: a grantee with write access PUTs a component over the owner's script, which drops
+Open question (stackumi/restact#249): a grantee with write access PUTs a component over the owner's script, which drops
 the owner's declared memory limit. The owner then PUTs the script back and reads `true` with the limit gone. The effect
 is a resource bound, not authority. The rule's reason for counting declarations is "higher limits", so the draft may
 want a language-changing code PUT to set `declBy`. Until the spec rules, this core follows the text as written.

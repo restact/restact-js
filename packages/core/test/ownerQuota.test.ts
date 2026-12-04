@@ -849,6 +849,24 @@ describe("ownerQuota: 429 against 404 tells a hidden object from an absent one b
     );
   }
 
+  // The free path charges the caller; a hidden object's owner must not move the answer (it would be an oracle on them).
+  it("PUT is charged to the caller, never to the hidden object's owner", async () => {
+    // Only the caller is full: both paths are 429.
+    const callerFull = quotaRig({ objects: 2 });
+    await callerFull.plant("/pets/b0", "bob", { n: 1 });
+    await callerFull.plant("/pets/b1", "bob", { n: 1 });
+    await callerFull.plant("/pets/a", "alice", { n: 1 }, HIDDEN);
+    await refusedQuota(await putObj(callerFull, "/pets/a", 9, "bob"), ["objects"]);
+    await refusedQuota(await putObj(callerFull, "/pets/zz", 9, "bob"), ["objects"]);
+
+    // Only the hidden object's owner is full: the hidden path is 404 and a free path creates.
+    const ownerFull = quotaRig({ objects: 2 });
+    await ownerFull.plant("/pets/a", "alice", { n: 1 }, HIDDEN);
+    await ownerFull.plant("/pets/a2", "alice", { n: 1 });
+    await assertProblem(await putObj(ownerFull, "/pets/a", 9, "bob"), 404, "not-found");
+    assert.equal((await putObj(ownerFull, "/pets/zz", 9, "bob")).status, 201);
+  });
+
   it("setAt by a caller whose figure is full answers a hidden path and a free path alike", async () => {
     const both = async (cap: number) => {
       const r = verbRig({ objects: cap });

@@ -5,6 +5,7 @@
 // Each case runs on two cores that differ only in the stored object, as nonReader.test.ts does.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ObjectStore, Stored } from "../src/index.ts";
 import { type Rig, rig, seed, snapshot } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
@@ -123,7 +124,7 @@ describe("a non-reader's PUT gets the free path's refusal (#404)", () => {
   }
 });
 
-// What must not move: the rest of the non-reader branch answers as it did.
+// What must not move: the rest of the non-reader branch keeps its 404 where a free path would succeed.
 describe("a non-reader's PUT that would succeed at a free path is still not-found (#404 controls)", () => {
   it("a small body on a strict core with nothing foreign below is 404, the same as a GET of an absent path", async () => {
     const r = rig({ maxObjectBytes: CAP });
@@ -156,5 +157,54 @@ describe("a non-reader's PUT that would succeed at a free path is still not-foun
     const free = await put(rig(opts), HIDDEN, { n: 2 });
     await assertProblem(free.clone(), 429, "quota");
     assert.deepEqual(await snapshot(await put(withObj, HIDDEN, { n: 2 })), await snapshot(free));
+  });
+});
+
+// A free path's PUT reads the ancestors to represent inherited properties, and answers 503 when that read or an
+// ancestor's stored policy fails; the hidden path must answer 503 too, or the status separates the two.
+describe("a non-reader's PUT answers 503 where the free path's ancestor read fails (#404)", () => {
+  const decl = [{ pattern: "a/b/c", name: "color", inherit: true, default: "grey" }];
+  const failing = (path: string) => (o: ObjectStore) =>
+    ({
+      ...o,
+      getObject: (p: string) => {
+        if (p === path) throw new Error("store down");
+        return o.getObject(p);
+      },
+    }) as ObjectStore;
+
+  const pairOf = async (mk: (hidden: boolean) => Promise<Rig>) => {
+    const call = async (hidden: boolean) =>
+      snapshot(await (await mk(hidden)).call("PUT", "/a/b/c", { as: "bob", body: { n: 2 } }));
+    return { free: await call(false), hidden: await call(true) };
+  };
+
+  it("an ancestor whose stored policy cannot be parsed", async () => {
+    const { free, hidden } = await pairOf(async (hid) => {
+      const r = rig({ dataProperties: decl });
+      await seed(r.inner, "/a/b", { members: { color: "blue" } });
+      // A matcher this core does not know, as written by another server sharing the store.
+      const stored = (await r.inner.getObject("/a/b")) as Stored;
+      await r.inner.putObject?.(
+        "/a/b",
+        { ...stored, policy: { bogus: 1 } } as never,
+        stored.version,
+      );
+      if (hid) await seed(r.inner, "/a/b/c", { owner: "alice", policy: OWNER_ONLY });
+      return r;
+    });
+    assert.equal(free.status, 503, "the free path is the baseline");
+    assert.deepEqual(hidden, free);
+  });
+
+  it("an ancestor whose read fails", async () => {
+    const { free, hidden } = await pairOf(async (hid) => {
+      const r = rig({ dataProperties: decl, objects: failing("/a/b") } as never);
+      await seed(r.inner, "/a/b", { members: { color: "blue" } });
+      if (hid) await seed(r.inner, "/a/b/c", { owner: "alice", policy: OWNER_ONLY });
+      return r;
+    });
+    assert.equal(free.status, 503, "the free path is the baseline");
+    assert.deepEqual(hidden, free);
   });
 });

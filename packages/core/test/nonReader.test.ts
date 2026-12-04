@@ -120,7 +120,7 @@ describe("a non-reader's answer equals the absent-path answer", () => {
     assert.deepEqual(a, b);
   });
 
-  it("reads no members: one access read and nothing else, so cost does not follow the object's size", async () => {
+  it("reads no members: an access read and the free path's ancestor check only, so cost does not follow the object's size", async () => {
     const r = rig();
     await seed(r.inner, PATH, hidden[1] as never);
     r.spy.calls.length = 0;

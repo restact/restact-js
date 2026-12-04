@@ -3,9 +3,11 @@
 // 409 ancestor-claim and earlier commits stay (ADR 0013). Core-owned /@shared records are outside the guard.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
-import { json, objectRig, refusal, run, seed } from "./object.helpers.ts";
+import { json, objectRig, refusal, run, seed, text } from "./object.helpers.ts";
+import { PAIR, rigWith, verbOf } from "./setSubject.helpers.ts";
 
 const OPEN = { read: ["public"], write: ["public"] };
 const members = async (r: { inner: { getObject(p: string): unknown } }, path: string) =>
@@ -151,4 +153,125 @@ describe("a non-reader's setAt gets the free path's ancestor-claim (#404)", () =
     await putRaw(r, "a:v");
     assert.deepEqual((await run(r, "a:v", "bob")).out, ["ok", "not-found"]);
   });
+});
+
+// #404: the rest of the non-reader rule in the import tier. A hidden path answers what a free path answers for every
+// refusal that does not depend on what is stored there; each case reads the free-path answer in the same verb run.
+describe("a non-reader's import write gets the free path's answer (#404)", () => {
+  const HIDDEN = { read: ["owner"], write: ["owner"] };
+
+  it("setAtIf expecting none runs the ancestor guard, as a free path does", async () => {
+    const r = await world();
+    await seed(r.inner, "/x", { owner: "alice", policy: HIDDEN });
+    await seed(r.inner, "/x/y", { owner: "alice" });
+    await seed(r.inner, "/w/y", { owner: "alice" });
+    r.use(async (o) => [
+      (await refusal(() => o.setAtIf?.("w", "k", json("1"), undefined))).code, // the free path
+      (await refusal(() => o.setAtIf?.("x", "k", json("1"), undefined))).code, // the hidden object
+    ]);
+    await putRaw(r, "a:v");
+    const res = await run(r, "a:v", "bob");
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    assert.deepEqual(res.out, ["ancestor-claim", "ancestor-claim"]);
+    assert.deepEqual(await members(r, "/x"), { n: 1 }, "the hidden object is untouched");
+  });
+
+  it("control: setAtIf expecting none with nothing foreign below is ok at a free path and not-found at the hidden one", async () => {
+    const r = await world();
+    await seed(r.inner, "/x", { owner: "alice", policy: HIDDEN });
+    r.use(async (o) => [
+      (await refusal(() => o.setAtIf?.("w", "k", json("1"), undefined))).code,
+      (await refusal(() => o.setAtIf?.("x", "k", json("1"), undefined))).code,
+    ]);
+    await putRaw(r, "a:v");
+    assert.deepEqual((await run(r, "a:v", "bob")).out, ["ok", "not-found"]);
+  });
+
+  // The guard comes before the quota at a free path, so a full caller still learns the claim first.
+  it("a full caller gets ancestor-claim before the quota at the hidden path, as at a free path", async () => {
+    const r = await world({ ownerQuota: { objects: 0 } });
+    await seed(r.inner, "/x", { owner: "alice", policy: HIDDEN });
+    await seed(r.inner, "/x/y", { owner: "alice" });
+    await seed(r.inner, "/w/y", { owner: "alice" });
+    r.use(async (o) => [
+      (await refusal(() => o.setAt?.("w", "k", json("1")))).code,
+      (await refusal(() => o.setAt?.("x", "k", json("1")))).code,
+    ]);
+    await putRaw(r, "a:v");
+    const res = await run(r, "a:v", "bob");
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    assert.deepEqual(res.out, ["ancestor-claim", "ancestor-claim"]);
+  });
+
+  // An HTTP verb's buffered writes: the free path refuses past the frame's limits, so the hidden path must too.
+  describe("buffered writes past the frame's limits", () => {
+    const hold = async (
+      opts: Parameters<typeof objectRig>[0],
+      steps: (o: never) => Promise<string[]>,
+    ) => {
+      const r = objectRig({ http: true, ...opts });
+      await seed(r.inner, "/a/b", { members: { n: 1 } });
+      await seed(r.inner, "/hid/x", { owner: "carol", policy: HIDDEN });
+      const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+      assert.equal(d.status, 201, await d.clone().text());
+      let seen: string[] = [];
+      r.use(async (o, c) => {
+        seen = await steps(o as never);
+        (c.opts.imports as { response: { setStatus(n: number): unknown } }).response.setStatus(201);
+        return "made";
+      });
+      await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+      return seen;
+    };
+    type O = { setAt?: (p: string, k: string, v: ReturnType<typeof text>) => unknown };
+
+    it("the 64-path count: hidden and free both answer object-too-large", async () => {
+      const seen = await hold({}, async (o: O) => {
+        for (let i = 0; i < 64; i++) await o.setAt?.(`h/p${i}`, "v", text("1"));
+        return [
+          (await refusal(() => o.setAt?.("free/x", "v", text("1")))).code,
+          (await refusal(() => o.setAt?.("hid/x", "v", text("1")))).code,
+        ];
+      });
+      assert.deepEqual(seen, ["object-too-large", "object-too-large"]);
+    });
+
+    it("the byte budget: hidden and free both answer object-too-large", async () => {
+      const v = "x".repeat(60);
+      const seen = await hold({ maxObjectBytes: 186 }, async (o: O) => {
+        await o.setAt?.("h/a", "v", text(v));
+        await o.setAt?.("h/b", "v", text(v));
+        return [
+          (await refusal(() => o.setAt?.("free/x", "v", text("")))).code,
+          (await refusal(() => o.setAt?.("hid/x", "v", text("")))).code,
+        ];
+      });
+      assert.deepEqual(seen, ["object-too-large", "object-too-large"]);
+    });
+
+    it("control: under both limits the free path buffers and the hidden path is not-found", async () => {
+      const seen = await hold({}, async (o: O) => [
+        (await refusal(() => o.setAt?.("free/x", "v", text("1")))).code,
+        (await refusal(() => o.setAt?.("hid/x", "v", text("1")))).code,
+      ]);
+      assert.deepEqual(seen, ["ok", "not-found"]);
+    });
+  });
+
+  // No provider means every caller is anonymous, and an anonymous write is forbidden at a free path.
+  for (const binding of ["implicit", "strict"] as const) {
+    it(`an anonymous setSubjectAt gets the free path's forbidden at a hidden path, under ${binding} binding`, async () => {
+      const r = rigWith(PAIR, { configured: false, objectBinding: binding });
+      await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN });
+      await seed(r.inner, "/hid/x", { owner: "alice", policy: HIDDEN });
+      await verbOf(r, "a/b:v", null, [
+        ["setSubjectAt", "free/x", "for"],
+        ["setSubjectAt", "hid/x", "for"],
+      ]);
+      const out = (await run(r, "a/b:v", null)).out as { codes: string[] };
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+      assert.deepEqual(out.codes, ["forbidden", "forbidden"]);
+    });
+  }
 });

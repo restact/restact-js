@@ -166,7 +166,7 @@ const newTicket = (): string =>
 type Admit =
   | { status: "admitted"; session: Session }
   | { status: "busy" }
-  | { status: "unavailable"; message: unknown }
+  | { status: "unavailable"; message: unknown; wireMismatch: boolean }
   | { status: "bad" };
 
 // The executor's answer is read by own data properties only.
@@ -174,7 +174,13 @@ function parseAdmit(v: unknown): Admit {
   if (!isObj(v)) return { status: "bad" };
   const status = own(v, "status");
   if (status === "busy") return { status };
-  if (status === "unavailable") return { status, message: own(v, "message") };
+  if (status === "unavailable") {
+    return {
+      status,
+      message: own(v, "message"),
+      wireMismatch: own(v, "reason") === "wire-mismatch",
+    };
+  }
   if (status === "admitted") {
     const session = own(v, "session");
     if ((typeof session === "object" && session !== null) || typeof session === "function")
@@ -353,7 +359,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     // An answer that is not a grant: nothing ran, so the caller may retry.
     const refused = (a: Admit): undefined => {
       if (a.status === "unavailable") {
-        const wire = typeof a.message === "string" && a.message.includes(WIRE_FIX);
+        // The executor's text is untrusted, so only its reason field classifies a mismatch; the fix text is the front's.
+        const wire = a.wireMismatch;
         startFailed(correlationId, wire ? "wire-mismatch" : "executor-unavailable", {
           message: a.message,
           ...(wire ? { fix: `${WIRE_FIX}.` } : {}),

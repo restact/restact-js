@@ -114,8 +114,8 @@ const PRIVILEGE = [
   "reach-dev-null-owner",
 ];
 const ROOT_HOST = ["reach-core-pattern", "reach-dev-null-owner"];
-// Each is cleared by dropping the launcher, and the preset is a launcher: `{ launcher: "bubblewrap", uncontained: true }`
-// keeps the preset and each of these still fires there.
+// Each is cleared by dropping the launcher, and the preset is a launcher:
+// `{ launcher: "bubblewrap", uncontained: true }` keeps the preset and each of these still fires there.
 const SLICE_6B_LAUNCHER = [
   "host-pid-one",
   "bwrap-absent",

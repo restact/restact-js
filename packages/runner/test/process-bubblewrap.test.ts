@@ -372,13 +372,12 @@ describe("6b.A03 probeArgv", () => {
       "--version",
     ]);
   });
-  test("a short prefix, and one with arguments after the --", () => {
+  test("a short prefix", () => {
     assert.deepEqual(probeArgv(["/usr/bin/bwrap", "--unshare-user", "--"]), [
       "/usr/bin/bwrap",
       "--unshare-user",
       "--version",
     ]);
-    assert.deepEqual(probeArgv(["/usr/bin/bwrap", "--", "extra"]), ["/usr/bin/bwrap", "--version"]);
   });
   // Negative: a /usr link target is any text, so a target of exactly "--" must not end the prefix early.
   test("a link target of -- does not cut the prefix", () => {
@@ -395,6 +394,14 @@ describe("6b.A03 probeArgv", () => {
   test("a prefix with no -- is an internal error, not an argv that would run a command", () => {
     assert.throws(() => probeArgv(["/usr/bin/bwrap", "--unshare-user"]), restactTypeError);
     assert.throws(() => probeArgv([]), restactTypeError);
+  });
+  // Negative: a prefix whose last element is not -- carries a command; cutting at an earlier -- would run it.
+  test("a prefix that does not end in -- is an internal error, even with a -- inside it", () => {
+    assert.throws(() => probeArgv(["/usr/bin/bwrap", "--", "extra"]), restactTypeError);
+    assert.throws(
+      () => probeArgv(["/usr/bin/bwrap", "--", "/bin/sh", "--", "x"]),
+      restactTypeError,
+    );
   });
 });
 
@@ -481,18 +488,18 @@ describe("6b.A05 parseStatusStream", () => {
       }
     });
   }
-  test("an exit-code alone is ok, as when the first object was not read", () => {
-    assert.deepEqual(fields(parseStatusStream('{ "exit-code": 3 }\n')), {
-      childPid: undefined,
-      exitCode: 3,
-    });
+  // Negative: bubblewrap writes the exit object only after the first, so an exit-code with no child-pid is a form it never writes.
+  test("an exit-code with no child-pid is malformed", () => {
+    assert.equal(parseStatusStream('{ "exit-code": 0 }\n').k, "malformed");
+    assert.equal(parseStatusStream('{ "exit-code": 3 }\n').k, "malformed");
   });
   test("no text is ok with neither field: a clone that failed dies before both", () => {
     assert.deepEqual(fields(parseStatusStream("")), { childPid: undefined, exitCode: undefined });
   });
   test("an exit-code of 255 is ok and 256 is malformed", () => {
-    assert.equal(fields(parseStatusStream('{ "exit-code": 255 }\n')).exitCode, 255);
-    assert.equal(parseStatusStream('{ "exit-code": 256 }\n').k, "malformed");
+    const pid = '{ "child-pid": 4243 }\n';
+    assert.equal(fields(parseStatusStream(pid + '{ "exit-code": 255 }\n')).exitCode, 255);
+    assert.equal(parseStatusStream(pid + '{ "exit-code": 256 }\n').k, "malformed");
   });
   test("the smallest and the largest pid pass", () => {
     assert.equal(fields(parseStatusStream('{ "child-pid": 2 }\n')).childPid, 2);

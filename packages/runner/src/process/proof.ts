@@ -208,10 +208,15 @@ export type ProcEntry = Readonly<{
   ppid?: number;
 }>;
 
-// The parent's pid from the status file and the stat file. Two values that differ are trusted by neither: a judge that
-// compared the init's parent to the outer would otherwise accept whichever file a process could make read as it liked.
-export function mergePpid(status: number | undefined, stat: number | undefined): number | undefined {
-  return status !== undefined && stat !== undefined && status !== stat ? undefined : (status ?? stat);
+// The parent's pid from the status file and the stat file. Two values that differ are trusted by neither: the reads are
+// not atomic, and a reparent between them gives two parents.
+export function mergePpid(
+  status: number | undefined,
+  stat: number | undefined,
+): number | undefined {
+  return status !== undefined && stat !== undefined && status !== stat
+    ? undefined
+    : (status ?? stat);
 }
 
 // The pids whose command line a scan has to read: only an entry whose innermost NSpid is a pid a hello reported can

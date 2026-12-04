@@ -776,7 +776,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "waitMs") +
       " ms after the idle canary's init was killed",
     fix: () =>
-      INIT_FIX + "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes",
+      INIT_FIX +
+      "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes",
     optOut: "launcher",
   },
   "proof-descriptors": {

@@ -28,6 +28,7 @@ function describe(kind: SystemLayout[number]["kind"]): string {
 // A target is text that reaches argv and a line of text: no C0 control character or DEL, at most MAX_LINK bytes.
 function targetFault(link: string): string | undefined {
   if (link.length > MAX_LINK) return "link target over " + String(MAX_LINK) + " bytes";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the class is every C0 control character and DEL
   if (/[\x00-\x1f\x7f]/.test(link)) return "link target with a control character";
   if (new TextEncoder().encode(link).length > MAX_LINK) {
     return "link target over " + String(MAX_LINK) + " bytes";
@@ -122,12 +123,11 @@ export function bwrapArgv(i: {
   return argv;
 }
 
-/** The prefix cut at its last "--", then "--version": bubblewrap parses every option, runs no command, makes no namespace. */
+/** The prefix with its closing "--" swapped for "--version": bubblewrap parses every option, runs no command. */
 export function probeArgv(prefix: readonly string[]): readonly string[] {
-  // The last "--" is the terminator: a link target of "--" sits earlier in the argv.
-  const at = prefix.lastIndexOf("--");
-  if (at < 0) throw restactError("a bubblewrap prefix ends in --");
-  return [...prefix.slice(0, at), "--version"];
+  // Only the final element is the terminator: a link target of "--" sits earlier, and a command after a "--" must not run.
+  if (prefix.at(-1) !== "--") throw restactError("a bubblewrap prefix ends in --");
+  return [...prefix.slice(0, -1), "--version"];
 }
 
 /** The same path under the inside root. A path outside the root, or through "..", has no inside name. */
@@ -213,7 +213,7 @@ function topKeys(obj: string): string[] | undefined {
 }
 
 /**
- * The status stream: any number of objects within 4 KiB. A cut object, a repeated child-pid or exit-code, or a number
+ * The status stream: any number of objects within 4 KiB. A cut object, an exit-code with no child-pid, a repeated child-pid or exit-code, or a number
  * that cannot be what it names is malformed; an object or member bubblewrap adds is ignored, and empty text is ok with
  * no field, as when a clone failed before either object.
  */
@@ -253,6 +253,8 @@ export function parseStatusStream(text: string): BwrapStatus {
       exitCode = v;
     }
   }
+  // bubblewrap writes the exit object only after the first, so an exit-code alone is a form it never writes.
+  if (exitCode !== undefined && childPid === undefined) return MALFORMED;
   return {
     k: "ok",
     ...(childPid === undefined ? {} : { childPid }),

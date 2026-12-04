@@ -93,8 +93,8 @@ function statusOf(x: Exit): string {
 
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
 
-// One process's entry (NSpid, start time and parent pid), or undefined when both files are gone. A file that is there but cannot be
-// read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
+// One process's entry (NSpid, start time and parent pid), or undefined when both files are gone. A file that is there
+// but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
 // the pids that can match.
 function readEntry(pid: number): ProcEntry | undefined {
   const base = "/proc/" + String(pid) + "/";

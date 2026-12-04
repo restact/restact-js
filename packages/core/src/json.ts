@@ -134,3 +134,20 @@ export function etagMaker(key: Uint8Array<ArrayBuffer> | undefined) {
     return `"${hex(await crypto.subtle.sign("HMAC", await imported, msg))}"`;
   };
 }
+
+// Length-prefixed parts then the body, so two different responses never share a tag input.
+export function framed(
+  parts: readonly (string | null | undefined)[],
+  body: Uint8Array,
+): Uint8Array {
+  const enc = new TextEncoder();
+  const chunks = [...parts.map((p) => enc.encode(p ?? "")), body];
+  const out = new Uint8Array(chunks.reduce((n, c) => n + 4 + c.length, 0));
+  let at = 0;
+  for (const c of chunks) {
+    new DataView(out.buffer).setUint32(at, c.length);
+    out.set(c, at + 4);
+    at += 4 + c.length;
+  }
+  return out;
+}

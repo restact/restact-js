@@ -10,6 +10,7 @@ import {
 import { createExecutors } from "./executors.ts";
 import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
+import { checkIdempotency } from "./idempotency.ts";
 import { checkIdentity, identityTokens } from "./identity.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
@@ -308,6 +309,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  const idempotency = checkIdempotency(opts.idempotency, requestTimeoutMs, MAX_INPUT);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
   // guessable, and an empty one cannot be imported.
@@ -439,6 +441,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features,
     grants,
     ...(identity ? { identity } : {}),
+    ...(idempotency ? { idempotency } : {}),
     base,
     publicBase,
     runner: opts.runner,

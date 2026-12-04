@@ -139,6 +139,12 @@ export interface ArtifactStore {
 // ledger reads no clock.
 export type LedgerKind = "idempotency" | "webhook";
 export type LedgerReplay = { status: number; headers: [string, string][]; body: Uint8Array };
+export type IdempotencyOptions = {
+  ledger: RequestLedger;
+  retentionMs?: number;
+  maxResultBytes?: number;
+  caps?: Partial<LedgerCaps>;
+};
 export type LedgerCaps = {
   ownerCount: number;
   ownerBytes: number;
@@ -396,6 +402,10 @@ export type CoreOptions<H = unknown> = {
   grants?: { compose?: "allow" | "deny"; object?: "allow" | "deny" };
   // ADR 0028: caller identity for verbs; see IdentityOptions.
   identity?: IdentityOptions;
+  // ADR 0029: absent, an Idempotency-Key header is ignored. retentionMs is an integer from 1000 to 604800000 (default 24
+  // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
+  // 65536 entries and 256 MiB in total.
+  idempotency?: IdempotencyOptions;
   // ADR 0027: whether a verb definition needs an existing object it is bound to. Absent: "strict" when the provider is
   // configured, "implicit" otherwise. "strict" needs a store pair with putBound, anchors, anchored and (with
   // authentication) foreignBelow; "implicit" with authentication lets any deployer bind a verb above another

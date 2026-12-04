@@ -36,9 +36,9 @@ const provider: PrincipalProvider = {
   },
 };
 
-// The idempotency option is not in CoreOptions until the implementation adds it; the cast keeps these files compiling.
+// `idem` is unknown so a test can pass a malformed option; the cast is the one place that lets it through.
 const withIdem = (o: object, idem: unknown): CoreOptions =>
-  ({ ...o, ...(idem === undefined ? {} : { idempotency: idem }) }) as unknown as CoreOptions;
+  ({ ...o, ...(idem === undefined ? {} : { idempotency: idem }) }) as CoreOptions;
 
 // Counts runner invocations (the verb ran) and can hold them on a latch, so the 409 case needs no wall-clock race.
 function counting(inner: object) {

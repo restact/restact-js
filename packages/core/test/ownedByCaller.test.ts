@@ -180,6 +180,28 @@ describe("verb-owned-by-caller: artifact repin keeps the writers", () => {
     assert.equal(over.codeBy, "bob");
     assert.equal(over.declBy, "alice");
   });
+
+  it("replaced() drops codeBy on a code write without one, keeps declBy, and takes an explicit codeBy", () => {
+    const cur = {
+      pattern: "a",
+      name: "b",
+      declarations: { kind: "action" },
+      owner: "alice",
+      version: "1",
+      lang: "text/javascript",
+      code: new Uint8Array([1]),
+      codeBy: "alice",
+      declBy: "alice",
+    } as unknown as VerbRecord;
+    const code = new Uint8Array([2, 3]);
+    // A code write that names no author must not inherit the previous author's claim on the new bytes.
+    const dropped = replaced(cur, { code, lang: cur.lang }) as Record<string, unknown>;
+    assert.equal(dropped.codeBy, undefined);
+    assert.equal(dropped.declBy, "alice");
+    const named = replaced(cur, { code, codeBy: "bob" } as never) as Record<string, unknown>;
+    assert.equal(named.codeBy, "bob");
+    assert.equal(named.declBy, "alice");
+  });
 });
 
 describe("verb-owned-by-caller: MCP list_verbs", () => {

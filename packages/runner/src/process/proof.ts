@@ -3,15 +3,18 @@
 // src/node/process/proof.ts. A report from a child is untrusted: a judgement refuses on anything it cannot parse and
 // compares against the host's own read where it is given one.
 
-import type { Report } from "./frames.ts";
+import { CANARY_STEP_BYTES, type Report } from "./frames.ts";
 import { MIB } from "./options.ts";
 import { type ProcLimit, type ProcLimits, parseLimits } from "./procfs.ts";
 import { type Refusal, refuse } from "./refusals.ts";
 
 // ADR 0024 section 5: the part of the data limit that Node's code range can take without being resident.
 export const CODE_RANGE_BYTES = 512 * MIB;
-// A canary grows in steps of this many written bytes.
-export const CANARY_STEP_BYTES = 16 * MIB;
+// What a grower keeps free below its limit after its last step, so V8's collector can still map pages when the kernel
+// refuses the final request.
+export const CANARY_HEADROOM_BYTES = 32 * MIB;
+// A step's cost in VmData: the buffer and a page of allocator overhead.
+export const CANARY_STEP_COST_BYTES = CANARY_STEP_BYTES + 4096;
 // How long a process has to exit, and to leave the host's /proc, after its group is killed.
 export const END_WAIT_MS = 1000;
 // Waits for a hello, for a ping or report answer, and for a grow.
@@ -35,8 +38,13 @@ export type ProofPlan = Readonly<{
 
 // The control's stop and pass mark: ceil(5 * limit / 4), in integers so no rounding enters.
 const controlStop = (limit: number): number => Math.floor((5 * limit + 3) / 4);
-// A grower stops itself one step above the limit: a figure above the limit already shows that no limit held.
-const growerStop = (limit: number): number => limit + CANARY_STEP_BYTES;
+// A grower's stop, planned by the host from the canary's own VmData at its start (v0): whole steps that leave the
+// headroom below the limit, at least one step. The request that follows is larger than the headroom, so the kernel
+// refuses it.
+export function growerStop(limit: number, v0: number): number {
+  const steps = Math.floor((limit - v0 - CANARY_HEADROOM_BYTES) / CANARY_STEP_COST_BYTES);
+  return CANARY_STEP_BYTES * Math.max(1, steps);
+}
 
 // The control has no data limit; two growers sit at the limit; maxProcesses end canaries come in batches of at most
 // size, and the first size of them loop.
@@ -49,7 +57,6 @@ export function planProof(i: {
   const grower = (): CanaryPlan => ({
     role: "grower",
     dataBytes: limit,
-    stopBytes: growerStop(limit),
     loops: false,
   });
   const loopers = Math.min(i.size, i.maxProcesses);
@@ -107,14 +114,16 @@ export function judgeControl(r: Outcome, limit: number): Refusal | undefined {
 }
 
 // The band is compared in whole bytes: refused with 2 * reached < limit - R is low; the printed low edge rounds up.
-export function judgeGrower(r: Outcome, limit: number): Refusal | undefined {
+// stop is the host's planned stop for this grower. A grant of the final request, or a figure above the limit, shows that
+// no limit held.
+export function judgeGrower(r: Outcome, limit: number, stop: number): Refusal | undefined {
   if ("died" in r) {
     return { code: "proof-canary-lost", values: { canary: "grower", status: r.died } };
   }
   if (!r.refused || r.reachedBytes > limit) {
     return {
       code: "proof-memory-unlimited",
-      values: { reached: r.reachedBytes, stop: growerStop(limit), limit },
+      values: { reached: r.reachedBytes, stop, limit },
     };
   }
   if (2 * r.reachedBytes < limit - CODE_RANGE_BYTES) {

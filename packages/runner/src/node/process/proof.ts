@@ -17,6 +17,7 @@ import {
   findChild,
   GROW_MS,
   goneFrom,
+  growerStop,
   judgeControl,
   judgeEnd,
   judgeGrower,
@@ -42,6 +43,9 @@ import {
   shellInputOf,
   spawnChild,
 } from "./spawn.ts";
+
+// The host plans a grower's stop; the live test reads it from here.
+export { growerStop };
 
 export type LiveCanary = Readonly<{ spawned: Spawned; started: Started }>;
 
@@ -244,6 +248,8 @@ type Live = {
   hello?: number;
   found?: { pid: number; startTime: bigint };
   held: number;
+  // The grower's planned stop, set from its own VmData before the grow; judgements report it.
+  stop: number;
 };
 
 // Every promise settles before the first rejection is thrown, so no later rejection is left unhandled.
@@ -345,6 +351,7 @@ async function steps(
       spec,
       plan: p,
       held: 0,
+      stop: 0,
     };
     lives.push(live);
     i.onSpawn?.(spawned);
@@ -511,7 +518,7 @@ async function steps(
   const heldAtHost = (l: Live, reported: number): Refusal | undefined => {
     const vm = readVmData(l.found?.pid ?? 0);
     if (vm === undefined) return lost(l, "no VmData");
-    if (vm > limit) return judgeGrower({ reachedBytes: vm, refused: true }, limit);
+    if (vm > limit) return judgeGrower({ reachedBytes: vm, refused: true }, limit, l.stop);
     if (vm < reported) {
       return {
         code: "proof-memory-low",
@@ -552,12 +559,18 @@ async function steps(
   const scan = readProcEntries();
   for (const g of growers) identify(scan, g);
   await all(growers.map(state));
-  const grown = await all(growers.map((g) => grow(g, g.plan.stopBytes ?? 0)));
+  // Each stop comes from the host's own read of the canary's VmData, never from its report.
+  for (const g of growers) {
+    const v0 = readVmData(g.found?.pid ?? 0);
+    if (v0 === undefined) lost(g, "no VmData");
+    else g.stop = growerStop(limit, v0);
+  }
+  const grown = await all(growers.map((g) => grow(g, g.stop)));
   const reachedGrowers: number[] = [];
   for (const [n, g] of growers.entries()) {
     const r = grown[n];
     if (r === undefined) throw new Error("restact: internal error: a grower has no answer");
-    check(judgeGrower(r, limit));
+    check(judgeGrower(r, limit, g.stop));
     if (!("reachedBytes" in r)) continue;
     g.held = r.reachedBytes;
     reachedGrowers.push(r.reachedBytes);

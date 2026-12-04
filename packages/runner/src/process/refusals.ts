@@ -612,11 +612,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "a canary reached " +
       bytes(v, "reached") +
-      " and was stopped at " +
+      ", more than its stop of " +
       bytes(v, "stop") +
-      ", above the limit of " +
+      " or the limit of " +
       bytes(v, "limit") +
-      ", so no data limit held",
+      " allows, so no data limit held",
     fix: () =>
       "use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last",
     optOut: "none",

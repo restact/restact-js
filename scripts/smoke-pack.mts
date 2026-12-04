@@ -269,6 +269,7 @@ for (const label of ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "was
   }
 }
 const glues = {
+  glue: "js_runner.js",
   wasmCompilerGlue: "wasm_compiler/wasm_compiler.js",
   wasmRunnerGlue: "wasm_runner/wasm_runner.js",
   jspiRunnerGlue: "js_runner_jspi/js_runner_jspi.js",

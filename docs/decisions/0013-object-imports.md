@@ -219,8 +219,8 @@ l.657-661), computed from the call's own arguments and the frame's buffer on emp
   commit;
 - for a write that is not held: `ancestor-claim` where strict binding with a configured auth provider finds an
   object below the path with another owner (a `null` owner included) or more than 1000 objects below, then
-  `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and the write would take the
-  caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write, `setAtIf` included;
+  `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and the write would
+  take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write, `setAtIf` included;
 - else `not-found`.
 
 The only reads are the caller's own figure and the guard's probe of the paths below; none reads the hidden object's

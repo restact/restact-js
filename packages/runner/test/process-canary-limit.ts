@@ -1,7 +1,5 @@
-// The memory limit a B2 test gives its canary. From V8 12.5 (Node 24) V8 makes its whole code range writable at start
-// and RLIMIT_DATA counts it, so a child cannot start under 384 MiB (issue #424); earlier V8 starts under it. Both
-// values are inside ADR 0024's range of 384 to 2176 MiB. No canary grows: it stays at about 60 MiB resident whatever
-// the limit.
+// The memory limit a B2 test gives its canary: 896 MiB, the least memoryLimitBytes of ADR 0024's range (896 to
+// 2688 MiB), on every Node version. No canary grows: it stays at about 95 MiB resident whatever the limit.
 const MIB = 1024 * 1024;
 
 export function v8AtLeast(major: number, minor: number): boolean {
@@ -9,7 +7,8 @@ export function v8AtLeast(major: number, minor: number): boolean {
   return ma > major || (ma === major && mi >= minor);
 }
 
-export const CANARY_DATA_MIB = v8AtLeast(12, 5) ? 1024 : 384;
+export const CANARY_DATA_MIB = 896;
 export const CANARY_DATA = CANARY_DATA_MIB * MIB;
-// The limit at which a canary does not start on V8 12.5 and later.
+// Below the range on purpose: from V8 12.5 a child cannot start under a data limit this low, which makes it the
+// limit for the test of a start that fails there. Nothing else passes it as a memoryLimitBytes.
 export const REFUSED_DATA = 384 * MIB;

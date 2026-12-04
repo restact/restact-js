@@ -91,7 +91,10 @@ test("the JSPI build's async imports are exactly the plugin functions and fuel#c
   const sync = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
   const named = [...new Set([...sync.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string))];
   const plugin = named.filter((n) => n.startsWith("rest-act:plugin/"));
-  const asyncImports = [...plugin, "restactd:wasm-runner/fuel@0.1.0#compose"].sort();
+  // jco matches the WIT name (kebab-case); the glue's fnName is camelCase.
+  const wit = (n: string) =>
+    n.replace(/#(.+)$/, (_, f: string) => `#${f.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+  const asyncImports = [...plugin, "restactd:wasm-runner/fuel@0.1.0#compose"].map(wit).sort();
   // The controls: the list is the size the pinned component gives, and settle is not in it.
   assert.ok(plugin.length >= 30, `the sync glue names only ${plugin.length} plugin functions`);
   assert.ok(

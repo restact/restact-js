@@ -227,7 +227,7 @@ test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec ke
   const pidns = SPEC.attempts.find((x) => x.id === "pidns-read");
   assert.equal(pidns?.kind, "control");
   assert.equal(pidns?.rule, 1);
-  // limit-shell (#434) is the 24th: a ruling of 2026-12-03, not a seed entry.
+  // limit-shell (#434) is the 24th, and not a seed entry.
   assert.equal(SPEC.attempts.length, 24);
 });
 

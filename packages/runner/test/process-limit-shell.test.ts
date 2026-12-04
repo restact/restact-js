@@ -17,7 +17,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
-  accessSync,
   chmodSync,
   closeSync,
   constants,
@@ -899,7 +898,8 @@ test(
 
 // A shell binary under a name of the test's choosing. The kernel reports the file that was executed, so the name is
 // what /proc/$$/exe shows, whatever the binary is. At most 4 copies of a few MiB each exist, all in one temporary
-// directory that after() removes: notashell, dash-static, bash and the skip-mode run reuses notashell.
+// directory that after() removes: notbash (ends in bash, is not bash), dash-static (starts with dash), bash and dash
+// (deleted while it runs). The skip-mode run reuses notbash.
 let standInDir: string | undefined;
 const copies = new Map<string, string>();
 function standIn(name: string): string | undefined {
@@ -946,10 +946,10 @@ for (const sh of SHELLS.filter((s) => s.label === "dash" || s.label === "bash --
 }
 
 test(
-  "6a.L26 a shell called notashell: one limit-shell line with its path, the end line counts it, exit 3, the other refusals stay",
+  "6a.L26 a shell called notbash: one limit-shell line with its path, the end line counts it, exit 3, the other refusals stay",
   REACH,
   async (t) => {
-    const sh = standIn("notashell");
+    const sh = standIn("notbash");
     if (sh === undefined) return t.skip("no dash or bash binary to copy");
     const tree = makeTree();
     const r = await run(argvFor([sh], [], reachInput(tree), CHILD));
@@ -990,8 +990,49 @@ test(
   },
 );
 
-test("6a.L26 skip mode under notashell makes no such check: it starts", OPTS, async (t) => {
-  const sh = standIn("notashell");
+test("6a.L26 an exe link that does not read refuses with path=unreadable", REACH, async () => {
+  const tree = makeTree();
+  // The shim fails only the /proc/$$/exe read; the script's other readlink calls keep working.
+  const shim = 'readlink() { case $1 in */exe) return 1 ;; *) command readlink "$@" ;; esac; }';
+  const r = await run(spawnArgv([], shimmed(shim), shellArgs(reachInput(tree)), CHILD));
+  assert.deepEqual(limitShellLines(r.stderr), [
+    "restact-limit/1 refuse limit-shell path=unreadable",
+  ]);
+  assertRefused(
+    r,
+    [
+      ...expected(tree, { nnp: status("NoNewPrivs") === "0", host: process.pid }),
+      ["limit-shell", "unreadable"] as [string, string],
+    ].sort(byPair),
+  );
+});
+
+test(
+  "6a.L26 a limit shell whose binary was deleted is refused with the path and (deleted)",
+  REACH,
+  async (t) => {
+    const copy = standIn("dash");
+    if (copy === undefined) return t.skip("no dash or bash binary to copy");
+    const tree = makeTree();
+    // The kernel reports "<path> (deleted)" for the exe link once the file is gone; the last component is then not dash.
+    const argv = [
+      copy,
+      "-c",
+      shimmed("rm -f -- '" + copy + "'"),
+      ...shellArgs(reachInput(tree)),
+      ...CHILD,
+    ];
+    const r = await run(argv);
+    assert.equal(existsSync(copy), false, "the shim removed the copy, so the intercept fired");
+    assert.deepEqual(limitShellLines(r.stderr), [
+      "restact-limit/1 refuse limit-shell path=" + copy + " (deleted)",
+    ]);
+    assert.equal(r.code, 3, r.stderr);
+  },
+);
+
+test("6a.L26 skip mode under notbash makes no such check: it starts", OPTS, async (t) => {
+  const sh = standIn("notbash");
   if (sh === undefined) return t.skip("no dash or bash binary to copy");
   const r = await run(argvFor([sh], [], skipInput(), CHILD), { cwd: scratchDir() });
   assertStarted(r);

@@ -14,6 +14,9 @@ Amended 2026-11-24 (Nathan), for #242: a record keeps one artifact hash per runn
 Amended by ADR 0022 (2026-11-25): every store method takes a trailing optional `opts?: { signal?: AbortSignal }`; see
 the note under the interfaces.
 
+Amended 2026-12-04, for #404: a write by a caller who may not read an existing object runs the checks a create at a free
+path runs and is `404` only where that create would succeed (see the threat model's request bullet).
+
 Amended by ADR 0033 (2026-11-30), for #166: `ObjectStore` and `VerbStore` gain an optional `usage(owner, opts?)`, which the
 core's `ownerQuota` caps read.
 
@@ -301,7 +304,7 @@ Uploaded components:
   then checks preconditions and size and writes. A non-reader's answer does not depend on the stored members: a
   write it may not make runs the checks a create at a free path runs (the body measured as stored, the policy, the
   ancestor-creation guard under strict binding, the owner quota) and is `404` only where that create would succeed.
-  With `getAccess` its time does not depend on the stored members either. Amended 2026-12-04, for #404. Every write is tied to the version its authority was decided on,
+  With `getAccess` its time does not depend on the stored members either. Every write is tied to the version its authority was decided on,
   and only a store with atomic conditional writes is written, so a caller racing another's create cannot take
   ownership.
 - A deployer: every registration is tied to the version its authority was decided on, so one racing another

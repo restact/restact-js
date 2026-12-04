@@ -734,13 +734,16 @@ async function put(
   const headers: Record<string, string> = { "content-type": "application/json" };
   let shown = body.members;
   const written = parseStored(next.policy);
-  if (!phantom && !policyOnly && written && admits(written.read, p, next.owner)) {
+  // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
+  if (!policyOnly && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
     if (t === FAIL) return unavailable(ctx.dl);
-    headers.etag = t;
-    shown = rep.members;
+    if (!phantom) {
+      headers.etag = t;
+      shown = rep.members;
+    }
   }
   if (absent) {
     const c = await foreignCheck(ctx, p, path);

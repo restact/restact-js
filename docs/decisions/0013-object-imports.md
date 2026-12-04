@@ -9,6 +9,9 @@ Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are 
 Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
 answer can be `quota`, and the code table gains a `quota` row (`429`).
 
+Amended 2026-12-04, for #404: section 8's free-path answer follows the free path's order and its reads (guard, anonymous
+refusal, quota, the frame's budgets), not empty state with no stored read.
+
 Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
@@ -200,11 +203,15 @@ or any other bound on what the principal or its credential may read):
 
 The "`forbidden` / `not-found`" above holds only where the same call at a free path would succeed. A caller who may
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
-l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
+l.657-661), computed from the call's own arguments on empty state, in the free path's order: `precondition-failed` for a
 `setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), `quota` where `ownerQuota` is set
-and the caller's own figure is already at a cap the write would grow (ADR 0033 section 8), else `not-found`. The size
-counts the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
+object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included) or, for a write held in an HTTP
+frame, where the frame's held bytes or its 64 held paths would be exceeded, `ancestor-claim` where strict binding finds
+an object the caller may not read below the path (every unheld write, `setAtIf` included), `forbidden` for the anonymous
+principal's `setSubject`, `quota` where `ownerQuota` is set and the caller's own figure is already at a cap the write
+would grow (ADR 0033 section 8), else `not-found`. The only reads are the caller's own figure and the guard's probe of
+the paths below; none reads the hidden object's members. The size counts the frame's buffer for a bound-path write other
+than `setAtIf`, and for the commit. This is the ruling of Nathan,
 2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal

@@ -98,6 +98,8 @@ export type VerbsCtx = ObjectsCtx & {
   grants: HostGrants;
   // Present when identity is configured (ADR 0028).
   identity?: IdentityCtx;
+  // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
+  applied?: { text: string | null };
   base: string;
   // The prefix clients see, for URI references the core writes; `base` is for routing.
   publicBase: string;

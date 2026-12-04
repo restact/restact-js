@@ -9,8 +9,8 @@ import { MAX_WALL_MS, replaced } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 export type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
-// What a shared build keeps: no request's deadline, so its writes cannot be cut off by whoever led it (#240).
-type FlightCtx = Omit<WasmCtx, "dl">;
+// What a shared build keeps: no request's deadline or write scope, so its writes cannot be cut off by whoever led it (#240).
+type FlightCtx = Omit<WasmCtx, "dl" | "writeScope">;
 
 // ADR 0015 section 6: a record keeps the hashes of this many pins, the newest last.
 export const MAX_PINS = 4;
@@ -106,7 +106,7 @@ export async function artifactOf(
   // Measured again, since the store read counts against the caller's time.
   const wait = left();
   if (wait <= 0) return unavailable(ctx.dl);
-  const { dl: _dl, ...held } = ctx;
+  const { dl: _dl, writeScope: _scope, ...held } = ctx;
   let flight = builds.get(key);
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.

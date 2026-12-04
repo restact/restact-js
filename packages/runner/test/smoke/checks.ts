@@ -14,6 +14,7 @@ export async function smoke(
   probeSha: string,
   handler: Uint8Array,
   handlerSha: string,
+  expectAsyncImports: boolean,
 ): Promise<string[]> {
   const log: string[] = [];
   const check = (name: string, pass: boolean, detail: unknown) => {
@@ -36,6 +37,32 @@ export async function smoke(
 
   const after = await r.invoke(verb("return 'up'"), enc.encode(""), { deadlineMs: D });
   check("call after overflow works", after.ok && dec.decode(after.value) === "up", after);
+
+  // ADR 0003 amendment (#15): the runner reports asyncImports where the engine has JSPI. Each runtime pins its own
+  // expectation. Where it is true, a verb's object imports may return promises.
+  check(`asyncImports is ${expectAsyncImports}`, r.asyncImports === expectAsyncImports, {
+    asyncImports: r.asyncImports,
+  });
+  if (r.asyncImports) {
+    const held = new Map<string, unknown>();
+    const object = {
+      path: () => Promise.resolve("smoke/obj"),
+      get: (n: string) => Promise.resolve(held.get(n)),
+      set: async (n: string, v: unknown) => void held.set(n, v),
+    };
+    const o = await r.invoke(
+      verb(
+        "var b = obj.get('n'); obj.set('n', 7); return JSON.stringify([obj.path(), b, obj.get('n')]);",
+      ),
+      enc.encode(""),
+      { deadlineMs: D, imports: { object } } as never,
+    );
+    check(
+      "object imports that return promises: path, get and set, and the stored value reads back",
+      o.ok && dec.decode(o.value) === '["smoke/obj",null,7]' && held.has("n"),
+      o,
+    );
+  }
 
   const w = r.wasmVerbs;
   const c = await w.compile(probe, { recompile: false });

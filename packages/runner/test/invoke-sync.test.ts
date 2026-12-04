@@ -16,13 +16,13 @@ const D = 30_000;
 const BURN = "for (var i = 0; i < 3000000; i++) {}";
 
 test("invokeSync before the modules are loaded throws RunnerNotReadyError", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   const NotReady = await notReadyError();
   assert.throws(() => r.invokeSync(verb("return 'x'"), bytes(""), { deadlineMs: D }), NotReady);
 });
 
 test("invokeSync after the runner is warm returns the Outcome synchronously", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const o = r.invokeSync(verb("return 'sync:' + input"), bytes("hi"), { deadlineMs: D });
   assert.ok(!(o instanceof Promise), "must not be a promise");
@@ -30,7 +30,7 @@ test("invokeSync after the runner is warm returns the Outcome synchronously", as
 });
 
 test("invokeSync reports verb failures as structured errors, never throws them", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const e = fail(r.invokeSync(verb("throw new Error('boom')"), bytes(""), { deadlineMs: D }));
   assert.equal(e.code, "script-error");
@@ -51,7 +51,7 @@ const composer = (r: Runner, child: string, log?: string[]) => ({
 });
 
 test("invokeSync runs nested inside another invocation's compose import", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const out = await r.invoke(verb("return 'p(' + compose('c', 'x') + ')'"), bytes(""), {
     deadlineMs: D,
@@ -61,7 +61,7 @@ test("invokeSync runs nested inside another invocation's compose import", async 
 });
 
 test("nested invokeSync logs reach the child's sink, the parent's reach the parent's", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const child: string[] = [];
   const parent: string[] = [];
@@ -83,7 +83,7 @@ test("nested invokeSync logs reach the child's sink, the parent's reach the pare
 });
 
 test("a nested child that outlives the tree's remaining time ends timeout itself", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   // Keep the child's own Outcome: the parent would end timeout from its post-import check whatever the
   // child did, so only the child's Outcome and the import flag show the child enforced its deadline.
@@ -123,7 +123,7 @@ test("a nested child that outlives the tree's remaining time ends timeout itself
 });
 
 test("invokeSync nests beyond depth 1: four invokeSyncs deep returns n(n(n(leaf)))", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const imports: Record<string, Record<string, unknown>> = {
     compose: {
@@ -146,7 +146,7 @@ test("invokeSync nests beyond depth 1: four invokeSyncs deep returns n(n(n(leaf)
 });
 
 test("a throwing per-call sink in a nested child fails the child closed; the parent's sink is unaffected", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   let childOut: Outcome<Uint8Array> | undefined;
   const parent: string[] = [];
@@ -184,7 +184,7 @@ test("a throwing per-call sink in a nested child fails the child closed; the par
 });
 
 test("invokeSync checks its deadline at imports", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   let reached = false;
   const o = r.invokeSync(
@@ -208,7 +208,7 @@ test("invokeSync checks its deadline at imports", async () => {
 });
 
 test("invokeSync with a bad deadline is host-error (minted), not a throw", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const e = fail(r.invokeSync(verb("return 1"), bytes(""), { deadlineMs: Number.NaN }));
   assert.equal(e.code, "host-error");
@@ -216,7 +216,7 @@ test("invokeSync with a bad deadline is host-error (minted), not a throw", async
 });
 
 test("invokeSync after close is unavailable", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   await r.close();
   assert.equal(
@@ -226,7 +226,7 @@ test("invokeSync after close is unavailable", async () => {
 });
 
 test("asyncImports is false in process and true on the pool; the pool has no invokeSync", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   assert.equal(r.asyncImports, false);
   const p = await makePool();
   try {
@@ -252,7 +252,7 @@ const syncWhenReady = async (r: Runner, src: string): Promise<Outcome<Uint8Array
 };
 
 test("invokeSync before any load starts the load itself, so a later invokeSync succeeds", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   const o = await syncWhenReady(r, verb("return 'lazy'"));
   assert.equal(text(ok(o)), "lazy");
 });
@@ -274,6 +274,7 @@ test("invokeSync after a permanent integrity failure returns host-error like inv
         return b;
       },
     },
+    asyncImports: false,
   });
   const viaInvoke = fail(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
   assert.ok(served > 0, "the tampering source must have been used");
@@ -285,7 +286,7 @@ test("invokeSync after a permanent integrity failure returns host-error like inv
 });
 
 test("unbounded self-composition through invokeSync ends memory-limit, never unavailable", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const self = verb("return compose('self', input)");
   const codes: string[] = [];

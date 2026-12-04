@@ -78,4 +78,5 @@ export type Runner = {
 export type CreateRunner = (opts?: {
   wasm?: RunnerSource;
   onLog?: (e: LogEntry) => void;
+  asyncImports?: boolean;
 }) => Runner;

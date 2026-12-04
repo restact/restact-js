@@ -972,8 +972,9 @@ test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of hea
     const v = d.accept({ t: "done", outcome: { ok: false, error }, stray: false }, true);
     if (v.k !== "done") assert.fail(JSON.stringify(v).slice(0, 200));
   };
-  // structuredClone gives flat, on-heap strings, as a posted frame is; each big message is fresh, so nothing a check
-  // keeps per message carries over (its last character differs). The short message has the same first 4 KiB of UTF-8, so the cut does the same work.
+  // structuredClone gives flat, on-heap strings, as a posted frame is; each big message is fresh (its last character
+  // differs), so nothing a check keeps per message carries over. The short message has the same first 4 KiB of UTF-8,
+  // so the cut does the same work.
   const big = (i: number) =>
     structuredClone("€".repeat(349_525) + "\x01".repeat(699_050) + String.fromCharCode(0x41 + i));
   const bigs = [0, 1, 2, 3].map((i) => checkOf(big(i)));

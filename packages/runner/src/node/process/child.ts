@@ -78,10 +78,48 @@ function spinPool(): Promise<unknown> {
   return Promise.all([hashOnce(), hashOnce(), hashOnce(), hashOnce()]);
 }
 
+// Memory the grow probe holds, referenced until the child exits so that the host's /proc read sees it and a pong can
+// report it. Buffers are off the JavaScript heap: the data limit, not V8's heap limit, is what refuses them.
+const held: Buffer[] = [];
+let heldBytes = 0;
+const GROW_STEP_BYTES = 16 * 1_048_576;
+// A stop above any limit the host can configure is not a stop the host sends.
+const MAX_STOP_BYTES = 4 * 1024 * 1_048_576;
+
+// Allocates in steps of GROW_STEP_BYTES, every page written, until stopBytes are held or an allocation is refused.
+// The loop runs at most ceil(stopBytes / GROW_STEP_BYTES) times, since each pass adds at least one byte or ends it, and
+// a refused allocation ends it at once: nothing is retried and nothing is allocated past stopBytes.
+function grow(stopBytes: number): { reachedBytes: number; refused: boolean } {
+  if (!Number.isSafeInteger(stopBytes) || stopBytes < 1 || stopBytes > MAX_STOP_BYTES) {
+    return fail(1, "bad-stop");
+  }
+  const passes = Math.ceil(stopBytes / GROW_STEP_BYTES);
+  for (let n = 0; n < passes && heldBytes < stopBytes; n++) {
+    const size = Math.min(GROW_STEP_BYTES, stopBytes - heldBytes);
+    let buf: Buffer;
+    try {
+      buf = Buffer.allocUnsafeSlow(size);
+    } catch (e) {
+      // The kernel refused the mapping: the data limit holds. Any other failure is not an answer.
+      if (
+        e instanceof RangeError ||
+        (e as NodeJS.ErrnoException).code === "ERR_MEMORY_ALLOCATION_FAILED"
+      ) {
+        return { reachedBytes: heldBytes, refused: true };
+      }
+      return fail(1, "grow-failed");
+    }
+    buf.fill(0xa5);
+    held.push(buf);
+    heldBytes += size;
+  }
+  return { reachedBytes: heldBytes, refused: false };
+}
+
 async function answer(p: Probe): Promise<void> {
   switch (p.k) {
     case "ping":
-      send({ k: "pong", heldBytes: 0 });
+      send({ k: "pong", heldBytes });
       return;
     case "loop":
       // Nothing is read or written again: the host ends this child by a group kill, and RLIMIT_CPU is the backstop.
@@ -98,8 +136,12 @@ async function answer(p: Probe): Promise<void> {
       });
       return;
     }
+    case "grow": {
+      // After a refusal the child may be unable to answer; it then exits and the host reports the canary as lost.
+      send({ k: "grown", ...grow(p.stopBytes) });
+      return;
+    }
     default:
-      // grow is slice 6a.7's: it allocates, and no code path here does. The child ends with no answer.
       return fail(1, "unsupported-probe");
   }
 }

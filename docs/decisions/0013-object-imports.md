@@ -9,8 +9,8 @@ Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are 
 Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
 answer can be `quota`, and the code table gains a `quota` row (`429`).
 
-Amended 2026-12-04, for #404: section 8's free-path answer follows the free path's order and its reads (guard, anonymous
-refusal, quota, the frame's budgets), not empty state with no stored read.
+Amended 2026-12-04, for #404: section 8's free-path answer is the free path's own answer, with its checks in the order
+section 8 lists, not empty state with no stored read.
 
 Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
 
@@ -203,16 +203,24 @@ or any other bound on what the principal or its credential may read):
 
 The "`forbidden` / `not-found`" above holds only where the same call at a free path would succeed. A caller who may
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
-l.657-661), computed from the call's own arguments on empty state, in the free path's order: `precondition-failed` for a
-`setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included) or, for a write held in an HTTP
-frame, where the frame's held bytes or its 64 held paths would be exceeded, `ancestor-claim` where strict binding finds
-an object the caller may not read below the path (every unheld write, `setAtIf` included), `forbidden` for the anonymous
-principal's `setSubject`, `quota` where `ownerQuota` is set and the caller's own figure is already at a cap the write
-would grow (ADR 0033 section 8), else `not-found`. The only reads are the caller's own figure and the guard's probe of
-the paths below; none reads the hidden object's members. The size counts the frame's buffer for a bound-path write other
-than `setAtIf`, and for the commit. This is the ruling of Nathan,
-2026-11-15, under "Rulings".
+l.657-661), computed from the call's own arguments on empty state, in the free path's order:
+
+- `precondition-failed` for a `setAtIf` whose `expected` is not none (a free path's empty state never matches it);
+- `object-too-large` for raw text over `maxObjectBytes`;
+- `forbidden` for the anonymous principal's `setSubject` once it passes the raw-text cap. A write the frame holds is
+  refused here, before the frame's limits. An anonymous write measures no object size, so the size cap does not apply
+  to it;
+- `object-too-large` where the new object `{name: value}` would exceed `maxObjectBytes`. For a held write the same
+  answer covers the frame's held bytes (the bound path's writes and the other paths' writes each have a budget) and its
+  64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the commit;
+- for a write that is not held: `ancestor-claim` where strict binding finds an object below the path with another
+  owner (a `null` owner included) or more than 1000 objects below, then `forbidden` for the anonymous principal,
+  then `quota` where `ownerQuota` is set and the caller's own figure is already at a cap the write would grow (ADR
+  0033 section 8). The guard covers every unheld write, `setAtIf` included;
+- else `not-found`.
+
+The only reads are the caller's own figure and the guard's probe of the paths below; none reads the hidden object's
+members. This is the ruling of Nathan, 2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
 a stored value; that is the same raw-text cap as for values.
@@ -479,8 +487,8 @@ Writes:
 - stub: `json` values `{`, `null`, `1e400`, `9007199254740993`, a duplicate name and depth 65 are `invalid-input`;
   `json` `"s"` stores `s` and reads back as `text`; `text` `{"a":1}` stores a string.
 - stub: members after the write at exactly `maxObjectBytes` pass, one byte over is `object-too-large` and nothing is
-  buffered; a non-reader without `write` gets what the same call gets at a free path: `object-too-large` for an
-  oversize value or name, `ancestor-claim` under strict binding where a free path would refuse, else `not-found`.
+  buffered; a non-reader without `write` gets what the same call gets at a free path, in the order of
+  section 8.
 - stub: a read-only store answers every write `unsupported-feature`; `object=deny` gives `forbidden` before
   `forbidden-side-effect`.
 - stub: each of steps 1 to 6 refuses with no store call, in the order of section 6.

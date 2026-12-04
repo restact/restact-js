@@ -5,6 +5,9 @@ open awaits his ruling). It amends ADRs 0005, 0011, 0013, 0016, 0018, 0027 and 0
 
 Code references are to main at a504c99.
 
+Amended 2026-12-04, for #404: the `asFree` branch runs the size checks and the ancestor guard before this quota, in the
+free path's order, instead of answering after the quota alone.
+
 ## Context
 
 A caller who may create objects or deploy verbs can create as many as the store holds. `maxObjectBytes` bounds one
@@ -276,10 +279,11 @@ read per owner in a request is #298, after the release.
   `putObject` (`objects.ts:638`). An attempt after a lost race reads again, because the write it lost to may have
   changed the figure. The growth is the merged members' size less the stored members' size, both already in hand.
 - A caller who may not read an existing object gets the free path's answer (`asFree`), which is `404` where a free
-  path would succeed. A free path is a create by the caller, so it is `429` when the caller's own figure is full. The
-  `asFree` branch therefore reads the caller's usage and answers `429` where a create would; without that, `429`
-  against `404` would tell an existing object from an absent one. The read is of the caller's own figure, so it says
-  nothing about the hidden object, and it costs one read on that refused branch when a cap is set.
+  path would succeed. A free path is a create by the caller, so that caller runs the create path's checks as the
+  creator, in the free path's order: the size checks, the ancestor guard, then this quota, charged to the caller. A
+  full figure gives `429` only where every earlier check passes; without that, `429` against `404`, `413` or
+  `409` would tell an existing object from an absent one. The read is of the caller's own figure, so it says nothing
+  about the hidden object.
 - Data-plane `DELETE` (`del`), its strict cascade included: no check.
 - Object import, a write at the call (outside an HTTP verb, `setAt` of another path; every `setAtIf`): in `go()`
   (`objectImport.ts`), after the size check of ADR 0013 section 6 step 13 and, for a create under strict binding,

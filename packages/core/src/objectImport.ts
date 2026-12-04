@@ -306,14 +306,32 @@ export function objectImport(
     });
   };
 
+  // Bytes a held write adds to its target's budget, and that target.
+  const holdDelta = (at: string, add: ReadonlyMap<string, Held>) => {
+    const target = at === bound ? buffer : held.get(at);
+    let delta = 0;
+    for (const [k, v] of add) {
+      // The bound path's sets are already bounded by the size of the object they build; only its removals,
+      // which build nothing, are counted.
+      const counted = (x: Held) => at !== bound || x === REMOVED;
+      const old = target?.get(k);
+      delta +=
+        (counted(v) ? entryBytes(k, v) : 0) -
+        (old !== undefined && counted(old) ? entryBytes(k, old) : 0);
+    }
+    return { target, delta };
+  };
+
   // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
-  // nor write must get, so it reveals nothing. Computed from the call's arguments and the frame's buffer on empty state, no stored read.
+  // nor write must get, so it reveals nothing. Computed from the call's arguments, the frame's buffer and the
+  // guard and quota reads a free path makes, in the free path's order. "anon" is the anonymous principal's catchable
+  // forbidden, which asFree tells apart from a property acl's.
   const freePathCode = (
     at: string,
     add: ReadonlyMap<string, Held>,
-    { big, cas, remove, hold }: Opts,
+    { big, cas, remove, hold, anon }: Opts,
     aclRefuses: boolean,
-  ): MaybePromise<Code | readonly Dim[]> => {
+  ): MaybePromise<Code | "anon" | readonly Dim[]> => {
     // A removal carries no value and a free path holds nothing to remove.
     if (remove) return "not-found";
     // The property's write acl with the caller as owner, as at a free path (ADR 0018 section 7 step 9).
@@ -321,18 +339,29 @@ export function objectImport(
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
     const all = !cas ? [...bufOf(at), ...add] : [...add];
+    if (anon && hold) return "anon";
     const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
-    if (size > ctx.maxBytes) return "object-too-large";
-    // A free path is a create by the caller, so where it would succeed and the caller's figure is full the answer is
-    // the quota's (ADR 0033 section 8). A held write is checked at its commit.
-    if (hold) return "not-found";
-    return after(
-      objectsOver(ctx, p.sub, 1, () => size),
-      (dims) => {
-        if (dims === FAIL) throw down();
-        return dims.length > 0 ? dims : "not-found";
-      },
-    );
+    if (!anon && size > ctx.maxBytes) return "object-too-large";
+    if (hold) {
+      // The frame's budgets, refused before the write is buffered; a held write's quota is checked at its commit.
+      const { target, delta } = holdDelta(at, add);
+      if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) return "object-too-large";
+      if (!target && held.size >= MAX_HELD_PATHS) return "object-too-large";
+      return "not-found";
+    }
+    // A free path runs the ancestor-creation guard, then the anonymous refusal, then the quota: so does this.
+    return after(foreignCheck(ctx, p, `/${at}`), (c) => {
+      if (c === "lost") throw down();
+      if (c === "claimed") return "ancestor-claim";
+      if (anon) return "anon";
+      return after(
+        objectsOver(ctx, p.sub, 1, () => size),
+        (dims) => {
+          if (dims === FAIL) throw down();
+          return dims.length > 0 ? dims : "not-found";
+        },
+      );
+    });
   };
 
   // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the frame's buffer for `at`, and
@@ -375,6 +404,7 @@ export function objectImport(
       const asFree = (): MaybePromise<never> =>
         after(freePathCode(at, add, o, aclRefuses(p.sub)), (c): never => {
           if (typeof c !== "string") throw refuseQuota(c);
+          if (c === "anon") throw refuse("forbidden");
           throw c === "forbidden" ? end(c) : refuse(c);
         });
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
@@ -436,17 +466,8 @@ export function objectImport(
           throw refuse("object-too-large");
         }
         if (hold) {
-          let target = at === bound ? buffer : held.get(at);
-          let delta = 0;
-          for (const [k, v] of add) {
-            // The bound path's sets are already bounded by the size of the object they build; only its removals,
-            // which build nothing, are counted.
-            const counted = (x: Held) => at !== bound || x === REMOVED;
-            const old = target?.get(k);
-            delta +=
-              (counted(v) ? entryBytes(k, v) : 0) -
-              (old !== undefined && counted(old) ? entryBytes(k, old) : 0);
-          }
+          const { target: found, delta } = holdDelta(at, add);
+          let target = found;
           if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) {
             throw refuse("object-too-large");
           }

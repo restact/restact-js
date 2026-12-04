@@ -1,0 +1,289 @@
+// The proof's pure part (ADR 0024 section 6): the plan of canaries and the judgements over what the host measured. Every
+// function here decides from numbers, parsed /proc text or synthetic entries; the steps that start a canary live in
+// src/node/process/proof.ts. A report from a child is untrusted: a judgement refuses on anything it cannot parse and
+// compares against the host's own read where it is given one.
+
+import type { Report } from "./frames.ts";
+import { MIB } from "./options.ts";
+import { type ProcLimit, type ProcLimits, parseLimits } from "./procfs.ts";
+import { type Refusal, refuse } from "./refusals.ts";
+
+// ADR 0024 section 5: the part of the data limit that Node's code range can take without being resident.
+export const CODE_RANGE_BYTES = 512 * MIB;
+// A canary grows in steps of this many written bytes.
+export const CANARY_STEP_BYTES = 16 * MIB;
+// How long a process has to exit, and to leave the host's /proc, after its group is killed.
+export const END_WAIT_MS = 1000;
+// Waits for a hello, for a ping or report answer, and for a grow.
+export const HELLO_MS = 10_000;
+export const ANSWER_MS = 10_000;
+export const GROW_MS = 30_000;
+
+// Every figure below is a whole number of bytes below 2^53: the limit is at most 2688 MiB, so 5 * limit is under
+// 1.5e10 and a reached figure that the host has checked against its own read is under the limit plus one step.
+export type CanaryPlan = Readonly<{
+  role: "control" | "grower" | "end";
+  dataBytes: number | "unlimited";
+  stopBytes?: number;
+  loops: boolean;
+}>;
+export type ProofPlan = Readonly<{
+  control: CanaryPlan;
+  growers: readonly [CanaryPlan, CanaryPlan];
+  batches: readonly (readonly CanaryPlan[])[];
+}>;
+
+// The control's stop and pass mark: ceil(5 * limit / 4), in integers so no rounding enters.
+const controlStop = (limit: number): number => Math.floor((5 * limit + 3) / 4);
+// A grower stops itself one step above the limit: a figure above the limit already shows that no limit held.
+const growerStop = (limit: number): number => limit + CANARY_STEP_BYTES;
+
+// The control has no data limit; two growers sit at the limit; maxProcesses end canaries come in batches of at most
+// size, and the first size of them loop.
+export function planProof(i: {
+  memoryLimitBytes: number;
+  size: number;
+  maxProcesses: number;
+}): ProofPlan {
+  const limit = i.memoryLimitBytes;
+  const grower = (): CanaryPlan => ({
+    role: "grower",
+    dataBytes: limit,
+    stopBytes: growerStop(limit),
+    loops: false,
+  });
+  const loopers = Math.min(i.size, i.maxProcesses);
+  const ends: CanaryPlan[] = [];
+  for (let n = 0; n < i.maxProcesses; n++) {
+    ends.push({ role: "end", dataBytes: limit, loops: n < loopers });
+  }
+  const batches: CanaryPlan[][] = [];
+  for (let at = 0; at < ends.length; at += i.size) batches.push(ends.slice(at, at + i.size));
+  return {
+    control: {
+      role: "control",
+      dataBytes: "unlimited",
+      stopBytes: controlStop(limit),
+      loops: false,
+    },
+    growers: [grower(), grower()],
+    batches,
+  };
+}
+
+// A static refusal rejects before any canary is planned.
+export function startProof(i: {
+  memoryLimitBytes: number;
+  size: number;
+  maxProcesses: number;
+  staticRefusals: readonly Refusal[];
+}): ProofPlan {
+  if (i.staticRefusals.length > 0) throw refuse(i.staticRefusals);
+  return planProof(i);
+}
+
+// The behavioural steps stop at the first refusal, which is the whole rejection; a later step never runs.
+export function runJudgements(steps: readonly (() => Refusal | undefined)[]): void {
+  for (const step of steps) {
+    const r = step();
+    if (r !== undefined) throw refuse([r]);
+  }
+}
+
+type Outcome = { reachedBytes: number; refused: boolean } | { died: string };
+
+// reached is a child's figure: a huge one only compares above the mark, and the products below stay exact for every
+// figure near the mark, which is under 1.5e10.
+export function judgeControl(r: Outcome, limit: number): Refusal | undefined {
+  const controlBytes = controlStop(limit);
+  if ("died" in r) {
+    return { code: "proof-control", values: { reached: 0, controlBytes, died: "yes" } };
+  }
+  if (!r.refused && 4 * r.reachedBytes >= 5 * limit) return undefined;
+  return {
+    code: "proof-control",
+    values: { reached: r.reachedBytes, controlBytes, died: "no" },
+  };
+}
+
+// The band is compared in whole bytes: refused with 2 * reached < limit - R is low; the printed low edge rounds up.
+export function judgeGrower(r: Outcome, limit: number): Refusal | undefined {
+  if ("died" in r) {
+    return { code: "proof-canary-lost", values: { canary: "grower", status: r.died } };
+  }
+  if (!r.refused || r.reachedBytes > limit) {
+    return {
+      code: "proof-memory-unlimited",
+      values: { reached: r.reachedBytes, stop: growerStop(limit), limit },
+    };
+  }
+  if (2 * r.reachedBytes < limit - CODE_RANGE_BYTES) {
+    return {
+      code: "proof-memory-low",
+      values: {
+        reached: r.reachedBytes,
+        bandLow: Math.ceil((limit - CODE_RANGE_BYTES) / 2),
+        bandHigh: limit,
+      },
+    };
+  }
+  return undefined;
+}
+
+// A grower still holds what it grew, and the death is the host's own exit status.
+export function judgeHold(
+  grown: number,
+  pong: { heldBytes: number } | { died: string },
+): Refusal | undefined {
+  if ("died" in pong) {
+    return { code: "proof-canary-lost", values: { canary: "grower", status: pong.died } };
+  }
+  if (pong.heldBytes >= grown) return undefined;
+  return {
+    code: "proof-canary-lost",
+    values: {
+      canary: "grower",
+      status: "held " + String(pong.heldBytes) + " of " + String(grown) + " bytes",
+    },
+  };
+}
+
+export type ProcEntry = Readonly<{
+  pid: number;
+  argv?: readonly string[];
+  nspid?: readonly number[];
+  startTime?: bigint;
+}>;
+
+// A child is the one process whose command line starts with the spawned argv (a launcher's client holds that argv
+// after its own, so it does not match) and whose innermost NSpid is the pid the hello reported. An entry without a
+// readable command line, NSpid or start time cannot be told from a stranger and is not a match.
+export function findChild(
+  entries: Iterable<ProcEntry>,
+  argv: readonly string[],
+  helloPid: number,
+): { k: "one"; pid: number; startTime: bigint } | { k: "none" } | { k: "many"; count: number } {
+  const found: { pid: number; startTime: bigint }[] = [];
+  for (const e of entries) {
+    const { argv: theirs, nspid, startTime } = e;
+    if (theirs === undefined || nspid === undefined || startTime === undefined) continue;
+    if (theirs.length < argv.length || !argv.every((a, n) => theirs[n] === a)) continue;
+    if (nspid[nspid.length - 1] !== helloPid) continue;
+    found.push({ pid: e.pid, startTime });
+  }
+  const [first] = found;
+  if (first === undefined) return { k: "none" };
+  return found.length === 1 ? { k: "one", ...first } : { k: "many", count: found.length };
+}
+
+// The pid is gone when no entry holds it, or the entry holds another start time (a reused pid). An entry whose start
+// time was unreadable is not proof of absence.
+export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: bigint): boolean {
+  for (const e of entries) {
+    if (e.pid !== pid) continue;
+    if (e.startTime === undefined || e.startTime === startTime) return false;
+  }
+  return true;
+}
+
+// Times are differences from the kill, on the host's own clock.
+export function judgeEnd(e: {
+  killedAtMs: number;
+  exitedAtMs?: number;
+  goneAtMs?: number;
+  pid: number;
+}): Refusal | undefined {
+  const within = (at: number | undefined): boolean =>
+    at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
+  if (!within(e.exitedAtMs)) {
+    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "exit" } };
+  }
+  if (!within(e.goneAtMs)) {
+    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
+  }
+  return undefined;
+}
+
+const CPU_SECONDS = 300n;
+const shown = (l: ProcLimit["soft"]): string => (l === "unlimited" ? l : String(l));
+
+// One row must read the wanted value, soft and hard alike.
+function limitRow(name: string, row: ProcLimit, wanted: bigint | "unlimited"): Refusal | undefined {
+  if (row.soft === wanted && row.hard === wanted) return undefined;
+  return {
+    code: "proof-limits",
+    values: { limit: name, wanted: shown(wanted), soft: shown(row.soft), hard: shown(row.hard) },
+  };
+}
+
+function judgeLimits(
+  p: ProcLimits,
+  c: { dataLimit: number | "unlimited"; taskLimit?: number },
+): Refusal | undefined {
+  return (
+    limitRow("cpu", p.cpu, CPU_SECONDS) ??
+    limitRow("core", p.core, 0n) ??
+    limitRow("data", p.data, c.dataLimit === "unlimited" ? c.dataLimit : BigInt(c.dataLimit)) ??
+    (c.taskLimit === undefined
+      ? undefined
+      : limitRow("processes", p.processes, BigInt(c.taskLimit)))
+  );
+}
+
+// A canary's state report: descriptors, then environment, then limits. The report and the host's own read of
+// /proc/<pid>/limits (absent where the preset gives the host no access) must each hold every wanted row; a missing
+// record, an unparseable text or a differing read refuses, since a child can print any text.
+export function judgeState(
+  s: Report & { k: "state" },
+  c: {
+    fds: readonly number[];
+    dataLimit: number | "unlimited";
+    taskLimit?: number;
+    hostLimits?: ProcLimits;
+  },
+): Refusal | undefined {
+  for (const fd of c.fds) {
+    const record = s.fds.find((f) => f.fd === fd);
+    if (record === undefined || record.open) {
+      return { code: "proof-descriptors", values: { descriptor: fd } };
+    }
+  }
+  if (s.env.length > 0) {
+    // Only the name reaches the refusal: the text after '=' is a value that may be a secret.
+    const names = s.env.map((e) => {
+      const at = e.indexOf("=");
+      return at < 0 ? e : e.slice(0, at);
+    });
+    return {
+      code: "proof-environment",
+      values: { count: names.length, names: names.join(",") },
+    };
+  }
+  const reported = parseLimits(s.limits);
+  if (reported === undefined) {
+    return {
+      code: "proof-limits",
+      values: {
+        limit: "limits",
+        wanted: "a readable table",
+        soft: "unreadable",
+        hard: "unreadable",
+      },
+    };
+  }
+  return (
+    judgeLimits(reported, c) ??
+    (c.hostLimits === undefined ? undefined : judgeLimits(c.hostLimits, c))
+  );
+}
+
+// What the proof reports to the containment report of slice 7.
+export type ContainmentProof = Readonly<{
+  reach: "tested" | "skipped";
+  dataLimitBytes: number;
+  taskLimit?: number;
+  control: { reachedBytes: number };
+  growers: readonly [{ reachedBytes: number }, { reachedBytes: number }];
+  ended: { count: number; slowestMs: number };
+  host: { pid: number; pidNamespace: string; cgroupV2?: string; oomGroup: boolean };
+}>;

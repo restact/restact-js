@@ -600,7 +600,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "a canary stopped growing at " +
       bytes(v, "reached") +
-      ", below the band of 0.5 to 1 times the limit, " +
+      ", below the band of 0.5 times (the limit minus 512 MiB) to the limit, " +
       bytes(v, "bandLow") +
       " to " +
       bytes(v, "bandHigh"),

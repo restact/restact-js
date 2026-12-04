@@ -337,7 +337,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "hostPid") +
       ", and a child's end needs a pid 1 other than the host",
     fix: () => INIT_FIX + ", so that the host is not pid 1",
-    optOut: "general",
+    optOut: "launcher",
   },
   "path-chars": {
     cause: (v) => val(v, "path") + " holds white space or a backslash",
@@ -396,7 +396,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "the bubblewrap preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
     fix: () =>
       "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset",
-    optOut: "general",
+    optOut: "launcher",
   },
   "bwrap-options": {
     cause: (v) =>
@@ -406,7 +406,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "version"),
     fix: () =>
       "install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead",
-    optOut: "general",
+    optOut: "launcher",
   },
   "bwrap-layout": {
     cause: (v) =>
@@ -414,10 +414,10 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "path") +
       " is " +
       val(v, "found") +
-      ", where a link into /usr or no entry at all is needed",
+      "; /bin, /lib and /lib64 must be links into /usr, and /usr/bin, /usr/lib and /usr/lib64 must be a directory or a link; any of the six may be absent",
     fix: () =>
-      "make /bin, /lib and /lib64 links into /usr or remove them; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there",
-    optOut: "general",
+      "make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there",
+    optOut: "launcher",
   },
   "bwrap-userns": {
     cause: (v) =>
@@ -427,19 +427,18 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "maxUserNamespaces"),
     fix: () =>
       "run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace)",
-    optOut: "general",
+    optOut: "launcher",
   },
   "bwrap-apparmor": {
     cause: (v) =>
-      "bubblewrap made no user namespace, and the host's AppArmor restriction on unprivileged user namespaces is " +
+      "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is " +
       val(v, "sysctl") +
-      " on " +
-      val(v, "release"),
+      (scalar(v, "release") === "other" ? "" : " on " + val(v, "release")),
     // Ubuntu 26.04 is named only where the release is 24.04; no profile is advised.
     fix: (v) =>
       "use the uid preset with an init (`--init`, `initProcessEnabled`)" +
       (scalar(v, "release") === "ubuntu 24.04" ? ", or Ubuntu 26.04" : ""),
-    optOut: "general",
+    optOut: "launcher",
   },
   "bwrap-setup": {
     cause: (v) =>
@@ -447,8 +446,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "status") +
       ")",
     fix: () =>
-      "read bubblewrap's own message in the Raw line; the preset needs a host where an unprivileged bubblewrap may mount /proc and /dev, or the uid preset",
-    optOut: "general",
+      "read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset",
+    optOut: "launcher",
   },
   "reach-self-signal": {
     cause: (v) => control(v, "signal 0 to the shell's own pid did not succeed"),
@@ -754,7 +753,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " in its own /proc",
     fix: () =>
       "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
-    optOut: "general",
+    optOut: "launcher",
   },
   "proof-end": {
     cause: (v) =>
@@ -777,8 +776,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "waitMs") +
       " ms after the idle canary's init was killed",
     fix: () =>
-      "start the host under an init that reaps its children (tini, Docker's `--init`, `initProcessEnabled`); `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes",
-    optOut: "general",
+      INIT_FIX + "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes",
+    optOut: "launcher",
   },
   "proof-descriptors": {
     cause: (v) =>
@@ -823,7 +822,19 @@ const OPT_OUT_KIND: Record<Exclude<OptOut, "none">, string> = {
   privilege: "`uncontained: true` with no `launcher` or a preset",
 };
 const ROOT_HOST: readonly RefusalCode[] = ["reach-core-pattern", "reach-dev-null-owner"];
-const NO_WRAPPER: readonly RefusalCode[] = ["cgroup-pids", "task-limit"];
+const NO_WRAPPER: readonly RefusalCode[] = [
+  "cgroup-pids",
+  "task-limit",
+  "host-pid-one",
+  "bwrap-absent",
+  "bwrap-options",
+  "bwrap-layout",
+  "bwrap-userns",
+  "bwrap-apparmor",
+  "bwrap-setup",
+  "bwrap-init",
+  "proof-reap",
+];
 function optOutLine(code: RefusalCode, o: OptOut): string {
   if (o === "none") return "Opt-out: none clears this.";
   return (

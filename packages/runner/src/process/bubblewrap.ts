@@ -25,10 +25,10 @@ function describe(kind: SystemLayout[number]["kind"]): string {
   return typeof kind === "string" ? kind : "link to " + kind.link;
 }
 
-// A target is text that reaches argv: no line break, no NUL, at most MAX_LINK bytes.
+// A target is text that reaches argv and a line of text: no C0 control character or DEL, at most MAX_LINK bytes.
 function targetFault(link: string): string | undefined {
   if (link.length > MAX_LINK) return "link target over " + String(MAX_LINK) + " bytes";
-  if (link.includes("\n") || link.includes("\0")) return "link target with a control character";
+  if (/[\x00-\x1f\x7f]/.test(link)) return "link target with a control character";
   if (new TextEncoder().encode(link).length > MAX_LINK) {
     return "link target over " + String(MAX_LINK) + " bytes";
   }
@@ -45,7 +45,7 @@ function entersUsr(link: string): boolean {
   return rest[0] === "usr" && !rest.includes("..");
 }
 
-/** One bwrap-layout refusal for each entry at fault: a root link that does not point into /usr is not bound. */
+/** One bwrap-layout refusal for each entry at fault: a root link outside /usr, a /usr path that is a file. */
 export function judgeLayout(layout: SystemLayout): readonly Refusal[] {
   const out: Refusal[] = [];
   const refuse = (path: string, found: string): void => {
@@ -67,12 +67,18 @@ export function judgeLayout(layout: SystemLayout): readonly Refusal[] {
   return out;
 }
 
-/** The argv through "--": the command goes after it. The /usr entries come before the root links that point into them. */
+/**
+ * The argv through "--": the command goes after it. The /usr entries come before the root links that point into them.
+ * The node and root paths are absolute: a relative one would resolve against the host's working directory.
+ */
 export function bwrapArgv(i: {
   node: string;
   root: string;
   layout: SystemLayout;
 }): readonly string[] {
+  if (!i.node.startsWith("/") || !i.root.startsWith("/")) {
+    throw restactError("the node and root paths are absolute");
+  }
   const argv: string[] = [
     BWRAP,
     "--unshare-user",
@@ -116,9 +122,10 @@ export function bwrapArgv(i: {
   return argv;
 }
 
-/** The prefix cut at its "--", then "--version": bubblewrap parses every option, runs no command and makes no namespace. */
+/** The prefix cut at its last "--", then "--version": bubblewrap parses every option, runs no command, makes no namespace. */
 export function probeArgv(prefix: readonly string[]): readonly string[] {
-  const at = prefix.indexOf("--");
+  // The last "--" is the terminator: a link target of "--" sits earlier in the argv.
+  const at = prefix.lastIndexOf("--");
   if (at < 0) throw restactError("a bubblewrap prefix ends in --");
   return [...prefix.slice(0, at), "--version"];
 }
@@ -137,11 +144,11 @@ export function insidePath(hostPath: string, hostRoot: string, insideRoot: strin
 
 export type BwrapStatus = { k: "ok"; childPid?: number; exitCode?: number } | { k: "malformed" };
 
-// What the outer writes is at most two small objects; 4 KiB is the host's read bound.
+// What the outer writes is a few small objects; 4 KiB is the host's read bound.
 const MAX_STATUS = 4096;
 const MALFORMED: BwrapStatus = { k: "malformed" };
 
-// The text of each top-level object, or undefined for a cut object, text outside an object or a third object.
+// The text of each top-level object, or undefined for a cut object or text outside an object.
 // One pass over the text: a brace counter that skips strings, so the cost is linear in the 4 KiB.
 function splitObjects(text: string): string[] | undefined {
   const out: string[] = [];
@@ -169,7 +176,7 @@ function splitObjects(text: string): string[] | undefined {
       return undefined;
     }
   }
-  if (depth !== 0 || inStr || out.length > 2) return undefined;
+  if (depth !== 0 || inStr) return undefined;
   return out;
 }
 
@@ -206,8 +213,9 @@ function topKeys(obj: string): string[] | undefined {
 }
 
 /**
- * The status stream: nothing, the first object, or both. A cut object, a repeated key, a third object or a number that
- * cannot be what it names is malformed; empty text is ok with no field, as when a clone failed before either object.
+ * The status stream: any number of objects within 4 KiB. A cut object, a repeated child-pid or exit-code, or a number
+ * that cannot be what it names is malformed; an object or member bubblewrap adds is ignored, and empty text is ok with
+ * no field, as when a clone failed before either object.
  */
 export function parseStatusStream(text: string): BwrapStatus {
   if (text.length > MAX_STATUS) return MALFORMED;
@@ -220,6 +228,7 @@ export function parseStatusStream(text: string): BwrapStatus {
     const keys = topKeys(o);
     if (keys === undefined) return MALFORMED;
     for (const k of keys) {
+      if (k !== "child-pid" && k !== "exit-code") continue;
       if (seen.has(k)) return MALFORMED;
       seen.add(k);
     }
@@ -233,7 +242,7 @@ export function parseStatusStream(text: string): BwrapStatus {
     const m = parsed as Record<string, unknown>;
     if (Object.hasOwn(m, "child-pid")) {
       const v = m["child-pid"];
-      // A pid the host could signal: not 0 or 1 (a group, init) and within pid_max's ceiling.
+      // A pid the host could signal: not 0 or 1 (a group, init) and within pid_t's range.
       if (typeof v !== "number" || !Number.isInteger(v) || v < 2 || v > 2147483647)
         return MALFORMED;
       childPid = v;
@@ -255,7 +264,7 @@ export type HostUserns = Readonly<{
   apparmorRestrict: 0 | 1 | "absent";
   maxUserNamespaces: number | "absent";
   // "ubuntu 24.04" from /etc/os-release ID and VERSION_ID, else "other".
-  release: string;
+  release: "ubuntu 24.04" | "other";
 }>;
 
 /**
@@ -272,7 +281,10 @@ export function classifyPresetStart(s: BwrapStatus, h: HostUserns, raw: string):
   if (childPid === undefined) {
     return {
       code: "bwrap-userns",
-      values: { status: "no child-pid", maxUserNamespaces: h.maxUserNamespaces },
+      values: {
+        status: s.k === "malformed" ? "malformed status" : "no child-pid",
+        maxUserNamespaces: h.maxUserNamespaces,
+      },
     };
   }
   return {

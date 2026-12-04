@@ -610,7 +610,7 @@ describe("6b.A06 classifyPresetStart", () => {
     }
   });
   test("no child-pid, the sysctl 1: bwrap-apparmor, with the release", () => {
-    for (const release of ["ubuntu 24.04", "other"]) {
+    for (const release of ["ubuntu 24.04", "other"] as const) {
       const r = asRefusal(classifyPresetStart(NO_PID, host(1, { release }), RAW));
       assert.equal(r.code, "bwrap-apparmor");
       assert.deepEqual(valuesOf(r), { sysctl: 1, release });

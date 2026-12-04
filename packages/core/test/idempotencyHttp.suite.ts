@@ -743,31 +743,44 @@ export function idempotencySuite(a: Adapter) {
       }
     });
 
-    it("headers count at their JSON size: a content type whose escapes double past maxResultBytes is not stored", async () => {
-      const r = await rig(a, "runner", { ledger: memoryLedger(), idem: { maxResultBytes: 3000 } });
-      try {
-        // 1000 quoted pairs: 2000 characters of header value, 4000 bytes as the JSON a store keeps (#369).
-        await r.deploy(
-          "a:esc",
-          `${Q}&http=true`,
-          String.raw`function handle(i) { return { status: 200, headers: { "Content-Type": 'text/plain; a="' + '\\"'.repeat(1000) + '"' }, body: "e" + Math.random() }; }`,
-        );
-        const k = key();
-        const first = await call(r, "a:esc", { key: k });
-        assert.equal(first.status, 200, first.text);
-        assert.equal(
-          first.headers.get("content-type")?.length,
-          2016,
-          "the escaped content type was sent",
-        );
-        const runs = r.st.runs;
-        const again = await call(r, "a:esc", { key: k });
-        assert.equal(again.status, 200, again.text);
-        assert.equal(r.st.runs, runs + 1, "nothing was stored, so the verb ran again");
-      } finally {
-        await r.close();
-      }
-    });
+    // 1000 quoted pairs: 2000 characters of header value, 4000 bytes as the JSON a store keeps (#369). The raw count
+    // fits under 3000 and the JSON count does not; 6000 holds either, so the refusal comes from the size.
+    for (const [most, stored] of [
+      [3000, false],
+      [6000, true],
+    ] as const) {
+      it(`headers count at their JSON size: an escaped content type under maxResultBytes ${most} is ${stored ? "" : "not "}stored`, async () => {
+        const r = await rig(a, "runner", {
+          ledger: memoryLedger(),
+          idem: { maxResultBytes: most },
+        });
+        try {
+          await r.deploy(
+            "a:esc",
+            `${Q}&http=true`,
+            String.raw`function handle(i) { return { status: 200, headers: { "Content-Type": 'text/plain; a="' + '\\"'.repeat(1000) + '"' }, body: "e" + Math.random() }; }`,
+          );
+          const k = key();
+          const first = await call(r, "a:esc", { key: k });
+          assert.equal(first.status, 200, first.text);
+          assert.equal(
+            first.headers.get("content-type")?.length,
+            2016,
+            "the escaped content type was sent",
+          );
+          const runs = r.st.runs;
+          const again = await call(r, "a:esc", { key: k });
+          assert.equal(again.status, 200, again.text);
+          assert.equal(
+            r.st.runs,
+            stored ? runs : runs + 1,
+            stored ? "the stored result replayed" : "the verb ran again",
+          );
+        } finally {
+          await r.close();
+        }
+      });
+    }
 
     // The request deadline expires during the run (a pool loop with a wall limit past it), so the request's signal is
     // aborted by the time the claim is settled; a release that borrowed that signal would be dead on arrival.

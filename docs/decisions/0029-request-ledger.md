@@ -412,8 +412,7 @@ The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry
 `maxResultBytes` near that size made `accept` fail and left the key held until the lease ended.
 
 - Section 1: `RequestLedger` gains an optional `maxResultBytes`, the largest result one entry can store, counted as the
-  option counts it: the body plus the headers as JSON text in UTF-8, so a quote or backslash in a header value counts
-  twice, as it is stored. A test pins this with a content type of escaped quotes that an HTTP verb may send.
+  option counts it: the body plus the headers as JSON text in UTF-8, escapes included, as a store keeps them. A test pins this with a content type of escaped quotes that an HTTP verb may send.
 - Section 9: `createCore` refuses a ledger `maxResultBytes` that is not a positive safe integer, and an
   `idempotency.maxResultBytes` above it, the default of 1 MiB included. Each `TypeError` names the member.
 - Section 7: a store-sql `Driver` may set `maxRowBytes`. The ledger's `maxResultBytes` is then 131,072 bytes less,

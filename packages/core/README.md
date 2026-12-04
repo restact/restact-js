@@ -1735,7 +1735,7 @@ replay guard.
   `charge` can run beside a sweep keeps one more window, as store-sql does
   ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so correctness never depends on it.
 - `maxResultBytes` is optional: the largest result, counted as the core's option counts it (the body plus the
-  headers as JSON text, so a quote or backslash in a value counts twice), that one entry can store. A ledger on a
+  headers as JSON text, escapes included), that one entry can store. A ledger on a
   backend with a row limit sets it, so a host learns at `createCore` and not from a failed `accept`, which would hold
   the key until its lease ends.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps

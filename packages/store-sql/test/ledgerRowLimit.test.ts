@@ -78,7 +78,7 @@ describe("d1Store ledger, the row limit", () => {
     const enc = new TextEncoder();
     // The core counts the headers at their JSON size, so a content type of quoted pairs counts each pair at 4 bytes.
     const headers: [string, string][] = [
-      ["content-type", `text/plain; a="${'\\"'.repeat(100_000)}"`],
+      ["content-type", `text/plain; a="${'\\"'.repeat(4000)}"`],
       ["cache-control", "private"],
       ["etag", `"${"e".repeat(64)}"`],
       ["vary", "Authorization"],

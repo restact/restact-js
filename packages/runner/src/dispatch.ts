@@ -204,6 +204,17 @@ function envelope(v: unknown): Outcome<Uint8Array> | undefined {
 
 const cutDetail = (text: string) => escapeAndCut(text).line.slice(1, -1);
 
+// The cap on a passed-on error message, the log line's: an executor's text of any size would otherwise reach the core.
+const MAX_MESSAGE_BYTES = 4096;
+const cutBuf = new Uint8Array(MAX_MESSAGE_BYTES);
+const utf8 = new TextEncoder();
+// A prefix of at most MAX_MESSAGE_BYTES UTF-8 bytes; encodeInto stops before a character that does not fit, so no code
+// point is split and the work is bounded by the cap, not the message.
+const cutMessage = (text: string) => {
+  const { read } = utf8.encodeInto(text, cutBuf);
+  return read === text.length ? text : text.slice(0, read);
+};
+
 // The outcome's shape, rebuilt; undefined when it is not one. `minted` is the executor's claim and holds only when the
 // host can derive it: the pair is one this job was handed, or the build attests the code. A minted claim of
 // `unavailable` that no handed pair backs says the call may have written, so it is a minted host-error. Nothing else the executor sent
@@ -242,7 +253,9 @@ function checkOutcome(
       ? WORKER_FAILED
       : held && !given && CHILD_TEXT.has(code)
         ? cutDetail(message)
-        : message;
+        : given
+          ? message
+          : cutMessage(message);
   return { ok: false, error: { code, message: text, minted: held } };
 }
 

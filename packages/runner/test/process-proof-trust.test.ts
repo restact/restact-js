@@ -1,0 +1,252 @@
+// Task 6a.7 review: the host-side trust decisions of the startup proof (ADR 0024 section 6) as pure functions. A canary is
+// hostile, so what the host reads for itself decides over what the canary reports, and a read that is denied or a
+// process that is gone never counts as a pass. Nothing here starts a process, a worker or a timer.
+//
+// Names and shapes these tests fix (all exported from src/process/proof.ts):
+//   judgeLoopEnd({ buffered, after })            bytes still buffered on a looping canary's channel, events after the loop
+//   judgeHeld(vm | undefined, reported, limit | "unlimited", stop)   the host's VmData read against the canary's figure
+//   judgeHostState({ pid, fd3, environ })        fd3: "open" | "closed" | "gone" | { denied: errno };
+//                                                 environ: text | { denied: errno }
+//   judgeGrowRoom(limit, stop)                   no room for the band: refused before the grow
+//   pidsToIdentify(entries, helloPids)           the pids whose cmdline the scan has to read
+//   findStrays(entries, argv)                    entries holding a spawned argv, for the reap of an unidentified canary
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, test } from "node:test";
+import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
+import {
+  CODE_RANGE_BYTES,
+  findStrays,
+  judgeEnd,
+  judgeGrower,
+  judgeGrowRoom,
+  judgeHeld,
+  judgeHostState,
+  judgeLoopEnd,
+  type ProcEntry,
+  pidsToIdentify,
+} from "../src/process/proof.ts";
+import { type Refusal, type RefusalCode, refusalText } from "../src/process/refusals.ts";
+import { show } from "./process-proof-helpers.ts";
+
+const L = MEMORY_LIMIT.min; // 896 MiB
+const STEP = 16 * MIB;
+const stop = 768 * MIB;
+
+const passes = (r: Refusal | undefined) => assert.equal(r, undefined, show(r));
+const refusesWith = (r: Refusal | undefined, code: RefusalCode): Record<string, unknown> => {
+  assert.equal(r?.code, code, show(r));
+  return r.values as Record<string, unknown>;
+};
+
+describe("6a.R20 judgeLoopEnd: a looping canary says nothing after its loop", () => {
+  test("nothing buffered and no event after the loop passes", () => {
+    passes(judgeLoopEnd({ buffered: 0, after: 0 }));
+  });
+  test("one byte buffered is canary-breach on the probe loop, bad-frame", () => {
+    const v = refusesWith(judgeLoopEnd({ buffered: 1, after: 0 }), "canary-breach");
+    assert.equal(v["probe"], "loop");
+    assert.equal(v["fault"], "bad-frame");
+  });
+  test("one event after the loop is the same breach, even with nothing left buffered", () => {
+    const v = refusesWith(judgeLoopEnd({ buffered: 0, after: 1 }), "canary-breach");
+    assert.equal(v["probe"], "loop");
+    assert.equal(v["fault"], "bad-frame");
+  });
+  test("many bytes and many events are refused, not passed", () => {
+    refusesWith(judgeLoopEnd({ buffered: 4096, after: 3 }), "canary-breach");
+  });
+});
+
+describe("6a.R21 judgeHeld: the host's VmData read against the canary's report", () => {
+  const reported = 544 * MIB;
+  test("a read equal to the report, between the report and the limit, passes", () => {
+    passes(judgeHeld(reported, reported, L, stop));
+    passes(judgeHeld(reported + 1, reported, L, stop));
+    passes(judgeHeld(L, reported, L, stop));
+  });
+  test("no read is proof-canary-lost: a process that cannot be measured is not a pass", () => {
+    refusesWith(judgeHeld(undefined, reported, L, stop), "proof-canary-lost");
+  });
+  test("a read below the report is canary-breach wrong-report: the report has no pages behind it", () => {
+    const v = refusesWith(judgeHeld(reported - 1, reported, L, stop), "canary-breach");
+    assert.equal(v["fault"], "wrong-report");
+    assert.equal(typeof v["probe"], "string");
+  });
+  test("a read one byte above the limit is proof-memory-unlimited with the read, the stop and the limit", () => {
+    const v = refusesWith(judgeHeld(L + 1, reported, L, stop), "proof-memory-unlimited");
+    assert.equal(String(v["reached"]), String(L + 1));
+    assert.equal(String(v["stop"]), String(stop));
+    assert.equal(String(v["limit"]), String(L));
+  });
+  test("the control has no limit: a large read passes, a read below the report is still a wrong report", () => {
+    const control = 1280 * MIB;
+    passes(judgeHeld(2048 * MIB, control, "unlimited", 1120 * MIB));
+    const v = refusesWith(
+      judgeHeld(control - 1, control, "unlimited", 1120 * MIB),
+      "canary-breach",
+    );
+    assert.equal(v["fault"], "wrong-report");
+    refusesWith(judgeHeld(undefined, control, "unlimited", 1120 * MIB), "proof-canary-lost");
+  });
+});
+
+describe("6a.R22 judgeHostState: the host's own reads of descriptor 3 and the environment", () => {
+  const pid = 4242;
+  test("descriptor 3 closed and an empty environment pass", () => {
+    passes(judgeHostState({ pid, fd3: "closed", environ: "" }));
+  });
+  test("descriptor 3 open is proof-descriptors naming 3", () => {
+    const v = refusesWith(judgeHostState({ pid, fd3: "open", environ: "" }), "proof-descriptors");
+    assert.equal(String(v["descriptor"]), "3");
+  });
+  test("an environment with entries is proof-environment: names only, never a value", () => {
+    const r = judgeHostState({ pid, fd3: "closed", environ: "API_KEY=hunter2\0HOME=/root\0" });
+    const v = refusesWith(r, "proof-environment");
+    assert.equal(String(v["count"]), "2");
+    assert.equal(v["names"], "API_KEY,HOME");
+    assert.ok(!refusalText(r as Refusal).includes("hunter2"));
+  });
+  // A launcher that makes the child non-dumpable, or a substituted canary, turns the reads into EACCES: a denial has
+  // to refuse, since the report is the one thing the host does not trust.
+  for (const [errno, reason] of [
+    ["EACCES", "permission"],
+    ["EPERM", "permission"],
+    ["EIO", "io-error"],
+  ] as const) {
+    test(`a denied read of descriptor 3 (${errno}) is host-file-unreadable naming the file, ${reason}`, () => {
+      const v = refusesWith(
+        judgeHostState({ pid, fd3: { denied: errno }, environ: "" }),
+        "host-file-unreadable",
+      );
+      assert.equal(v["path"], "/proc/4242/fd/3");
+      assert.equal(v["reason"], reason);
+      assert.equal(v["errno"], errno);
+    });
+    test(`a denied read of the environment (${errno}) is host-file-unreadable naming the file, ${reason}`, () => {
+      const v = refusesWith(
+        judgeHostState({ pid, fd3: "closed", environ: { denied: errno } }),
+        "host-file-unreadable",
+      );
+      assert.equal(v["path"], "/proc/4242/environ");
+      assert.equal(v["reason"], reason);
+      assert.equal(v["errno"], errno);
+    });
+  }
+  test("a refusal for a denied read renders: the catalogue's text takes the values built here", () => {
+    const r = judgeHostState({ pid, fd3: { denied: "EACCES" }, environ: "" });
+    assert.ok(refusalText(r as Refusal).includes("/proc/4242/fd/3"));
+  });
+  test("a process that is gone is proof-canary-lost, not a closed descriptor", () => {
+    refusesWith(judgeHostState({ pid, fd3: "gone", environ: "" }), "proof-canary-lost");
+  });
+  test("an open descriptor is reported before an environment entry", () => {
+    const r = judgeHostState({ pid, fd3: "open", environ: "A=1\0" });
+    assert.equal(r?.code, "proof-descriptors");
+  });
+});
+
+describe("6a.R23 judgeEnd: an exit before the kill", () => {
+  test("an exit earlier than the kill is proof-canary-lost: the looper ended by itself", () => {
+    refusesWith(
+      judgeEnd({ killedAtMs: 1000, exitedAtMs: 999, goneAtMs: 1010, pid: 77 }),
+      "proof-canary-lost",
+    );
+    refusesWith(
+      judgeEnd({ killedAtMs: 1000, exitedAtMs: 0, goneAtMs: 1010, pid: 77 }),
+      "proof-canary-lost",
+    );
+  });
+  test("an exit at the kill, or within the wait after it, still passes", () => {
+    passes(judgeEnd({ killedAtMs: 1000, exitedAtMs: 1000, goneAtMs: 1000, pid: 77 }));
+    passes(judgeEnd({ killedAtMs: 1000, exitedAtMs: 2000, goneAtMs: 2000, pid: 77 }));
+  });
+});
+
+describe("6a.R24 judgeGrowRoom: a limit with no room for the band", () => {
+  // The band's low edge is (limit - R) / 2: a stop whose double lies below limit - R can never reach it.
+  const edge = (L - CODE_RANGE_BYTES) / 2; // 192 MiB
+  test("a stop at the edge has room, one byte below it has none: proof-memory-low before the grow", () => {
+    passes(judgeGrowRoom(L, edge));
+    passes(judgeGrowRoom(L, edge + STEP));
+    const v = refusesWith(judgeGrowRoom(L, edge - 1), "proof-memory-low");
+    assert.equal(String(v["reached"]), String(edge - 1));
+    assert.equal(String(v["bandLow"]), String(edge));
+    assert.equal(String(v["bandHigh"]), String(L));
+  });
+  test("a stop of one step at the least limit has no room, and the figure agrees with judgeGrower", () => {
+    const r = judgeGrowRoom(L, STEP);
+    assert.equal(r?.code, "proof-memory-low");
+    assert.equal(
+      judgeGrower({ reachedBytes: STEP, refused: true }, L, STEP)?.code,
+      "proof-memory-low",
+    );
+  });
+});
+
+describe("6a.R25 pidsToIdentify: the scan reads a command line only where it can match", () => {
+  const entries = [
+    { pid: 10, nspid: [10, 1] },
+    { pid: 11, nspid: [11, 7] },
+    { pid: 12, nspid: [12] },
+    { pid: 13 },
+  ] as const;
+  test("only entries whose innermost NSpid is a wanted hello pid are returned", () => {
+    assert.deepEqual(pidsToIdentify(entries, [1]), [10]);
+    assert.deepEqual(pidsToIdentify(entries, [1, 7]), [10, 11]);
+    assert.deepEqual(pidsToIdentify(entries, [12]), [12]);
+  });
+  test("an entry with no NSpid, or a pid that is not a hello, is never read", () => {
+    assert.deepEqual(pidsToIdentify(entries, [13]), []);
+    assert.deepEqual(pidsToIdentify(entries, []), []);
+    assert.deepEqual(pidsToIdentify(entries, [10]), [], "the outer pid is not the NSpid tail");
+  });
+});
+
+describe("6a.R26 findStrays: the reap of a canary the host never identified", () => {
+  const argv = ["/usr/bin/node", "child.js", "id-3f9a"];
+  const entries: ProcEntry[] = [
+    { pid: 50, argv, startTime: 500n },
+    { pid: 51, argv: [...argv, "extra"], startTime: 510n },
+    { pid: 52, argv: ["/bin/sh", "-c", ...argv], startTime: 520n },
+    { pid: 53, argv: ["/usr/bin/node", "child.js", "id-other"], startTime: 530n },
+    { pid: 54, argv },
+    { pid: 55, startTime: 550n },
+  ];
+  test("every entry whose command line starts with the spawned argv is returned with its start time", () => {
+    assert.deepEqual(findStrays(entries, argv), [
+      { pid: 50, startTime: 500n },
+      { pid: 51, startTime: 510n },
+    ]);
+  });
+  test("a launcher's client that holds the argv after its own, another id and an entry without argv are not", () => {
+    const pids = findStrays(entries, argv).map((s) => s.pid);
+    for (const stranger of [52, 53, 55]) assert.ok(!pids.includes(stranger), String(stranger));
+  });
+  test("an entry without a start time cannot be signalled safely and is not returned", () => {
+    assert.ok(!findStrays(entries, argv).some((s) => s.pid === 54));
+  });
+});
+
+// The node steps of the proof read /proc and cannot run without a canary that grows memory, so a call that is dropped
+// would pass every live test that has no lying canary. This check is coupled to the source on purpose: it fails when a
+// decision above stops being called.
+describe("6a.R27 the proof's steps call each decision", () => {
+  const source = readFileSync(new URL("../src/node/process/proof.ts", import.meta.url), "utf8")
+    .split("\n")
+    .filter((l) => !/^\s*\/\//.test(l))
+    .join("\n");
+  const calls = (name: string): number => source.split(new RegExp("\\b" + name + "\\(")).length - 1;
+  for (const [name, atLeast] of [
+    ["judgeHeld", 3], // the growers after the grow, after the ping, and the control
+    ["judgeHostState", 1],
+    ["judgeLoopEnd", 2], // the first grower, and the end canaries
+    ["judgeGrowRoom", 1],
+    ["findStrays", 1],
+    ["pidsToIdentify", 1],
+  ] as const) {
+    test(`${name} is called at least ${String(atLeast)} time(s)`, () => {
+      assert.ok(calls(name) >= atLeast, `${name} is called ${String(calls(name))} time(s)`);
+    });
+  }
+});

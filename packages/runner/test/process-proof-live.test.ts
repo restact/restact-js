@@ -1,12 +1,12 @@
 // B3 tests of the startup proof (ADR 0024 section 6, slice 6a, task 6a.7, tests 6a.R14 to 6a.R17): canaries that grow
-// memory to a stop and are refused one 64 MiB request, a deliberate survivor, and the whole proof. Figures are the 896 to 2688 MiB
-// range's, at the least limit, 896 MiB.
+// memory to a stop and are refused one 64 MiB request, a deliberate survivor, and the whole proof. Figures are the
+// 896 to 2688 MiB range's, at the least limit, 896 MiB.
 //
-// Who may run them: the orchestrator, on the maintainer's approval (ruling R10), never an agent. Every test is skipped
+// Who may run them: only the maintainer's approved command lines, never an agent. Every test is skipped
 // unless RESTACT_PROOF_LIVE=1; CI sets it. On a development machine they run one at a time, each by the scope line
 // below, in the order R15, R16, R14, R17, then the file whole, each after the one before it passed.
 //
-// The scope lines (from the amendment for 6a.7 under the 896 to 2688 MiB range), from packages/runner:
+// The scope lines (ADR 0024 section 6), from packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
 //   systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 600 node scripts/ensure-gen.ts
 //   RESTACT_PROOF_LIVE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemoryMax=2G -p MemorySwapMax=0 -p RuntimeMaxSec=90 timeout -k 10 60 node --test --test-name-pattern='^6a\.R15 ' test/process-proof-live.test.ts
@@ -16,15 +16,20 @@
 //   RESTACT_PROOF_LIVE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemoryMax=3G -p MemorySwapMax=0 -p RuntimeMaxSec=420 timeout -k 10 360 node --test test/process-proof-live.test.ts
 //
 // Bounds, by construction:
-//  - No test grows past its own stop plus one 64 MiB request: a canary stops itself at the stop it is given (R15 1120 MiB
+//  - No test grows past its own stop plus one 64 MiB request: a canary stops itself at the stop it is given (R15 1120
+//    MiB
 //    with no data limit by design, then its 64 MiB request is granted: about 1481 MiB resident in the 2 GiB scope; R16
-//    growerStop(896 MiB, V0) from the host's read of each canary's VmData, 32 MiB short of the limit, and the data limit
+//    growerStop(896 MiB, V0) from the host's read of each canary's VmData, 32 MiB short of the limit, and the data
+//    limit
 //    refuses the 64 MiB request that follows: about 2058 MiB resident in the 3 GiB scope when it fails).
-//  - At most 3 canaries alive at once in every test (R17's proof: 6 in all), each with a process group of its own, ended
-//    by a group SIGKILL; RLIMIT_CPU 300 s is only the backstop of a looping canary. The finally of each test group-kills
+//  - At most 3 canaries alive at once in every test (R17's proof: 6 in all), each with a process group of its own,
+//    ended
+//    by a group SIGKILL; RLIMIT_CPU 300 s is only the backstop of a looping canary. The finally of each test
+//    group-kills
 //    every canary it started and waits at most 1 s for each.
-//  - R14 starts one idle canary outside its group on purpose; its finally closes its stdin, signals the pid found by its
-//    id, and the test then asserts that no process holds the id.
+//  - R14 starts one idle canary outside its group on purpose; its stdin is a FIFO that never ends, so only the
+//    finally's
+//    signal to the pid found by its id ends it, and the test then asserts that no process holds the id.
 //  - Every wait has a timeout and no loop starts a canary: every count is written at its test.
 //  - proof.ts's shapes are the ones process-proof.test.ts lists at its marker line.
 import assert from "node:assert/strict";
@@ -33,11 +38,10 @@ import { test } from "node:test";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
-import { findChild, type ProcEntry } from "../src/process/proof.ts";
+import { findChild, growerStop, type ProcEntry } from "../src/process/proof.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import {
   awaitReady,
-  groupKill,
   holders,
   hostFacts,
   killHolders,
@@ -80,8 +84,8 @@ test("6a.R14 B3, 1 idle canary outside its group: the end check says proof-end (
   timeout: 30_000,
 }, async () => {
   // Bounds: class B3, 1 canary alive at once (1 in all), idle at about 95 MiB resident under the shell's data limit of
-  // 896 MiB, allocates nothing; timeout 30 s. The finally closes its stdin (it exits at end of file), SIGKILLs the pid
-  // found by the id, and waits at most 1 s.
+  // 896 MiB, allocates nothing; timeout 30 s. The finally SIGKILLs the pid found by the id (the canary's stdin never
+  // reaches end of file) and waits at most 1 s.
   const spawns: Spawned[] = [];
   let id: string | undefined;
   try {
@@ -100,7 +104,7 @@ test("6a.R14 B3, 1 idle canary outside its group: the end check says proof-end (
     assert.equal(values["check"], "gone");
     assert.equal(String(values["pid"]), String(found.pid));
   } finally {
-    // Closing stdin ends the canary at end of file; the signal by pid covers a canary that does not read it.
+    // The group kill misses a canary that left its group; the signal by pid reaches it.
     for (const s of spawns) s.closeStdin();
     if (id !== undefined) await killHolders(id);
     await reapAll(spawns);
@@ -113,7 +117,8 @@ test("6a.R15 B3, 1 canary with no data limit: it grows to its own stop of 1120 M
   timeout: 60_000,
 }, async (t) => {
   // Bounds: class B3, 1 canary alive at once (1 in all), no data limit by design, its own stop at 1120 MiB (1.25 times
-  // 896 MiB) plus a granted 64 MiB request, about 1481 MiB resident with Node and the harness, in a 2 GiB scope; timeout 60 s (hello 10 s, grow 30 s).
+  // 896 MiB) plus a granted 64 MiB request, about 1481 MiB resident with Node and the harness, in a 2 GiB scope;
+  // timeout 60 s (hello 10 s, grow 30 s).
   // The finally group-kills it and waits at most 1 s.
   const spawns: Spawned[] = [];
   try {
@@ -149,9 +154,11 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
   skip: GATE,
   timeout: 60_000,
 }, async (t) => {
-  // Bounds: class B3, 2 canaries alive at once (2 in all), a data limit of 896 MiB each, a stop that growerStop plans from
+  // Bounds: class B3, 2 canaries alive at once (2 in all), a data limit of 896 MiB each, a stop that growerStop plans
+  // from
   // each canary's own VmData (768 MiB on Node 22, 224 to 256 MiB on Node 24), then one 64 MiB request that the limit
-  // refuses; a failure (the request granted) is about 2058 MiB resident in a 3 GiB scope; timeout 60 s. The finally group-kills both, at most 1 s each.
+  // refuses; a failure (the request granted) is about 2058 MiB resident in a 3 GiB scope; timeout 60 s. The finally
+  // group-kills both, at most 1 s each.
   const spawns: Spawned[] = [];
   try {
     const { readProcEntries, awaitAnswer } = await loadProof();
@@ -164,7 +171,6 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     const entries = readProcEntries();
     const found = await Promise.all(cs.map((c, i) => find(entries, c, hellos[i] as number)));
     // The host plans each stop from its own read of the canary's VmData, the read the proof makes after the state.
-    const { growerStop } = await loadProof();
     const before = found.map((f) => vmDataBytes(f.pid));
     const stops = before.map((v0) => growerStop(L, v0));
     const answers = await Promise.all(
@@ -267,7 +273,7 @@ test("6a.R17 B3, the whole proof at 896 MiB, size 2, maxProcesses 3, reach skip:
     assert.equal(spawns.length, 6, "1 control, 2 growers and 3 end canaries");
     assert.ok(peak <= 3, `at most 3 canaries alive at once, saw ${String(peak)}`);
   } finally {
-    for (const s of spawns) groupKill(s.pid);
+    for (const s of spawns) s.killGroup();
     await reapAll(spawns);
     for (const s of spawns) await killHolders(s.id);
   }

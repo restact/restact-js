@@ -2,21 +2,22 @@
 // from numbers and synthetic /proc entries. Nothing here starts a process, a worker or a timer. The tests that start
 // canaries go below the marked line. Figures follow the 896 to 2688 MiB range: the control's stop and pass mark is
 // ceil(1.25 L); the growers' band is ceil((L - 512 MiB) / 2) to L, compared in whole bytes; a grower's stop is
-// growerStop(L, V0), planned by the host from the canary's own VmData; the host compares the data row of its own /proc/<pid>/limits with the configured limit.
+// growerStop(L, V0), planned by the host from the canary's own VmData; the host compares the data row of its own
+// /proc/<pid>/limits with the configured limit.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type { Spawned } from "../src/node/process/spawn.ts";
-// Namespaces for the names the proof adds: a missing export fails its own test, not the whole file's link.
-import * as framesModule from "../src/process/frames.ts";
-import { encodeProbe } from "../src/process/frames.ts";
+import { CANARY_FINAL_BYTES, CANARY_STEP_BYTES, encodeProbe } from "../src/process/frames.ts";
 import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import { type ProcLimits, parseLimits, parseStat, parseStatus } from "../src/process/procfs.ts";
-import * as proofModule from "../src/process/proof.ts";
 import {
+  CANARY_HEADROOM_BYTES,
+  CANARY_STEP_COST_BYTES,
   type CanaryPlan,
   findChild,
   goneFrom,
+  growerStop,
   judgeControl,
   judgeEnd,
   judgeGrower,
@@ -54,12 +55,6 @@ const STEP = 16 * MIB; // the canary's growth step
 const FINAL = 64 * MIB; // the one request the kernel has to refuse
 const HEADROOM = 32 * MIB;
 const STEP_COST = 16 * MIB + 4096; // a 16 MiB step's VmData cost: the buffer and a page of allocator overhead
-// growerStop is new: read through the namespace so its absence is this test's failure.
-const growerStop = (limit: number, v0: number): number =>
-  (proofModule as unknown as { growerStop: (l: number, v: number) => number }).growerStop(
-    limit,
-    v0,
-  );
 
 const valuesOf = (r: Refusal | undefined): Record<string, unknown> => {
   assert.ok(r !== undefined, "a refusal was expected");
@@ -95,12 +90,10 @@ describe("6a.R01 planProof", () => {
     }
   });
   test("the step, final request, headroom and step cost are 16 MiB, 64 MiB, 32 MiB and 16 MiB + 4096", () => {
-    const f = framesModule as unknown as Record<string, unknown>;
-    const p = proofModule as unknown as Record<string, unknown>;
-    assert.equal(f["CANARY_STEP_BYTES"], STEP);
-    assert.equal(f["CANARY_FINAL_BYTES"], FINAL);
-    assert.equal(p["CANARY_HEADROOM_BYTES"], HEADROOM);
-    assert.equal(p["CANARY_STEP_COST_BYTES"], STEP_COST);
+    assert.equal(CANARY_STEP_BYTES, STEP);
+    assert.equal(CANARY_FINAL_BYTES, FINAL);
+    assert.equal(CANARY_HEADROOM_BYTES, HEADROOM);
+    assert.equal(CANARY_STEP_COST_BYTES, STEP_COST);
   });
   test("maxProcesses end canaries come in batches of at most size: [2, 1], and size of them loop", () => {
     assert.deepEqual(
@@ -239,8 +232,8 @@ describe("6a.R02 judgeControl", () => {
 describe("6a.R03 judgeGrower", () => {
   // The planned stop is the third argument: the host computes it from V0, and the judge reports it.
   const stop = 768 * MIB;
-  test("refused at 192, 544 and 896 MiB passes (0.5 times 384 MiB, a middle figure, the limit)", () => {
-    for (const mib of [192, 544, 896]) {
+  test("refused at 192, 544 and 768 MiB passes (0.5 times 384 MiB, a middle figure, the stop)", () => {
+    for (const mib of [192, 544, 768]) {
       passes(judgeGrower({ reachedBytes: mib * MIB, refused: true }, L, stop));
     }
   });
@@ -264,6 +257,18 @@ describe("6a.R03 judgeGrower", () => {
   });
   test("refused at exactly the planned stop passes", () => {
     passes(judgeGrower({ reachedBytes: stop, refused: true }, L, stop));
+  });
+  test("refused one byte above the planned stop is proof-memory-unlimited, though it is below the limit", () => {
+    // A grower never writes past the stop it was given: a larger figure is not the host's plan.
+    assert.ok(stop + 1 < L);
+    const v = refusesWith(
+      judgeGrower({ reachedBytes: stop + 1, refused: true }, L, stop),
+      "proof-memory-unlimited",
+    );
+    assert.equal(said(v.reached), String(stop + 1));
+    assert.equal(said(v.stop), String(stop));
+    assert.equal(said(v.limit), String(L));
+    refusesWith(judgeGrower({ reachedBytes: L, refused: true }, L, stop), "proof-memory-unlimited");
   });
   test("a granted final request is proof-memory-unlimited even when reached is below the limit", () => {
     // stop + 64 MiB is 832 MiB, under L: the grant alone shows that no limit held.
@@ -290,7 +295,7 @@ describe("6a.R03 judgeGrower", () => {
     );
     assert.equal(said(v.bandLow), "201326593");
     assert.equal(said(v.bandHigh), String(odd));
-    passes(judgeGrower({ reachedBytes: odd, refused: true }, odd, stop));
+    passes(judgeGrower({ reachedBytes: odd, refused: true }, odd, odd));
     refusesWith(
       judgeGrower({ reachedBytes: odd + 1, refused: true }, odd, stop),
       "proof-memory-unlimited",
@@ -499,7 +504,7 @@ describe("6a.R07 judgeState", () => {
     limits: o.limits ?? limitsText(),
   });
   // The context: the descriptors asked, the configured data limit, the task limit (none by default), and the host's own
-  // read of /proc/<pid>/limits (the context argument the note's signature lacked).
+  // read of /proc/<pid>/limits.
   const ctx = (
     o: Partial<Parameters<typeof judgeState>[1]> = {},
   ): Parameters<typeof judgeState>[1] => ({
@@ -582,7 +587,7 @@ describe("6a.R07 judgeState", () => {
     assert.equal(said(v.soft), "32");
     assert.equal(said(v.hard), "33");
   });
-  test("R13 the data row must equal the configured limit, soft and hard; one byte off fails", () => {
+  test("the data row must equal the configured limit, soft and hard; one byte off fails", () => {
     for (const [soft, hard] of [
       [L + 1, L + 1],
       [L - 1, L - 1],
@@ -600,7 +605,7 @@ describe("6a.R07 judgeState", () => {
       assert.equal(said(v.hard), String(hard));
     }
   });
-  test("R13 the control must show unlimited for data, soft and hard", () => {
+  test("the control must show unlimited for data, soft and hard", () => {
     const control = { data: ["unlimited", "unlimited"] } as const;
     passes(
       judgeState(
@@ -620,7 +625,7 @@ describe("6a.R07 judgeState", () => {
     assert.equal(said(grower.wanted), String(L));
     assert.equal(grower.soft, "unlimited");
   });
-  test("R13 the host's own read decides: a clean report beside a wrong host read is refused with the host's values", () => {
+  test("the host's own read decides: a clean report beside a wrong host read is refused with its values", () => {
     // A child can print any text; only its own limits row, as the host reads it, counts.
     const real = { data: [L, L + 1] } as const;
     const v = refusesWith(
@@ -641,13 +646,12 @@ describe("6a.R07 judgeState", () => {
     refusesWith(judgeState(stateOf({ limits: "not a limits file" }), ctx()), "proof-limits");
     refusesWith(judgeState(stateOf({ limits: "" }), ctx()), "proof-limits");
   });
-  test("without a host read (no access under a preset) the report alone is judged", () => {
-    const { hostLimits: _omit, ...noHost } = ctx();
-    passes(judgeState(stateOf(), noHost));
-    refusesWith(
-      judgeState(stateOf({ limits: limitsText({ core: [1, 1] }) }), noHost),
-      "proof-limits",
-    );
+  test("a host read that could not be made refuses with an unreadable table, however clean the report", () => {
+    // A child cannot vouch for itself: without the host's own read there is no judgement to pass.
+    const v = refusesWith(judgeState(stateOf(), ctx({ hostLimits: "unreadable" })), "proof-limits");
+    assert.equal(v.limit, "limits");
+    assert.equal(v.soft, "unreadable");
+    assert.equal(v.hard, "unreadable");
   });
   test("with descriptors, environment and limits all wrong the first refusal is the descriptor", () => {
     const r = judgeState(
@@ -660,7 +664,8 @@ describe("6a.R07 judgeState", () => {
 
 describe("6a.R08 a failure's rejection, through the pure seam", () => {
   // The seams: startProof(i) throws ProcessPoolRefusedError for the static list and otherwise returns the plan, so no
-  // canary is planned after a static failure; runJudgements(steps) runs steps in order and throws a ProcessPoolRefusedError
+  // canary is planned after a static failure; runJudgements(steps) runs steps in order and throws a
+  // ProcessPoolRefusedError
   // holding the first refusal alone, without calling a later step. src/node/process/proof.ts drives the real steps.
   const staticRefusals: readonly Refusal[] = [
     {
@@ -749,7 +754,8 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
 //
 // Bounds common to R09 to R13, by construction:
 //  - Classes: R09 to R12 are B2 (canaries that never grow: each about 95 MiB resident under the shell's data limit of
-//    896 MiB, process-canary-limit.ts, and --max-old-space-size=128); R13 is B1 (the limit shell alone, no Node starts).
+//    896 MiB, process-canary-limit.ts, and --max-old-space-size=128); R13 is B1 (the limit shell alone, no Node
+//    starts).
 //  - No test sends a grow probe. Each canary is a spawn of its own with its own process group.
 //  - Every test has a finally that group-kills every canary it started and waits at most 1 s for each.
 //  - Nothing here loops over a spawn: each count is fixed and written at its test. src/node/process/proof.ts is loaded
@@ -758,7 +764,8 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
 //      LiveCanary = { spawned: Spawned; started: Started }      (spawnChild's and awaitStart's results)
 //      readProcEntries(): ProcEntry[]                           one scan of the host's own /proc
 //      awaitAnswer(c, probe, ms): Promise<Answer>               sends the probe through c.started.channel, writes it,
-//        and waits; Answer = { k: "report"; report } | { k: "timeout"; ms } | { k: "died"; status } | { k: "breach"; why }
+//        and waits; Answer = { k: "report"; report } | { k: "timeout"; ms } | { k: "died"; status } | { k: "breach";
+//        why }
 //      endCanary(c, { pid, startTime }): Promise<Refusal | undefined>   the group kill, then judgeEnd's checks
 //      prove(i): ProofInput gains onSpawn?: (s: Spawned) => void, called once per canary right after its spawn
 const loadProof = () => import("../src/node/process/proof.ts");
@@ -833,7 +840,8 @@ test(
   "6a.R11 B2, 2 canaries at once, both looping: killed at once, both exited and gone from /proc within 1 s",
   live,
   async () => {
-    // Bounds: class B2, 2 canaries alive at once (2 in all), both spin one core until the kill (RLIMIT_CPU 300 s is only
+    // Bounds: class B2, 2 canaries alive at once (2 in all), both spin one core until the kill (RLIMIT_CPU 300 s is
+    // only
     // the backstop), timeout 30 s, finally group-kills both and waits at most 1 s each.
     const spawns: Spawned[] = [];
     try {
@@ -881,7 +889,8 @@ test(
   "6a.R12 B2, 1 process that never becomes Node: under a launcher whose data limit is 100 MiB, prove refuses with shell-ulimit (data, unlimited) and grows nothing",
   live,
   async () => {
-    // Bounds: class B2, 1 process alive at once (the control's shell, which exits at once; 1 spawn in all), timeout 30 s,
+    // Bounds: class B2, 1 process alive at once (the control's shell, which exits at once; 1 spawn in all), timeout
+    // 30 s,
     // finally group-kills it and waits at most 1 s. hard-data-limit.sh lowers the data limit below what the control's
     // shell must set, so the shell's `ulimit -d unlimited` fails before any Node starts.
     const spawns: Spawned[] = [];
@@ -950,7 +959,8 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
       "only reach refusals are expected, a static refusal on this machine would show here: " +
         codes.join(","),
     );
-    // The proof reads the shell's report from the stderr head, which is 4,096 bytes (6a.C15), and a host with no wrapper
+    // The proof reads the shell's report from the stderr head, which is 4,096 bytes (6a.C15), and a host with no
+    // wrapper
     // makes the shell print far more than that: the list can be shorter than the set 6a.L16 computes, never longer.
     const tree = {
       base: host.root,

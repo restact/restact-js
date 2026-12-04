@@ -1,6 +1,6 @@
-// Shared by the proof's process-starting tests (process-proof.test.ts R09 to R13, process-proof-live.test.ts R14 to R17):
-// the spawn of one canary through the real limit shell, and the test's own reads of /proc and its own cleanup. Cleanup
-// and the "nothing is left" checks use no code under test, so a broken proof cannot hide a leftover process.
+// Shared by the proof's process-starting tests (process-proof.test.ts R09 to R13, process-proof-live.test.ts R14 to
+// R17): the spawn of one canary through the real limit shell, and the test's own reads of /proc and its own cleanup.
+// Cleanup and the "nothing is left" checks use no code under test, so a broken proof cannot hide a leftover process.
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { HostFacts } from "../src/node/process/host.ts";
@@ -15,10 +15,11 @@ export const LINUX =
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const launcherPath = (name: string): string =>
   fileURLToPath(new URL("./fixtures/process/launchers/" + name, import.meta.url));
-// The decoder builds values with a null prototype; strict deep equality compares prototypes.
-// Prints a value for an assertion message: JSON.stringify throws on a bigint, so a bigint is written as its decimal string.
+// Prints a value for an assertion message: JSON.stringify throws on a bigint, so a bigint is written as its decimal
+// string.
 export const show = (v: unknown): string =>
   JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x));
+// The decoder builds values with a null prototype; strict deep equality compares prototypes.
 export const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 
 let facts: HostFacts | undefined;
@@ -27,19 +28,10 @@ export async function hostFacts(): Promise<HostFacts> {
   return facts;
 }
 
-export function groupKill(pid: number | undefined): void {
-  // A negative pid is a group: only a pid above 1 that this test spawned.
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) return;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    // The group is already gone.
-  }
-}
-
-// Group-kills each spawn and waits at most 1 s for its exit (the wait is per spawn, and every spawn is awaited at once).
+// Group-kills each spawn (killGroup signals nothing once the child was reaped, so a reused pid is safe) and waits at
+// most 1 s for its exit (the wait is per spawn, and every spawn is awaited at once).
 export async function reapAll(list: readonly Spawned[]): Promise<void> {
-  for (const s of list) groupKill(s.pid);
+  for (const s of list) s.killGroup();
   await Promise.all(list.map((s) => Promise.race([s.exited.catch(() => undefined), sleep(1_000)])));
 }
 
@@ -90,7 +82,8 @@ export function holders(id: string): number[] {
   return out.sort((a, b) => a - b);
 }
 
-// SIGKILL by pid to what still holds the id, each pid checked again just before the signal, then up to 1 s for them to go.
+// SIGKILL by pid to what still holds the id, each pid checked again just before the signal, then up to 1 s for them
+// to go.
 export async function killHolders(id: string): Promise<void> {
   const deadline = Date.now() + 1_000;
   for (;;) {

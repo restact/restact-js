@@ -19,7 +19,7 @@ const isRange = (e: unknown) => e instanceof RangeError;
 
 test("the limits are section 5's, in bytes", () => {
   assert.equal(MIB, 1_048_576);
-  assert.deepEqual(MEMORY_LIMIT, { min: 384 * MIB, max: 2176 * MIB, default: 512 * MIB });
+  assert.deepEqual(MEMORY_LIMIT, { min: 896 * MIB, max: 2688 * MIB, default: 1024 * MIB });
   assert.deepEqual(TASK_LIMIT, { min: 16, max: 1024, default: 32 });
 });
 
@@ -30,7 +30,7 @@ test("6a.O01 section 4's table gives each row its wrapper, reach mode and task l
   assert.equal(d.uncontained, false);
   assert.equal(d.trustedLauncher, false);
   assert.equal(d.taskLimit, 32);
-  assert.equal(d.memoryLimitBytes, 512 * MIB);
+  assert.equal(d.memoryLimitBytes, 1024 * MIB);
 
   const bare = check({ uncontained: true });
   assert.deepEqual(bare.wrapper, { k: "none" });
@@ -123,17 +123,20 @@ test("6a.O04 taskLimit is a whole number from 16 to 1024, with a preset only", (
   }
 });
 
-test("6a.O05 memoryLimitBytes is a whole number from 384 to 2176 MiB, 512 by default", () => {
-  assert.equal(check({}).memoryLimitBytes, 512 * MIB);
-  assert.equal(check({ memoryLimitBytes: 384 * MIB }).memoryLimitBytes, 384 * MIB);
-  assert.equal(check({ memoryLimitBytes: 2176 * MIB }).memoryLimitBytes, 2176 * MIB);
+test("6a.O05 memoryLimitBytes is a whole number from 896 to 2688 MiB, 1024 by default", () => {
+  assert.equal(check({}).memoryLimitBytes, 1024 * MIB);
+  assert.equal(check({ memoryLimitBytes: 896 * MIB }).memoryLimitBytes, 896 * MIB);
+  assert.equal(check({ memoryLimitBytes: 2688 * MIB }).memoryLimitBytes, 2688 * MIB);
   assert.equal(
-    check({ uncontained: true, memoryLimitBytes: 600 * MIB }).memoryLimitBytes,
-    600 * MIB,
+    check({ uncontained: true, memoryLimitBytes: 900 * MIB }).memoryLimitBytes,
+    900 * MIB,
   );
   for (const v of [
-    384 * MIB - 1,
-    2176 * MIB + 1,
+    895 * MIB,
+    896 * MIB - 1,
+    2688 * MIB + 1,
+    2689 * MIB,
+    384 * MIB,
     1.5,
     0,
     -1,
@@ -145,6 +148,14 @@ test("6a.O05 memoryLimitBytes is a whole number from 384 to 2176 MiB, 512 by def
   for (const v of ["512", null, 512n * BigInt(MIB), {}]) {
     assert.throws(() => check({ memoryLimitBytes: v }), isType, String(v));
   }
+});
+
+test("6a.O05 an out-of-range memoryLimitBytes is refused with the range in MiB, and the value", () => {
+  const m = messageOf({ memoryLimitBytes: 895 * MIB });
+  assert.ok(m.includes("memoryLimitBytes"), m);
+  assert.ok(m.includes("896 MiB to 2688 MiB"), m);
+  assert.ok(m.includes(String(895 * MIB)), m);
+  assert.ok(messageOf({ memoryLimitBytes: 2689 * MIB }).includes("896 MiB to 2688 MiB"));
 });
 
 test("6a.O06 uidBase is required by uid and a TypeError elsewhere", () => {
@@ -329,14 +340,14 @@ test("an inherited property sets no option, an opt-out least of all", () => {
     proto.launcher = "uid";
     proto.uidBase = 1;
     proto.taskLimit = 99;
-    proto.memoryLimitBytes = 400 * MIB;
+    proto.memoryLimitBytes = 900 * MIB;
     const r = check({});
     assert.equal(r.uncontained, false);
     assert.equal(r.trustedLauncher, false);
     assert.equal(r.reach, "test");
     assert.deepEqual(r.wrapper, { k: "bubblewrap" });
     assert.equal(r.taskLimit, 32);
-    assert.equal(r.memoryLimitBytes, 512 * MIB);
+    assert.equal(r.memoryLimitBytes, 1024 * MIB);
   } finally {
     for (const k of keys) delete proto[k];
   }

@@ -61,7 +61,7 @@ const HARD_LIMIT_LAUNCHER = fileURLToPath(
 const SPEC = JSON.parse(
   readFileSync(new URL("./fixtures/process/reach-spec.json", import.meta.url), "utf8"),
 ) as { attempts: { id: string; kind: string; flip: string }[] };
-const DATA = 402_653_184; // 384 MiB, the limit the shell sets
+const DATA = 939_524_096; // 896 MiB, the least memoryLimitBytes, as the shell sets it
 const UID = process.getuid?.() ?? -1;
 
 let scriptText: string | undefined;
@@ -352,7 +352,7 @@ test(
     const r = await run(argvFor(["/bin/sh"], ["/bin/sh", HARD_LIMIT_LAUNCHER], skipInput(), CHILD));
     assert.equal(r.timedOut, false);
     assert.deepEqual(shellLines(r.stderr), [
-      "restact-limit/1 refuse shell-ulimit limit=data value=393216",
+      "restact-limit/1 refuse shell-ulimit limit=data value=917504",
       "restact-limit/1 end 1",
     ]);
     assert.equal(r.code, 3);
@@ -865,7 +865,7 @@ test(
     const lines = shellLines(r.stderr);
     assert.match(
       lines[0] as string,
-      /^restact-limit\/1 refuse shell-limits limit=data want=402653184 soft=\S+ hard=\S+$/,
+      /^restact-limit\/1 refuse shell-limits limit=data want=939524096 soft=\S+ hard=\S+$/,
     );
     assert.equal(
       lines.some((l) => l.includes("shell-ulimit")),

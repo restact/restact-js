@@ -113,7 +113,7 @@ const expectedOptOut = (code: string): string =>
 // Tokens each Fix must carry, one list per code. Case-insensitive.
 const FIX: Record<string, string[]> = {
   "not-linux": ["Linux", "createPool"],
-  "mem-available": ["MemAvailable", "memoryLimitBytes", "384 MiB"],
+  "mem-available": ["MemAvailable", "memoryLimitBytes", "896 MiB"],
   "host-pid-namespace": ["/proc"],
   "host-file-unreadable": ["uid"],
   "path-chars": ["white space", "backslash"],
@@ -240,7 +240,7 @@ describe("6a.O11 each text has its parts in order", () => {
   test("a bigint value is named in the Cause as decimal digits", () => {
     const t = refusalText({
       code: "mem-available",
-      values: { memAvailable: 123456789012345678901n, limit: 536870912, needed: 1342177280 },
+      values: { memAvailable: 123456789012345678901n, limit: 1073741824, needed: 2684354560 },
     });
     assert.ok(t.includes("123456789012345678901"));
   });
@@ -555,7 +555,7 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     const cause = textOf("cgroup-oom-group").split("\n")[1] as string;
     assert.ok(
       cause.endsWith(
-        ", more than the smaller of MemAvailable, 7123456789 bytes (6793.5 MiB), and the room that memory.max leaves, 4294967296 bytes (4096 MiB).",
+        ", more than the smaller of MemAvailable, 11123456789 bytes (10608.2 MiB), and the room that memory.max leaves, 9663676416 bytes (9216 MiB).",
       ),
       cause,
     );
@@ -575,7 +575,7 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     assert.ok(text.includes("`singleProcessOOMKill: true`"), text);
     assert.match(cause, /maxQueuedBytes[^,;]*8388608 bytes/, "the unit follows the value");
     // The arithmetic's operands (ADR 0024 section 6): maxProcesses and memoryLimitBytes as given.
-    assert.ok(cause.includes("536870912"), cause);
+    assert.ok(cause.includes("1073741824"), cause);
   });
   test("plain statements replace the quoted yes and no and the odd phrases", () => {
     assert.ok(!textOf("proof-control").includes("(died:"));

@@ -28,7 +28,7 @@ import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as readings from "../src/node/process/readings.ts";
 import { readStatic } from "../src/node/process/readings.ts";
@@ -63,8 +63,8 @@ const CG = "/sys/fs/cgroup";
 
 // ---- inputs -------------------------------------------------------------------------------------------------------
 
-// Default options as slice 7 will pass them: checked defaults (512 MiB, taskLimit 32, reach "test"), nine workers and a
-// 256 MiB queue. Worst case: 9 x (512 + 64) MiB + 256 MiB = 5,440 MiB.
+// Default options as slice 7 will pass them: checked defaults (1,024 MiB, taskLimit 32, reach "test"), nine workers and a
+// 256 MiB queue. Worst case: 9 x (1,024 + 64) MiB + 256 MiB = 10,048 MiB.
 const CHECKED = checkProcessOptions({});
 const DEFAULTS: StaticInput = {
   memoryLimitBytes: CHECKED.memoryLimitBytes,
@@ -304,8 +304,8 @@ function padTo(t: string, n: number): string {
 // =====================================================================================================================
 
 test("6a.S01 MemAvailable below 2.5 times the limit refuses mem-available with both figures; exactly 2.5 times passes", () => {
-  const limit = 512 * MIB;
-  const need = 2.5 * limit; // 1,342,177,280
+  const limit = 1024 * MIB;
+  const need = 2.5 * limit; // 2,684,354,560
   const r = only(
     evaluateStatic(host([rootLvl()], { meminfo: ok({ memAvailable: need - 1 }) }), DEFAULTS),
     "mem-available",
@@ -317,22 +317,22 @@ test("6a.S01 MemAvailable below 2.5 times the limit refuses mem-available with b
   );
   const t = refusalText(r);
   assert.match(t, /^restact: the process pool did not start \(mem-available\)\./);
-  assert.ok(t.includes("1342177279 bytes"), t);
-  assert.ok(t.includes("1342177280 bytes"), t);
+  assert.ok(t.includes("2684354559 bytes"), t);
+  assert.ok(t.includes("2684354560 bytes"), t);
 });
 
 test("6a.S01 the boundary holds at a limit whose 2.5 times is not a whole number", () => {
-  // 2.5 x 400,000,001 = 1,000,000,002.5: a MemAvailable of ...002 is below it, ...003 is above.
+  // 2.5 x 1,000,000,001 = 2,500,000,002.5: a MemAvailable of ...002 is below it, ...003 is above.
   const i: StaticInput = {
     ...DEFAULTS,
-    memoryLimitBytes: 400_000_001,
+    memoryLimitBytes: 1_000_000_001,
     maxProcesses: 1,
     maxQueuedBytes: 0,
   };
   const at = (m: number) =>
     evaluateStatic(host([rootLvl()], { meminfo: ok({ memAvailable: m }) }), noTask(i));
-  assert.deepEqual(codes(at(1_000_000_002)), ["mem-available"]);
-  assert.deepEqual(at(1_000_000_003), []);
+  assert.deepEqual(codes(at(2_500_000_002)), ["mem-available"]);
+  assert.deepEqual(at(2_500_000_003), []);
 });
 
 test("6a.S02 NSpid [hostPid] passes; [hostPid, 7], [7] and [] each refuse host-pid-namespace", () => {
@@ -459,7 +459,7 @@ test("6a.S04 a task limit that fits but is below 16 is not printed; a pids.curre
 });
 
 // 6a.S05: a level with oom.group 1, memory.max 4 GiB, memory.current 1 GiB, inactive_file 0.5 GiB. Room: 4096 - (1024 - 512)
-// = 3,584 MiB. Worst case at defaults: 9 x 576 + 256 = 5,440 MiB.
+// = 3,584 MiB. Worst case at defaults: 9 x 1,088 + 256 = 10,048 MiB.
 const oomLevel = (o: Partial<CgroupLevel> = {}): CgroupLevel =>
   lvl("/svc", {
     oomGroup: ok(1),
@@ -473,25 +473,25 @@ const oomHost = (l: CgroupLevel, o: Partial<StaticReadings> = {}) =>
 
 test("6a.S05 oom.group 1, memory.max 4 GiB, current 1 GiB, inactive 0.5 GiB at defaults: refused with the fits", () => {
   const r = only(evaluateStatic(oomHost(oomLevel()), DEFAULTS), "cgroup-oom-group");
-  // fitMaxProcesses: p x 576 + 256 <= 3584 gives p = 5 (3,136). No memoryLimitBytes from 384 MiB fits at 9 processes:
+  // fitMaxProcesses: p x 1088 + 256 <= 3584 gives p = 3 (3,520). No memoryLimitBytes from 896 MiB fits at 9 processes:
   // 9 x (L + 64) + 256 <= 3584 gives L <= 305 MiB.
   assert.deepEqual(
     vals(r),
     strs({
       cgroup: "/svc",
       oomGroup: 1,
-      worstCase: 5_704_253_440,
+      worstCase: 10_536_091_648,
       maxQueuedBytes: 256 * MIB,
       memAvailable: 32 * GIB,
       room: 3584 * MIB,
       maxProcesses: 9,
-      memoryLimitBytes: 512 * MIB,
-      fitMaxProcesses: 5,
+      memoryLimitBytes: 1024 * MIB,
+      fitMaxProcesses: 3,
     }),
   );
   const t = refusalText(r);
-  assert.ok(t.includes("5704253440 bytes (5440 MiB)"), t);
-  assert.ok(t.includes("lower maxProcesses (at most 5 fits) or memoryLimitBytes."), t);
+  assert.ok(t.includes("10536091648 bytes (10048 MiB)"), t);
+  assert.ok(t.includes("lower maxProcesses (at most 3 fits) or memoryLimitBytes."), t);
 });
 
 test("6a.S05 memory.oom.group 0 at every level is not evaluated; 1 with room passes", () => {
@@ -507,7 +507,7 @@ test("6a.S05 memory.oom.group 0 at every level is not evaluated; 1 with room pas
 });
 
 test("6a.S05 the boundary: room equal to the worst case passes, one byte less refuses", () => {
-  const w = 5_704_253_440;
+  const w = 10_536_091_648;
   const cur = GIB;
   const inactive = GIB / 2;
   const at = (room: number) =>
@@ -517,7 +517,7 @@ test("6a.S05 the boundary: room equal to the worst case passes, one byte less re
 });
 
 test("6a.S05 inactive_file above memory.current counts as 0, not as room", () => {
-  // memory.max 5,000 MiB, current 100 MiB, inactive 4,000 MiB. Room is 5,000 MiB (below 5,440): refused. Counting the
+  // memory.max 5,000 MiB, current 100 MiB, inactive 4,000 MiB. Room is 5,000 MiB (below 10,048): refused. Counting the
   // negative use as room would give 8,900 MiB and pass.
   const l = oomLevel({
     memoryMax: ok(5000 * MIB),
@@ -529,26 +529,26 @@ test("6a.S05 inactive_file above memory.current counts as 0, not as room", () =>
 });
 
 test("6a.S05 MemAvailable alone can fail the worst case when no level has a memory.max", () => {
-  // 4 GiB available: 4096 / worst 5,440 MiB refuses; floor((4096 - 256) / 576) = 6 processes fit.
+  // 4 GiB available: 4096 / worst 10,048 MiB refuses; floor((4096 - 256) / 1088) = 3 processes fit.
   const l = oomLevel({ memoryMax: ok("max") });
   const r = only(
     evaluateStatic(oomHost(l, { meminfo: ok({ memAvailable: 4 * GIB }) }), DEFAULTS),
     "cgroup-oom-group",
   );
   assert.equal(vals(r).memAvailable, String(4 * GIB));
-  assert.equal(vals(r).fitMaxProcesses, "6");
+  assert.equal(vals(r).fitMaxProcesses, "3");
   assert.equal(vals(r).fitMemoryLimitBytes, undefined);
 });
 
 test("6a.S05 a memory.max on any level of the chain counts once some level has oom.group 1", () => {
-  // The leaf (oom.group 0) holds the tight limit; its parent has oom.group 1. 2 GiB - 0.1 GiB of room is below 5,440 MiB.
+  // The leaf (oom.group 0) holds the tight limit; its parent has oom.group 1. 2 GiB - 0.1 GiB of room is below 10,048 MiB.
   const leaf = lvl("/svc/leaf", { memoryMax: ok(2 * GIB), memoryCurrent: ok(100 * MIB) });
   const parent = lvl("/svc", { oomGroup: ok(1) });
   const rs = evaluateStatic(host([leaf, parent, rootLvl()]), DEFAULTS);
   assert.deepEqual(codes(rs), ["cgroup-oom-group"]);
 });
 
-test("6a.S05 the memoryLimitBytes fit is a whole KiB inside the option's range; none is printed below 384 MiB", () => {
+test("6a.S05 the memoryLimitBytes fit is a whole KiB inside the option's range; none is printed outside 896 to 2688 MiB", () => {
   // Two processes asking 2,000 MiB each, a 256 MiB queue: worst 2 x 2,064 + 256 = 4,384 MiB. Room 2,384 MiB + 3,000 bytes.
   // One process fits at 2,000 MiB (2,320). At two processes the largest limit is (2,384 MiB + 3,000 - 256 MiB) / 2 - 64 MiB
   // = 1,000 MiB + 1,500 bytes, which rounds down to 1,000 MiB + 1,024 bytes.
@@ -565,14 +565,43 @@ test("6a.S05 the memoryLimitBytes fit is a whole KiB inside the option's range; 
   const fit = Number(vals(r).fitMemoryLimitBytes);
   assert.equal(fit, 1000 * MIB + KIB);
   assert.equal(fit % KIB, 0);
-  assert.ok(fit >= 384 * MIB && fit <= 2176 * MIB);
+  assert.ok(fit >= 896 * MIB && fit <= 2688 * MIB);
   assert.ok(worst(2, fit, 256 * MIB) <= room, "the figure fits");
   assert.ok(worst(2, fit + KIB, 256 * MIB) > room, "and is the largest whole KiB that fits");
   assert.ok(refusalText(r).includes("memoryLimitBytes (at most "), refusalText(r));
 });
 
+// The fit figure is printed only inside the option's range. One process, no queue, asking 4,000 MiB (above the range, as
+// StaticInput is not option-checked): the figure is room - 64 MiB, so the room sets it exactly.
+describe("6a.S05 the memoryLimitBytes fit at the edges of 896 and 2688 MiB", () => {
+  const fitAt = (fitBytes: number): string | undefined => {
+    const cur = GIB;
+    const room = fitBytes + 64 * MIB;
+    const l = oomLevel({
+      memoryMax: ok(room + cur),
+      memoryCurrent: ok(cur),
+      memoryStat: ok({ inactiveFile: 0 }),
+    });
+    const input: StaticInput = {
+      ...DEFAULTS,
+      maxProcesses: 1,
+      memoryLimitBytes: 4000 * MIB,
+      maxQueuedBytes: 0,
+    };
+    return vals(only(evaluateStatic(oomHost(l), input), "cgroup-oom-group")).fitMemoryLimitBytes;
+  };
+  test("896 MiB is printed and one KiB below it is not", () => {
+    assert.equal(fitAt(896 * MIB), String(896 * MIB));
+    assert.equal(fitAt(896 * MIB - KIB), undefined);
+  });
+  test("2688 MiB is printed and one KiB above it is not", () => {
+    assert.equal(fitAt(2688 * MIB), String(2688 * MIB));
+    assert.equal(fitAt(2688 * MIB + KIB), undefined);
+  });
+});
+
 test("6a.S05 no maxProcesses figure is printed when not even one process fits", () => {
-  // Room 100 MiB: one process needs 576 + 256 MiB.
+  // Room 100 MiB: one process needs 1,088 + 256 MiB.
   const l = oomLevel({ memoryMax: ok(GIB), memoryCurrent: ok(GIB - 100 * MIB) });
   const r = only(evaluateStatic(oomHost(l), DEFAULTS), "cgroup-oom-group");
   assert.equal(vals(r).fitMaxProcesses, undefined);
@@ -739,9 +768,9 @@ test("6a.S08 every precondition at once is seven refusals in catalogue order", (
 
 test("6a.S09 each recorded host at default options gives the refusals its numbers give", () => {
   // Plain (no unit limit): MemAvailable is 6,869,072 kB (24.04), 6,869,332 (scoped), 7,043,936 (26.04), 7,044,176 (26.04
-  // scoped); each is above 1,280 MiB (2.5 x 512 MiB = 1,310,720 kB). NSpid is the host's own pid. pids.max 7,791 (24.04)
+  // scoped); each is above 2,560 MiB (2.5 x 1,024 MiB = 2,621,440 kB). NSpid is the host's own pid. pids.max 7,791 (24.04)
   // less 62 is room 7,729 and 8,422 less 61 is 8,361, both above 9 x 33 = 297; the parent's pids.max is "max". Every
-  // memory.oom.group is 0, so the worst case (5,440 MiB) is not compared.
+  // memory.oom.group is 0, so the worst case (10,048 MiB) is not compared.
   // Scoped (TasksMax=256, MemoryMax=2G): pids.max 256 less pids.current 7 is room 249, below 297: cgroup-pids, tightest
   // level the scope. Fits: floor(249 / 33) = 7 processes; floor(249 / 9) - 1 = 26 for the task limit. memory.max 2 GiB is
   // not compared, since oom.group is 0.
@@ -774,14 +803,14 @@ test("6a.S09 each recorded host at default options gives the refusals its number
 
 test("6a.S09 a recorded scope with oom.group switched to 1 adds cgroup-oom-group, after cgroup-pids", () => {
   // 24.04 scoped: memory.max 2,147,483,648; memory.current 22,605,824; inactive_file 94,208. Room: 2,147,483,648 -
-  // (22,605,824 - 94,208) = 2,124,972,032 (2,026.5 MiB), below 5,440 MiB. 3 x 576 + 256 = 1,984 MiB fits; 4 does not.
+  // (22,605,824 - 94,208) = 2,124,972,032 (2,026.5 MiB), below 10,048 MiB. 1 x 1,088 + 256 = 1,344 MiB fits; 2 do not (2,432 MiB).
   const dir: Dir = "ubuntu-24.04/scoped";
   const r = patchLevel(fixtureReadings(dir), 0, { oomGroup: ok(1) });
   const rs = evaluateStatic(r, DEFAULTS);
   assert.deepEqual(codes(rs), ["cgroup-pids", "cgroup-oom-group"]);
   const v = vals(rs[1]);
   assert.equal(v.room, "2124972032");
-  assert.equal(v.fitMaxProcesses, "3");
+  assert.equal(v.fitMaxProcesses, "1");
   assert.equal(v.cgroup, levelPaths(dir)[0]);
 });
 
@@ -812,17 +841,17 @@ test("6a.S10 commonLevels of /a/b/c and a child at /a/b/d is /a/b, /a and /", ()
   assert.equal(commonLevels(h, "/a/b/d")[0], h[1]);
 });
 
-test("6a.S11 worstCaseBytes at defaults is 5,704,253,440 (9 times 576 MiB plus 256 MiB)", () => {
-  assert.equal(worstCaseBytes(DEFAULTS), 5_704_253_440);
-  assert.equal(worstCaseBytes(DEFAULTS), 5440 * MIB);
+test("6a.S11 worstCaseBytes at defaults is 10,536,091,648 (9 times 1,088 MiB plus 256 MiB)", () => {
+  assert.equal(worstCaseBytes(DEFAULTS), 10_536_091_648);
+  assert.equal(worstCaseBytes(DEFAULTS), 10048 * MIB);
   assert.equal(
     worstCaseBytes({
       ...DEFAULTS,
       maxProcesses: 3,
-      memoryLimitBytes: 384 * MIB,
+      memoryLimitBytes: 896 * MIB,
       maxQueuedBytes: 0,
     }),
-    3 * (384 + 64) * MIB,
+    3 * (896 + 64) * MIB,
   );
 });
 
@@ -832,7 +861,7 @@ test("6a.S11 worstCaseBytes at defaults is 5,704,253,440 (9 times 576 MiB plus 2
 
 const onLinuxCgroup2 =
   process.platform === "linux" && existsSync("/sys/fs/cgroup/cgroup.controllers");
-test("6a.S12 B0 readStatic() on this machine reads status, meminfo and the cgroup chain; evaluateStatic at 384 MiB and 3 processes gives no refusal unless MemAvailable is low", {
+test("6a.S12 B0 readStatic() on this machine reads status, meminfo and the cgroup chain; evaluateStatic at 896 MiB and 3 processes gives no refusal unless MemAvailable is low", {
   skip: onLinuxCgroup2 ? false : "needs Linux with cgroup2 at /sys/fs/cgroup",
 }, (t) => {
   const r = readStatic();
@@ -846,7 +875,7 @@ test("6a.S12 B0 readStatic() on this machine reads status, meminfo and the cgrou
   assert.equal(chain[0]?.path, own);
   assert.equal(chain[chain.length - 1]?.path, "/");
   const input: StaticInput = {
-    memoryLimitBytes: 384 * MIB,
+    memoryLimitBytes: 896 * MIB,
     maxProcesses: 3,
     maxQueuedBytes: 256 * MIB,
     reach: "skip",
@@ -860,7 +889,7 @@ test("6a.S12 B0 readStatic() on this machine reads status, meminfo and the cgrou
     return;
   }
   const avail = r.meminfo.k === "ok" ? r.meminfo.v.memAvailable : 0;
-  const want = avail < 960 * MIB ? ["mem-available"] : [];
+  const want = avail < 2240 * MIB ? ["mem-available"] : [];
   assert.deepEqual(codes(evaluateStatic(r, input)), want);
 });
 
@@ -1389,14 +1418,14 @@ test("6a.R07 NSpid read from a parent's /proc, [77, 4242], refuses: the outermos
 });
 
 test("6a.R08 MemAvailable still limits the worst case when a memory.max with more room exists", () => {
-  // memory.max 64 GiB leaves 63.5 GiB, but only 4 GiB is available: 4096 MiB is below the 5,440 MiB worst case.
+  // memory.max 64 GiB leaves 63.5 GiB, but only 4 GiB is available: 4096 MiB is below the 10,048 MiB worst case.
   const l = oomLevel({ memoryMax: ok(64 * GIB) });
   const r = only(
     evaluateStatic(oomHost(l, { meminfo: ok({ memAvailable: 4 * GIB }) }), DEFAULTS),
     "cgroup-oom-group",
   );
   assert.equal(vals(r).memAvailable, String(4 * GIB));
-  assert.equal(vals(r).fitMaxProcesses, "6");
+  assert.equal(vals(r).fitMaxProcesses, "3");
 });
 
 test("6a.R09 a limit on the last level, `/`, counts: a host in a container's cgroup namespace sees only that level", () => {
@@ -1641,7 +1670,7 @@ test("6a.R13 a missing /proc/self/mountinfo is absent", () => {
 // ---- a memory.stat the host cannot read ---------------------------------------------------------------------------
 
 test("6a.R14 an unreadable or malformed memory.stat at an oom.group level refuses the file and computes no cgroup-oom-group", () => {
-  // Room with inactive_file counted as 0 would be 3 GiB, below the 5,440 MiB worst case, so the file's own refusal must come instead of a computed one.
+  // Room with inactive_file counted as 0 would be 3 GiB, below the 10,048 MiB worst case, so the file's own refusal must come instead of a computed one.
   const path = "/sys/fs/cgroup/svc/memory.stat";
   for (const memoryStat of [unreadable(path, "EACCES"), malformed(path)]) {
     const rs = evaluateStatic(oomHost(oomLevel({ memoryStat })), DEFAULTS);

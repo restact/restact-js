@@ -11,20 +11,25 @@ import { parseCmdline, parseLimits, parseStat, parseStatus } from "../../process
 import {
   ANSWER_MS,
   type CanaryPlan,
-  CODE_RANGE_BYTES,
   type ContainmentProof,
   END_WAIT_MS,
   findChild,
+  findStrays,
   GROW_MS,
   goneFrom,
   growerStop,
   judgeControl,
   judgeEnd,
   judgeGrower,
+  judgeGrowRoom,
+  judgeHeld,
   judgeHold,
+  judgeHostState,
+  judgeLoopEnd,
   judgeState,
   type ProcEntry,
   type ProofPlan,
+  pidsToIdentify,
   runJudgements,
   startProof,
 } from "../../process/proof.ts";
@@ -43,9 +48,6 @@ import {
   shellInputOf,
   spawnChild,
 } from "./spawn.ts";
-
-// The host plans a grower's stop; the live test reads it from here.
-export { growerStop };
 
 export type LiveCanary = Readonly<{ spawned: Spawned; started: Started }>;
 
@@ -83,8 +85,9 @@ function statusOf(x: Exit): string {
 
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
 
-// One process's entry, or undefined when every file of it is gone. A file that is there but cannot be read leaves its
-// field out, so the process is neither a match nor proven absent.
+// One process's entry (NSpid and start time), or undefined when both files are gone. A file that is there but cannot be
+// read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
+// the pids that can match.
 function readEntry(pid: number): ProcEntry | undefined {
   const base = "/proc/" + String(pid) + "/";
   let gone = 0;
@@ -96,27 +99,42 @@ function readEntry(pid: number): ProcEntry | undefined {
       return undefined;
     }
   };
-  const argv = attempt(() => parseCmdline(readFileSync(base + "cmdline")));
   const nspid = attempt(() => parseStatus(readFileSync(base + "status", "utf8"))?.nspid);
   const startTime = attempt(() => parseStat(readFileSync(base + "stat", "utf8"))?.startTime);
-  if (gone === 3) return undefined;
+  if (gone === 2) return undefined;
   return {
     pid,
-    ...(argv === undefined ? {} : { argv }),
     ...(nspid === undefined ? {} : { nspid }),
     ...(startTime === undefined ? {} : { startTime }),
   };
 }
 
-// One scan of the host's own /proc.
-export function readProcEntries(): ProcEntry[] {
+function readArgv(pid: number): readonly string[] | undefined {
+  try {
+    return parseCmdline(readFileSync("/proc/" + String(pid) + "/cmdline"));
+  } catch {
+    return undefined;
+  }
+}
+
+// One scan of the host's own /proc. The command line of a process can block, so it is read only for the entries whose
+// innermost NSpid is one of helloPids; with no helloPids it is read for every entry that has an NSpid.
+export function readProcEntries(helloPids?: readonly number[]): ProcEntry[] {
   const out: ProcEntry[] = [];
   for (const name of readdirSync("/proc")) {
     if (!/^[1-9][0-9]*$/.test(name)) continue;
     const e = readEntry(Number(name));
     if (e !== undefined) out.push(e);
   }
-  return out;
+  const wanted = new Set(
+    helloPids === undefined
+      ? out.filter((e) => e.nspid !== undefined).map((e) => e.pid)
+      : pidsToIdentify(out, helloPids),
+  );
+  return out.map((e) => {
+    const argv = wanted.has(e.pid) ? readArgv(e.pid) : undefined;
+    return argv === undefined ? e : { ...e, argv };
+  });
 }
 
 // VmData in bytes from the host's read of the status file; counts every byte a canary wrote.
@@ -248,6 +266,8 @@ type Live = {
   hello?: number;
   found?: { pid: number; startTime: bigint };
   held: number;
+  // The event count when the loop probe was sent; set only for a looping canary.
+  loopFrom?: number;
   // The grower's planned stop, set from its own VmData before the grow; judgements report it.
   stop: number;
 };
@@ -264,6 +284,9 @@ async function all<T>(ps: readonly Promise<T>[]): Promise<T[]> {
 }
 
 const check = (r: Refusal | undefined): void => runJudgements([() => r]);
+
+const helloPids = (ls: readonly Live[]): number[] =>
+  ls.flatMap((l) => (l.hello === undefined ? [] : [l.hello]));
 
 export async function prove(i: ProofInput): Promise<ContainmentProof> {
   const host = readHostFacts();
@@ -292,19 +315,34 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   }
 }
 
+const killIfSame = (pid: number, startTime: bigint): void => {
+  // The start time guards against a reused pid: only the process that was found is signalled.
+  if (readEntry(pid)?.startTime !== startTime) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Gone already.
+  }
+};
+
 // Group-kills every canary, closes its stdin (an idle child that left the group exits at end of file), signals the
-// process found for it when its start time still matches, and waits at most END_WAIT_MS for all of them.
+// process found for it when its start time still matches, and waits at most END_WAIT_MS for all of them. A canary
+// that said hello but was never identified is looked for by its spawned argv, which carries its random id.
 async function reapAll(lives: readonly Live[]): Promise<void> {
   for (const l of lives) {
     l.c.spawned.killGroup();
     l.c.spawned.closeStdin();
-    const f = l.found;
-    if (f !== undefined && readEntry(f.pid)?.startTime === f.startTime) {
-      try {
-        process.kill(f.pid, "SIGKILL");
-      } catch {
-        // Gone already.
+    if (l.found !== undefined) killIfSame(l.found.pid, l.found.startTime);
+  }
+  const unidentified = lives.filter((l) => l.found === undefined && l.hello !== undefined);
+  if (unidentified.length > 0) {
+    try {
+      const entries = readProcEntries(unidentified.map((l) => l.hello ?? 0));
+      for (const l of unidentified) {
+        for (const s of findStrays(entries, l.c.spawned.argv)) killIfSame(s.pid, s.startTime);
       }
+    } catch {
+      // The scan failed; the group kill above is what remains.
     }
   }
   await Promise.all(
@@ -430,47 +468,37 @@ async function steps(
     const r = await ask(l, { k: "report", fds: [3] }, ANSWER_MS);
     if ("died" in r) return lost(l, r.died);
     if (r.k !== "state") return mismatch("report");
-    // The limits table of the host's own read; where it cannot be read, the proof does not go on with the report alone.
+    // The limits table of the host's own read; one that cannot be read refuses in judgeState.
     let hostLimits: ReturnType<typeof parseLimits>;
     try {
       hostLimits = parseLimits(readBounded("/proc/" + String(f.pid) + "/limits"));
     } catch {
       hostLimits = undefined;
     }
-    if (hostLimits === undefined) {
-      return check({
-        code: "proof-limits",
-        values: {
-          limit: "limits",
-          wanted: "a readable table",
-          soft: "unreadable",
-          hard: "unreadable",
-        },
-      });
-    }
     check(
       judgeState(r, {
         fds: [3],
         dataLimit: l.plan.dataBytes,
         ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
-        hostLimits,
+        hostLimits: hostLimits ?? "unreadable",
       }),
     );
-    hostOwnReads(f.pid);
+    hostOwnReads(f);
   };
 
-  // Descriptor 3 and the environment from /proc where the host may read them (the same uid); a denial leaves the report.
-  const hostOwnReads = (pid: number): void => {
-    const p = "/proc/" + String(pid);
-    let open = false;
+  // Descriptor 3 and the environment from the host's own /proc. Only ENOENT on descriptor 3 with the process still
+  // present means closed; every other error is a denial and refuses. An environ that cannot be read refuses too, ENOENT
+  // included: while the process is present, a file that cannot be read is no evidence of an empty environment.
+  const hostOwnReads = (f: { pid: number; startTime: bigint }): void => {
+    const p = "/proc/" + String(f.pid);
+    let fd3: "open" | "closed" | { denied: string };
     try {
       readlinkSync(p + "/fd/3");
-      open = true;
-    } catch {
-      // ENOENT: closed. A denial leaves the report's word.
+      fd3 = "open";
+    } catch (e) {
+      fd3 = errnoOf(e) === "ENOENT" ? "closed" : { denied: errnoOf(e) ?? "EIO" };
     }
-    if (open) check({ code: "proof-descriptors", values: { descriptor: 3 } });
-    let environ: string | undefined;
+    let environ: string | { denied: string };
     try {
       const fd = openSync(p + "/environ", "r");
       try {
@@ -478,19 +506,12 @@ async function steps(
       } finally {
         closeSync(fd);
       }
-    } catch {
-      environ = undefined;
+    } catch (e) {
+      environ = { denied: errnoOf(e) ?? "EIO" };
     }
-    if (environ !== undefined && environ.length > 0) {
-      const names = environ
-        .split("\0")
-        .filter((e) => e.length > 0)
-        .map((e) => (e.indexOf("=") < 0 ? e : e.slice(0, e.indexOf("="))));
-      check({
-        code: "proof-environment",
-        values: { count: names.length, names: names.join(",") },
-      });
-    }
+    // The reads hold for the process that was found only while its start time is unchanged.
+    const present = readEntry(f.pid)?.startTime === f.startTime;
+    check(judgeHostState({ pid: f.pid, fd3: present ? fd3 : "gone", environ }));
   };
 
   const end = async (l: Live): Promise<void> => {
@@ -500,7 +521,14 @@ async function steps(
     ended.count++;
     ended.slowestMs = Math.max(ended.slowestMs, e.ms);
     check(e.refusal);
+    if (l.loopFrom !== undefined) check(judgeLoopEnd(sinceLoop(l, l.loopFrom)));
   };
+
+  // What a looping canary has said since its loop probe: bytes buffered, events after it.
+  const sinceLoop = (l: Live, from: number): { buffered: number; after: number } => ({
+    buffered: l.c.started.channel.buffered,
+    after: l.c.started.events.length - from,
+  });
 
   // The grow answer as the judges take it.
   const grow = async (
@@ -513,50 +541,32 @@ async function steps(
     return { reachedBytes: r.reachedBytes, refused: r.refused };
   };
 
-  // The host's own read of a grower's VmData: at most the limit (a canary above it was not limited) and at least what the
-  // canary says it holds (a forged report has no pages behind it).
-  const heldAtHost = (l: Live, reported: number): Refusal | undefined => {
-    const vm = readVmData(l.found?.pid ?? 0);
-    if (vm === undefined) return lost(l, "no VmData");
-    if (vm > limit) return judgeGrower({ reachedBytes: vm, refused: true }, limit, l.stop);
-    if (vm < reported) {
-      return {
-        code: "proof-memory-low",
-        values: {
-          reached: vm,
-          bandLow: Math.ceil((limit - CODE_RANGE_BYTES) / 2),
-          bandHigh: limit,
-        },
-      };
-    }
-    return undefined;
-  };
+  // The host's own VmData read of a grower, for judgeHeld.
+  const vmOf = (l: Live): number | undefined => readVmData(l.found?.pid ?? 0);
 
   // Step 1: the control, with no data limit, has to reach 1.25 times the limit.
   const control = begin(plan.control);
   await ready(control);
-  identify(readProcEntries(), control);
+  identify(readProcEntries(helloPids([control])), control);
   await state(control);
   const reachedControl = await grow(control, plan.control.stopBytes ?? 0);
   check(judgeControl(reachedControl, limit));
   const controlBytes = "reachedBytes" in reachedControl ? reachedControl.reachedBytes : 0;
-  const controlVm = readVmData(control.found?.pid ?? 0);
-  if (controlVm === undefined || controlVm < controlBytes) {
-    check({
-      code: "proof-control",
-      values: {
-        reached: controlVm ?? 0,
-        controlBytes: plan.control.stopBytes ?? 0,
-        died: "no",
-      },
-    });
-  }
+  check(
+    judgeHeld(
+      readVmData(control.found?.pid ?? 0),
+      controlBytes,
+      "unlimited",
+      plan.control.stopBytes ?? 0,
+      "control",
+    ),
+  );
   await end(control);
 
   // Step 2: two growers at the limit, grown at once; each has to be refused inside the band and then hold what it grew.
   const growers = plan.growers.map((p) => begin(p));
   await all(growers.map(ready));
-  const scan = readProcEntries();
+  const scan = readProcEntries(helloPids(growers));
   for (const g of growers) identify(scan, g);
   await all(growers.map(state));
   // Each stop comes from the host's own read of the canary's VmData, never from its report.
@@ -564,6 +574,7 @@ async function steps(
     const v0 = readVmData(g.found?.pid ?? 0);
     if (v0 === undefined) lost(g, "no VmData");
     else g.stop = growerStop(limit, v0);
+    check(judgeGrowRoom(limit, g.stop));
   }
   const grown = await all(growers.map((g) => grow(g, g.stop)));
   const reachedGrowers: number[] = [];
@@ -574,7 +585,7 @@ async function steps(
     if (!("reachedBytes" in r)) continue;
     g.held = r.reachedBytes;
     reachedGrowers.push(r.reachedBytes);
-    check(heldAtHost(g, r.reachedBytes));
+    check(judgeHeld(vmOf(g), r.reachedBytes, limit, g.stop, g.plan.role));
   }
   const holds = await all(growers.map((g) => ask(g, { k: "ping" }, ANSWER_MS)));
   for (const [n, g] of growers.entries()) {
@@ -582,7 +593,7 @@ async function steps(
     if (p === undefined) throw new Error("restact: internal error: a grower has no pong");
     if (!("died" in p) && p.k !== "pong") mismatch("ping");
     check(judgeHold(g.held, "died" in p ? p : p.k === "pong" ? p : { died: "no pong" }));
-    check(heldAtHost(g, g.held));
+    check(judgeHeld(vmOf(g), g.held, limit, g.stop, g.plan.role));
   }
 
   // Step 3: the first grower loops and is ended, the second still answers and is ended, then the end canaries.
@@ -607,7 +618,7 @@ async function steps(
     ends.push(...started);
     await all(started.map(ready));
   }
-  const entries = readProcEntries();
+  const entries = readProcEntries(helloPids(ends));
   for (const l of ends) identify(entries, l);
   await all(ends.map(state));
   for (const l of ends) if (l.plan.loops) loop(l);
@@ -624,6 +635,9 @@ async function steps(
     ended.slowestMs = Math.max(ended.slowestMs, r.ms);
   }
   for (const r of results) check(r.refusal);
+  for (const l of ends) {
+    if (l.loopFrom !== undefined) check(judgeLoopEnd(sinceLoop(l, l.loopFrom)));
+  }
 
   const level = readings.cgroup.k === "ok" ? readings.cgroup.v[0] : undefined;
   const [g1, g2] = reachedGrowers;
@@ -647,6 +661,7 @@ async function steps(
 
 // A loop has no answer and nothing is written after it: the canary is ended by the group kill that follows.
 function loop(l: Live): void {
+  l.loopFrom = l.c.started.events.length;
   const e = l.c.started.channel.probe({ k: "loop" });
   if (!e.ok)
     throw new Error("restact: internal error: the channel refused the loop probe (" + e.why + ")");

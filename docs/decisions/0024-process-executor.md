@@ -467,7 +467,7 @@ or stock Ubuntu.
 
 Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
 22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope. The growers' runs of
-2026-12-04 were 10 of 10 passes on Node 22.23.4 and on Node 24.22.3, each grower refused with 47 to 51 MiB of its limit
+2026-12-04 were 10 of 10 passes on Node 22.23.4 and on Node 24.22.3, each grower refused with 46.8 to 51.1 MiB of its limit
 free.
 
 ## What slice 8 checks

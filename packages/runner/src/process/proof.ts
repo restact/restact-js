@@ -17,8 +17,7 @@ export const CANARY_HEADROOM_BYTES = 32 * MIB;
 export const CANARY_STEP_COST_BYTES = CANARY_STEP_BYTES + 4096;
 // How long a process has to exit, and to leave the host's /proc, after its group is killed.
 export const END_WAIT_MS = 1000;
-// Waits for a hello, for a ping or report answer, and for a grow.
-export const HELLO_MS = 10_000;
+// Waits for a ping or report answer, and for a grow.
 export const ANSWER_MS = 10_000;
 export const GROW_MS = 30_000;
 
@@ -120,7 +119,8 @@ export function judgeGrower(r: Outcome, limit: number, stop: number): Refusal | 
   if ("died" in r) {
     return { code: "proof-canary-lost", values: { canary: "grower", status: r.died } };
   }
-  if (!r.refused || r.reachedBytes > limit) {
+  // A grower never writes past the stop it was given, so a figure above it is not the host's plan.
+  if (!r.refused || r.reachedBytes > limit || r.reachedBytes > stop) {
     return {
       code: "proof-memory-unlimited",
       values: { reached: r.reachedBytes, stop, limit },
@@ -137,6 +137,48 @@ export function judgeGrower(r: Outcome, limit: number, stop: number): Refusal | 
     };
   }
   return undefined;
+}
+
+// With no room for the band the grow is refused before it starts: the stop's double lies below the band's low edge, so
+// no honest refusal could land inside the band.
+export function judgeGrowRoom(limit: number, stop: number): Refusal | undefined {
+  if (2 * stop >= limit - CODE_RANGE_BYTES) return undefined;
+  return {
+    code: "proof-memory-low",
+    values: {
+      reached: stop,
+      bandLow: Math.ceil((limit - CODE_RANGE_BYTES) / 2),
+      bandHigh: limit,
+    },
+  };
+}
+
+// The host's own VmData read of a canary against the figure it reported: at least the report (a forged figure has no
+// pages behind it) and, for a limited canary, at most the limit (above it no limit held). No read is not a pass.
+export function judgeHeld(
+  vm: number | undefined,
+  reported: number,
+  limit: number | "unlimited",
+  stop: number,
+  canary = "grower",
+): Refusal | undefined {
+  if (vm === undefined) {
+    return { code: "proof-canary-lost", values: { canary, status: "no VmData" } };
+  }
+  if (limit !== "unlimited" && vm > limit) {
+    return { code: "proof-memory-unlimited", values: { reached: vm, stop, limit } };
+  }
+  if (vm < reported) {
+    return { code: "canary-breach", values: { probe: "grow", fault: "wrong-report" } };
+  }
+  return undefined;
+}
+
+// A looping canary writes nothing after its loop probe: bytes still buffered on its channel, or an event that arrived
+// after the probe, is a breach.
+export function judgeLoopEnd(e: { buffered: number; after: number }): Refusal | undefined {
+  if (e.buffered === 0 && e.after === 0) return undefined;
+  return { code: "canary-breach", values: { probe: "loop", fault: "bad-frame" } };
 }
 
 // A grower still holds what it grew, and the death is the host's own exit status.
@@ -167,6 +209,36 @@ export type ProcEntry = Readonly<{
 // A child is the one process whose command line starts with the spawned argv (a launcher's client holds that argv
 // after its own, so it does not match) and whose innermost NSpid is the pid the hello reported. An entry without a
 // readable command line, NSpid or start time cannot be told from a stranger and is not a match.
+// The pids whose command line a scan has to read: only an entry whose innermost NSpid is a pid a hello reported can match,
+// and reading the command line of any other process can block.
+export function pidsToIdentify(
+  entries: Iterable<{ readonly pid: number; readonly nspid?: readonly number[] }>,
+  helloPids: readonly number[],
+): number[] {
+  const out: number[] = [];
+  for (const e of entries) {
+    const inner = e.nspid?.[e.nspid.length - 1];
+    if (inner !== undefined && helloPids.includes(inner)) out.push(e.pid);
+  }
+  return out;
+}
+
+// Entries whose command line starts with the spawned argv (which carries the random id): what a reap signals for a
+// canary that was never identified. An entry without a start time cannot be signalled safely.
+export function findStrays(
+  entries: Iterable<ProcEntry>,
+  argv: readonly string[],
+): { pid: number; startTime: bigint }[] {
+  const out: { pid: number; startTime: bigint }[] = [];
+  for (const e of entries) {
+    const { argv: theirs, startTime } = e;
+    if (theirs === undefined || startTime === undefined) continue;
+    if (theirs.length < argv.length || !argv.every((a, n) => theirs[n] === a)) continue;
+    out.push({ pid: e.pid, startTime });
+  }
+  return out;
+}
+
 export function findChild(
   entries: Iterable<ProcEntry>,
   argv: readonly string[],
@@ -195,13 +267,19 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
   return true;
 }
 
-// Times are differences from the kill, on the host's own clock.
+// Times are differences from the kill, on the host's own clock. An exit before the kill is a canary that ended by itself.
 export function judgeEnd(e: {
   killedAtMs: number;
   exitedAtMs?: number;
   goneAtMs?: number;
   pid: number;
 }): Refusal | undefined {
+  if (e.exitedAtMs !== undefined && e.exitedAtMs < e.killedAtMs) {
+    return {
+      code: "proof-canary-lost",
+      values: { canary: "end", status: "exited before the kill" },
+    };
+  }
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
   if (!within(e.exitedAtMs)) {
@@ -240,15 +318,15 @@ function judgeLimits(
 }
 
 // A canary's state report: descriptors, then environment, then limits. The report and the host's own read of
-// /proc/<pid>/limits (absent where the preset gives the host no access) must each hold every wanted row; a missing
-// record, an unparseable text or a differing read refuses, since a child can print any text.
+// /proc/<pid>/limits must each hold every wanted row; a missing record, an unparseable text, a differing read or no
+// host read refuses, since a child can print any text.
 export function judgeState(
   s: Report & { k: "state" },
   c: {
     fds: readonly number[];
     dataLimit: number | "unlimited";
     taskLimit?: number;
-    hostLimits?: ProcLimits;
+    hostLimits: ProcLimits | "unreadable";
   },
 ): Refusal | undefined {
   for (const fd of c.fds) {
@@ -269,7 +347,7 @@ export function judgeState(
     };
   }
   const reported = parseLimits(s.limits);
-  if (reported === undefined) {
+  if (reported === undefined || c.hostLimits === "unreadable") {
     return {
       code: "proof-limits",
       values: {
@@ -280,10 +358,36 @@ export function judgeState(
       },
     };
   }
-  return (
-    judgeLimits(reported, c) ??
-    (c.hostLimits === undefined ? undefined : judgeLimits(c.hostLimits, c))
-  );
+  return judgeLimits(reported, c) ?? judgeLimits(c.hostLimits, c);
+}
+
+// The host's own reads of descriptor 3 and the environment. A read that is denied refuses: a launcher that makes the
+// child non-dumpable would otherwise leave the report as the only word.
+export function judgeHostState(h: {
+  pid: number;
+  fd3: "open" | "closed" | "gone" | { denied: string };
+  environ: string | { denied: string };
+}): Refusal | undefined {
+  const unreadable = (file: string, errno: string): Refusal => ({
+    code: "host-file-unreadable",
+    values: {
+      path: "/proc/" + String(h.pid) + "/" + file,
+      reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
+      errno,
+    },
+  });
+  if (h.fd3 === "gone") {
+    return { code: "proof-canary-lost", values: { canary: "canary", status: "gone" } };
+  }
+  if (typeof h.fd3 === "object") return unreadable("fd/3", h.fd3.denied);
+  if (h.fd3 === "open") return { code: "proof-descriptors", values: { descriptor: 3 } };
+  if (typeof h.environ === "object") return unreadable("environ", h.environ.denied);
+  const names = h.environ
+    .split("\0")
+    .filter((e) => e.length > 0)
+    .map((e) => (e.indexOf("=") < 0 ? e : e.slice(0, e.indexOf("="))));
+  if (names.length === 0) return undefined;
+  return { code: "proof-environment", values: { count: names.length, names: names.join(",") } };
 }
 
 // What the proof reports to the containment report of slice 7.

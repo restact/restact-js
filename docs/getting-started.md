@@ -21,7 +21,7 @@ pnpm --filter @restact/example-hono-node start
 ```text
 $ node ../../packages/runner/scripts/ensure-gen.ts && node src/server.ts
 listening on http://127.0.0.1:8787/restact
-TOKEN=eyJhbGciOiJIUzI1NiJ9...
+TOKEN=<a JWT, signed with a key made for this run>
 ```
 
 [`examples/hono-node`](../examples/hono-node/src/server.ts) is a Hono app with one mount line. It builds a core from

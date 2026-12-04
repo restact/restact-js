@@ -103,5 +103,5 @@ a run, so `createCore` throws unless the runner preempts (the Node pool does) or
 for a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. The Dynamic Workers driver for
 hosted Cloudflare ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md),
 [#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
-`preempts: false` until W8, so a Worker still sets `trustedVerbs: true`
+`preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`
 ([runner README](packages/runner/README.md#hosted-cloudflare)).

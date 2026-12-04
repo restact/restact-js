@@ -563,7 +563,7 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | Deno                    | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
 | Bun                     | deadline at interrupt ticks            | yes                     | yes                                    | smoke, known gap (#80)            |
 | workerd in process      | platform CPU limit                     | yes                     | module names only                      | smoke                             |
-| workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted in W8 |
+| workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted: #318 |
 | browser                 | deadline at interrupt ticks            | with JSPI               | yes                                    | no                                |
 
 Deno, Bun and browsers use the same clock stubs, so the deadline bounds them too; it is unmeasured there.
@@ -604,7 +604,7 @@ Deno needs two permissions:
 `defineExecutor`, the Durable Object class of the executor script, and
 `@restact/runner/workerd/js-child`, `wr-child` and `cc-child` are the child bundles it loads. Two scripts deploy from
 one installed version, the executor first, because the front's binding names its class. The examples below are
-illustrative. W8 ([#318](https://github.com/stackumi/restact-js/issues/318)) confirms them on a real deploy.
+illustrative. The hosted contract job ([#318](https://github.com/stackumi/restact-js/issues/318)) confirms them on a real deploy.
 
 Executor script:
 
@@ -672,7 +672,7 @@ app.all("/restact/*", (c) => {
         externallyContained: true,
         budget: { childSecondsPerDay: 3600 }, // validated now; counted from W7 (#317)
       }),
-      trustedVerbs: true, // required until W8
+      trustedVerbs: true, // required until the hosted contract job passes
       // objects, verbs, artifacts, principal, etagKey as in the Hono README
     }),
   );
@@ -682,8 +682,8 @@ app.all("/restact/*", (c) => {
 
 The driver reports `preempts: false` with `preemptsReason` "the hosted contract job has not passed yet (ADR 0026
 section 11)". `createCore` refuses it unless `trustedVerbs: true`, which asserts that every verb the store can return
-is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contract job (W8,
-[#318](https://github.com/stackumi/restact-js/issues/318)); that is a release item, not a limit of the driver.
+is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contract job
+([#318](https://github.com/stackumi/restact-js/issues/318)); that is a release item, not a limit of the driver.
 Self-hosted workerd and `wrangler dev` have no untrusted path until
 [#319](https://github.com/stackumi/restact-js/issues/319) (a release item).
 

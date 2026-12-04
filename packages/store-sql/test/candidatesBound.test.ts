@@ -27,9 +27,8 @@ import {
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] as number;
 const bad = "not json{";
 
-// The naive lookup: read every row of the name (or of the namespace), match each in JS and parse the matches. It does
-// the same kind of work per row as the store, so coverage instrumentation and a loaded runner slow both alike, where a
-// bare SELECT stays native and fast (#453).
+// The naive lookup: read every row of the name (or namespace), match each with the oracle and parse the matches.
+// Its per-row work is JS like the store's, so coverage and load slow both alike; a bare SELECT stays native (#453).
 function fullScan(db: DatabaseSync, path: string, name?: string): { ms: number; ids: string[] } {
   const sql =
     "SELECT pattern, name, declarations, owner, policy, version FROM restact_verbs WHERE ns = ?" +
@@ -91,7 +90,7 @@ for (const kind of ["sync", "async"] as const) {
           const scan = median(scans);
           const lookup = median(runs);
           // The lookup runs at about the scan's cost (0.5 to 1.5 times, with or without coverage); a superlinear one is
-          // orders past the factor. The floor covers timer and scheduler noise on the smallest catalog.
+          // orders past the factor. The floor covers the walk's fixed cost and timer noise on the smallest catalog.
           assert.ok(
             lookup <= 10 * scan + 50,
             `lookup ${lookup.toFixed(1)} ms against ${scan.toFixed(1)} ms to scan every row of the name`,

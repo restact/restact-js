@@ -412,11 +412,15 @@ The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry
 `maxResultBytes` near that size made `accept` fail and left the key held until the lease ended.
 
 - Section 1: `RequestLedger` gains an optional `maxResultBytes`, the largest result one entry can store, counted as the
-  option counts it (the body and every header name and value).
+  option counts it: the body plus the headers as JSON text in UTF-8, so a quote or backslash in a header value counts
+  twice, as it is stored. A test pins this with a content type of escaped quotes that an HTTP verb may send.
 - Section 9: `createCore` refuses a ledger `maxResultBytes` that is not a positive safe integer, and an
   `idempotency.maxResultBytes` above it, the default of 1 MiB included. Each `TypeError` names the member.
 - Section 7: a store-sql `Driver` may set `maxRowBytes`. The ledger's `maxResultBytes` is then 131,072 bytes less,
-  which covers the rest of the row: the headers as JSON (an HTTP verb's fields total at most 8192 bytes, and a one-byte
-  name with an empty value takes 9 bytes as JSON), the host's own fields, the owner and the fixed-size columns. The D1
-  driver sets 2,000,000, so its ledger stores results up to 1,868,928 bytes. A test measures the row that the largest
-  such result leaves, with those headers and a 16 KiB owner: 1,951,114 bytes. SQLite and Postgres set no limit.
+  which covers the rest of the row: the scope, holder and fingerprint, the fixed-size columns and the owner. The D1
+  driver sets 2,000,000, so its ledger stores results up to 1,868,928 bytes. A test stores a result of that size with a
+  content type of escaped quotes and a 120 KiB owner and measures the row under 2,000,000 bytes. SQLite and Postgres
+  set no limit.
+- The owner is the caller's subject, which has no length cap. On D1 a subject longer than about 120 KiB can make its
+  own results too large to store, which holds that caller's key until the lease ends; no other caller is affected.
+- `requestLedgerContract` checks that a ledger which sets `maxResultBytes` stores a result of that size.

@@ -389,9 +389,10 @@ match only a live claim held by `holder`. A host on more than one instance gives
   (#373).
 - A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the byte caps.
 - On D1 a row is limited to 2,000,000 bytes (see above). The D1 store's `ledger.maxResultBytes` is 1,868,928, which
-  leaves 131,072 bytes for the row's other columns and for the headers as JSON (an HTTP verb's fields total at most
-  8192 bytes), so `createCore` refuses an `idempotency.maxResultBytes` above it. The default of 1 MiB fits. SQLite and
-  Postgres set no `maxResultBytes`.
+  leaves 131,072 bytes for the row's other columns (the core counts the headers in the result, as JSON), so
+  `createCore` refuses an `idempotency.maxResultBytes` above it. The default of 1 MiB fits. The owner column holds the
+  caller's subject, which has no length cap; a subject over about 120 KiB can make that caller's own results too large
+  to store. SQLite and Postgres set no `maxResultBytes`.
 
 ## Route lookup and its index
 

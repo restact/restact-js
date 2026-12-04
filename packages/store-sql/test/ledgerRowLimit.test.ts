@@ -73,26 +73,21 @@ describe("d1Store ledger, the row limit", () => {
     );
   });
 
-  it("a result of the limit leaves a row under 2,000,000 bytes, with the headers that encode largest", async () => {
+  it("a result of the limit leaves a row under 2,000,000 bytes, with escaped headers and a 120 KiB owner", async () => {
     const { prefix, store } = await d1();
     const enc = new TextEncoder();
-    // An HTTP verb's own fields total at most 8192 bytes (H http-headers). One-byte names with empty values grow most
-    // as JSON; the host's own fields come on top.
+    // The core counts the headers at their JSON size, so a content type of quoted pairs counts each pair at 4 bytes.
     const headers: [string, string][] = [
-      ["content-type", "application/json"],
+      ["content-type", `text/plain; a="${'\\"'.repeat(100_000)}"`],
       ["cache-control", "private"],
       ["etag", `"${"e".repeat(64)}"`],
       ["vary", "Authorization"],
       ["x-content-type-options", "nosniff"],
       ["location", `https://restact.example/${"p".repeat(2048)}`],
-      ...Array.from({ length: 8192 }, (): [string, string] => ["a", ""]),
     ];
-    const counted = headers.reduce(
-      (n, [k, v]) => n + enc.encode(k).length + enc.encode(v).length,
-      0,
-    );
+    const counted = enc.encode(JSON.stringify(headers)).length;
     const body = new Uint8Array(LIMIT - counted).map((_, i) => i % 251);
-    const owner = "o".repeat(16_384);
+    const owner = "o".repeat(122_880);
     const c = {
       kind: "idempotency" as const,
       scope: "ab".repeat(32),
@@ -127,9 +122,9 @@ describe("d1Store ledger, the row limit", () => {
     ]
       .map((k) => `COALESCE(length(CAST(${k} AS BLOB)), 0)`)
       .join(" + ");
-    // Five integer columns, at most 8 bytes each.
+    // Four integer columns, at most 8 bytes each.
     const [row] = (
-      await (await dbP).prepare(`SELECT ${cols} + 40 AS n FROM ${prefix}ledger`).bind().all()
+      await (await dbP).prepare(`SELECT ${cols} + 32 AS n FROM ${prefix}ledger`).bind().all()
     ).results;
     const n = Number(row?.n);
     assert.ok(n > LIMIT, `the row holds the result: ${n}`);

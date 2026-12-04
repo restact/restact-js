@@ -55,9 +55,9 @@ export type StoreOptions = {
 // database, so stores over different databases that share both share one interval.
 const sweepState = new Map<string, number>();
 const CHUNK = 1_048_576;
-// What a ledger row holds beside a result as the core counts it: the headers as JSON (an HTTP verb's fields total at
-// most 8192 bytes, and a one-byte name with an empty value takes 9 as JSON), the host's own fields, the owner and the
-// fixed-size columns.
+// What a ledger row holds beside a result, which the core counts as its body plus its headers as JSON: the scope,
+// holder and fingerprint, the fixed-size columns, and the owner. The owner is the caller's subject, which has no length
+// cap; up to 120 KiB fits, and a longer one can leave only that caller's own results unstorable on D1.
 const LEDGER_ROW_MARGIN = 131_072;
 type Row = Record<string, unknown>;
 

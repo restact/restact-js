@@ -118,9 +118,8 @@ const hex128 = () =>
     b.toString(16).padStart(2, "0"),
   ).join("");
 const enc = new TextEncoder();
-const sizeOf = (r: LedgerReplay) =>
-  r.body.length +
-  r.headers.reduce((n, [k, v]) => n + enc.encode(k).length + enc.encode(v).length, 0);
+// The headers count as the JSON text a store keeps them in, so a quote or backslash in a value counts twice (#369).
+const sizeOf = (r: LedgerReplay) => r.body.length + enc.encode(JSON.stringify(r.headers)).length;
 
 function sweepOnce(c: IdemCtx, now: number) {
   const sweep = c.ledger.sweep;

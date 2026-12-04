@@ -205,7 +205,7 @@ The "`forbidden` / `not-found`" above holds only where the same call at a free p
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
 l.657-661), computed from the call's own arguments and the frame's buffer on empty state, in the free path's order:
 
-- `not-found` for `unset` and `removeAt`, since a free path holds nothing to remove;
+- `not-found` for `remove` and `removeAt`, since a free path holds nothing to remove;
 - `forbidden`, which ends the frame, where a property's write `acl` refuses the caller as owner (ADR 0018 section 7
   step 9);
 - `precondition-failed` for a `setAtIf` whose `expected` is not none (a free path's empty state never matches it);
@@ -214,11 +214,12 @@ l.657-661), computed from the call's own arguments and the frame's buffer on emp
   refused here, before the frame's limits. An anonymous write measures no object size, so the size cap does not apply
   to it;
 - `object-too-large` where the new object `{name: value}` would exceed `maxObjectBytes`. For a held write the same
-  answer covers the frame's held bytes (the bound path's removals and the other paths' writes each have a
-  budget) and its 64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the commit;
+  answer covers the frame's held bytes (the bound path's removals and the other paths' writes each have a budget)
+  and its 64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the
+  commit;
 - for a write that is not held: `ancestor-claim` where strict binding with a configured auth provider finds an
   object below the path with another owner (a `null` owner included) or more than 1000 objects below, then
-  `forbidden` for the anonymous principal, then `quota` where `ownerQuota` is set and the write would take the
+  `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and the write would take the
   caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write, `setAtIf` included;
 - else `not-found`.
 

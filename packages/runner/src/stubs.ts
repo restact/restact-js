@@ -9,7 +9,7 @@ export type LogEntry = {
   truncated: boolean;
 };
 
-const MAX_LINE_BYTES = 4096;
+export const MAX_LINE_BYTES = 4096;
 const MAX_LINES = 64;
 const utf8 = new TextEncoder();
 

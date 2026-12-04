@@ -11,6 +11,7 @@ import {
   endRun,
   failed,
   frameFailure,
+  type InstanceLike,
   isOverflow,
   isRefusal,
   isU8,
@@ -30,7 +31,9 @@ import {
   PayloadTooLargeError,
 } from "./frame.ts";
 import {
+  type JspiRunnerComponent,
   loadFailure,
+  loadJspiRunner,
   loadRunner,
   type PluginImports,
   pluginFunctions,
@@ -40,6 +43,15 @@ import {
 } from "./load.ts";
 import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
+import {
+  checkCount,
+  chooseAsyncImports,
+  createGate,
+  DEFAULT_MAX_QUEUE,
+  DEFAULT_MAX_SUSPENDED,
+  type Place,
+  suspendable,
+} from "./suspend.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
 
@@ -63,7 +75,8 @@ export type RunnerError = { code: string; message: string; minted: boolean; retr
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
 export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: string };
 
-// Imports are synchronous in process. To refuse, throw a plain `{code, message}`; any other throw is host-error.
+// Imports are synchronous on the synchronous build; where the engine has JSPI (`asyncImports` is true) they may return
+// promises, see AsyncImports. To refuse, throw a plain `{code, message}`; any other throw is host-error.
 // Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations (`host` is
 // the runner's own). compose.invoke is the exception: it takes the tree's remaining time as a third argument.
 type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
@@ -124,11 +137,14 @@ export type Runner = {
   ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOptions): Promise<Outcome<Uint8Array>>;
   // In process only, for composition where the import must return bytes. Blocks the thread and cannot be
-  // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
+  // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules. Where
+  // `asyncImports` is true it answers host-error without loading anything: the synchronous modules are not loaded.
   invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly heapCap: true; // the runner honours CallOptions.heapBytes
-  readonly asyncImports: false; // imports must return synchronously; the pool's may be async
+  // true: an import may return a promise and the instance suspends at it (the JSPI build); false: imports must return
+  // synchronously. The pool's may be async.
+  readonly asyncImports: boolean;
   readonly preempts: false; // in process a native builtin call runs past the deadline (ADR 0010 section 7)
   readonly wasmVerbs: WasmVerbs;
   close(): Promise<void>;
@@ -149,7 +165,17 @@ export type RunnerOptions = {
   maxTicks?: number;
   // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 16 MiB.
   wasmMaxMemoryBytes?: number;
+  // Omitted: the JSPI build where WebAssembly.Suspending and promising exist, else the synchronous one. false forces the
+  // synchronous build; true requires JSPI and throws at construction where it is absent.
+  asyncImports?: boolean;
+  // JSPI build only: how many calls may hold an instance at once (default 8, an integer of at least 1), and how many may
+  // wait for a place (default 64, an integer of at least 0). A call past both is `unavailable`.
+  maxSuspended?: number;
+  maxQueue?: number;
 };
+
+// Instances of the JSPI build hand back a promise from invoke.
+export type AsyncSpare = { inst: InstanceLike<Promise<Uint8Array>>; slot: Slot };
 
 // Runs one framed call on an instance; shared by the async path (the spare) and invokeSync (a fresh one).
 const runOn = (
@@ -185,6 +211,11 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const maxTicks = opts.maxTicks;
   checkMaxTicks(maxTicks);
   const memoryOption = checkMemoryOption(opts.wasmMaxMemoryBytes);
+  // Checked in both modes: a bad option is a caller bug whichever build the engine gives.
+  const jspi = chooseAsyncImports(opts.asyncImports);
+  const maxSuspended = checkCount("maxSuspended", opts.maxSuspended, DEFAULT_MAX_SUSPENDED, 1);
+  const maxQueue = checkCount("maxQueue", opts.maxQueue, DEFAULT_MAX_QUEUE, 0);
+  const gate = jspi ? createGate(maxSuspended, maxQueue) : undefined;
   const seam = (
     opts as { [poolCap]?: { component?: unknown; memory?: unknown; rawLog?: unknown } }
   )[poolCap];
@@ -195,23 +226,30 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const cap = field(seam?.component);
   const ceiling = field(seam?.memory) ?? memoryOption;
   let component: Promise<RunnerComponent> | undefined;
+  let jspiComponent: Promise<JspiRunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
   let loaded: RunnerComponent | undefined; // set once the modules are compiled: invokeSync needs them
 
-  // The spare is built before any call, so its imports read the call it is later given through the slot.
-  const wire = () => {
+  // The spare is built before any call, so its imports read the call it is later given through the slot. On the JSPI
+  // build every import is awaited, so it reaches the call's dispatchAsync.
+  const wire = (suspends = false) => {
     const slot: Slot = {};
     const plugin: PluginImports = {};
     for (const [iface, fns] of Object.entries(pluginFunctions)) {
       plugin[`rest-act:plugin/${iface}`] = Object.fromEntries(
         fns.map((fn) => [
           fn,
-          (...args: unknown[]) => {
-            // Fail closed: an import with no invocation attached must not look like success.
-            if (!slot.call) throw new PluginAbort("unavailable", "no invocation is attached");
-            return slot.call.dispatch(iface, fn, args);
-          },
+          suspends
+            ? async (...args: unknown[]) => {
+                // Fail closed: an import with no invocation attached must not look like success.
+                if (!slot.call) throw new PluginAbort("unavailable", "no invocation is attached");
+                return await slot.call.dispatchAsync(iface, fn, args);
+              }
+            : (...args: unknown[]) => {
+                if (!slot.call) throw new PluginAbort("unavailable", "no invocation is attached");
+                return slot.call.dispatch(iface, fn, args);
+              },
         ]),
       );
     }
@@ -250,20 +288,48 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     const { slot, ...instOpts } = wire();
     return { inst: await loaded.instantiate(instOpts), slot };
   };
-  let spare: Promise<Spare> | undefined;
-  const make = () => {
-    const p: Promise<Spare> = build().catch((e) => {
-      if (spare === p) spare = undefined; // a spare that failed to build is dropped, not handed out
+  const buildAsync = async (): Promise<AsyncSpare> => {
+    jspiComponent ??= loadJspiRunner(opts.wasm);
+    const comp = jspiComponent;
+    let loadedJspi: JspiRunnerComponent;
+    try {
+      loadedJspi = await comp;
+    } catch (e) {
+      if (jspiComponent === comp && !(e instanceof RunnerIntegrityError)) jspiComponent = undefined;
       throw e;
-    });
-    return p;
+    }
+    if (closed) throw new Error("the runner is closed");
+    const { slot, ...instOpts } = wire(true);
+    return { inst: await loadedJspi.instantiate(instOpts), slot };
   };
-  const take = () => {
-    const s = spare ?? make();
-    spare = make();
-    spare.catch(() => {}); // surfaces when taken, not as an unhandled rejection
-    return s;
+  // One spare made ahead, replaced as it is taken. A spare that failed to build is dropped, not handed out.
+  const spares = <T>(make1: () => Promise<T>) => {
+    let spare: Promise<T> | undefined;
+    const make = () => {
+      const p: Promise<T> = make1().catch((e) => {
+        if (spare === p) spare = undefined;
+        throw e;
+      });
+      return p;
+    };
+    return {
+      take() {
+        const s = spare ?? make();
+        spare = make();
+        spare.catch(() => {}); // surfaces when taken, not as an unhandled rejection
+        return s;
+      },
+      start() {
+        spare ??= make();
+        return spare;
+      },
+      drop() {
+        spare = undefined;
+      },
+    };
   };
+  const syncSpares = spares(build);
+  const asyncSpares = spares(buildAsync);
 
   const tryFrame = (frame: () => Uint8Array<ArrayBuffer>) => {
     try {
@@ -286,7 +352,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     if (!("bytes" in framed)) return framed;
     let spareInst: Spare;
     try {
-      spareInst = await take();
+      spareInst = await syncSpares.take();
     } catch (e) {
       if (closed) return failed("unavailable", "the runner is closed");
       const f = loadFailure(e);
@@ -295,6 +361,55 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
     if (isAborted(signal)) return aborted(); // the cold load can outlast the deadline (#240)
     return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
+  };
+
+  // The JSPI build's run: a place under the cap first, held until the guest has unwound, and a frame built only once
+  // the call has its place, so a queued call holds no copy of its input. `placed` is false for validate, which makes no
+  // import call and so never suspends.
+  const runAsync = async (
+    frame: () => Uint8Array<ArrayBuffer>,
+    imports: AsyncImports | undefined,
+    deadlineAt: number,
+    sink?: (e: LogEntry) => void,
+    signal?: AbortSignal,
+    placed = true,
+  ): Promise<Outcome<Uint8Array>> => {
+    if (closed) return failed("unavailable", "the runner is closed");
+    if (isAborted(signal)) return aborted();
+    let place: Place | undefined;
+    if (placed) {
+      const acquired = (gate as NonNullable<typeof gate>).acquire(deadlineAt, signal);
+      const got = acquired instanceof Promise ? await acquired : acquired;
+      if (!got.ok) return got;
+      place = got.value;
+    }
+    try {
+      if (closed) return failed("unavailable", "the runner is closed");
+      if (isAborted(signal)) return aborted();
+      const framed = tryFrame(frame);
+      if (!("bytes" in framed)) return framed;
+      let spareInst: AsyncSpare;
+      try {
+        spareInst = await asyncSpares.take();
+      } catch (e) {
+        if (closed) return failed("unavailable", "the runner is closed");
+        const f = loadFailure(e);
+        return failed(f.code, f.message);
+      }
+      if (closed) return failed("unavailable", "the runner is closed");
+      if (isAborted(signal)) return aborted();
+      return await runOnAsync(
+        spareInst,
+        framed.bytes,
+        suspendable(imports, spareInst.slot, deadlineAt, signal),
+        deadlineAt,
+        sink,
+        undefined,
+        signal,
+      );
+    } finally {
+      place?.release();
+    }
   };
 
   const utf8 = new TextEncoder();
@@ -310,13 +425,10 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     if (typeof source !== "string") return badSource;
     const signal = o?.signal;
     if (notSignal(signal)) return badSignal;
-    const r = await run(
-      () => encodeFrame(FRAME_VALIDATE, encodeSource(source)),
-      undefined,
-      Number.POSITIVE_INFINITY,
-      undefined,
-      signal,
-    );
+    const frame = () => encodeFrame(FRAME_VALIDATE, encodeSource(source));
+    const r = jspi
+      ? await runAsync(frame, undefined, Number.POSITIVE_INFINITY, undefined, signal, false)
+      : await run(frame, undefined, Number.POSITIVE_INFINITY, undefined, signal);
     return r.ok ? { ok: true, value: undefined } : r;
   };
   // Shared by invoke and invokeSync. Options are read once: a getter must not change between check and use.
@@ -348,6 +460,10 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       deadlineAt: performance.now() + (deadlineMs as number),
     };
   };
+  const syncOnly = failed(
+    "host-error",
+    "invokeSync needs the synchronous build; create the runner with asyncImports: false",
+  );
   // The warm-up is the pool worker's hook; it stays off the public Runner type.
   const runner: Runner & { [warmUp]: () => Promise<void> } = {
     validate,
@@ -355,12 +471,15 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       try {
         const p = prepare(source, input, o);
         if (!("frame" in p)) return p;
+        if (jspi) return await runAsync(p.frame, p.imports, p.deadlineAt, p.sink, p.signal);
         return await run(p.frame, p.imports, p.deadlineAt, p.sink, p.signal);
       } catch {
         return failed("host-error", "the host failed during the call");
       }
     },
     invokeSync: (source, input, o) => {
+      // Known at construction: nothing loads and nothing is instantiated.
+      if (jspi) return syncOnly;
       try {
         const p = prepare(source, input, o);
         if (!("frame" in p)) return p;
@@ -371,8 +490,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
             const f = loadFailure(permanent);
             return failed(f.code, f.message);
           }
-          spare ??= make(); // starts the load once; the instance becomes the next spare
-          spare.catch(() => {});
+          syncSpares.start().catch(() => {}); // starts the load once; the instance becomes the next spare
           throw new RunnerNotReadyError();
         }
         const framed = tryFrame(p.frame);
@@ -396,17 +514,42 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     },
     [warmUp]: async () => {
       if (closed) throw new Error("the runner is closed");
-      spare ??= make();
-      await spare;
+      await (jspi ? asyncSpares.start() : syncSpares.start());
     },
-    wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }, cap, ceiling),
+    wasmVerbs: createWasmVerbs(
+      opts.wasm,
+      () => closed,
+      undefined,
+      {
+        wire,
+        runOn,
+        jspi: gate && {
+          gate,
+          wire: () => wire(true),
+          runOn: (spare, bytes, imports, deadlineAt, sink, attested, signal) =>
+            runOnAsync(
+              spare,
+              bytes,
+              suspendable(imports, spare.slot, deadlineAt, signal),
+              deadlineAt,
+              sink,
+              attested,
+              signal,
+            ),
+        },
+      },
+      cap,
+      ceiling,
+    ),
     httpFrames: true,
     heapCap: true,
-    asyncImports: false,
+    asyncImports: jspi,
     preempts: false,
     close: async () => {
       closed = true;
-      spare = undefined;
+      syncSpares.drop();
+      asyncSpares.drop();
+      gate?.close();
     },
   };
   return runner;

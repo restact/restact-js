@@ -53,7 +53,7 @@ test("a spare instance that fails to build costs at most one call, as unavailabl
       return t[k as string];
     },
   });
-  const r = (await create())({ wasm: { modules } });
+  const r = (await create())({ wasm: { modules }, asyncImports: false });
   ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }));
   await new Promise((res) => setTimeout(res, 1000)); // let the first spare finish building
   armed = true;

@@ -1,6 +1,6 @@
 // The in-process driver's wasm-verb member (ADR 0015 section 2): VALIDATE through the pinned compiler build.
 // No node: imports, so it loads on any runtime.
-import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import { pin, wasmCompiler, wasmRunner, wasmRunnerJspi } from "../gen/integrity.js";
 import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
 import {
   type ImportObject,
@@ -14,6 +14,7 @@ import {
   type RunnerSource,
 } from "./load.ts";
 import {
+  type AsyncSpare,
   aborted,
   type CallOptions,
   checkCallOptions,
@@ -25,6 +26,7 @@ import {
 } from "./runner.ts";
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
+import type { Gate, Place } from "./suspend.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
   decodeEnvelope,
@@ -60,6 +62,19 @@ export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown)
     settle(_left: bigint): void {},
   } satisfies FuelImport;
 }
+// The JSPI build's compose: the same refusal mapping, awaited. `lent` comes straight back, as above.
+export function fuelImportAsync(invoke: (verb: string, input: Uint8Array) => Promise<unknown>) {
+  return {
+    async compose(verb: string, input: Uint8Array, lent: bigint) {
+      try {
+        return { reply: (await invoke(verb, input)) as { tag: "ok"; val: Uint8Array }, back: lent };
+      } catch (e) {
+        return { reply: composeRefusal(e), back: lent };
+      }
+    },
+    settle(_left: bigint): void {},
+  };
+}
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
 export type WasmCall = CallOptions & {
   expectedSha256: string;
@@ -93,6 +108,21 @@ export type WasmHost = {
     attested: ReadonlySet<string>,
     signal?: AbortSignal,
   ): Outcome<Uint8Array>;
+  // In JSPI mode a component runs on the JSPI build of the runner under the same cap as a script (ADR 0003, amendment of
+  // 2026-11-29, Q15-1): a place first, then its imports suspend through the same race.
+  jspi?: {
+    gate: Gate;
+    wire(): ReturnType<WasmHost["wire"]>;
+    runOn(
+      spare: AsyncSpare,
+      bytes: Uint8Array<ArrayBuffer>,
+      imports: CallOptions["imports"],
+      deadlineAt: number,
+      sink: CallOptions["onLog"],
+      attested: ReadonlySet<string>,
+      signal?: AbortSignal,
+    ): Promise<Outcome<Uint8Array>>;
+  };
 };
 
 const MiB = 1024 * 1024;
@@ -148,6 +178,7 @@ export function createWasmVerbs(
   const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
+  const runtimeJspi = lazyBuild(wasmRunnerJspi);
   const closed = () => fail("unavailable", "the runner is closed");
 
   return {
@@ -174,69 +205,107 @@ export function createWasmVerbs(
         if (isAborted(signal)) return aborted();
         if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
         const deadlineAt = performance.now() + deadlineMs;
-        // The header is checked before anything loads: a refused one fetches no module (H11).
-        let frame: Uint8Array<ArrayBuffer>;
-        try {
-          frame = encodeRun({
-            hash: expectedSha256,
-            fuel,
-            // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
-            memory:
-              Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
-                ? Math.min(memoryBytes, maxMemoryBytes)
-                : memoryBytes,
-            artifact,
-            input,
-            http: http === true,
-          });
-        } catch (e) {
-          return frameFailure(e);
+        const jspi = host?.jspi;
+        // The place comes before the frame, so a queued call holds no copy of its input and artifact.
+        let place: Place | undefined;
+        if (jspi) {
+          const acquired = jspi.gate.acquire(deadlineAt, signal);
+          const got = acquired instanceof Promise ? await acquired : acquired;
+          if (!got.ok) return got;
+          place = got.value;
         }
-        // The frame holds both now; letting go of the caller's buffers lets the input and the artifact be collected
-        // while the run is under way (#195).
-        artifact = input = NONE;
-        if (!host) return fail("unavailable", "this host cannot run wasm verbs");
-        if (!runtime.present()) return fail("unavailable", "this host has no wasm runner");
-        let mods: Mods;
         try {
-          mods = await runtime.get();
-        } catch (e) {
-          const f = loadFailure(e);
-          return fail(f.code, f.message);
-        }
-        if (isClosed()) return closed(); // a load finishing after close() is dropped
-        // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
-        if (isAborted(signal)) return aborted();
-        if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
-        // A fresh runner instance per RUN, never shared across callers (H4).
-        const { slot, ...wired } = host.wire();
-        const w = withoutEnv(wired);
-        const stubs = createWasiStubs(w);
-        const root = await instantiateRunner(
-          (name) => {
-            const m = mods[`wasm_runner/${name}`];
+          if (isClosed()) return closed();
+          if (isAborted(signal)) return aborted();
+          // The header is checked before anything loads: a refused one fetches no module (H11).
+          let frame: Uint8Array<ArrayBuffer>;
+          try {
+            frame = encodeRun({
+              hash: expectedSha256,
+              fuel,
+              // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
+              memory:
+                Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
+                  ? Math.min(memoryBytes, maxMemoryBytes)
+                  : memoryBytes,
+              artifact,
+              input,
+              http: http === true,
+            });
+          } catch (e) {
+            return frameFailure(e);
+          }
+          // The frame holds both now; letting go of the caller's buffers lets the input and the artifact be collected
+          // while the run is under way (#195).
+          artifact = input = NONE;
+          if (!host) return fail("unavailable", "this host cannot run wasm verbs");
+          const build = jspi ? runtimeJspi : runtime;
+          if (!build.present()) return fail("unavailable", "this host has no wasm runner");
+          let mods: Mods;
+          let glue: typeof import("../gen/wasm_runner_jspi/wasm_runner_jspi.js") | undefined;
+          try {
+            // The JSPI glue loads beside the modules, so a cold first run pays for the slower of the two.
+            [mods, glue] = await Promise.all([
+              build.get(),
+              jspi ? import("../gen/wasm_runner_jspi/wasm_runner_jspi.js") : undefined,
+            ]);
+          } catch (e) {
+            const f = loadFailure(e);
+            return fail(f.code, f.message);
+          }
+          if (isClosed()) return closed(); // a load finishing after close() is dropped
+          // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
+          if (isAborted(signal)) return aborted();
+          if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
+          // A fresh runner instance per RUN, never shared across callers (H4).
+          const { slot, ...wired } = (jspi ?? host).wire();
+          const w = withoutEnv(wired);
+          const stubs = createWasiStubs(w);
+          // wire() always supplies compose; the cast narrows the wiring's generic signature.
+          const compose = w.plugin["rest-act:plugin/compose"]?.invoke;
+          const get = (name: string) => {
+            const m = mods[`${jspi ? "wasm_runner_jspi" : "wasm_runner"}/${name}`];
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
-          },
-          {
-            ...stubs,
-            ...w.plugin,
-            // wire() always supplies compose; the cast narrows the wiring's generic signature.
-            [FUEL_IMPORT]: fuelImport(
-              w.plugin["rest-act:plugin/compose"]?.invoke as (v: string, i: Uint8Array) => unknown,
-            ),
-          } as never,
-        ); // jco's ImportObject keys carry @version suffixes it does not read
-        if (isClosed()) return closed();
-        return host.runOn(
-          { inst: Object.assign(root, { end: stubs.end }), slot },
-          frame,
-          imports,
-          deadlineAt,
-          sink,
-          WASM_CODES,
-          signal,
-        );
+          };
+          // jco's ImportObject keys carry @version suffixes it does not read
+          const root = glue
+            ? await glue.instantiate(get, {
+                ...stubs,
+                ...w.plugin,
+                [FUEL_IMPORT]: fuelImportAsync(
+                  compose as (v: string, i: Uint8Array) => Promise<unknown>,
+                ),
+              } as never)
+            : await instantiateRunner(get, {
+                ...stubs,
+                ...w.plugin,
+                [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
+              } as never);
+          if (isClosed()) return closed();
+          if (jspi) {
+            return await jspi.runOn(
+              { inst: Object.assign(root, { end: stubs.end }) as AsyncSpare["inst"], slot },
+              frame,
+              imports,
+              deadlineAt,
+              sink,
+              WASM_CODES,
+              signal,
+            );
+          }
+          return host.runOn(
+            { inst: Object.assign(root, { end: stubs.end }) as Spare["inst"], slot },
+            frame,
+            imports,
+            deadlineAt,
+            sink,
+            WASM_CODES,
+            signal,
+          );
+        } finally {
+          place?.release();
+        }
       } catch {
         return fail("host-error", "the host failed during the call");
       }

@@ -274,6 +274,7 @@ test("invokeSync after a permanent integrity failure returns host-error like inv
         return b;
       },
     },
+    asyncImports: false,
   });
   const viaInvoke = fail(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
   assert.ok(served > 0, "the tampering source must have been used");

@@ -658,7 +658,7 @@ test("sync path: an import that returns a promise is a host error and its reject
   const unhandled: unknown[] = [];
   const onUnhandled = (e: unknown) => unhandled.push(e);
   process.on("unhandledRejection", onUnhandled);
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   try {
     const out = await r.invoke(verb("publish('t', 'n', 'd'); return 'x'"), bytes(""), {
       deadlineMs: D,

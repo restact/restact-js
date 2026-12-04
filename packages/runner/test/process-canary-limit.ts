@@ -1,5 +1,5 @@
 // The memory limit a B2 test gives its canary: 896 MiB, the least memoryLimitBytes of ADR 0024's range (896 to
-// 2688 MiB), on every Node version. No canary grows: it stays at about 60 MiB resident whatever the limit.
+// 2688 MiB), on every Node version. No canary grows: it stays at about 95 MiB resident whatever the limit.
 const MIB = 1024 * 1024;
 
 export function v8AtLeast(major: number, minor: number): boolean {

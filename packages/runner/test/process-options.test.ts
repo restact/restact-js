@@ -187,7 +187,7 @@ test("6a.O08 a getter runs once, a throwing getter is a TypeError naming it, and
     trustedLauncher: false,
     uncontained: false,
     taskLimit: 20,
-    memoryLimitBytes: 400 * MIB,
+    memoryLimitBytes: 1000 * MIB,
   };
   for (const [k, v] of Object.entries(values)) {
     Object.defineProperty(o, k, {
@@ -208,7 +208,7 @@ test("6a.O08 a getter runs once, a throwing getter is a TypeError naming it, and
     memoryLimitBytes: 1,
   });
   assert.equal(r.taskLimit, 20);
-  assert.equal(r.memoryLimitBytes, 400 * MIB);
+  assert.equal(r.memoryLimitBytes, 1000 * MIB);
 
   for (const k of Object.keys(values)) {
     for (const thrown of [new Error("boom"), "boom", { weird: true }]) {

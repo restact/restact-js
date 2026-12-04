@@ -498,12 +498,12 @@ test("6a.S05 memory.oom.group 0 at every level is not evaluated; 1 with room pas
   const small = { memoryMax: ok(GIB), memoryCurrent: ok(GIB / 2) };
   assert.deepEqual(
     evaluateStatic(
-      oomHost(oomLevel({ ...small, oomGroup: ok(0) }), { meminfo: ok({ memAvailable: 2 * GIB }) }),
+      oomHost(oomLevel({ ...small, oomGroup: ok(0) }), { meminfo: ok({ memAvailable: 3 * GIB }) }),
       DEFAULTS,
     ),
     [],
   );
-  assert.deepEqual(evaluateStatic(oomHost(oomLevel({ memoryMax: ok(8 * GIB) })), DEFAULTS), []);
+  assert.deepEqual(evaluateStatic(oomHost(oomLevel({ memoryMax: ok(16 * GIB) })), DEFAULTS), []);
 });
 
 test("6a.S05 the boundary: room equal to the worst case passes, one byte less refuses", () => {
@@ -1142,7 +1142,7 @@ test("6a.S21 every code a precondition builds prints its text through refusalTex
   assert.ok(mk(rs, "host-file-unreadable").includes("/sys/fs/cgroup/memory.stat"));
   assert.ok(mk(rs, "path-chars").includes("/n n"));
   assert.ok(mk(rs, "cgroup-pids").includes("needs 297"));
-  assert.ok(mk(rs, "cgroup-oom-group").includes("5704253440 bytes"));
+  assert.ok(mk(rs, "cgroup-oom-group").includes("10536091648 bytes"));
   const nl = evaluateStatic({ ...healthy(), platform: "darwin" }, DEFAULTS);
   assert.ok(mk(nl, "not-linux").includes("darwin"));
 });

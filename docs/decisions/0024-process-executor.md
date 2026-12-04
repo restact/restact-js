@@ -2,7 +2,8 @@
 
 Status: Accepted by Nathan, 2026-11-28, for #247, under [ADR 0023](0023-executor-family.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
-ruled by Nathan, 2026-11-28 (rulings 16 to 24).
+ruled by Nathan, 2026-11-28 (rulings 16 to 24). The range of `memoryLimitBytes` amended by Nathan, 2026-12-03, issue
+#424 (section 5).
 
 ## Context
 
@@ -19,7 +20,7 @@ question numbers. Proposals are gathered under Proposals.
 
 `createProcessPool`, from `@restact/runner/process`, returns a promise, since it proves its limits first, and rejects
 off Linux. On macOS it refuses at startup, and the thread pool serves local testing (ruling 4). Options:
-`memoryLimitBytes` (512 MiB), `taskLimit` (32), `size` (2), `maxProcesses` (9), `maxQueue` (64), `maxQueuedBytes` (256
+`memoryLimitBytes` (1024 MiB), `taskLimit` (32), `size` (2), `maxProcesses` (9), `maxQueue` (64), `maxQueuedBytes` (256
 MiB), `maxTicks`, `wasmMaxMemoryBytes`, `onLog` and `onEvent` as on `createPool`, `launcher`, `uidBase`,
 `trustedLauncher` (ruling 22; was `unverifiedLauncher`), `uncontained`. A wrong type, or an option without its preset,
 is a `TypeError`, and a number out of range a `RangeError`, as for `maxTicks`; the runner README has one table of the
@@ -158,15 +159,20 @@ use the same uids.
 It counts zombies until they are reaped, and a nested user namespace does not lift it. Up to Linux 5.13 it counts the
 uid in every namespace, so under a busy user bubblewrap's children do not start and startup refuses. Equal uids in
 containers without user namespaces share one count (source). It bounds neither CPU, since a fork renews that limit, nor
-memory beyond `taskLimit` times what `RLIMIT_DATA` counts, 16 GiB by default, and it does not stop the kill race
+memory beyond `taskLimit` times what `RLIMIT_DATA` counts, 32 GiB by default, and it does not stop the kill race
 (section 8), for which two processes suffice.
 
-`memoryLimitBytes` is from 384 to 2176 MiB: at 320 MiB 7 of 16 valid compiles failed and from 384 MiB none of 48, a 2
-MiB component unmeasured. `wasmVerbs.maxMemoryBytes` is (limit − 128 MiB) / 4, at most 512 MiB, since a runner holds
-just under four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, and growth to both held with a 12 MiB
-input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher one is a `RangeError` that names the `memoryLimitBytes`
-it needs. The 128 MiB is an estimate from before #279; slice 7 measures it. The clamp has to bind first: a verb that
-meets `RLIMIT_DATA` can end `trap`, where §limits asks for `507`.
+`memoryLimitBytes` is from 896 to 2688 MiB, 1024 MiB by default, on every Node version and architecture (ruling,
+Nathan, 2026-12-03, issue #424). On Node 22.23.4 at 320 MiB 7 of 16 valid compiles failed and from 384 MiB none of 48, a
+2 MiB component unmeasured. V8 from 12.5 makes its 512 MiB code range writable at start, and `RLIMIT_DATA` counts it. On
+Node 24.22.3 a child does not start at 384, 512 or 576 MiB and starts from 640 MiB; an idle child counts 600 MiB there
+against 84 MiB on Node 22.23.4, with resident memory of 94 to 97 MiB on both. The range is the measured one plus 512
+MiB, one range for every Node version and architecture. `wasmVerbs.maxMemoryBytes` is (limit − 640 MiB) / 4, at most
+512 MiB, since a runner holds just under four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, 512 MiB
+at the maximum, and growth to both held with a 12 MiB input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher
+one is a `RangeError` that names the `memoryLimitBytes` it needs. The 128 MiB share of the 640 MiB is an estimate from
+before #279; slice 7 measures it. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where
+§limits asks for `507`.
 
 ### 6. The proof
 
@@ -175,8 +181,8 @@ control's limit argument, `unlimited`. They learn their mode over the channel, a
 the JavaScript heap.
 
 1. The control, without `-d`, reaches 1.25 times the limit, so no refusal for another cause passes for ours.
-2. Two canaries at once each grow until refused, between 0.5 and 1 times the limit, and both answer while both hold it.
-   A death fails, so neither a heap abort nor one cgroup around all children passes.
+2. Two canaries at once each grow until refused, between 0.5 times (limit − 512 MiB) and 1 times the limit, and both
+   answer while both hold it. A death fails, so neither a heap abort nor one cgroup around all children passes.
 3. One is sent into a loop and ended as in section 8, and the other still answers. Then `maxProcesses` canaries are up,
    `size` of them looping, and all are ended at once. Before an end the host finds the child itself in its own `/proc`:
    one process whose command line begins with the child's own, Node first and the random id in it (a launcher's client
@@ -425,7 +431,7 @@ records how each preset would take one and which versions carry it.
   tenants to bubblewrap first (ruling 12).
 - With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
   escape exceeds the caller's authority.
-- For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 5.1 GiB by
+- For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 9.6 GiB by
   default, plus `maxQueuedBytes`, against 18.6 GiB on the thread pool at its default `wasmMaxMemoryBytes`.
 
 ## Evidence
@@ -493,7 +499,7 @@ implementation.
    and, on an image that slice 8 records as starting the preset, only if it proves containment; `uncontained: true`
    stays an added case in test code, and no shipped example sets it.
 
-Process-executor test files run one proof at a time at a `memoryLimitBytes` of 384 MiB, and the depth-8 composition
+Process-executor test files run one proof at a time at a `memoryLimitBytes` of 896 MiB, and the depth-8 composition
 check at `size` 8 or more or a deadline scaled from a measured start.
 
 ## Test matrix
@@ -542,7 +548,7 @@ Questions 6 to 12, the expert board's (2026-11-28), are ruled: rulings 16 to 22,
 
 Keep the refusal under `memory.oom.group` 1, or only document it? Without it deployers within their limits can end the
 host. The kubelet sets it on cgroup v2 from 1.28 unless `singleProcessOOMKill`, a node setting from 1.32 by reading, is
-on (documented, not run), and the default pool then needs 5.3 GiB, so a small pod would lower `maxProcesses`.
+on (documented, not run), and the default pool then needs 9.8 GiB, so a small pod would lower `maxProcesses`.
 Recommended: keep it.
 
 ### Question 4: memory after an escape

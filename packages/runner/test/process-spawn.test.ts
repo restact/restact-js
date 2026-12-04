@@ -7,7 +7,7 @@
 //  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink in
 //    the shell; env and its read loop's subshell in print-env.sh; sleep in hold-pipes.sh). A test spawns exactly once and never in a loop. Tests in a file run one
 //    after another.
-//  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 60 MiB resident under the shell's
+//  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 95 MiB resident under the shell's
 //    RLIMIT_DATA (896 MiB on every Node: process-canary-limit.ts) and
 //    --max-old-space-size=128.
 //  - Every spawn has its own process group (spawnChild's detached start), a 30 s test timeout, and a finally that

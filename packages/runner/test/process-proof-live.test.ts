@@ -170,7 +170,7 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     );
     for (const [i, s] of states.entries()) {
       assert.equal(
-        s.k,
+        s.k === "report" ? (plain(s.report) as { k?: unknown }).k : s.k,
         "state",
         "the canary answered the state probe before V0 was read: " + show(s),
       );

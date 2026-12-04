@@ -541,7 +541,7 @@ export function idempotencySuite(a: Adapter) {
       const runs = r.st.runs;
       for (let i = 0; i < 2; i++) {
         const res = await r.core.invoke("a:rand", new Uint8Array(), { principal: person("alice") });
-        assert.equal(res.status, 200);
+        assert.ok(res.ok, JSON.stringify(res));
       }
       assert.equal(r.st.runs, runs + 2);
       assert.equal(rec.claims.length, claims);

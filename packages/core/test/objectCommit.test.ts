@@ -631,7 +631,8 @@ describe("object writes on the Node pool", () => {
 describe("object writes in process", () => {
   let runner: Runner;
   before(async () => {
-    runner = await tracedRunner();
+    // The synchronous build: the JSPI build awaits any store, which the JSPI suite covers.
+    runner = await tracedRunner({ asyncImports: false });
   });
   after(() => runner.close());
   writes("in process", () => runner, "for (;;) Date.now()", false);

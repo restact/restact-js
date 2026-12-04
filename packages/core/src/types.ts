@@ -74,6 +74,9 @@ export type VerbHeader = {
   declarations: Record<string, Json>;
   owner: string | null;
   policy?: ObjectPolicy;
+  // The principals that last wrote the code and the declarations. Absent when unrecorded, which reads as not owned.
+  codeBy?: string;
+  declBy?: string;
   version: string;
 };
 // The hash one runner pin's compiler produced for a component (ADR 0015 section 6).
@@ -172,6 +175,9 @@ export type LedgerAnswer =
 export interface RequestLedger {
   // Keeps its entries across a restart of every process that uses it.
   readonly durable: boolean;
+  // The largest result, counted as maxResultBytes counts it, that one entry can store; createCore refuses a larger
+  // maxResultBytes. Absent: the ledger sets no bound of its own.
+  readonly maxResultBytes?: number;
   // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
   // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result

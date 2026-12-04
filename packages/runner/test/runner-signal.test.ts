@@ -125,7 +125,7 @@ test("runner signal: a signal that is not an AbortSignal is a host-error", async
 });
 
 test("runner signal: a pre-aborted invokeSync is timeout and the verb does not start", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   await warm(r);
   const logs: LogEntry[] = [];
   const { n, out } = await built(() =>

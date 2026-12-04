@@ -105,6 +105,18 @@ const transpile = (wasm: string, name: string, dir = out, extra: string[] = []) 
   if (r.status !== 0) process.exit(r.status ?? 1);
 };
 transpile(wasmPath, "js_runner");
+// jco matches --async-imports on the WIT name (kebab-case); the glue's own fnName is camelCase, so a multi-word function
+// such as isAnonymous or setAt would otherwise be left synchronous.
+const witName = (n: string) =>
+  n.replace(/#(.+)$/, (_, f: string) => `#${f.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+// Every listed import must come out suspending; a name that matches nothing is silently left synchronous.
+const requireSuspending = (glue: string, listed: readonly string[]) => {
+  const got = (readFileSync(glue, "utf8").match(/\.manuallyAsync = true;/g) ?? []).length;
+  if (got !== listed.length) {
+    console.error(`${glue}: ${listed.length} async imports listed but ${got} are suspending`);
+    process.exit(1);
+  }
+};
 // The JSPI build is a second transpile of the same pinned bytes. Its async imports are every rest-act:plugin
 // function the component imports (read from the sync glue just built, so a new import cannot be missed) and the
 // monotonic clock's now; invoke is async so a suspended import has a promising export to return through.
@@ -115,7 +127,8 @@ const asyncImports = [
       .map((m) => m[1] as string)
       .filter(
         (n) => n.startsWith("rest-act:plugin/") || n === "wasi:clocks/monotonic-clock@0.2.12#now",
-      ),
+      )
+      .map(witName),
   ),
 ].sort();
 if (
@@ -133,6 +146,7 @@ transpile(wasmPath, "js_runner_jspi", join(out, "js_runner_jspi"), [
   "--async-exports",
   "invoke",
 ]);
+requireSuspending(join(out, "js_runner_jspi", "js_runner_jspi.js"), asyncImports);
 for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
@@ -144,7 +158,9 @@ const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
 const wrNamed = [
   ...new Set([...wrGlue.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string)),
 ];
-const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE].sort();
+const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE]
+  .map(witName)
+  .sort();
 if (wrAsync.length < 2 || !wrNamed.includes(FUEL_COMPOSE)) {
   console.error("found no rest-act:plugin or fuel imports in the wasm runner glue");
   process.exit(1);
@@ -157,6 +173,7 @@ transpile(join(pairDir, "wasm_runner.wasm"), "wasm_runner_jspi", join(out, "wasm
   "--async-exports",
   "invoke",
 ]);
+requireSuspending(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"), wrAsync);
 
 // Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
 const cores = (dir: string, prefix: string) =>

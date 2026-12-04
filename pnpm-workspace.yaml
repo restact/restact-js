@@ -23,6 +23,8 @@ overrides:
 # fallback downloads outside the lockfile.
 allowBuilds:
   workerd: false
-# weval 0.5.1 targets tar 7's stream extract; tar 8 takes the archive bytes as input. Drop this when weval moves to tar 8.
 patchedDependencies:
+  # weval 0.5.1 targets tar 7's stream extract; tar 8 takes the archive bytes as input. Drop this when weval moves to tar 8.
   "@bytecodealliance/weval@0.5.1": patches/@bytecodealliance__weval@0.5.1.patch
+  # miniflare 4.20260730.0's SynchronousFetcher can wake a call on the previous reply's late notify (workers-sdk PR 15552). Drop this when a stable miniflare release carries that fix.
+  "miniflare@4.20260730.0": patches/miniflare@4.20260730.0.patch

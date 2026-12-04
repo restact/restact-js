@@ -171,6 +171,7 @@ overrides:
 
 patchedDependencies:
   '@bytecodealliance/weval@0.5.1': bb78cd21ff896fcb5f7b8d714c21ba09b402dc88b5351d83106915865bb5c36f
+  miniflare@4.20260730.0: f11617a42c48b49be4c99a62097c67763b15b703c82feec86337ac5132636671
 
 importers:
 
@@ -291,7 +292,7 @@ importers:
         version: 8.23.1
       miniflare:
         specifier: 4.20260730.0
-        version: 4.20260730.0(@types/node@22.20.5)
+        version: 4.20260730.0(patch_hash=f11617a42c48b49be4c99a62097c67763b15b703c82feec86337ac5132636671)(@types/node@22.20.5)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -3269,7 +3270,7 @@ snapshots:
 
   mime@1.6.0: {}
 
-  miniflare@4.20260730.0(@types/node@22.20.5):
+  miniflare@4.20260730.0(patch_hash=f11617a42c48b49be4c99a62097c67763b15b703c82feec86337ac5132636671)(@types/node@22.20.5):
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       sharp: 0.35.5(@types/node@22.20.5)

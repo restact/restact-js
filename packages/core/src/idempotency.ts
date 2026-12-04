@@ -52,6 +52,10 @@ export function checkIdempotency(
   if (l.sweep !== undefined && typeof l.sweep !== "function") {
     throw new TypeError("createCore: idempotency.ledger.sweep must be a function");
   }
+  const most = l.maxResultBytes;
+  if (most !== undefined && (!Number.isSafeInteger(most) || (most as number) < 1)) {
+    throw new TypeError("createCore: idempotency.ledger.maxResultBytes must be a positive integer");
+  }
   const retentionMs = o.retentionMs === undefined ? 86_400_000 : o.retentionMs;
   if (
     !Number.isSafeInteger(retentionMs) ||
@@ -66,6 +70,12 @@ export function checkIdempotency(
   if (!Number.isSafeInteger(maxResultBytes) || maxResultBytes < 1 || maxResultBytes > maxInput) {
     throw new TypeError(
       `createCore: idempotency.maxResultBytes must be an integer from 1 to ${maxInput}`,
+    );
+  }
+  // A result the ledger cannot store would fail at accept and hold its key until the lease ends (#369).
+  if (most !== undefined && maxResultBytes > (most as number)) {
+    throw new TypeError(
+      `createCore: idempotency.maxResultBytes is ${maxResultBytes}, above the ledger's maxResultBytes of ${most}`,
     );
   }
   const caps = { ...DEFAULT_CAPS };
@@ -108,9 +118,8 @@ const hex128 = () =>
     b.toString(16).padStart(2, "0"),
   ).join("");
 const enc = new TextEncoder();
-const sizeOf = (r: LedgerReplay) =>
-  r.body.length +
-  r.headers.reduce((n, [k, v]) => n + enc.encode(k).length + enc.encode(v).length, 0);
+// The headers count as the JSON text a store keeps them in, escapes included (#369).
+const sizeOf = (r: LedgerReplay) => r.body.length + enc.encode(JSON.stringify(r.headers)).length;
 
 function sweepOnce(c: IdemCtx, now: number) {
   const sweep = c.ledger.sweep;

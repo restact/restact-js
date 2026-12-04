@@ -6,8 +6,13 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 6 gains the write scope check, step 5a of ADR 0018 section 7, after the path and name check and before the value check.
+
 Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
 answer can be `quota`, and the code table gains a `quota` row (`429`).
+
+Amended 2026-12-04, for #404: section 8 computes a non-reader's answer with the free path's reads (the guard's probe and
+the caller's own figure), in the order section 8 lists.
 
 Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
 
@@ -20,8 +25,9 @@ Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectA
 option is configured.
 
 Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
-`getBytesAt` are supplied and answer none. `query` is supplied under `full` where the store has `scan`, and
-`verb-object-query` is advertised there; without `scan` it stays unsupplied and ends the invocation `501`.
+`getBytesAt` are supplied and answer none. `query` is supplied under `full` and `read` where the store has `scan`, and
+`verb-object-query` is advertised there. Without `scan`, `query` under `full` stays unsupplied and ends the invocation
+`501`, and under `read` it answers a page with no rows.
 
 ## Context
 
@@ -51,7 +57,8 @@ is trusted.
   types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
 - `getBytes` and `getBytesAt` are supplied and answer none, since no object holds a binary value (ADR 0031 section 1).
   `query` is supplied where the store has `scan`, with the token `verb-object-query` (ADR 0031); without `scan` it stays
-  unsupplied, and its call ends the invocation `501` `unsupported-feature`, since it has no error return. ADR 0014 supplies `shape` and `shapeAt`.
+  unsupplied under `full`, and its call ends the invocation `501` `unsupported-feature`, since it has no error return;
+  under `read` it answers a page with no rows (ADR 0025 section 3). ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
   belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
@@ -200,12 +207,28 @@ or any other bound on what the principal or its credential may read):
 
 The "`forbidden` / `not-found`" above holds only where the same call at a free path would succeed. A caller who may
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
-l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
-`setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), `quota` where `ownerQuota` is set
-and the caller's own figure is already at a cap the write would grow (ADR 0033 section 8), else `not-found`. The size
-counts the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
-2026-11-15, under "Rulings".
+l.657-661), computed from the call's own arguments and the frame's buffer on empty state, in the free path's order:
+
+- `not-found` for `remove` and `removeAt`, since a free path holds nothing to remove;
+- `forbidden`, which ends the frame, where a property's write `acl` refuses the caller as owner (ADR 0018 section 7
+  step 9);
+- `precondition-failed` for a `setAtIf` whose `expected` is not none (a free path's empty state never matches it);
+- `object-too-large` for raw text over `maxObjectBytes`;
+- `forbidden` for the anonymous principal's `setSubject` once it passes the raw-text cap. A write the frame holds is
+  refused here, before the frame's limits. An anonymous write measures no object size, so the size cap does not apply
+  to it;
+- `object-too-large` where the new object `{name: value}` would exceed `maxObjectBytes`. For a held write the same
+  answer covers the frame's held bytes (the bound path's removals and the other paths' writes each have a budget)
+  and its 64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the
+  commit;
+- for a write that is not held: `ancestor-claim` where strict binding with a configured auth provider finds an
+  object below the path with another owner (a `null` owner included) or more than 1000 objects below, then
+  `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and the write would
+  take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write, `setAtIf` included;
+- else `not-found`.
+
+The only reads are the caller's own figure and the guard's probe of the paths below; none reads the hidden object's
+members. This is the ruling of Nathan, 2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
 a stored value; that is the same raw-text cap as for values.
@@ -472,8 +495,7 @@ Writes:
 - stub: `json` values `{`, `null`, `1e400`, `9007199254740993`, a duplicate name and depth 65 are `invalid-input`;
   `json` `"s"` stores `s` and reads back as `text`; `text` `{"a":1}` stores a string.
 - stub: members after the write at exactly `maxObjectBytes` pass, one byte over is `object-too-large` and nothing is
-  buffered; a non-reader without `write` gets what the same call gets at a free path: `object-too-large` for an
-  oversize value or name, else `not-found`.
+  buffered; a non-reader without `write` gets what the same call gets at a free path, in the order of section 8.
 - stub: a read-only store answers every write `unsupported-feature`; `object=deny` gives `forbidden` before
   `forbidden-side-effect`.
 - stub: each of steps 1 to 6 refuses with no store call, in the order of section 6.

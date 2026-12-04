@@ -114,7 +114,12 @@ describe("discovery: the service object (draft Discovery)", () => {
 
   it("advertises deploy and code management only while the registry is writable (ADR 0005)", async () => {
     const writable = (await doc(rig())).service.features as string[];
-    for (const t of ["code-management", "verb-reference-deployment", "data-plane"]) {
+    for (const t of [
+      "code-management",
+      "verb-reference-deployment",
+      "verb-owned-by-caller",
+      "data-plane",
+    ]) {
       assert.ok(writable.includes(t), t);
     }
     const ro = rig({
@@ -132,6 +137,7 @@ describe("discovery: the service object (draft Discovery)", () => {
     const features = (await doc(ro)).service.features as string[];
     assert.ok(!features.includes("code-management"));
     assert.ok(!features.includes("verb-reference-deployment"));
+    assert.ok(!features.includes("verb-owned-by-caller"));
   });
 
   it("does not advertise what it refuses", async () => {

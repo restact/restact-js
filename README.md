@@ -91,10 +91,12 @@ What exists: the runner (Node in process and pool; Deno, Bun and workerd in proc
 on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
 verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner has
 `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, including as HTTP verbs, in mode `0x03`), an MCP endpoint
-(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
+(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, the `Restact-Write-Scope` request field (`invocation-write-scope`, always advertised), which bounds the object writes of one verb invocation ([write scope](packages/core/README.md#write-scope)), the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
 artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
 `restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
+While verbs are writable, each discovery entry carries `ownedByCaller` (token `verb-owned-by-caller`); the rule is in the
+[core README](packages/core/README.md#ownedbycaller) and [ADR 0034](docs/decisions/0034-owned-by-caller-writers.md).
 
 Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
 a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`, for
@@ -113,10 +115,11 @@ What is not there yet:
 - The object imports `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md).
   `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
   ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
-  `forbidden`. In process, a verb reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,
+  `forbidden`. In process, where the engine has JSPI (Node 24 and later, Deno, Bun, workerd), a verb reads and writes over any ObjectStore; on
+  the synchronous build (Node 22, or `asyncImports: false`) it reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,
   `remove`, `removeAt`),
   `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
-  the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
+  the full tier: a writable store with `children` and, on the synchronous build, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
   [ADR 0025](docs/decisions/0025-effective-grants.md).
 

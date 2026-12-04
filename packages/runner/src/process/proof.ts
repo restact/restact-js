@@ -4,7 +4,7 @@
 // and compares against the host's own read where it is given one.
 
 import { CANARY_STEP_BYTES, type Report } from "./frames.ts";
-import { MIB } from "./options.ts";
+import { MIB, STACK_LIMIT_BYTES } from "./options.ts";
 import { type ProcLimit, type ProcLimits, parseLimits } from "./procfs.ts";
 import { type Refusal, refuse } from "./refusals.ts";
 
@@ -140,13 +140,14 @@ export function judgeGrower(r: Outcome, limit: number, stop: number): Refusal | 
 }
 
 // With no room for the band the grow is refused before it starts: the stop's double lies below the band's low edge, so
-// no honest refusal could land inside the band.
-export function judgeGrowRoom(limit: number, stop: number): Refusal | undefined {
+// no honest refusal could land inside the band. v0 is the start the canary counted, which the refusal names.
+export function judgeGrowRoom(limit: number, stop: number, v0: number): Refusal | undefined {
   if (2 * stop >= limit - CODE_RANGE_BYTES) return undefined;
   return {
-    code: "proof-memory-low",
+    code: "proof-memory-start",
     values: {
-      reached: stop,
+      start: v0,
+      stop,
       bandLow: Math.ceil((limit - CODE_RANGE_BYTES) / 2),
       bandHigh: limit,
     },
@@ -315,6 +316,7 @@ function judgeLimits(
     limitRow("cpu", p.cpu, CPU_SECONDS) ??
     limitRow("core", p.core, 0n) ??
     limitRow("data", p.data, c.dataLimit === "unlimited" ? c.dataLimit : BigInt(c.dataLimit)) ??
+    limitRow("stack", p.stack, BigInt(STACK_LIMIT_BYTES)) ??
     (c.taskLimit === undefined
       ? undefined
       : limitRow("processes", p.processes, BigInt(c.taskLimit)))

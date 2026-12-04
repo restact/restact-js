@@ -579,9 +579,9 @@ async function steps(
   // Each stop comes from the host's own read of the canary's VmData, never from its report.
   for (const g of growers) {
     const v0 = readVmData(g.found?.pid ?? 0);
-    if (v0 === undefined) lost(g, "no VmData");
-    else g.stop = growerStop(limit, v0);
-    check(judgeGrowRoom(limit, g.stop));
+    if (v0 === undefined) throw lost(g, "no VmData");
+    g.stop = growerStop(limit, v0);
+    check(judgeGrowRoom(limit, g.stop, v0));
   }
   const grown = await all(growers.map((g) => grow(g, g.stop)));
   const reachedGrowers: number[] = [];

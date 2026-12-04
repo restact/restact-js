@@ -426,6 +426,7 @@ fi
 bad_d=0
 bad_t=0
 bad_c=0
+bad_s=0
 bad_u=0
 # ulimit -d is in dash, bash and busybox; POSIX sh has no ulimit option for the data segment.
 # shellcheck disable=SC3045
@@ -444,6 +445,12 @@ ulimit -t 300 2>/dev/null || {
 ulimit -c 0 2>/dev/null || {
   refuse shell-ulimit limit=core value=0
   bad_c=1
+}
+# ulimit -s is in dash, bash and busybox; POSIX sh has no ulimit option for the stack. 8192 KiB is STACK_LIMIT_BYTES.
+# shellcheck disable=SC3045
+ulimit -s 8192 2>/dev/null || {
+  refuse shell-ulimit limit=stack value=8192
+  bad_s=1
 }
 if [ "$tasks" != - ]; then
   # ulimit -u (bash, busybox) or -p (dash) is the process limit; POSIX sh has neither.
@@ -464,6 +471,8 @@ k_soft=-
 k_hard=-
 t_soft=-
 t_hard=-
+s_soft=-
+s_hard=-
 while read -r l1 l2 l3 l4 l5 l6 _; do
   case "$l1 $l2 $l3" in
     "Max data size")
@@ -477,6 +486,10 @@ while read -r l1 l2 l3 l4 l5 l6 _; do
     "Max core file")
       k_soft=$l5
       k_hard=$l6
+      ;;
+    "Max stack size")
+      s_soft=$l4
+      s_hard=$l5
       ;;
     "Max processes "*)
       t_soft=$l3
@@ -500,6 +513,7 @@ fi
 [ "$bad_d" = 1 ] || chk_limit data "$want_d" "$d_soft" "$d_hard"
 [ "$bad_t" = 1 ] || chk_limit cpu 300 "$c_soft" "$c_hard"
 [ "$bad_c" = 1 ] || chk_limit core 0 "$k_soft" "$k_hard"
+[ "$bad_s" = 1 ] || chk_limit stack 8388608 "$s_soft" "$s_hard"
 if [ "$tasks" != - ] && [ "$bad_u" = 0 ]; then
   chk_limit tasks "$tasks" "$t_soft" "$t_hard"
 fi

@@ -39,6 +39,7 @@ the owner and the caller. The memory store needs nothing; the SQL store reads th
 ### Task 1: Core: writers, member, token
 
 **Files:**
+
 - Modify: `packages/core/src/types.ts` (`VerbHeader`), `packages/core/src/verbRecord.ts` (`replaced`),
   `packages/core/src/verbs.ts` (POST deploy rec ~l.995, PUT code rec ~l.1138, `verbEntries` ~l.327),
   `packages/core/src/core.ts` (features ~l.406), `packages/core/src/contract/verbStore.ts` (round-trip case).
@@ -46,6 +47,7 @@ the owner and the caller. The memory store needs nothing; the SQL store reads th
   `construction.test.ts`; MCP `list_verbs` in `packages/core/test/mcp.test.ts`.
 
 **Interfaces:**
+
 - Produces: `VerbHeader.codeBy?: string`, `VerbHeader.declBy?: string`; the contract case Task 2 runs against SQL.
 
 - [ ] Step 1 (test-engineer): failing tests in `ownedByCaller.test.ts`, one per row:
@@ -67,11 +69,13 @@ the owner and the caller. The memory store needs nothing; the SQL store reads th
 ### Task 2: store-sql headers read the writers
 
 **Files:**
+
 - Modify: `packages/store-sql/src/store.ts` (`header()` ~l.440, the `list` and `candidates` SELECTs).
 - Test: `packages/store-sql/test/unit.test.ts` or `candidatesCore.test.ts`, plus the contract suites already wired
   for sqlite, Postgres and D1.
 
 **Interfaces:**
+
 - Consumes: Task 1's `VerbHeader` fields and contract case.
 
 - [ ] Step 1 (test-engineer): Review Focus 5: a row whose `extra` lacks writers reads no `codeBy`/`declBy`; a row
@@ -84,6 +88,7 @@ the owner and the caller. The memory store needs nothing; the SQL store reads th
 ### Task 3: Conformance pins and docs
 
 **Files:**
+
 - Modify: `packages/hono/test/conformance.test.ts` (`REQUIRED_FEATURES`, test 8 name),
   `packages/hono/test/conformance/expected.ts` (`FEATURES`), `README.md`, `packages/core/README.md` (token list
   and discovery entry shape), `packages/store-sql/README.md` (what `extra` holds, if it says).

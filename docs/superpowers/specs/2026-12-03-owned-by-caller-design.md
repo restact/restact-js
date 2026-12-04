@@ -18,13 +18,13 @@ written its code or declarations since. restact-js reaches parity with restactd 
 
 ## Writes
 
-| Write | codeBy | declBy |
-|---|---|---|
-| Create (POST deploy or PUT code to a new route) | p.sub | p.sub |
-| Full deploy (POST) of an existing verb | p.sub | p.sub |
-| Code-only replacement (PUT `.../code`), script or wasm | p.sub | kept |
-| Policy write | kept | kept |
-| Artifact repin (`artifact.ts`) | kept | kept |
+| Write                                                  | codeBy | declBy |
+| ------------------------------------------------------ | ------ | ------ |
+| Create (POST deploy or PUT code to a new route)        | p.sub  | p.sub  |
+| Full deploy (POST) of an existing verb                 | p.sub  | p.sub  |
+| Code-only replacement (PUT `.../code`), script or wasm | p.sub  | kept   |
+| Policy write                                           | kept   | kept   |
+| Artifact repin (`artifact.ts`)                         | kept   | kept   |
 
 A wasm code PUT rewrites the declared imports through `componentOver`, but it counts as a code write only. The imports
 come from the code, and restact#242 treats a code-only replacement as setting the code alone.

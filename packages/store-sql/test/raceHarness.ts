@@ -19,26 +19,59 @@ export function racer(
     workerData: { file, id, kind, n: N, flags, port: ch.port2, ...extra },
     transferList: [ch.port2],
   });
-  const waiters = new Map<keyof Msg, (m: Msg) => void>();
   const seen = new Map<keyof Msg, Msg>();
-  const failed = new Promise<never>((_, reject) => {
-    worker.on("error", reject);
-    worker.on("exit", (c) => c !== 0 && reject(new Error(`worker ${id} exited ${c}`)));
+  const pending = new Set<{ k: keyof Msg; res: (m: Msg) => void; rej: (e: Error) => void }>();
+  let crash: Error | undefined;
+  let exitCode: number | undefined;
+  const stopped = (k: keyof Msg) =>
+    crash ?? new Error(`worker ${id} exited ${exitCode} before "${k}"`);
+  // Both events reject every wait still open: a worker that exits 0 early sends nothing more, so a wait on it never ends.
+  worker.on("error", (e) => {
+    crash = e;
   });
-  failed.catch(() => {}); // surfaced through next(); never unhandled
+  worker.on("exit", (c) => {
+    exitCode = c;
+    for (const w of pending) w.rej(stopped(w.k));
+    pending.clear();
+  });
   worker.on("message", (m: Msg) => {
     const k = Object.keys(m)[0] as keyof Msg;
     seen.set(k, m);
-    waiters.get(k)?.(m);
+    for (const w of pending) {
+      if (w.k === k) {
+        pending.delete(w);
+        w.res(m);
+      }
+    }
   });
-  const next = (k: keyof Msg): Promise<Msg> =>
-    Promise.race([
-      failed,
-      new Promise<Msg>((res) => {
-        const m = seen.get(k);
-        if (m) res(m);
-        else waiters.set(k, res);
-      }),
-    ]);
+  // The deadline is a ref'd timer: node:test's own timeout leaves the loop idle, which cancels every test. The flags
+  // snapshot shows whether a racer is parked at a start flag or at the barrier.
+  const next = (k: keyof Msg, deadlineMs = 30_000): Promise<Msg> =>
+    new Promise<Msg>((res, rej) => {
+      const m = seen.get(k);
+      if (m) return res(m);
+      if (exitCode !== undefined) return rej(stopped(k));
+      const w = {
+        k,
+        res: (v: Msg) => {
+          clearTimeout(timer);
+          res(v);
+        },
+        rej: (e: Error) => {
+          clearTimeout(timer);
+          rej(e);
+        },
+      };
+      const timer = setTimeout(() => {
+        pending.delete(w);
+        const f = Array.from(flags, (_, i) => Atomics.load(flags, i));
+        rej(
+          new Error(
+            `worker ${id}: no "${k}" after ${deadlineMs} ms; flags start=[${f[0]},${f[1]}] barrier arrivals=${f[2]} generation=${f[3]}`,
+          ),
+        );
+      }, deadlineMs);
+      pending.add(w);
+    });
   return { next, port: ch.port1, done: () => worker.terminate() };
 }

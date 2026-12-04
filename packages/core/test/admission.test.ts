@@ -186,7 +186,7 @@ describe("admission ledger: keys and trees", () => {
     assert.equal(refusedBy(adm.tree(k, 1000).enter(1)), "caller");
   });
 
-  it("AD06 a tree whose root is done keeps its children counted until each releases", () => {
+  it("AD06 a tree whose root frame is released keeps its children counted until each releases", () => {
     // ADR 0023 section 8: a parent that dies or forges an outcome frees nothing early.
     const adm = make();
     const k = callerOf();
@@ -195,23 +195,11 @@ describe("admission ledger: keys and trees", () => {
     const c1 = frameOf(t.enter(20));
     const c2 = frameOf(t.enter(30));
     root.release();
-    t.rootDone();
     assert.deepEqual(adm.usage(k), { calls: 2, bytes: 50 });
     c1.release();
     assert.deepEqual(adm.usage(k), { calls: 1, bytes: 30 });
     assert.equal(adm.totalBytes(), 30);
     c2.release();
-    assert.deepEqual(adm.usage(k), { calls: 0, bytes: 0 });
-  });
-
-  it("AD06b rootDone releases nothing by itself, even for the root's own frame", () => {
-    const adm = make();
-    const k = callerOf();
-    const t = adm.tree(k, 1000);
-    const root = frameOf(t.enter(10));
-    t.rootDone();
-    assert.deepEqual(adm.usage(k), { calls: 1, bytes: 10 });
-    root.release();
     assert.deepEqual(adm.usage(k), { calls: 0, bytes: 0 });
   });
 
@@ -238,7 +226,7 @@ describe("admission ledger: keys and trees", () => {
     const k = callerOf();
     const f = frameOf(adm.tree(k, 1000).enter(10));
     f.release();
-    f.charge(500);
+    assert.ok(f.charge(500));
     assert.deepEqual(adm.usage(k), { calls: 0, bytes: 0 });
     assert.equal(adm.totalBytes(), 0);
     assert.equal(adm.size(), 0);
@@ -252,6 +240,47 @@ describe("admission ledger: keys and trees", () => {
     assert.equal(adm.size(), 50);
     for (const f of frames) f.release();
     assert.equal(adm.size(), 0);
+  });
+
+  it("AD07e a tree that released everything is dropped from the expiry order, and enters again", () => {
+    const adm = make();
+    const t = adm.tree(callerOf(), 1000);
+    assert.equal(adm.trees(), 0);
+    const f = frameOf(t.enter(1));
+    const g = frameOf(t.enter(1));
+    assert.equal(adm.trees(), 1);
+    f.release();
+    assert.equal(adm.trees(), 1);
+    g.release();
+    assert.equal(adm.trees(), 0);
+    frameOf(t.enter(1));
+    assert.equal(adm.trees(), 1);
+  });
+
+  it("AD17 a byte count that is not a non-negative safe integer is a RangeError and counts nothing", () => {
+    const adm = make({ maxBytes: 100 });
+    const k = callerOf();
+    const f = frameOf(adm.tree(k, 1000).enter(10));
+    for (const bad of [Number.NaN, undefined, -1, 1.5, 2 ** 53, Infinity, "5", null]) {
+      assert.throws(() => adm.tree(k, 1000).enter(bad as number), RangeError, String(bad));
+      assert.throws(() => adm.tree(null, 1000).enter(bad as number), RangeError, String(bad));
+      assert.throws(() => f.charge(bad as number), RangeError, String(bad));
+      assert.deepEqual(adm.usage(k), { calls: 1, bytes: 10 });
+      assert.equal(adm.totalBytes(), 10);
+    }
+    // The limits still hold afterwards.
+    assert.equal(refusedBy(adm.tree(k, 1000).enter(91)), "host");
+    frameOf(adm.tree(k, 1000).enter(0));
+  });
+
+  it("AD18 a charge on a released frame is refused by the host and counts nothing", () => {
+    const adm = make();
+    const k = callerOf();
+    const f = frameOf(adm.tree(k, 1000).enter(10));
+    f.release();
+    assert.equal(f.charge(5)?.by, "host");
+    assert.deepEqual(adm.usage(k), { calls: 0, bytes: 0 });
+    assert.equal(adm.totalBytes(), 0);
   });
 
   it("AD07d a refusal leaves no entry behind", () => {
@@ -294,6 +323,91 @@ describe("admission ledger: expiry", () => {
     assert.equal(adm.size(), 0);
   });
 
+  it("AD08e a tree is expired strictly after its deadline plus the grace, not at it", () => {
+    const { adm, at } = rig();
+    const k = callerOf();
+    frameOf(adm.tree(k, 1000).enter(10));
+    frameOf(adm.tree(k, 5000).enter(10));
+    at(1050);
+    assert.equal(refusedBy(adm.tree(k, 5000).enter(1)), "caller");
+    assert.deepEqual(adm.usage(k), { calls: 2, bytes: 20 });
+    at(1051);
+    frameOf(adm.tree(k, 5000).enter(1));
+    assert.deepEqual(adm.usage(k), { calls: 2, bytes: 11 });
+  });
+
+  it("AD08f an expired tree that is entered again is refused by the host and counts nothing", () => {
+    const { adm, at } = rig();
+    const k = callerOf();
+    const t = adm.tree(k, 1000);
+    const f = frameOf(t.enter(10));
+    f.release();
+    at(1051);
+    assert.equal(refusedBy(t.enter(1)), "host");
+    const u = adm.tree(k, 1500);
+    frameOf(u.enter(1));
+    at(1551);
+    assert.equal(refusedBy(u.enter(1)), "host");
+    assert.deepEqual(adm.usage(k), { calls: 0, bytes: 0 });
+    assert.equal(adm.totalBytes(), 0);
+  });
+
+  it("AD08g a tree emptied and entered again still expires", () => {
+    const { adm, at } = rig();
+    const k = callerOf();
+    const t = adm.tree(k, 1000);
+    frameOf(t.enter(10)).release();
+    frameOf(t.enter(20));
+    at(1051);
+    frameOf(adm.tree(k, 5000).enter(1));
+    assert.deepEqual(adm.usage(k), { calls: 1, bytes: 1 });
+    assert.equal(adm.totalBytes(), 1);
+    assert.equal(adm.trees(), 1);
+  });
+
+  it("AD19 a tree opened with no key is freed after its deadline plus the grace", () => {
+    let now = 0;
+    const adm = make({ maxBytes: 100, graceMs: 50, now: () => now });
+    frameOf(adm.tree(null, 1000).enter(90));
+    now = 1050;
+    assert.equal(refusedBy(adm.tree(callerOf(), 5000).enter(50)), "host");
+    now = 1051;
+    frameOf(adm.tree(callerOf(), 5000).enter(50));
+    assert.equal(adm.totalBytes(), 50);
+    assert.equal(adm.trees(), 1);
+  });
+
+  it("AD20 a key that never returns does not hold the server total once expired", () => {
+    let now = 0;
+    const adm = make({ maxBytes: 100, graceMs: 50, now: () => now });
+    frameOf(adm.tree(callerOf("alice"), 1000).enter(95));
+    assert.equal(refusedBy(adm.tree(callerOf("bob"), 5000).enter(10)), "host");
+    now = 1051;
+    frameOf(adm.tree(callerOf("bob"), 5000).enter(10));
+    assert.equal(adm.totalBytes(), 10);
+    assert.deepEqual(adm.usage(callerOf("alice")), { calls: 0, bytes: 0 });
+    assert.equal(adm.size(), 1);
+  });
+
+  it("AD21 the sweep releases an expired frame exactly once", () => {
+    let now = 0;
+    const adm = make({ maxBytes: 1000, graceMs: 50, now: () => now });
+    const k = callerOf("alice");
+    const f = frameOf(adm.tree(k, 1000).enter(40));
+    const live = frameOf(adm.tree(k, 9000).enter(7));
+    now = 1051;
+    frameOf(adm.tree(callerOf("bob"), 9000).enter(1));
+    assert.equal(adm.totalBytes(), 8);
+    f.release();
+    f.release();
+    assert.equal(f.charge(1)?.by, "host");
+    adm.tree(callerOf("carol"), 9000);
+    assert.equal(adm.totalBytes(), 8);
+    assert.deepEqual(adm.usage(k), { calls: 1, bytes: 7 });
+    live.release();
+    assert.deepEqual(adm.usage(k), { calls: 0, bytes: 0 });
+  });
+
   it("AD08b a tree whose deadline has not passed is never expired", () => {
     const { adm, at } = rig();
     const k = callerOf();
@@ -308,7 +422,6 @@ describe("admission ledger: expiry", () => {
     const k = callerOf();
     const t = adm.tree(k, 1000);
     frameOf(t.enter(10)).release();
-    t.rootDone();
     at(99_999);
     frameOf(adm.tree(k, 200_000).enter(7));
     assert.deepEqual(adm.usage(k), { calls: 1, bytes: 7 });
@@ -320,7 +433,7 @@ describe("admission ledger: expiry", () => {
     const f = frameOf(adm.tree(k, 1000).enter(10));
     at(1051);
     frameOf(adm.tree(k, 5000).enter(1));
-    f.charge(500);
+    assert.equal(f.charge(500)?.by, "host");
     assert.deepEqual(adm.usage(k), { calls: 1, bytes: 1 });
   });
 });
@@ -342,7 +455,18 @@ describe("admission ledger: the caller key", () => {
   it("AD13 a verified subject named like the anonymous bucket is kept apart from it", () => {
     const adm = make();
     const anonymous = keyOf(null);
-    for (const sub of ["anon", "anonymous", "Anonymous", "null", "", "*", "undefined"]) {
+    // "a" is the anonymous bucket's own key value; "s:a" is what a verified subject "a" must not collapse to.
+    for (const sub of [
+      "a",
+      "s:a",
+      "anon",
+      "anonymous",
+      "Anonymous",
+      "null",
+      "",
+      "*",
+      "undefined",
+    ]) {
       assert.ok(
         !shares(adm, keyOf(sub), anonymous),
         `sub ${JSON.stringify(sub)} must not share the anonymous bucket`,
@@ -428,7 +552,7 @@ describe("admission ledger: a seeded random sequence", () => {
       const total = () => all.filter((x) => x.live).reduce((n, x) => n + x.bytes, 0);
 
       for (let step = 0; step < 600; step++) {
-        const op = pick(10);
+        const op = pick(9);
         const s = subs[pick(subs.length)] as string | null;
         if (op < 4) {
           const bytes = pick(60);
@@ -465,14 +589,12 @@ describe("admission ledger: a seeded random sequence", () => {
               x.bytes += more;
             }
           }
-        } else if (op < 9) {
+        } else {
           const x = all[pick(all.length || 1)];
           if (x) {
             x.f.release();
             x.live = false;
           }
-        } else {
-          for (const list of trees.values()) for (const t of list) if (rand() < 0.3) t.rootDone();
         }
         for (const sub of subs) {
           assert.deepEqual(

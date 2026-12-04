@@ -7,21 +7,20 @@ export type AdmissionLimits = {
   readonly maxBytes: number;
   readonly caller: Limit;
   readonly anonymous: Limit;
-  /** How long past a tree's deadline its frames may stay counted before the next enter on the key releases them. */
+  /** How long past a tree's deadline its frames may stay counted; the next enter or charge after that releases them. */
   readonly graceMs: number;
   readonly now: () => number;
 };
 export type Refused = { readonly by: "caller" | "host" };
 export type Frame = {
-  /** Counts more bytes against the frame; a refusal keeps what it already held. */
+  /** Counts more bytes against the frame; a refusal keeps what it already held. Throws a RangeError unless bytes is a non-negative safe integer. */
   charge(bytes: number): Refused | undefined;
   /** Idempotent: frees the frame's call and bytes once. */
   release(): void;
 };
 export type Tree = {
+  /** Throws a RangeError unless bytes is a non-negative safe integer. */
   enter(bytes: number): Frame | Refused;
-  /** Notes that the root settled. It frees nothing: a callee still running keeps its frame counted. */
-  rootDone(): void;
 };
 export type Admission = {
   tree(key: CallerKey | null, deadlineAt: number): Tree;
@@ -29,11 +28,19 @@ export type Admission = {
   totalBytes(): number;
   /** Live key entries, so a test can see the map does not grow with callers. */
   size(): number;
+  /** Trees holding a live frame, so a test can see the expiry order does not grow with finished trees. */
+  trees(): number;
 };
 
 type FrameRec = { tree: TreeRec; bytes: number; live: boolean };
-type TreeRec = { deadlineAt: number; frames: Set<FrameRec>; entry: Entry | undefined };
-type Entry = { calls: number; bytes: number; trees: Set<TreeRec>; limit: Limit };
+type TreeRec = {
+  deadlineAt: number;
+  frames: Set<FrameRec>;
+  entry: Entry | undefined;
+  /** Position in the expiry heap, or -1 while the tree holds no live frame. */
+  slot: number;
+};
+type Entry = { key: CallerKey; calls: number; bytes: number; limit: Limit };
 
 const ANONYMOUS = "a" as CallerKey;
 
@@ -54,8 +61,65 @@ export function callerKey(
   return (p.sub === null ? ANONYMOUS : `s:${p.sub}`) as CallerKey;
 }
 
+// Trees holding a live frame, a min-heap on deadline so a sweep touches only the expired ones and stops at the first live one.
+function expiryHeap() {
+  const a: TreeRec[] = [];
+  const put = (t: TreeRec, i: number): void => {
+    a[i] = t;
+    t.slot = i;
+  };
+  const up = (start: number): void => {
+    const t = a[start] as TreeRec;
+    let i = start;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if ((a[p] as TreeRec).deadlineAt <= t.deadlineAt) break;
+      put(a[p] as TreeRec, i);
+      i = p;
+    }
+    put(t, i);
+  };
+  const down = (start: number): void => {
+    const t = a[start] as TreeRec;
+    let i = start;
+    for (;;) {
+      let c = 2 * i + 1;
+      if (c >= a.length) break;
+      if (c + 1 < a.length && (a[c + 1] as TreeRec).deadlineAt < (a[c] as TreeRec).deadlineAt) c++;
+      if (t.deadlineAt <= (a[c] as TreeRec).deadlineAt) break;
+      put(a[c] as TreeRec, i);
+      i = c;
+    }
+    put(t, i);
+  };
+  return {
+    size: () => a.length,
+    peek: (): TreeRec | undefined => a[0],
+    add(t: TreeRec): void {
+      a.push(t);
+      up(a.length - 1);
+    },
+    remove(t: TreeRec): void {
+      const i = t.slot;
+      if (i < 0) return;
+      t.slot = -1;
+      const last = a.pop() as TreeRec;
+      if (last === t) return;
+      put(last, i);
+      up(i);
+      down(last.slot);
+    },
+  };
+}
+
+const checkBytes = (bytes: number): void => {
+  if (!Number.isSafeInteger(bytes) || bytes < 0)
+    throw new RangeError("admission: bytes must be a non-negative safe integer");
+};
+
 export function createAdmission(limits: AdmissionLimits): Admission {
   const entries = new Map<CallerKey, Entry>();
+  const live = expiryHeap();
   let total = 0;
 
   const release = (f: FrameRec): void => {
@@ -64,36 +128,33 @@ export function createAdmission(limits: AdmissionLimits): Admission {
     const t = f.tree;
     t.frames.delete(f);
     total -= f.bytes;
+    if (t.frames.size === 0) live.remove(t);
     const e = t.entry;
     if (!e) return;
     e.calls -= 1;
     e.bytes -= f.bytes;
-    if (t.frames.size === 0) e.trees.delete(t);
+    if (e.calls === 0 && entries.get(e.key) === e) entries.delete(e.key);
   };
-  const drop = (key: CallerKey, e: Entry): void => {
-    if (e.calls === 0 && entries.get(key) === e) entries.delete(key);
-  };
+  const expired = (t: TreeRec, now: number): boolean => now > t.deadlineAt + limits.graceMs;
 
-  // Lazy backstop for a driver that never releases: only the next enter on the same key pays for it.
-  const sweep = (key: CallerKey, e: Entry): void => {
-    const now = limits.now();
-    for (const t of [...e.trees]) {
-      if (now > t.deadlineAt + limits.graceMs) for (const f of [...t.frames]) release(f);
-    }
-    drop(key, e);
+  // A driver that never releases would hold its bytes for good, so every enter and charge first releases every
+  // tree past its deadline plus the grace, whatever its key (a null key has no entry to find it by).
+  const sweep = (now: number): void => {
+    for (let t = live.peek(); t && expired(t, now); t = live.peek())
+      for (const f of [...t.frames]) release(f);
   };
 
   return {
     tree(key, deadlineAt) {
-      const rec: TreeRec = { deadlineAt, frames: new Set(), entry: undefined };
+      const rec: TreeRec = { deadlineAt, frames: new Set(), entry: undefined, slot: -1 };
       return {
         enter(bytes) {
-          let e: Entry | undefined;
-          if (key !== null) {
-            e = entries.get(key);
-            if (e) sweep(key, e);
-            e = entries.get(key);
-          }
+          checkBytes(bytes);
+          const now = limits.now();
+          sweep(now);
+          // An expired tree is dead; refusing by the host fails closed, as no caller limit applies to it.
+          if (expired(rec, now)) return { by: "host" };
+          let e = key === null ? undefined : entries.get(key);
           const limit = key === ANONYMOUS ? limits.anonymous : limits.caller;
           const used = e ?? { calls: 0, bytes: 0 };
           // Open: an open question on #248 (choice 5): when both limits are exceeded this returns the caller's.
@@ -101,22 +162,26 @@ export function createAdmission(limits: AdmissionLimits): Admission {
             return { by: "caller" };
           if (total + bytes > limits.maxBytes) return { by: "host" };
           if (key !== null && !e) {
-            e = { calls: 0, bytes: 0, trees: new Set(), limit };
+            e = { key, calls: 0, bytes: 0, limit };
             entries.set(key, e);
           }
           if (e) {
             e.calls += 1;
             e.bytes += bytes;
-            e.trees.add(rec);
           }
           rec.entry = e;
           total += bytes;
           const f: FrameRec = { tree: rec, bytes, live: true };
           rec.frames.add(f);
+          if (rec.slot < 0) live.add(rec);
           return {
             charge(more) {
-              if (!f.live) return undefined;
+              checkBytes(more);
+              sweep(limits.now());
+              // A released or expired frame is dead; refusing by the host fails closed rather than counting for it.
+              if (!f.live) return { by: "host" };
               const en = rec.entry;
+              // Open: an open question on #248 (choice 5): the caller's limit is checked before the host's here too.
               if (en && en.bytes + more > en.limit.bytes) return { by: "caller" };
               if (total + more > limits.maxBytes) return { by: "host" };
               if (en) en.bytes += more;
@@ -126,11 +191,9 @@ export function createAdmission(limits: AdmissionLimits): Admission {
             },
             release() {
               release(f);
-              if (key !== null && rec.entry) drop(key, rec.entry);
             },
           };
         },
-        rootDone() {},
       };
     },
     usage(key) {
@@ -139,5 +202,6 @@ export function createAdmission(limits: AdmissionLimits): Admission {
     },
     totalBytes: () => total,
     size: () => entries.size,
+    trees: () => live.size(),
   };
 }

@@ -548,7 +548,7 @@ test("6a.S05 a memory.max on any level of the chain counts once some level has o
   assert.deepEqual(codes(rs), ["cgroup-oom-group"]);
 });
 
-test("6a.S05 the memoryLimitBytes fit is a whole KiB inside the option's range; none is printed outside 896 to 2688 MiB", () => {
+test("6a.S05 the memoryLimitBytes fit is a whole KiB inside the option's range", () => {
   // Two processes asking 2,000 MiB each, a 256 MiB queue: worst 2 x 2,064 + 256 = 4,384 MiB. Room 2,384 MiB + 3,000 bytes.
   // One process fits at 2,000 MiB (2,320). At two processes the largest limit is (2,384 MiB + 3,000 - 256 MiB) / 2 - 64 MiB
   // = 1,000 MiB + 1,500 bytes, which rounds down to 1,000 MiB + 1,024 bytes.

@@ -20,8 +20,7 @@
 //  - The parent's inherited descriptors: the CI runner's test process can hold non-close-on-exec descriptors, and the
 //    shell lists every one for the child. Each test reads the set just before its spawn and expects it.
 //  - 6a.C18's canary cannot start under 384 MiB on V8 12.5 and later, a value below the option's range on purpose, and
-//    dies in V8's start; the
-//    handler notes of 6a.C12 apply.
+//    dies in V8's start; the handler notes of 6a.C12 apply.
 //  - 6a.C12's canary aborts on purpose (Node cannot start a thread under a task limit of 1). The shell's ulimit -c 0
 //    holds; on a machine whose core_pattern pipes to systemd-coredump the handler decides, and the desktop may show a
 //    crash notice.

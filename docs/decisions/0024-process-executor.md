@@ -164,12 +164,13 @@ memory beyond `taskLimit` times what `RLIMIT_DATA` counts, 32 GiB by default, an
 
 `memoryLimitBytes` is from 896 to 2688 MiB, 1024 MiB by default, on every Node version and architecture (ruling,
 Nathan, 2026-12-03, issue #424). On Node 22.23.4 at 320 MiB 7 of 16 valid compiles failed and from 384 MiB none of 48, a
-2 MiB component unmeasured. V8 from 12.5 makes its 512 MiB code range writable at start, and `RLIMIT_DATA` counts it. On
-Node 24.22.3 a child does not start at 384, 512 or 576 MiB and starts from 640 MiB; an idle child counts 600 MiB there
-against 84 MiB on Node 22.23.4, with resident memory of 94 to 97 MiB on both. The range is the measured one plus 512
-MiB, one range for every Node version and architecture. `wasmVerbs.maxMemoryBytes` is (limit − 640 MiB) / 4, at most
-512 MiB, since a runner holds just under four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, 512 MiB
-at the maximum, and growth to both held with a 12 MiB input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher
+2 MiB component unmeasured. V8 from 12.5 makes its code range (512 MiB on x64, 256 MiB on arm64, source) writable at
+start, and `RLIMIT_DATA` counts it. On Node 24.22.3 a child does not start at 384, 512 or 576 MiB and starts from 640
+MiB; an idle child counts 600 MiB there against 84 MiB on Node 22.23.4, with resident memory of 94 to 97 MiB on both
+(measured). The floor is Node 22.23.4's measured 384 MiB plus the 512 MiB code range; the ceiling is where the clamp
+reaches 512 MiB. `wasmVerbs.maxMemoryBytes` is (limit − 640 MiB) / 4, at most 512 MiB, since a runner holds just under
+four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, 512 MiB at the maximum, and growth to 64 and 96
+MiB held with a 12 MiB input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher
 one is a `RangeError` that names the `memoryLimitBytes` it needs. The 128 MiB share of the 640 MiB is an estimate from
 before #279; slice 7 measures it. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where
 §limits asks for `507`.
@@ -443,6 +444,9 @@ or the version named, read and not run. Not shown: other distributions, bubblewr
 distribution's Node in the preset, AppArmor's limit on user namespaces, dash and busybox as the limit shell, Docker,
 Kubernetes, sudo, `memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the
 CI runner's image or stock Ubuntu.
+
+Section 5's Node 24 figures are from 11 runs on the same machine, 2026-12-03: Node 24.22.3 (V8 13.6.233.17) and Node
+22.23.4, one idle child at a time under `RLIMIT_DATA`, each in its own systemd 262 scope.
 
 ## What slice 8 checks
 

@@ -464,13 +464,15 @@ describe("webhook schemes: grammar vectors, standard-webhooks", () => {
     const p = sw("v1," + SW.sig, SW.id, "12ab").filter(([k]) => k !== "webhook-signature");
     assert.equal(await runSw(p), "missing-header");
   });
-  // Draft l.986-987: base64 is standard, padded and canonical; stray trailing bits are not.
+  // Draft l.986-987: a v1 in any form but the padded base64 of 32 bytes never matches; read as canonical,
+  // as restactd's decoder does, so stray trailing bits are another form.
   it("a v1 with non-canonical trailing bits: mismatch", async () => {
     const odd = SW.sig.replace("E=", "F=");
     assert.notEqual(odd, SW.sig);
     assert.deepEqual(Buffer.from(odd, "base64"), Buffer.from(SW.sig, "base64"));
     assert.equal(await runSw(sw("v1," + odd)), "mismatch");
   });
+  // Draft l.989-990: a key value that does not decode is handled as a key below the floor.
   it("a 16-byte key with non-canonical trailing bits: key-too-short", async () => {
     assert.equal(
       await runSw(sw("v1," + SW.sig), SW.now, "whsec_AQEBAQEBAQEBAQEBAQEBAR=="),

@@ -2,7 +2,7 @@
 // host's ceiling, and a namespace owner decides which verbs are deployed under its objects.
 import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
-import { createRunner } from "@restact/runner/node";
+import { createPool } from "@restact/runner/node";
 import { SignJWT } from "jose";
 
 export interface Example {
@@ -27,13 +27,10 @@ const ROOT_VERB = ":mine";
 export async function createExample(): Promise<Example> {
   // A fresh key per run, so a token dies with the process.
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const runner = createRunner();
+  const runner = createPool({ size: 1 });
   const core = createCore({
     basePath: "/restact",
     runner,
-    // The in-process runner cannot stop a verb that spins, so this is for code the host wrote. Every verb here is
-    // the example's own; a host that takes verbs from callers runs them on the Node pool.
-    trustedVerbs: true,
     ...memoryStore(),
     etagKey: crypto.getRandomValues(new Uint8Array(32)),
     principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
@@ -50,7 +47,7 @@ export async function createExample(): Promise<Example> {
       .setSubject(sub)
       .setExpirationTime("1h")
       .sign(key);
-  return { core, token, close: async () => {} };
+  return { core, token, close: () => runner.close() };
 }
 
 // One request through the core, as `who`; the body is parsed JSON when the answer says it is JSON, else text.

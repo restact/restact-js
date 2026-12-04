@@ -1,6 +1,6 @@
-# Two principals on the in-process runner
+# Two principals on the Node pool
 
-A core on `createRunner` from `@restact/runner/node` that is called directly with `core.fetch`, with no HTTP server.
+A core on `createPool` from `@restact/runner/node` that is called directly with `core.fetch`, with no HTTP server.
 Two callers, alice and bob, invoke the same verb. The walkthrough in [`src/example.ts`](src/example.ts) shows three
 things:
 
@@ -12,8 +12,8 @@ things:
   (the answer is the one an object he may not read gets), alice can, and bob cannot replace the verb at root scope,
   where only the operator may deploy.
 
-The in-process runner cannot stop a verb that spins, so the core sets `trustedVerbs: true`: every verb here is the
-example's own. A host that takes verbs from callers uses the Node pool instead.
+Callers deploy their own code here, so the verbs run on the pool, which ends a verb at its deadline. The same walkthrough
+can later run against the isolated process configuration.
 
 ## Run
 

@@ -699,7 +699,7 @@ export function idempotencySuite(a: Adapter) {
       ],
       ["a claim that rejects", () => Promise.reject(new Error("secret-ledger-internals"))],
       ["an unknown answer", () => ({ state: "secret-ledger-internals" }) as never],
-      // A done entry whose result is gone is a store fault, not leave to run the verb unclaimed (orchestrator ruling).
+      // A done entry without a stored result is a store fault: 503, and the verb does not run.
       ["done with no stored result", () => ({ state: "done" as const })],
     ] as const) {
       it(`${name}: 503 unavailable with the "nothing ran" text, and the verb does not run`, async () => {
@@ -858,6 +858,40 @@ export function idempotencySuite(a: Adapter) {
         },
         { status: 503, text: true },
       ));
+
+    // The claim can commit after the core already gave up on it (deadline) and released; a release that found nothing
+    // yet would leave the key in flight for the whole lease. The claim lands only after the release call is seen.
+    it("the claim commits only after the core's release call: 504, released with the core's holder, the repeat runs", async () => {
+      let calls = 0;
+      // biome-ignore lint/style/useConst: assigned after the ledger exists, read by its claim
+      let rec!: ReturnType<typeof recordingLedger>;
+      rec = recordingLedger({
+        claim: async (c, inner) => {
+          if (++calls !== 1) return inner.claim(c);
+          // Timer backstop so a core that never releases fails the test instead of hanging it.
+          await rec.until(() => rec.releases.length > 0, 4000, "release").catch(() => undefined);
+          return inner.claim(c);
+        },
+      });
+      const r = await rig(a, "runner", { ledger: rec.ledger, requestTimeoutMs: 1500 });
+      try {
+        await r.deploy("a:rand", Q, SRC.rand);
+        const runs = r.st.runs;
+        const k = key();
+        const first = await call(r, "a:rand", { key: k });
+        assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
+        assert.equal(first.status, 504, first.text);
+        assert.equal(rec.releases.length, 1, "the core released");
+        assert.equal(rec.releases[0]?.holder, rec.claims[0]?.holder, "with the core's holder");
+        assert.equal(rec.releases[0]?.scope, rec.claims[0]?.scope, "and scope");
+        const again = await call(r, "a:rand", { key: k });
+        assert.notEqual(again.status, 409, "the late claim did not leave the key in flight");
+        assert.equal(again.status, 200, again.text);
+        assert.equal(r.st.runs, runs + 1, "the repeat ran");
+      } finally {
+        await r.close();
+      }
+    });
   });
 
   describe(`Idempotency-Key over ${a.name}: the claim, and options`, () => {
@@ -1059,6 +1093,17 @@ export function idempotencyOptionTests() {
     for (const m of ["ownercount", "owner_count", "totalbytes", "extra"]) {
       it(`an unknown caps member ${m} is a TypeError naming it`, () =>
         refuses({ ledger: memoryLedger(), caps: { [m]: 1 } }, m));
+    }
+    // Inherited names and a JSON-parsed own "__proto__" must not pass for caps members.
+    const protoCaps = JSON.parse('{"__proto__": 1}') as Record<string, unknown>;
+    for (const [label, caps, m] of [
+      ["toString", { toString: 1 }, "toString"],
+      ["constructor", { constructor: 5 }, "constructor"],
+      ["hasOwnProperty", { hasOwnProperty: 2 }, "hasOwnProperty"],
+      ["a JSON-parsed __proto__", protoCaps, "__proto__"],
+    ] as const) {
+      it(`an inherited or reserved caps name (${label}) is a TypeError naming it`, () =>
+        refuses({ ledger: memoryLedger(), caps }, m));
     }
     it("the caps members the contract names, and an empty caps, are accepted", () => {
       assert.doesNotThrow(() =>

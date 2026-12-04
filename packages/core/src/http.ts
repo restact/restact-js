@@ -341,7 +341,8 @@ const DEFAULT_CEILING = [
   "webhook-timestamp",
   "webhook-signature",
 ];
-// H§http-request: credentials, the proxy-injected token fields, and the connection-specific fields of RFC 9110 7.6.1.
+// H§http-request: the protocol's categories (credentials, proxy-injected token fields, connection-specific fields of
+// RFC 9110 7.6.1) plus idempotency-key, which restact-js adds itself (ADR 0029).
 const DENY = new Set([
   "authorization",
   "proxy-authorization",

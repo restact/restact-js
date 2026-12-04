@@ -863,7 +863,6 @@ export function idempotencySuite(a: Adapter) {
     // yet would leave the key in flight for the whole lease. The claim lands only after the release call is seen.
     it("the claim commits only after the core's release call: 504, released with the core's holder, the repeat runs", async () => {
       let calls = 0;
-      // biome-ignore lint/style/useConst: assigned after the ledger exists, read by its claim
       let rec!: ReturnType<typeof recordingLedger>;
       rec = recordingLedger({
         claim: async (c, inner) => {
@@ -881,9 +880,12 @@ export function idempotencySuite(a: Adapter) {
         const first = await call(r, "a:rand", { key: k });
         assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
         assert.equal(first.status, 504, first.text);
-        assert.equal(rec.releases.length, 1, "the core released");
-        assert.equal(rec.releases[0]?.holder, rec.claims[0]?.holder, "with the core's holder");
-        assert.equal(rec.releases[0]?.scope, rec.claims[0]?.scope, "and scope");
+        // The first release arrives before the claim lands and frees nothing; the core waits for the claim, then releases again.
+        assert.equal(rec.releases.length, 2, "released before and after the claim landed");
+        for (const rel of rec.releases) {
+          assert.equal(rel?.holder, rec.claims[0]?.holder, "with the core's holder");
+          assert.equal(rel?.scope, rec.claims[0]?.scope, "and scope");
+        }
         const again = await call(r, "a:rand", { key: k });
         assert.notEqual(again.status, 409, "the late claim did not leave the key in flight");
         assert.equal(again.status, 200, again.text);

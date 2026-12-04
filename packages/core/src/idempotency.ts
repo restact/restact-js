@@ -79,7 +79,7 @@ export function checkIdempotency(
     throw new TypeError("createCore: idempotency.caps must be an object");
   }
   for (const k of Object.keys(given)) {
-    if (!(k in DEFAULT_CAPS))
+    if (!Object.hasOwn(DEFAULT_CAPS, k))
       throw new TypeError(`createCore: idempotency.caps.${k} is not a known member`);
   }
   for (const k of Object.keys(DEFAULT_CAPS) as (keyof LedgerCaps)[]) {
@@ -160,28 +160,32 @@ export async function claimKey(
   const retainUntil = now + c.retentionMs;
   const held: Held = { scope, holder, retainUntil };
   let a: Awaited<ReturnType<RequestLedger["claim"]>>;
+  // Set only if the gate reached the store, so a gate that threw first releases nothing.
+  let pending: unknown;
   try {
-    a = await dl.gate((o) =>
-      c.ledger.claim(
-        {
-          kind: "idempotency",
-          scope,
-          owner: sub,
-          holder,
-          now,
-          leaseUntil: now + c.leaseMs,
-          retainUntil,
-          fingerprint,
-          reserveBytes: c.maxResultBytes,
-          caps: c.caps,
-        },
-        o,
-      ),
+    a = await dl.gate(
+      (o) =>
+        (pending = c.ledger.claim(
+          {
+            kind: "idempotency",
+            scope,
+            owner: sub,
+            holder,
+            now,
+            leaseUntil: now + c.leaseMs,
+            retainUntil,
+            fingerprint,
+            reserveBytes: c.maxResultBytes,
+            caps: c.caps,
+          },
+          o,
+        )),
     );
   } catch (e) {
-    // The claim may have landed before the call failed; release acts only on this holder's claim, so it is harmless if not.
+    // The claim may land after the deadline; release acts only on this holder's claim, so it is harmless if not, and a
+    // release that frees nothing waits for the pending claim and tries once more.
     if (e instanceof RequestTimeout) {
-      await releaseClaim(c, held);
+      if (pending !== undefined) await releaseClaim(c, held, pending);
       throw e;
     }
     // Falls to the default case below, which releases.
@@ -271,8 +275,12 @@ export function commitClaim(
   );
 }
 
-export function releaseClaim(c: IdemCtx, h: Held): Promise<void> {
-  return bounded((signal) =>
-    c.ledger.release("idempotency", h.scope, h.holder, Date.now(), { signal }),
-  );
+export function releaseClaim(c: IdemCtx, h: Held, after?: unknown): Promise<void> {
+  return bounded(async (signal) => {
+    const rel = () => c.ledger.release("idempotency", h.scope, h.holder, Date.now(), { signal });
+    const done = await rel();
+    if (after === undefined || done === true) return;
+    await Promise.resolve(after).catch(() => {});
+    await rel();
+  });
 }

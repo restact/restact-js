@@ -259,7 +259,11 @@ const scenarios: Scn[] = [
     status: 508,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.out(m, "ok") });
-      await put(r, "k0:v", { src: src.call(m, "c:v", 17), query: edges("c:v") });
+      // 16 composed calls share k0's own wall, which the 2 s default lets a slow worker start exhaust.
+      await put(r, "k0:v", {
+        src: src.call(m, "c:v", 17),
+        query: `${edges("c:v")}&wall_ms=30000`,
+      });
     },
   },
   {
@@ -290,6 +294,17 @@ const scenarios: Scn[] = [
   },
 ];
 
+const answer = async (r: CRig, s: Scn) => {
+  const res = s.get
+    ? await r.call("GET", "/k0:v", { as: "alice" })
+    : await post(r, "k0:v", s.as === undefined ? "alice" : s.as);
+  return {
+    status: res.status,
+    type: res.headers.get("content-type"),
+    body: await res.text(),
+  };
+};
+
 describe("timing: one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
   let pool: Pool;
   before(async () => {
@@ -297,21 +312,43 @@ describe("timing: one tree gives the same status, code and body on the pool and 
   });
   after(() => pool.close());
 
-  const answer = async (r: CRig, s: Scn) => {
-    const res = s.get
-      ? await r.call("GET", "/k0:v", { as: "alice" })
-      : await post(r, "k0:v", s.as === undefined ? "alice" : s.as);
-    return {
-      status: res.status,
-      type: res.headers.get("content-type"),
-      body: await res.text(),
-    };
-  };
   for (const s of scenarios) {
     it(s.name, async () => {
       const stub = composeRig();
       await s.setup(stub, "stub");
       const real = { ...pr(pool, TIMING_MS), stub: stub.stub } as CRig;
+      await s.setup(real, "js");
+      const [a, b] = [await answer(stub, s), await answer(real, s)];
+      assert.deepEqual(b, a);
+      assert.equal(a.status, s.status);
+    });
+  }
+});
+
+// A slow pool stands in for a starved machine: every call waits before it runs, as a cold worker start does under load.
+// A tree's verbs share their root's wall, so each scenario must give the root a wall that no start time can exhaust.
+const slow = (pool: Pool, ms: number): Pool =>
+  Object.create(pool, {
+    invoke: {
+      value: async (...a: Parameters<Pool["invoke"]>) => {
+        await new Promise((res) => setTimeout(res, ms));
+        return pool.invoke(...a);
+      },
+    },
+  });
+
+describe("timing: the pool and the stub agree however slowly a worker starts (#459)", () => {
+  let pool: Pool;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  for (const s of scenarios) {
+    it(s.name, async () => {
+      const stub = composeRig();
+      await s.setup(stub, "stub");
+      const real = { ...pr(slow(pool, 250), TIMING_MS), stub: stub.stub } as CRig;
       await s.setup(real, "js");
       const [a, b] = [await answer(stub, s), await answer(real, s)];
       assert.deepEqual(b, a);

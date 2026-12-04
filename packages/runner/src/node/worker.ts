@@ -77,9 +77,11 @@ const imports = Object.fromEntries(
 
 // poolCap is a symbol key, so it is outside createRunner's public option type; rawLog makes the stubs send each log
 // line as raw text, and the host escapes it.
+// The worker runs the synchronous build: the pool bridges imports itself and its composition needs invokeSync.
 const runner = createRunner({
   wasm: { modules },
   maxTicks,
+  asyncImports: false,
   [poolCap]: { rawLog: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
@@ -115,6 +117,7 @@ port0.on(
         // poolCap is a symbol key, so it is outside createRunner's public option type.
         const v = createRunner({
           wasm: { modules: w.mods },
+          asyncImports: false,
           [poolCap]: { component: w.cap, memory: memoryCeiling, rawLog: true },
         } as never).wasmVerbs;
         outcome =

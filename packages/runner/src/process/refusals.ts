@@ -23,6 +23,7 @@ const CODES = [
   "reach-nspid-self",
   "reach-root-mount",
   "reach-pidns-read",
+  "reach-limit-shell",
   "reach-cap-prm",
   "reach-no-new-privs",
   "reach-core-pattern",
@@ -112,6 +113,7 @@ type ValuesByCode = {
   "reach-nspid-self": { control: Scalar };
   "reach-root-mount": { control: Scalar; path: Scalar };
   "reach-pidns-read": { control: Scalar; path: Scalar };
+  "reach-limit-shell": { path: Scalar };
   "reach-cap-prm": { cap: Scalar };
   "reach-no-new-privs": Record<string, never>;
   "reach-core-pattern": { path: Scalar };
@@ -404,6 +406,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   "reach-pidns-read": {
     cause: (v) => control(v, "the link " + val(v, "path") + " did not read as pid:[N]"),
     fix: () => REACH_FIX,
+    optOut: "general",
+  },
+  "reach-limit-shell": {
+    cause: (v) =>
+      "the limit shell at " +
+      val(v, "path") +
+      " is neither dash nor bash, and the reach test trusts only those two",
+    fix: () => "make `/bin/sh` dash or bash; on Alpine, `apk add dash-binsh`",
     optOut: "general",
   },
   "reach-cap-prm": {

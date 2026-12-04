@@ -3,7 +3,8 @@
 Status: Accepted by Nathan, 2026-11-28, for #247, under [ADR 0023](0023-executor-family.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). The range of `memoryLimitBytes` amended by Nathan, 2026-12-03, issue
-#424 (section 5).
+#424 (section 5). The limit shell's kind amended by Nathan, 2026-12-03, issue #434 (sections 2, 4 and 7), with a probe
+that would let busybox stay left to issue #435, for slice 8.
 
 ## Context
 
@@ -33,18 +34,18 @@ that preset. The examples print it at boot (ruling 20).
 
 One child runs one job, with no reuse option (ruling 1). `size` warm spares that have never run a guest wait; at most
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
-and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher, runs `cd /` first, since after a
-`chroot` the working directory can lie outside the root. It makes the reach test (section 4), sets `ulimit -d`, `-t`
-300, `-c` 0, in a preset the task limit (section 5) and, if slice 8 passes it, `-f` 0 after the reach test's writes,
-raises `oom_score_adj` where it can, and execs Node through `/usr/bin/env -i`, so no variable of the host or a wrapper
-reaches it, under `--permission`, `--no-addons`, `--disallow-code-generation-from-strings`, `--max-old-space-size=128`
-and `--openssl-config=/dev/null`, which do not hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`,
-and where `/etc/ssl` stays writable a library one child planted ran in the next (measured). A core file would hold a
-caller's input; a piped `core_pattern` ignores a limit of 0, and its handler decides (source; systemd-coredump 257
-stores none). A shell without these limits (POSIX 2017 requires only `ulimit -f`) fails the start. The first message
-carries the pid, runner pin, `gen/integrity.js` digest and protocol version; one of the last three that differs from the
-host's fails the start, so the core never records one compiler's hash under another's pin (ADR 0015 section 6). The
-child reads and hash-checks `gen/` itself.
+and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
+runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root. It makes the reach test
+(section 4), sets `ulimit -d`, `-t` 300, `-c` 0, in a preset the task limit (section 5) and, if slice 8 passes it, `-f`
+0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node through `/usr/bin/env -i`, so no
+variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
+`--disallow-code-generation-from-strings`, `--max-old-space-size=128` and `--openssl-config=/dev/null`, which do not
+hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`, and where `/etc/ssl` stays writable a library one
+child planted ran in the next (measured). A core file would hold a caller's input; a piped `core_pattern` ignores a
+limit of 0, and its handler decides (source; systemd-coredump 257 stores none). A shell without these limits (POSIX 2017
+requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `gen/integrity.js` digest and
+protocol version; one of the last three that differs from the host's fails the start, so the core never records one
+compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself.
 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
@@ -121,12 +122,18 @@ regular file under `/run/secrets` or `/var/run/secrets`, to a depth of 4, has to
 path and its fixes (ruling 18). bubblewrap, which binds no `/run`, meets it trivially; it catches an operator's argv or
 a uid-preset pod that exposes the commonest credentials, and is a tripwire, not a boundary, as the docs say.
 
-What the shell cannot tell apart it refuses: a capability that gives no reach, a layer the wrapper discards, an
+What the shell cannot tell apart it refuses: a limit shell that is neither dash nor bash (`readlink /proc/$$/exe`, the
+last component exactly `dash` or `bash`; code `reach-limit-shell`), a capability that gives no reach, a layer the wrapper discards, an
 unrelated writable mount of the package's file system, a `chroot` into a plain directory, a sticky directory above the
 package, a symbolic link, the machine's root in a container with nodes of its own. An attempt that works, or a control
 that does not, ends the shell before Node runs, with a line on stderr: the pool rejects at startup, and later that start
 has failed. #247 has each way by which an escape got past an earlier form of the test, every one refused, and what
 started.
+
+The limit shell has to be dash or bash because busybox 1.38.0 decides `test -r`, `-w` and `-x` from mode bits without
+asking the kernel (source): it passes a directory or the Node binary that an ACL makes writable and calls a path on a
+read-only mount writable. dash and bash call `faccessat` with `AT_EACCESS` (source). On Alpine the fix is `apk add
+dash-binsh`; elsewhere `/bin/sh` is made dash or bash. A `touch -c` probe that would let busybox stay is #435, for slice 8.
 
 Not shown: the network, loopback services included; sibling children; survivors; a cgroup file system the child can
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
@@ -320,7 +327,7 @@ wrapper's own and holds no secret: in bubblewrap the child reads it in `/proc/1/
 name Node and the package inside it, by default the host's real paths, absolute, normalised (no empty segment, `.` or
 `..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
 
-It passes descriptors 0 to 2 byte for byte, provides `/bin/sh`, `/usr/bin/env`, `readlink`, a `/proc` of its own, Node
+It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`, `readlink`, a `/proc` of its own, Node
 and the host's version of the package, read-only, and has everything inside gone within 1 s of a group `SIGKILL`, or of
 `end`. With `end`, the spawned process exits only once the command inside has ended, unless it is killed itself. The
 deployment docs hold a container recipe (#247 has its flags and `end`), and say that it needs `trustedLauncher`.
@@ -441,7 +448,7 @@ Throwaway probes on one Linux x64 machine, 2026-11-24, as uid 1000 at Yama scope
 bubblewrap 0.13.1 (not set-uid), rootless podman 6.1.4, systemd 262, and a stand-in package. The uid preset and its
 helper ran as a Debian container's root there, the helper on 2026-11-25. "Source" is bubblewrap 0.13.1 and Linux 6.12,
 or the version named, read and not run. Not shown: other distributions, bubblewrap versions and `/usr` layouts, a
-distribution's Node in the preset, AppArmor's limit on user namespaces, dash and busybox as the limit shell, Docker,
+distribution's Node in the preset, AppArmor's limit on user namespaces, dash as the limit shell, busybox as the limit shell in skip mode, Docker,
 Kubernetes, sudo, `memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the
 CI runner's image or stock Ubuntu.
 

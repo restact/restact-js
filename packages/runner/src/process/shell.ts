@@ -20,6 +20,7 @@ const REACH_KEYS = {
   "nspid-self": [],
   "root-mount": ["path"],
   "pidns-read": ["path"],
+  "limit-shell": ["path"],
   "cap-prm": ["cap"],
   "no-new-privs": [],
   "core-pattern": ["path"],

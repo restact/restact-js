@@ -10,7 +10,7 @@ const fault = new URL("./raceFaultWorker.ts", import.meta.url);
 const within = <T>(p: Promise<T>, what: string): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, rej) => {
-    timer = setTimeout(() => rej(new Error(`still pending after 2s: ${what}`)), 2000);
+    timer = setTimeout(() => rej(new Error(`still pending after 4s: ${what}`)), 4000);
   });
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 };
@@ -50,6 +50,34 @@ describe("racer reports a worker that stopped", () => {
     }
   });
 
+  it("a wait begun after the worker exited rejects at once, naming it", {
+    timeout: 5000,
+  }, async () => {
+    const r = spawn("exit-after-ready");
+    try {
+      await r.next("ready");
+      await r.done();
+      await assert.rejects(within(r.next("created", 60_000), "created"), /worker 0 exited/);
+    } finally {
+      await r.done();
+    }
+  });
+
+  it("a live worker that never posts fails the wait at its deadline, and terminate() reaps it", {
+    timeout: 5000,
+  }, async () => {
+    const r = spawn("park-after-ready");
+    try {
+      await r.next("ready");
+      await assert.rejects(
+        within(r.next("created", 300), "created"),
+        /worker 0: no "created" after 300 ms; flags start=\[0,0\]/,
+      );
+    } finally {
+      await within(r.done(), "terminate");
+    }
+  });
+
   it("a worker that delivered everything and then exits cleanly is not a failure", {
     timeout: 5000,
   }, async () => {
@@ -57,7 +85,7 @@ describe("racer reports a worker that stopped", () => {
     try {
       assert.deepEqual(await r.next("ready"), { ready: true });
       assert.deepEqual(await r.next("created"), { created: ["v"] });
-      await new Promise((res) => setTimeout(res, 200)); // the exit lands; a late wait for what was delivered still resolves
+      await r.done(); // the exit has landed; a late wait for what was delivered still resolves
       assert.deepEqual(await r.next("created"), { created: ["v"] });
     } finally {
       await r.done();

@@ -26,8 +26,9 @@ for (const kind of ["objects", "verbs"] as const) {
       const store = sqliteStore(db); // installs the schema before either racer opens the file
 
       const flags = new Int32Array(new SharedArrayBuffer(16));
-      const rs = [racer(file, 0, kind, flags), racer(file, 1, kind, flags)];
+      const rs: ReturnType<typeof racer>[] = [];
       try {
+        rs.push(racer(file, 0, kind, flags), racer(file, 1, kind, flags));
         await Promise.all(rs.map((r) => r.next("ready")));
         Atomics.store(flags, 0, 1);
         Atomics.notify(flags, 0);

@@ -37,16 +37,18 @@ is not stored: the create write sets it, and since ownership is fixed, it always
 - `VerbHeader` gains optional `codeBy` and `declBy` strings. `replaced()` in `verbRecord.ts` carries them through
   unless overridden.
 - Memory store: no change beyond the type, because it clones the record.
-- SQL store: two new columns, `code_by` and `decl_by`, nullable text, in `schema.ts`, `VERB_COLS` and `VERB_SET`,
-  and the header SELECTs used by `list` and `candidates`. Nothing is deployed, so there is no migration. A row without
-  writers reads `false`.
+- SQL store: the writers live in the existing `extra` JSON column, which already takes every record field without a
+  column. `list` and `candidates` add `extra` to their SELECTs, and `header()` copies `codeBy` and `declBy` from it
+  when each is a string. There is no schema change. An older build writing the same table drops the fields, so the
+  member reads `false` (fail closed).
 - The shared contract suite `packages/core/src/contract/verbStore.ts` gains a round-trip case for both fields, in
   headers and in `get`.
 
 ## Approaches considered
 
-1. New SQL columns (chosen by Nathan Byrd, 2026-12-03): explicit, and the header queries already read columns.
-2. The `extra` JSON column: no schema change, but discovery would parse `extra` for every header.
+1. The `extra` JSON column (chosen by Nathan Byrd, 2026-12-03): no schema step, and a mixed-build rollout fails closed.
+2. New SQL columns: explicit, but a schema 4 step with a non-repeatable `ALTER TABLE ... ADD COLUMN` on SQLite and a
+   `compat` raise, since an older build replacing code would leave a stale `code_by` and read `true`.
 
 ## Docs and pins
 
@@ -58,4 +60,4 @@ is not stored: the create write sets it, and since ownership is fixed, it always
 
 ## Left to the builder
 
-The exact SQL column names and how the entry builder reads the writers from the header.
+How the entry builder reads the writers from the header.

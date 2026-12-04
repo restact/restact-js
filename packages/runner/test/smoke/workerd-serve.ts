@@ -22,6 +22,10 @@ export type WorkerdOptions = {
   bindings?: string;
   /** One bound for startup and the checks; default 120 s. */
   timeoutMs?: number;
+  /** Capnp text of further services, comma-separated, each (name = "x", worker = (...)); they may embed any file under root. */
+  services?: string;
+  /** Paths under root to copy beside the main modules, for the further services to embed. */
+  files?: string[];
 };
 
 // `modules` are paths under `root`; the first is the worker entry (workerd treats every export of it as a handler).
@@ -34,7 +38,7 @@ export async function withWorkerd(
 ): Promise<number> {
   const tmp = mkdtempSync(join(tmpdir(), "restact-workerd-"));
   try {
-    for (const [rel] of modules) {
+    for (const rel of [...modules.map(([m]) => m), ...(options.files ?? [])]) {
       const to = join(tmp, rel);
       mkdirSync(dirname(to), { recursive: true });
       if (rel.endsWith(".ts"))
@@ -50,7 +54,7 @@ const config :Workerd.Config = (
     compatibilityDate = "2026-10-01",
     modules = [${modules.map(([n, t]) => `(name = "${n}", ${t} = embed "${n}")`).join(", ")}],
     bindings = [${options.bindings ?? ""}],
-  ))],
+  ))${options.services ? `, ${options.services}` : ""}],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")],
 );
 `,

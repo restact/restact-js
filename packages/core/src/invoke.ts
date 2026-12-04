@@ -49,6 +49,7 @@ import {
   WASM,
 } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
+import { applyScope, WRITE_SCOPE_HEADER } from "./writeScope.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
@@ -570,7 +571,12 @@ async function runFrame(
       if ("held" in c) o.idem.held = c.held;
       else {
         // A stored answer is the verb's own and goes out as it was sent.
-        if (c.replay) verbOwn.add(c.answer);
+        if (c.replay) {
+          verbOwn.add(c.answer);
+          // The replay carries the original's scope, whatever this request sent (P l.1844-1845, ADR 0035 section 6); a record without the field
+          // reads as unscoped.
+          if (ctx.applied) ctx.applied.text = c.answer.headers.get(WRITE_SCOPE_HEADER);
+        }
         return c.answer;
       }
     }
@@ -981,6 +987,8 @@ async function answerInner(
   const keep = async (res: Response, bytes: Uint8Array) => {
     if (!idem.held || !ctx.idempotency) return res;
     idem.settled = true;
+    // Stored as the client sees it, so a replay can read the original's scope back from the record.
+    applyScope(res, ctx.writeScope?.echo ?? null);
     await commitClaim(ctx.idempotency, idem.held, {
       status: res.status,
       headers: res.headers,

@@ -1,10 +1,12 @@
 # 0026. Dynamic Workers executor
 
-Status: Accepted by Nathan Byrd, 2026-11-29, for #16 (tracking issue #314). Proposed 2026-11-29 in a design written against
-main 0c0d6c9, the REST:ACT draft at stackumi/restact 9dffc3a and restactd's pinned runner c2bf9b5. The rulings are on
-[#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675) and are numbered 25 to 29 in
-[ADR 0023](0023-executor-family.md#rulings). The driver is planned and does not exist yet. Until it ships, hosted
-Cloudflare hosts set `trustedVerbs: true` as before (ADR 0019).
+Status: Accepted by Nathan Byrd, 2026-11-29, for #16 (tracking issue #314). Proposed 2026-11-29 in a design written
+against main 0c0d6c9, the REST:ACT draft at stackumi/restact 9dffc3a and restactd's pinned runner c2bf9b5. The rulings
+are on [#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675) and are numbered 25 to 29 in
+[ADR 0023](0023-executor-family.md#rulings). The front, the executor and the retire hook are built (W5a to W5d,
+below) but are not exported from the package yet and the gate of section 11 is closed. Until it opens, hosted
+Cloudflare hosts set
+`trustedVerbs: true` as before (ADR 0019).
 
 Amendment, 2026-11-29 (Nathan Byrd, #314 W3b): sections 1 and 7, Slices and Consequences now describe the child shipped as
 source strings (`gen/workerd/<kind>-child.js`), the `childBuild` id part and the W3 split into W3a, W3b and W3c; section 2
@@ -15,6 +17,15 @@ Amendment, 2026-12-01 (Nathan Byrd approved the design on 2026-11-29, #314 W3c):
 id part taken over every present bundle digest. Cost and "Remaining unknowns and M22 results" now carry the billing
 read-back posted on [#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7335301666); the figures there
 are measured totals for the spike, not list-price reading alone.
+
+Amendment, 2026-12-04 (Nathan Byrd approved the W5 design on 2026-12-03, #314 W5a to W5d): the sections now describe the
+front and the executor as built. Section 1: the retire hook's timers (a bound on each awaited step and a 25 ms probe
+gap, all within 2,000 ms). Section 2: tagged replies,
+`cancel(token)` revoking a running frame's forwarder, the wire version on every admit and the log ack across both hops.
+Section 3: the root's session and its end. Section 5: the first-poll rule and the K bounds as coded. Section 6:
+`cpuMs` is the time left, about 10 s for `validate` and `compile`. Section 7: the retire hook. Section 8: the level in
+the slot name, admission by ticket and the byte cap. Section 9: the executor refuses, and the front reports. Slices
+names W5a to W5d as done.
 
 ## Context
 
@@ -29,7 +40,7 @@ gets one here. Self-hosted `workerd` and `wrangler dev` do not, and that is a re
 
 **Evidence labels.** _Measured_ is a run recorded on #16 (M1 to M21, hosted Workers Paid, 2026-11-28 and 2026-11-29).
 _By reading_ is source, documentation or issues. _Derived_ is arithmetic on measured figures. _Unmeasured_ is neither.
-Names marked "proposed" (`fuelClamp`, `freshIsolatePerCall`, `budget`) are not ruled.
+Names marked "proposed" (`fuelClamp`, `freshIsolatePerCall`, `budget`) are not ruled; W5 uses them on the driver.
 
 **Covered:** hosted Cloudflare Workers on the Workers Paid plan.
 **Not covered:** `wrangler dev` and self-hosted `workerd` (nothing there ends a loop, measured; section 11); the Free
@@ -39,11 +50,11 @@ plan, which has no Dynamic Workers; Node, Deno and Bun, which keep the pool and 
 
 ### 1. Components and bindings
 
-| Part                                                                        | What runs there                                                                                                                                                                                                                                    | Bindings                                                                                                                                                         | Never holds                           |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Front: the host's Worker, with the Hono adapter                             | The core; the driver's front half (a per-call bridge, the deadline timers, poll answers, outcome re-checks); the budget breaker client                                                                                                             | Stores, secrets, principal provider config, `EXECUTOR` (a Durable Object namespace bound across scripts to the executor class), optional `BUDGET` Durable Object | The loader                            |
-| Executor: a second script, shipped as a module of `@restact/runner/workerd` | Durable Object class `Executor`. One object is one slot. It admits trees, leases child ids, queues frames under their deadline, forwards the bridge and observes each child's end. No storage, timers, alarms or `waitUntil`, so it can hibernate. | `LOADER` only. It refuses to construct if its `env` holds anything else                                                                                          | Stores, secrets, the front's bindings |
-| Child: a Dynamic Worker                                                     | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                               | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
+| Part                                                                        | What runs there                                                                                                                                                                                                                                                                                                          | Bindings                                                                                                                                                         | Never holds                           |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Front: the host's Worker, with the Hono adapter                             | The core; the driver's front half (a per-call bridge, the deadline timers, poll answers, outcome re-checks); the budget breaker client (W7)                                                                                                                                                                              | Stores, secrets, principal provider config, `EXECUTOR` (a Durable Object namespace bound across scripts to the executor class), optional `BUDGET` Durable Object | The loader                            |
+| Executor: a second script, shipped as a module of `@restact/runner/workerd` | Durable Object class `Executor`. One object is one slot. It admits trees, leases child ids, queues frames under their deadline, forwards the bridge and observes each child's end. No storage, alarms or `waitUntil`. The executor class has no timer; the retire hook the Durable Object supplies has some (section 7). | `LOADER` only. It refuses to construct if its `env` lacks `LOADER` or holds anything else                                                                        | Stores, secrets, the front's bindings |
+| Child: a Dynamic Worker                                                     | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                                                                                                     | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
 
 Child code is identical for every load of an id. The runner modules, glue, stubs, frame encoder and entry are shipped as
 source strings, with their own entry in `gen/integrity.js` (ADR 0002). Each kind's bundle is a generated module,
@@ -90,33 +101,54 @@ child died. In process the same compile kills the front isolate.
    arms a timer at `deadlineAt` and listens to `signal`.
 3. For a root frame the front picks a random start among the tenant's S slots and tries each with a non-blocking
    `tryAdmit`. If all are busy it calls a blocking `admit` at the start slot, which queues under the deadline (ADR 0023
-   section 8: executors are not a ceiling). `admit` returns a session RpcTarget; calls on it are not new Durable Object
-   requests (by reading; M12 measured 8 calls on one session stub).
+   section 8: executors are not a ceiling). Both carry the slot name, the level and the wire version (below); `admit`
+   also carries a ticket, and the front ends a waiting admit with `cancelAdmit(ticket)` because no `AbortSignal`
+   crosses RPC. `admit` returns a session RpcTarget; calls on it are not new Durable Object requests (by reading; M12
+   measured 8 calls on one session stub). Section 8 has the slot rules.
 4. On `session.run(frame, bridge, cpuMs, kind, opts)`, where `opts.token` names the frame, the executor leases the
    lowest free id `${kind}:${build}:${slot}:${k}` (k < 10, more under quarantine, section 7), calls
    `env.LOADER.get(id, code)`, then `getEntrypoint("Runner", { limits: { cpuMs } })`, then `run(frame, fwd, opts)`
-   with the token stripped from the opts. `fwd` is the executor's forwarder around the front's bridge; it is revoked at
-   the child's end.
+   with the token stripped from the opts and `kind` set to the checked one. `fwd` is the executor's forwarder around
+   the front's bridge, an RpcTarget. It is revoked at the child's end, or at once by `cancel(token)`, after which its
+   `call` and `poll` reject and its `log` does nothing.
 5. The child instantiates a fresh component and runs `runner.ts`'s `Call` behind an import adapter under which an import
    may suspend. Each `rest-act:plugin` import becomes an awaited `fwd.call(iface, fn, args)`; JSPI suspends the wasm
    stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The child returns only after each `fwd.log`
-   call has settled or after 250 ms (`LOG_FLUSH_MS` in `packages/runner/src/workerd/child.ts`), whichever is first, with
+   call has settled or after 250 ms (`LOG_FLUSH_MS` in `packages/runner/src/workerd/logs.ts`), whichever is first, with
    at most 64 pending lines. Without the wait, lines are lost when the executor revokes `fwd` at the child's end. The
-   wait decides no outcome. It covers only the hop to the executor; the executor-to-front half of the ack is W5
+   wait decides no outcome. It covers both hops: the executor's `fwd.log` returns the front bridge's own promise
+   while the forwarder is live, so the front has the line before the child returns
    ([#364](https://github.com/stackumi/restact-js/issues/364)). The tick hook polls (section 5).
 6. The front serves each import through ADR 0023 section 3's dispatch module: the WIT type table, the
-   outstanding-request rule and `escapeAndCut`. After settle it refuses every import, drops every log line and answers
-   every poll `stop`.
+   outstanding-request rule and `escapeAndCut`. It answers each call in-band with a tagged reply, never a rejection
+   that carries text: `{ k: "ok", v }`, `{ k: "refuse", code, message }` for a refusal, `{ k: "unsupported" }` for an
+   import the host did not supply (own properties only) and `{ k: "host" }` for anything else. The child reads them as
+   the pool's worker does: `refuse` and `unsupported` throw a plain object the guest can catch, and `host`, a
+   rejection or any other shape becomes a fixed `Error` the guest cannot catch, so no text from the front or the
+   executor reaches the guest. After settle the front refuses every import, drops every log line and answers every poll
+   `stop`.
 7. If the child returns first, the front re-derives `minted` (the pair was handed in this job, or the code is
    build-attested) and settles. If the timer or the signal comes first, the front settles `timeout` and pushes
-   `cancel(token)` to the session, so a queued frame never starts. A late child result is dropped; its arrival at the
-   executor frees the id (promise 5).
+   `cancel(token)` to the session, so a queued frame never starts and a running frame loses its forwarder. A late
+   child result is dropped; its arrival at the executor frees the id (promise 5).
+
+**Wire version.** The front and the executor script deploy separately. `WIRE_VERSION` (`src/workerd/wireVersion.ts`, 1
+now) travels on every `tryAdmit` and `admit`, and a format change to the replies or the admit bumps it. The executor
+refuses a different one with `status: "unavailable"`, `reason: "wire-mismatch"` and a fixed fix text (deploy the front
+and the executor script from one `@restact/runner` version). The front classifies a mismatch only from that `reason`
+field and reports its own fix text, never the executor's.
 
 ### 3. A composed tree
 
 A tree holds one slot from its root's admission until every one of its children has ended. The executor observes the
 ends, so a stale child still burning its overrun keeps the slot busy. That is promise 5 applied to the slot, and it keeps
 running children per slot at one.
+
+The front keeps one session per root, found by the tree's token. The root's frame admits it; each child frame of the
+tree runs on it. A child whose `tree.tenant` differs from its root's is `host-error`. When the root settles the front
+cancels every live frame of the tree, which revokes their forwarders, then releases the session and disposes it (the
+executor maps `Symbol.dispose` to release, the backstop when the front's request ends first). A child that was waiting
+for admission when the root ended answers `unavailable`, nothing sent.
 
 A parent's compose call reaches the front's core through its bridge. The core calls `driver.invoke` for the child with
 the same `tree` token, and the front runs the child on the parent's session with a new id lease. The parent's isolate
@@ -147,10 +179,11 @@ import at a deadline (by reading, `lib.rs` at the pin). In jco 1.41.0's JSPI glu
 per tick (by reading the glue). M22a measured 43 to 254 microseconds per tick for `while(true){}` with the poll in
 place. The JSPI build adds every `rest-act:plugin` import to the async list.
 
-In the child, the stubs' hook counts every tick site: the clock, random, log and stream writes. When the count reaches K,
-the hook returns a promise for `fwd.poll(seq)`, sent child to executor to front. The front answers
-`{ stop: true }` or `{ stop: false, k }`. Only a clock or plugin-import tick can suspend, so a poll that falls due on a
-synchronous-only site waits for the next clock tick, which comes within one tick. The child cannot poll every T ms,
+In the child, the stubs' hook counts every tick site: the clock, random, log and stream writes. Only the async
+monotonic-clock import polls: when the count has reached K at a clock tick, it awaits `fwd.poll(seq)`, sent child to
+executor to front. The front answers `{ stop: true }` or `{ stop: false, k }`. The other sites only count and cannot
+suspend, so a poll that falls due on one waits for the next clock tick, which comes within one tick. The child cannot
+poll every T ms,
 because its clock does not advance during compute; polls are counted in ticks, and the front turns them into time on its
 own clock.
 
@@ -161,13 +194,22 @@ own clock.
   allocating concatenation (restactd#1490) up to 42 ms, and a #1474-shaped stretch in a loop about 260 ms.
 - A 10% overhead at 90 microseconds needs K of at least 1,400. A 1 s bound at 42 ms per tick needs K of at most 23.
 
-So the front adapts K from the tick cost it observed. The constants below are illustrative; W3 sets them after M22a.
+So the front adapts K from the tick cost it observed. The constants are in `src/workerd/pollk.ts`, a pure module that
+takes every timestamp from its caller, with constants taken from M22a:
 
-- The first interval is K0 = 256 ticks, about 23 ms of compute at the cheapest tick.
+- The first interval is K0 = 256 ticks, about 23 ms of compute at the cheapest tick (the child holds the same K0).
 - At poll i the front computes the interval's compute time e_i = arrival time minus the previous answer's time minus r,
-  where r is the smallest round trip seen on the slot (14 ms to start). It keeps tau, the largest e_i / K_i so far.
-- If the call has settled it answers `stop`. Otherwise K_(i+1) = clamp(floor(min(150 ms, time left + 20 ms) / tau), 16,
-  min(4 K_i, 65,536)).
+  floored at 0.001 ms, where r is the smallest gap between answers seen in this call (14 ms to start). It keeps tau, the
+  largest e_i / K_(i-1) so far, where K_(i-1) is the k it asked for. The child counts at least that many ticks, so tau
+  overstates the cost and a poll lands early, never late.
+- **The first poll.** The front cannot see when the first interval began: queueing, a cold load and instantiation fall
+  inside it. Its estimate is (arrival minus the time the frame was handed to the session minus 14 ms) / K0, floored the
+  same way, and it answers that poll only. It is not kept as tau, which would hold K low after a cold start.
+- If the time left is zero or less it answers `stop` and the frame settles `timeout`. Otherwise K_i = max(16,
+  min(floor(min(150 ms, time left + 20 ms) / estimate), 4 K_(i-1), 65,536)): never below 16, at most four times the
+  last, at most 65,536.
+- The bridge also refuses a poll that is not the next in sequence, one that arrives while an import is outstanding and
+  any poll from a `wr` or `cc` frame; each is a protocol breach that settles `host-error` and answers `stop`.
 
 Polls then land about 150 ms of guest compute apart, and the last is aimed just past the deadline. A verb that finishes
 within K0 ticks never polls. A longer verb pays one 14 ms round trip per 150 ms of compute: about 8.5% more wall time
@@ -184,7 +226,8 @@ null or malformed one, counts as `stop`. It fails closed.
 resumed import. QuickJS cannot catch a host exception, so it unwinds the runner's wasm frames; jco records the trap and
 refuses to resume guest code on a trapped instance. `root.invoke` rejects and the child returns its outcome. A failed
 poll (a rejected RPC, a cancelled context) counts as `stop`. The instance is discarded, since every call gets a fresh one.
-Whether a stop inside `Error.prepareStackTrace` is honoured (restactd#1470) gets its own test in W3.
+Whether a stop inside `Error.prepareStackTrace` is honoured (restactd#1470) has its own test,
+`test/workerd-child.test.ts`.
 
 **Needs no restactd change.** M3 stopped a looping verb through an async clock import under local workerd (measured,
 local), and M8 stopped a hosted JS child at its next poll against the front's clock (measured). The hosted runner with
@@ -196,17 +239,20 @@ flag instead of the front. If a poll from child to executor costs under about 0.
 between a child and a plain-Worker loader on one thread), a small fixed K becomes affordable and the first part of
 promise 2 would hold at tick costs up to tens of ms. M22b measured 0.50 and 0.59 ms per poll of an executor-held flag,
 and a child stopped 14 to 19 ms after the limit in 20 of 20 runs when the front pushed stop. That is just above the
-0.5 ms bar, so the front poll stays the default and W3 may adopt the flag for intervals of about 10 ms of compute.
+0.5 ms bar, so the front poll stays the default; the flag is not adopted, and could serve intervals of about 10 ms of
+compute.
 Promise 3 stays in the front either way.
 
 ### 6. `cpuMs`, `maxTicks` and wasm verbs
 
-**`cpuMs`.** The front sets `cpuMs = ceil(deadlineAt - now)` at dispatch for an `invoke`, and min(10,000, request time
-left) for a `validate` or `compile`. It must not be lower: a single-threaded child's CPU never exceeds wall time, so this
-value never ends an honest verb before its limit, and the platform's end always lands after the front has settled. A
-lower value could kill before the limit, which §limits cannot code honestly, since a CPU-ms cap is not a deterministic
-unit. It is never omitted, because the plan's default is 30 s. Child CPU is outside both the front's and the executor's
-`cpu_ms` (M7, M20, measured).
+**`cpuMs`.** The front sets `cpuMs = ceil(deadlineAt - now)` once the session is granted, at least 1 and at most
+2,147,483,647, so `cpuMs` is the time left. Admission wait comes off it; time in the executor's queue does not
+(`front.ts`). A `validate` or a `compile` has no caller
+deadline, so the driver gives each its own, 10,000 ms from the call, and `cpuMs` is the part of that left: about 10 s.
+It must not be lower: a single-threaded child's CPU never exceeds wall time, so this value never ends an honest verb
+before its limit, and the platform's end always lands after the front has settled. A lower value could kill before the
+limit, which §limits cannot code honestly, since a CPU-ms cap is not a deterministic unit. It is never omitted, because
+the plan's default is 30 s. Child CPU is outside both the front's and the executor's `cpu_ms` (M7, M20, measured).
 
 **`maxTicks`.** Unchanged: the host option, the runner's default of 4,000,000, passed per call through WASI env. It stays
 the runner's deterministic per-invocation cap (`429 cpu-budget`), which rule 3's alternative clause permits while no
@@ -231,7 +277,9 @@ the executor observes its child's end. `load()` and per-call ids are never used:
 Every reuse level gives each call a fresh component instance and so a fresh QuickJS heap. Ruling 26 sets the level: reuse
 only within one tenant's slots (L2). A fresh isolate per call (L1) retires the isolate after each call with a deferred
 `abortIsolate()`, which is present hosted (M16, measured), undocumented, and aborts the process on local workerd; it is a
-host option (`freshIsolatePerCall`, proposed) and the default for the anonymous bucket where M22c prices it acceptably.
+driver option (`freshIsolatePerCall`, proposed) and always the level of the anonymous bucket, where M22c prices it
+acceptably. L1 stays unverified until the hosted `getCode` check (W8,
+[#360](https://github.com/stackumi/restact-js/issues/360)).
 Reuse across tenants (L3) needs shared slots and is not offered.
 
 **Executor reset (unmeasured).** If an executor object resets with children in flight, its new instance may lease an id
@@ -239,22 +287,51 @@ whose old child is still burning, and a CPU kill of the old child could fail the
 accept the corner, since resets with work in flight are rare (deploys), or to add an instance generation to ids, which
 costs creations on every wake. Whether a reset cancels the executor's children goes to Cloudflare. Tracked in #320.
 
+**The retire hook as built** (`src/workerd/retire.ts`; #336). An executor at L1 needs a `retire` function and refuses to
+construct without one; the Durable Object supplies `createRetire`. The id stays leased until the hook settles.
+
+1. `retire()` goes to the old isolate through an entrypoint at `cpuMs` 50, as does every call the hook makes. The child
+   replies first and aborts on a later turn. The reply and any error from it are ignored: a child's own word proves
+   nothing, because an escaped verb can say whatever it likes.
+2. The hook then asks the loader for the same id with a `getCode` callback that sets a mark, and runs an empty frame on
+   it with a bridge that throws. The platform is assumed to call `getCode` only when it creates an isolate, so the mark
+   is the only proof that the old one is gone. What the probe's child returns is dropped. If the mark is not set the
+   hook waits 25 ms and probes again.
+3. The whole hook is bounded at 2,000 ms, with the pauses capped at what is left. On expiry, or on a throw from the
+   loader or an entrypoint, it rejects with a fixed text that is never the abort message, so the underlying error does
+   not reach a log. The executor then quarantines the id, which counts toward the cap of 10.
+
+The assumption about `getCode` is the one a hosted run must check (W8,
+[#360](https://github.com/stackumi/restact-js/issues/360)). If the platform ran `getCode` for a live isolate too, the
+mark would prove too much and L1's "nothing persists" would not hold; if it never ran it on re-creation, every retire
+would expire and quarantine its id, which the cap makes loud.
+
 **Quarantine.** Under L1 a retire that throws, rejects with anything but `abortIsolate() was called.`, or returns a
 non-thenable may leave a live isolate, so its id is quarantined and never leased again. With k < 10 ids and a quarantine
 that can grow, k can pass 9. A quarantine lasts for the executor instance and resets with it, which is the #320
 corner. Once 10 ids are quarantined, across kinds, nothing more starts on that instance: every run answers
 `unavailable`, "nothing ran", until it resets. Retires already pending may still quarantine their ids, so ids in
 flight plus quarantined stay under 20 and k stays below 19. L1's end signal is the settled retire hook, which must
-settle in bounded time; the driver bounds it and must not trust the child's own rejection as the abort signal (#336).
+settle in bounded time; the hook bounds itself (2,000 ms, above) and does not take the child's own rejection as the
+abort signal (#336).
 
 ### 8. Slots: names, caps, queue, placement
 
-- A slot is `${tenantKey}:${i}` with i < S. The anonymous bucket is one tenant. Names come only from the authenticated
-  root principal.
+- A slot is `${tenantKey}:${level}:${i}` with i < S and level `L1` or `L2`; the anonymous bucket is one tenant, key
+  `anon`, and an identified tenant's key is a hex prefix of 16 to 64 characters. The level is in the name so that
+  changing `freshIsolatePerCall` moves a tenant to other objects instead of changing the level of one whose isolates
+  hold state. A call with no tree option is anonymous. An object fixes its slot name and level at its first good admit
+  and refuses another (`executor is fixed to another slot`). Names come only from the authenticated root principal.
+- Admission: the front calls `tryAdmit` on each of the tenant's S slots in turn from a random start, then `admit` at the
+  start slot with a ticket. `tryAdmit` answers `busy` while a tree holds the slot or anyone waits. An object holds at
+  most 16 tickets (`too many waiting admits`); a ticket that is still waiting, empty or not a string is
+  refused (one whose admit has ended may be used again), and `cancelAdmit(ticket)` ends a waiting one.
 - Caps: T = 1 tree per slot, held until all the tree's children have ended; 10 ids per slot; a per-slot queue of 16
-  waiters, counting both frames waiting for an id and trees waiting in admit, each under its own deadline, beyond
-  which the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps
-  the executor's own isolate, which carries frames up to the 32 MiB RPC cap, under its memory limit.
+  waiters, counting both frames waiting for an id and trees waiting in admit, each under its own deadline, beyond which
+  the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps the
+  executor's own isolate, which carries frames up to the 32 MiB RPC cap, under its memory limit. The cap is 32 MiB of
+  frames held in the slot's queue. A frame over 32 MiB, or one that is not a byte array, is refused `unavailable` with
+  nothing run, and a queued frame that would take the held total past the cap is refused the same way.
 - The caps live in the executor because the core's counters for #248 and #301 live in each front isolate's memory, so on
   Workers they are not a global bound. A Durable Object name is a global singleton, so S x T per tenant holds across all
   front isolates and locations. That bound limits an attacker's spend. Defaults: S = 2 for an identified tenant, 4 for
@@ -265,9 +342,23 @@ settle in bounded time; the driver bounds it and must not trust the child's own 
 
 ### 9. Fail-closed behaviour
 
-At construction the driver refuses without `externallyContained` or `uncontained` (ADR 0023 ruling 22), refuses if the
-executor's `env` holds more than `LOADER` or the JSPI build fails its hash check, and reports `preempts: true` only if the
-construction probe of section 11 found a clock that stood still.
+At construction the front refuses without exactly one of `externallyContained` or `uncontained` (ADR 0023 ruling 22),
+without `budget` (or the named `budget: false`), and for any option out of range, and it reports `preempts: true` only
+if the probe of section 11 found a clock that stood still and the gate is open. The front cannot check the executor's
+`env` or its bundles at construction, because both live in another script and reading them is I/O. So the executor
+refuses, and the front reports:
+
+- The executor's Durable Object checks its `env` in its constructor: `LOADER` and nothing else, with a fixed text that
+  names no bound key.
+- It checks the child bundles through `verify()` once, at the first admit, and keeps the verdict for the life of the
+  object. A failure answers every admit `unavailable` with a fixed text, and the front reports `unavailable`, "nothing
+  ran", with a `start-failed` event. The event carries the executor's text only as `untrustedHead`.
+- A wire mismatch (section 2) is refused with `reason: "wire-mismatch"` and the fix text; the front reports a
+  `start-failed` event classified `wire-mismatch` and classifies only from that field.
+
+An optional async `driver.verify()`, which would run one admit as a deploy smoke, is recommended and not built
+([#449](https://github.com/stackumi/restact-js/issues/449), under
+[#314](https://github.com/stackumi/restact-js/issues/314)).
 
 Per call:
 
@@ -276,7 +367,8 @@ Per call:
 - A platform CPU end before the front's deadline should not happen; if it does it is `host-error`.
 - A platform memory end is `host-error`, because `memoryLimitBytes` stays absent. The documented 128 MB for a child does
   not match the measured end between 256 and 512 MiB.
-- An open budget breaker, a full queue or a kill-rate backoff is `unavailable`, "nothing ran".
+- A full queue is `unavailable`, "nothing ran". An open budget breaker and a kill-rate backoff would be too; neither is
+  built (W7, [#317](https://github.com/stackumi/restact-js/issues/317)).
 - The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
 
 ### 10. Spend guards
@@ -286,10 +378,12 @@ Per call:
 - The per-slot queue cap and byte admission.
 - The quarantine cap: once 10 ids are quarantined on an executor instance nothing more starts there, so a failing
   retire hook cannot keep growing the number of isolates the slot pays for (fewer than 20 ids in all, section 7).
-- Kill-rate backoff: a slot with more than N CPU ends a minute backs off (1 s, doubling to 30 s), using ADR 0023
+- Kill-rate backoff (not built; W7, #317): a slot with more than N CPU ends a minute backs off (1 s, doubling to 30 s),
+  using ADR 0023
   section 5's backoff semantics. A hostile tenant loses only its own capacity.
-- A daily budget breaker (#317). The driver refuses to start without `budget: { childSecondsPerDay }` or the named
-  opt-out `budget: false` (proposed names). The front counts each call's child time (the observed end when the executor
+- A daily budget breaker (#317; not built, W7). W5 only validates `budget` at construction (`front.ts`): the driver
+  refuses to start without `budget: { childSecondsPerDay }` or the named opt-out `budget: false` (proposed names). W7
+  adds the rest: the front counts each call's child time (the observed end when the executor
   reports it on the session, otherwise `cpuMs` plus 2.3 s, rounding up) and flushes counts in batches to one `BUDGET`
   Durable Object in the front's script. Past the figure, untrusted calls answer 503. This is §security's fail-closed
   circuit breakers and spending caps applied before dispatch. The executor keeps one binding.
@@ -329,8 +423,9 @@ binding or an HTTP seam. That is #319, a release item.
 - **A verb that escapes QuickJS and wasm into its child's JS** controls the glue. It can stop polling, which leaves it
   to the platform's end; forge outcomes, which the front re-derives (it can still answer its own call with a code the
   server attests, as ADR 0023 section 3 says); and, under L2, persist into later calls on that id. Those are the same
-  tenant's frames, so it reaches the same root principal's data and bridges and never another principal's. Under L1
-  nothing persists. It has no `fetch`, no `env` (measured) and no bindings.
+  tenant's frames, so it reaches the same root principal's data and bridges and never another principal's. Under L1,
+  unverified until the hosted `getCode` check (W8, #360), nothing persists. It has no `fetch`, no `env` (measured) and
+  no bindings.
 - **An escape from the V8 isolate** reaches the executor's process. By Cloudflare's claim it reaches no other customer.
   Inside the account it reaches the executor script, which holds only the loader, and possibly other children in that
   process: other callers' frames and bridges. That exceeds the caller's authority. ADR 0023 section 6 and its Runtimes
@@ -542,12 +637,18 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   unchanged.
 - W2: `gen/js_runner_jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
 - W3: the child entry, the tick-hook poll, a fresh instance per call, optional retire. After M22a. Split as W3a (#343,
-  done: the child), W3b (ships the js child as source strings, with the Runner wrapper and `retire`) and W3c (done: the wr
-  kind on a JSPI transpile of the pinned `wasm_runner`, regenerated from the pinned bytes by the repo's script, and the
+  done: the child), W3b (done: ships the js child as source strings, with the Runner wrapper and `retire`) and W3c (done:
+  the wr kind on a JSPI transpile of the pinned `wasm_runner`, regenerated from the pinned bytes by the repo's script, and the
   cc kind on the sync compiler glue, each with its own bundle and digest; #314).
-- W4: the executor Durable Object (env check, sessions, T = 1, id leases, queue, `cpuMs`, observed-end freeing).
+- W4 (#337, done): the executor Durable Object (env check, sessions, T = 1, id leases, queue, `cpuMs`, observed-end
+  freeing).
 - W5: the front half `createWorkerdDriver` (refusals, the probe, `FrameBridge`, timers, the adaptive K rule, outcome
-  re-derivation, slot choice). After ADR 0023 slice 2, W1 and W4.
+  re-derivation, slot choice). After ADR 0023 slice 2, W1 and W4. Done as W5a
+  ([#412](https://github.com/stackumi/restact-js/pull/412)), W5b
+  ([#414](https://github.com/stackumi/restact-js/pull/414)), W5c
+  ([#421](https://github.com/stackumi/restact-js/pull/421)) and W5d
+  ([#428](https://github.com/stackumi/restact-js/pull/428), the executor's Durable Object, the retire hook and the wire
+  version). Not exported from the package; the gate (section 11) is closed until W8.
 - W6: core: the additive `tree` option, `fuelClamp` at `invoke.ts:74`, the gate per section 11.
 - W7: spend guards (#317).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.

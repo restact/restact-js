@@ -289,7 +289,9 @@ describe("pending writes over a prefix past the bound (#395)", () => {
         (i) => `/pe/${num(i + 1)}`,
         () => ({ owner: "alice" }),
       );
-      const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+      // The walk reads 10,103 rows in 51 pages in one call and can outlast the 2 s default wall on a loaded machine, so
+      // the held writes would commit past it as 504; the call gets the 30 s ceiling (#418).
+      const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true&wall_ms=30000" });
       assert.equal(d.status, 201, await d.clone().text());
       const heldKeys = ["pe/00000", "pe/05000a", "pe/99999"];
       r.use(async (o) => {

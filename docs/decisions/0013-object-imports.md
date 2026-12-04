@@ -6,6 +6,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 6 gains the write scope check, step 5a of ADR 0018 section 7, after the path and name check and before the value check.
+
 Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
 answer can be `quota`, and the code table gains a `quota` row (`429`).
 
@@ -23,8 +25,9 @@ Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectA
 option is configured.
 
 Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
-`getBytesAt` are supplied and answer none. `query` is supplied under `full` where the store has `scan`, and
-`verb-object-query` is advertised there; without `scan` it stays unsupplied and ends the invocation `501`.
+`getBytesAt` are supplied and answer none. `query` is supplied under `full` and `read` where the store has `scan`, and
+`verb-object-query` is advertised there. Without `scan`, `query` under `full` stays unsupplied and ends the invocation
+`501`, and under `read` it answers a page with no rows.
 
 ## Context
 
@@ -54,7 +57,8 @@ is trusted.
   types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
 - `getBytes` and `getBytesAt` are supplied and answer none, since no object holds a binary value (ADR 0031 section 1).
   `query` is supplied where the store has `scan`, with the token `verb-object-query` (ADR 0031); without `scan` it stays
-  unsupplied, and its call ends the invocation `501` `unsupported-feature`, since it has no error return. ADR 0014 supplies `shape` and `shapeAt`.
+  unsupplied under `full`, and its call ends the invocation `501` `unsupported-feature`, since it has no error return;
+  under `read` it answers a page with no rows (ADR 0025 section 3). ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
   belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied

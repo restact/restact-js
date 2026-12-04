@@ -876,7 +876,8 @@ describe("setAtIf on the Node pool", () => {
 describe("setAtIf in process", () => {
   let runner: Runner;
   before(async () => {
-    runner = await makeRunner();
+    // The synchronous build: the JSPI build awaits any store.
+    runner = await makeRunner({ asyncImports: false });
   });
   after(() => runner.close());
   real("in process", () => runner);

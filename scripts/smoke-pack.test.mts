@@ -219,8 +219,8 @@ function withHandler(body: string): Tarballs {
   return rewrite("@restact/hono", (p) => {
     const file = join(p, "dist/index.js");
     const src = readFileSync(file, "utf8");
-    const call = "return core.fetch(c.req.raw, c, target);";
-    assert.ok(src.includes(call), "fixture: hono's handler still ends in core.fetch");
+    const call = "const res = await core.fetch(c.req.raw, c, target);";
+    assert.ok(src.includes(call), "fixture: hono's handler still awaits core.fetch");
     writeFileSync(file, src.replace(call, body));
   });
 }

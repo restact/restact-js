@@ -36,3 +36,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0032](0032-webhook-verification.md) Webhook verification (accepted)
 - [0033](0033-owner-quota.md) Owner quota (accepted)
 - [0034](0034-owned-by-caller-writers.md) ownedByCaller writers (accepted)
+- [0035](0035-write-scope.md) Invocation write scope (accepted)

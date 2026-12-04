@@ -45,6 +45,7 @@ import type {
   VerbRecord,
 } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
+import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
 const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.test(n);
@@ -592,6 +593,15 @@ export function objectImport(
     return g;
   };
 
+  // Between steps 5 and 6, before any store read: the write must fall inside the request's write scope, which no
+  // nested call can widen. A shared name is judged on the pattern it is declared on, so a root pattern is outside every
+  // scope: no member names the root, and a member holding a brace is refused, so none covers `{id}` or `{id}/x`. It is the same answer for any stored state, so it is no oracle.
+  const scoped = (at: string, g: Decl | undefined) => {
+    if (!inScope(ctx.writeScope, g ? `/${g.pattern}` : `/${at}`)) {
+      throw refuse("forbidden", SCOPE_DETAIL.outside);
+    }
+  };
+
   // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
   const write = (
     at0: string | undefined,
@@ -602,6 +612,7 @@ export function objectImport(
   ): MaybePromise<void> => {
     const { at, name } = gate(at0, name0, cond !== undefined);
     const g = sharedAt(at, name, !!cond);
+    scoped(at, g);
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.
     const { parsed, long } = parse(value);
@@ -628,6 +639,7 @@ export function objectImport(
   const unset = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
     const { at, name } = gate(at0, name0);
     const g = sharedAt(at, name, false);
+    scoped(at, g);
     if (g) return sharedWrite(g, name, REMOVED, false);
     return go(at, new Map([[name, REMOVED]]), {
       hold: at === bound || eff.httpVerb !== undefined,

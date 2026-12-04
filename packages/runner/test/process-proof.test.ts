@@ -4,9 +4,12 @@
 // ceil(1.25 L); the growers' band is ceil((L - 512 MiB) / 2) to L, compared in whole bytes; a grower's own stop is
 // L + 16 MiB; the host compares the data row of its own /proc/<pid>/limits with the configured limit.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import type { Spawned } from "../src/node/process/spawn.ts";
+import { encodeProbe } from "../src/process/frames.ts";
 import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
-import { type ProcLimits, parseLimits } from "../src/process/procfs.ts";
+import { type ProcLimits, parseLimits, parseStat, parseStatus } from "../src/process/procfs.ts";
 import {
   type CanaryPlan,
   findChild,
@@ -27,6 +30,17 @@ import {
   type RefusalCode,
   refusalText,
 } from "../src/process/refusals.ts";
+import {
+  awaitReady,
+  holders,
+  hostFacts,
+  LINUX,
+  launcherPath,
+  plain,
+  reapAll,
+  startCanary,
+} from "./process-proof-helpers.ts";
+import { expected, observed, status as ownStatus } from "./process-reach-helpers.ts";
 
 // ============================== pure tests: no process, no worker, no timer ==============================
 
@@ -585,12 +599,21 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
   const staticRefusals: readonly Refusal[] = [
     {
       code: "cgroup-oom-group",
-      values: { path: "/sys/fs/cgroup/x", oomGroup: 0 },
-    } as unknown as Refusal,
+      values: {
+        cgroup: "/svc",
+        oomGroup: 1,
+        worstCase: 3 * (L + 64 * MIB) + 256 * MIB,
+        maxQueuedBytes: 256 * MIB,
+        memAvailable: 32 * 1024 * MIB,
+        room: 1024 * MIB,
+        maxProcesses: 3,
+        memoryLimitBytes: L,
+      },
+    },
     {
       code: "mem-available",
-      values: { memAvailable: 1, room: 2, maxProcesses: 3, memoryLimitBytes: L },
-    } as unknown as Refusal,
+      values: { memAvailable: 1024 * MIB, limit: L, needed: 2240 * MIB },
+    },
   ];
   const input = { memoryLimitBytes: L, size: 2, maxProcesses: 3 };
 
@@ -656,4 +679,229 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
   });
 });
 
-// ============================== the tests that start processes follow below (a later dispatch) ==============================
+// ============================== the tests that start processes ==============================
+//
+// Bounds common to R09 to R13, by construction:
+//  - Classes: R09 to R12 are B2 (canaries that never grow: each about 95 MiB resident under the shell's data limit of
+//    896 MiB, process-canary-limit.ts, and --max-old-space-size=128); R13 is B1 (the limit shell alone, no Node starts).
+//  - No test sends a grow probe. Each canary is a spawn of its own with its own process group.
+//  - Every test has a finally that group-kills every canary it started and waits at most 1 s for each.
+//  - Nothing here loops over a spawn: each count is fixed and written at its test. src/node/process/proof.ts is loaded
+//    inside each test, so a missing module fails that test and not the pure tests above.
+//  - The shapes of src/node/process/proof.ts that these tests fix (the implementer follows them):
+//      LiveCanary = { spawned: Spawned; started: Started }      (spawnChild's and awaitStart's results)
+//      readProcEntries(): ProcEntry[]                           one scan of the host's own /proc
+//      awaitAnswer(c, probe, ms): Promise<Answer>               sends the probe through c.started.channel, writes it,
+//        and waits; Answer = { k: "report"; report } | { k: "timeout"; ms } | { k: "died"; status } | { k: "breach"; why }
+//      endCanary(c, { pid, startTime }): Promise<Refusal | undefined>   the group kill, then judgeEnd's checks
+//      prove(i): ProofInput gains onSpawn?: (s: Spawned) => void, called once per canary right after its spawn
+const loadProof = () => import("../src/node/process/proof.ts");
+const live = { skip: LINUX, timeout: 30_000 } as const;
+
+test(
+  "6a.R09 B2, 1 canary: awaitAnswer returns a pong, then times out in 50 to 500 ms on a canary that is looping",
+  live,
+  async () => {
+    // Bounds: class B2, 1 canary alive at once (1 in all), timeout 30 s, finally group-kills it and waits at most 1 s.
+    const spawns: Spawned[] = [];
+    try {
+      const { awaitAnswer } = await loadProof();
+      const c = await startCanary();
+      spawns.push(c.spawned);
+      await awaitReady(c);
+      // The first wait shows the helper works on this canary, so the later timeout is the loop's and not a broken wait.
+      const pong = await awaitAnswer(c, { k: "ping" }, 10_000);
+      assert.deepEqual(plain(pong), { k: "report", report: { k: "pong", heldBytes: 0 } });
+      // The loop goes out as raw bytes: the channel refuses any probe after a loop it sent itself, and this test needs
+      // a canary that spins while the channel still takes a ping.
+      const loop = encodeProbe({ k: "loop" });
+      assert.ok(loop.ok);
+      c.spawned.write(loop.bytes);
+      const t0 = performance.now();
+      const late = await awaitAnswer(c, { k: "ping" }, 50);
+      const waited = performance.now() - t0;
+      assert.equal(late.k, "timeout", JSON.stringify(late));
+      // 49: a timer of 50 ms can fire a rounding step early against a different clock.
+      assert.ok(waited >= 49 && waited < 500, "the wait took " + String(waited) + " ms");
+    } finally {
+      await reapAll(spawns);
+    }
+  },
+);
+
+test(
+  "6a.R10 B2, 2 canaries at once: one scan finds each exactly once with its start time, and the hello's pid is the NSpid tail",
+  live,
+  async () => {
+    // Bounds: class B2, 2 canaries alive at once (2 in all), timeout 30 s, finally group-kills both, at most 1 s each.
+    const spawns: Spawned[] = [];
+    try {
+      const { readProcEntries } = await loadProof();
+      const a = await startCanary();
+      spawns.push(a.spawned);
+      const b = await startCanary();
+      spawns.push(b.spawned);
+      const [helloA, helloB] = await Promise.all([awaitReady(a), awaitReady(b)]);
+      const entries = readProcEntries();
+      for (const [c, hello] of [
+        [a, helloA],
+        [b, helloB],
+      ] as const) {
+        const found = findChild(entries, c.spawned.argv, hello);
+        assert.equal(found.k, "one", JSON.stringify(found));
+        if (found.k !== "one") return;
+        // The test's own reads of the same process: the start time of /proc/<pid>/stat and the last NSpid of status.
+        const stat = parseStat(readFileSync("/proc/" + String(found.pid) + "/stat", "utf8"));
+        assert.equal(found.startTime, stat?.startTime);
+        const st = parseStatus(readFileSync("/proc/" + String(found.pid) + "/status", "utf8"));
+        assert.equal(st?.nspid.at(-1), hello);
+      }
+      assert.notEqual(helloA, helloB, "two canaries, two pids");
+    } finally {
+      await reapAll(spawns);
+    }
+  },
+);
+
+test(
+  "6a.R11 B2, 2 canaries at once, both looping: killed at once, both exited and gone from /proc within 1 s",
+  live,
+  async () => {
+    // Bounds: class B2, 2 canaries alive at once (2 in all), both spin one core until the kill (RLIMIT_CPU 300 s is only
+    // the backstop), timeout 30 s, finally group-kills both and waits at most 1 s each.
+    const spawns: Spawned[] = [];
+    try {
+      const { readProcEntries, endCanary } = await loadProof();
+      const a = await startCanary();
+      spawns.push(a.spawned);
+      const b = await startCanary();
+      spawns.push(b.spawned);
+      const hellos = await Promise.all([awaitReady(a), awaitReady(b)]);
+      const entries = readProcEntries();
+      const cs = [a, b] as const;
+      const found = cs.map((c, i) => findChild(entries, c.spawned.argv, hellos[i] as number));
+      for (const f of found) assert.equal(f.k, "one", JSON.stringify(f));
+      for (const c of cs) {
+        const e = c.started.channel.probe({ k: "loop" });
+        assert.ok(e.ok, "the loop probe encodes");
+        if (e.ok) c.spawned.write(e.bytes);
+      }
+      const ends = await Promise.all(
+        cs.map((c, i) => {
+          const f = found[i];
+          if (f?.k !== "one") throw new Error("not found");
+          return endCanary(c, { pid: f.pid, startTime: f.startTime });
+        }),
+      );
+      assert.deepEqual(ends, [undefined, undefined], "judgeEnd passed for both");
+      // The test's own view, independent of endCanary: both groups are dead and no process holds either id.
+      const exits = await Promise.all(spawns.map((s) => s.exited));
+      for (const x of exits) assert.equal(x.signal, "SIGKILL", JSON.stringify(x));
+      for (const c of cs) assert.deepEqual(holders(c.spawned.id), [], c.spawned.id);
+    } finally {
+      await reapAll(spawns);
+    }
+  },
+);
+
+const PROOF_IN = (memoryLimitBytes: number) => ({
+  memoryLimitBytes,
+  size: 2,
+  maxProcesses: 3,
+  maxQueuedBytes: 256 * MIB,
+});
+
+test(
+  "6a.R12 B2, 1 process that never becomes Node: under a launcher whose data limit is 100 MiB, prove refuses with shell-ulimit (data, unlimited) and grows nothing",
+  live,
+  async () => {
+    // Bounds: class B2, 1 process alive at once (the control's shell, which exits at once; 1 spawn in all), timeout 30 s,
+    // finally group-kills it and waits at most 1 s. hard-data-limit.sh lowers the data limit below what the control's
+    // shell must set, so the shell's `ulimit -d unlimited` fails before any Node starts.
+    const spawns: Spawned[] = [];
+    try {
+      const { prove } = await loadProof();
+      const host = await hostFacts();
+      const err = await prove({
+        ...PROOF_IN(L),
+        reach: "skip",
+        launcher: {
+          prefix: ["/bin/sh", launcherPath("hard-data-limit.sh")],
+          node: host.node,
+          root: host.root,
+        },
+        onSpawn: (s: Spawned) => spawns.push(s),
+      }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.ok(err instanceof ProcessPoolRefusedError, "prove must reject: " + String(err));
+      const codes = err.refusals.map((r) => r.code);
+      assert.ok(
+        codes.includes("shell-ulimit"),
+        "a static refusal on this machine would show here too: " + codes.join(","),
+      );
+      const refusal = err.refusals.find((r) => r.code === "shell-ulimit");
+      assert.equal(valuesOf(refusal).limit, "data");
+      assert.equal(valuesOf(refusal).value, "unlimited");
+      // The interception fired (the control was started) and nothing after it was.
+      assert.equal(spawns.length, 1, "only the control's shell was spawned");
+      assert.ok(
+        !codes.some((c) => c.startsWith("proof-") || c === "canary-hello"),
+        codes.join(","),
+      );
+      assert.deepEqual(holders(spawns[0]?.id ?? "no-spawn"), [], "the shell left no Node behind");
+    } finally {
+      await reapAll(spawns);
+    }
+  },
+);
+
+test("6a.R13 B1: prove with reach test and no wrapper is refused by the control's shell with the reach-* set of 6a.L16, and no Node starts", {
+  skip:
+    process.getuid?.() === 0 ? "the same-uid expectations are for a host that is not root" : LINUX,
+  timeout: 10_000,
+}, async () => {
+  // Bounds: class B1, at most 2 processes alive at once (the shell and a readlink it runs; 1 spawn), timeout 10 s,
+  // finally group-kills it and waits at most 1 s. The shell exits 3 before it runs Node.
+  const spawns: Spawned[] = [];
+  try {
+    const { prove } = await loadProof();
+    const host = await hostFacts();
+    const err = await prove({
+      ...PROOF_IN(L),
+      reach: "test",
+      launcher: { prefix: [], node: host.node, root: host.root },
+      onSpawn: (s: Spawned) => spawns.push(s),
+    }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.ok(err instanceof ProcessPoolRefusedError, "prove must reject: " + String(err));
+    const codes = err.refusals.map((r) => r.code);
+    assert.ok(
+      err.refusals.length > 0 && codes.every((c) => c.startsWith("reach-")),
+      "only reach refusals are expected, a static refusal on this machine would show here: " +
+        codes.join(","),
+    );
+    assert.ok(codes.includes("reach-host-signal"), "the premise: a same-uid host is refused");
+    // The same set, with the same details, as 6a.L16 computes for a host of the test's own uid.
+    const tree = {
+      base: host.root,
+      root: host.root,
+      node: host.node,
+      files: [...host.packageFiles],
+    };
+    assert.deepEqual(
+      observed(err.refusals.map((r) => r.raw ?? "").join("\n")),
+      expected(tree, { nnp: ownStatus("NoNewPrivs") === "0", host: process.pid }),
+    );
+    // The interception fired: one spawn, the control's, and it ended by the shell's exit 3 with no Node behind it.
+    assert.equal(spawns.length, 1);
+    const exit = await spawns[0]?.exited;
+    assert.equal(exit?.code, 3, JSON.stringify(exit));
+    assert.deepEqual(holders(spawns[0]?.id ?? "no-spawn"), []);
+  } finally {
+    await reapAll(spawns);
+  }
+});

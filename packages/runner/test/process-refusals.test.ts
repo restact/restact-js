@@ -626,7 +626,14 @@ describe("6a.O19 the fixture's values are told apart and its raw lines are the s
   const pairs: [string, string, string, string][] = [
     ["shell-limits", "soft", "hard", "at soft 60 and hard 120"],
     ["proof-limits", "soft", "hard", "at soft 1048576 and hard 2097152"],
-    // reached equals stop in the sample (a grower stops itself at the limit plus 16 MiB), so the pair is stop and limit.
+    // A grower stops itself at the limit plus 16 MiB, so the sample reaches 1032 MiB of its 1040 MiB stop: reached, stop
+    // and limit all differ, and a swap of any two shows.
+    [
+      "proof-memory-unlimited",
+      "reached",
+      "stop",
+      "a canary reached 1082130432 bytes (1032 MiB) and was stopped at 1090519040 bytes (1040 MiB)",
+    ],
     [
       "proof-memory-unlimited",
       "stop",

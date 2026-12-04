@@ -163,7 +163,11 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     const low = Math.ceil((L - R) / 2);
     const reached: number[] = [];
     for (const [i, answer] of answers.entries()) {
-      assert.equal(answer.k, "report", show(answer));
+      assert.equal(
+        answer.k,
+        "report",
+        show(answer) + "; stderr: " + (cs[i] as (typeof cs)[number]).spawned.stderrHead(),
+      );
       if (answer.k !== "report") return;
       const g = plain(answer.report) as { k: string; reachedBytes: number; refused: boolean };
       assert.equal(g.k, "grown");

@@ -419,6 +419,22 @@ describe("a replacement that keeps verify re-checks the reference", () => {
     });
   }
 
+  it("PUT code over a gated record at a pattern route is 400 and keeps the record", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const rec = (await verbRecord(r)) as NonNullable<Awaited<ReturnType<typeof verbRecord>>>;
+    const { version: _v, ...bare } = rec;
+    await r.innerVerbs.put?.({ ...bare, pattern: "a/{id}" }, null);
+    const before = await r.innerVerbs.get?.("a/{id}", "v");
+    assert.ok(before, "seeded");
+    await assertProblem(
+      await putCode(r, "/a/%7Bid%7D:v", { as: "alice", src: NEW }),
+      400,
+      "invalid-input",
+    );
+    assert.deepEqual(await r.innerVerbs.get?.("a/{id}", "v"), before);
+  });
+
   it("PUT code over a gated record with no owner is 400 and keeps the record", async () => {
     const r = await ready({ configured: false });
     assert.equal((await dep(r)).status, 201);

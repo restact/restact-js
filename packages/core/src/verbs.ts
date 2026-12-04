@@ -658,6 +658,9 @@ function webhookParams(
 
 // Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
 function keptRecordInvariants(cur: VerbRecord): Response | undefined {
+  if (cur.pattern.split("/").includes("{id}")) {
+    return bad("verb", "a webhook verb needs a concrete route, with no pattern segment");
+  }
   const d = cur.declarations as Record<string, unknown> | null;
   if (d?.kind !== "action") return bad("kind", "a webhook verb must be an action");
   const hv = d.httpVerb as Record<string, unknown> | undefined;

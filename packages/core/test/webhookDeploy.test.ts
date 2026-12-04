@@ -259,6 +259,22 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
     await refused(r, await dep(r), 403, "secret-not-bound");
   });
 
+  it("a store failure while reading the reference is 503 unavailable, not a secret refusal", async () => {
+    const down = { on: false };
+    const r = whRig({
+      objects: (inner) => ({
+        ...inner,
+        getObject: (p, o) => {
+          if (down.on && p === REF) throw new Error("store down");
+          return inner.getObject(p, o);
+        },
+      }),
+    });
+    await putRef(r);
+    down.on = true;
+    await refused(r, await dep(r), 503, "unavailable");
+  });
+
   it("a backend that cannot resolve the key is 503 unavailable, nothing deploys and its text is dropped", async () => {
     const r = await ready();
     r.flags.failResolve = true;
@@ -312,6 +328,19 @@ describe("item 3: only the verb's owner sets, keeps or clears verify", () => {
       await assertProblem(res, 403, "forbidden");
       assert.deepEqual(await verbRecord(r), before, what + " changed nothing");
     }
+  });
+
+  it("a writer who is not the owner cannot send verify=none, gated verb or not", async () => {
+    const r = await setup();
+    assert.equal((await plain(r)).status, 201);
+    await bobMayWrite(r);
+    const before = await verbRecord(r);
+    const res = await dep(r, {
+      as: "bob",
+      over: { verify: "none", verify_secret: undefined, exec: undefined },
+    });
+    await assertProblem(res, 403, "forbidden");
+    assert.deepEqual(await verbRecord(r), before, "the record is unchanged");
   });
 
   it("item 1 comes before item 3: a non-owner's invalid deployment is 400", async () => {
@@ -371,6 +400,36 @@ describe("a replacement that keeps verify re-checks the reference", () => {
     assert.deepEqual(await verbRecord(r), before);
   });
 
+  // A record another host wrote can hold a gate this host's own deploy would have refused (H§http-webhooks item 1).
+  for (const [name, change] of [
+    ["a kind that is not action", { kind: "function" }],
+    ["a redirect grant", { httpVerb: { redirects: "same-origin" } }],
+  ] as [string, Record<string, unknown>][]) {
+    it("PUT code over a gated record with " + name + " is 400 and keeps the record", async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      const rec = (await verbRecord(r)) as NonNullable<Awaited<ReturnType<typeof verbRecord>>>;
+      const decl = rec.declarations as Record<string, unknown>;
+      const hv = { ...(decl.httpVerb as object), ...((change.httpVerb as object) ?? {}) };
+      const { version: v, ...bare } = rec;
+      await r.innerVerbs.put?.({ ...bare, declarations: { ...decl, ...change, httpVerb: hv } }, v);
+      const before = await verbRecord(r);
+      await assertProblem(await putCode(r, PATH, { as: "alice", src: NEW }), 400, "invalid-input");
+      assert.deepEqual(await verbRecord(r), before);
+    });
+  }
+
+  it("PUT code over a gated record with no owner is 400 and keeps the record", async () => {
+    const r = await ready({ configured: false });
+    assert.equal((await dep(r)).status, 201);
+    const rec = (await verbRecord(r)) as NonNullable<Awaited<ReturnType<typeof verbRecord>>>;
+    const { version: v, ...bare } = rec;
+    await r.innerVerbs.put?.({ ...bare, owner: null }, v);
+    const before = await verbRecord(r);
+    await assertProblem(await putCode(r, PATH, { as: null, src: NEW }), 400, "invalid-input");
+    assert.deepEqual(await verbRecord(r), before);
+  });
+
   it("a reference the owner deleted refuses the replacement with secret-denied", async () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
@@ -401,6 +460,17 @@ describe("warnings for a shared secret (H§http-webhooks)", () => {
       ),
       JSON.stringify(w),
     );
+  });
+
+  it("a reference that lists one route twice carries none: routes are counted, not entries", async () => {
+    const r = whRig();
+    await putRef(r, {
+      verifiers: listing({ route: ROUTE, owner: "alice" }, { route: ROUTE, owner: "bob" }),
+    });
+    const res = await dep(r);
+    assert.equal(res.status, 201, await res.clone().text());
+    const w = await warningsOf(res);
+    assert.ok(w === undefined || (Array.isArray(w) && w.length === 0), JSON.stringify(w));
   });
 
   it("a reference that lists one route carries none", async () => {

@@ -28,6 +28,7 @@ type Opts = {
   failResolve?: boolean;
   objectBinding?: "implicit" | "strict";
   configured?: boolean;
+  objects?: NonNullable<Parameters<typeof rig>[0]>["objects"];
 };
 
 export function whRig(o: Opts = {}) {
@@ -48,6 +49,7 @@ export function whRig(o: Opts = {}) {
     ...(o.webhooks === null ? {} : { webhooks: o.webhooks ?? { ledger: durableLedger() } }),
     ...(o.objectBinding ? { objectBinding: o.objectBinding } : {}),
     ...(o.configured === undefined ? {} : { configured: o.configured }),
+    ...(o.objects ? { objects: o.objects } : {}),
   });
   return Object.assign(r, { b, flags, runner });
 }

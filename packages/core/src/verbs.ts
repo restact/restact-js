@@ -622,13 +622,15 @@ function webhookParams(
 ): HookParams | Response {
   const v = q.get("verify");
   const s = q.get("verify_secret");
+  // A server never ignores a parameter (core draft, "Unrecognized parameters"), and leaving out verify keeps the stored
+  // reference, so a lone verify_secret could only be ignored.
   if (v === null) {
     return s === null
       ? { mode: "absent" }
       : bad("verify_secret", "parameter verify_secret needs verify");
   }
   if (v === "none") {
-    // Open: Q5 (see ADR 0032): none on an ungated verb is a no-op, with a secret a 400, and it drops http with the gate.
+    // Open: an open question on #76 (Q5): none on an ungated verb is a no-op, with a secret a 400, and it drops http with the gate.
     return s === null
       ? { mode: "none" }
       : bad("verify_secret", "parameter verify_secret is not used with verify=none");
@@ -654,6 +656,23 @@ function webhookParams(
   return { mode: "set", scheme: v as Scheme, secret: s };
 }
 
+// Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
+function keptRecordInvariants(cur: VerbRecord): Response | undefined {
+  const d = cur.declarations as Record<string, unknown> | null;
+  if (d?.kind !== "action") return bad("kind", "a webhook verb must be an action");
+  const hv = d.httpVerb as Record<string, unknown> | undefined;
+  if ((hv?.redirects ?? "none") !== "none") {
+    return bad("redirects", "a webhook verb must have redirects=none");
+  }
+  if (cur.owner === null) {
+    return bad(
+      "verb",
+      "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
+    );
+  }
+  return undefined;
+}
+
 const withoutVerify = (h: unknown): Record<string, Json> | undefined => {
   if (typeof h !== "object" || h === null || Array.isArray(h)) return undefined;
   const { verify: _v, ...rest } = h as Record<string, Json>;
@@ -661,7 +680,7 @@ const withoutVerify = (h: unknown): Record<string, Json> | undefined => {
 };
 
 // Items 1 (the part that reads the stored policy) and 4 over the verify a record is about to hold or keep.
-// Open: Q2 (see ADR 0032): these run after VALIDATE, which ADR 0015 puts before any store call.
+// Open: an open question on #76 (Q2): these run after VALIDATE, which ADR 0015 puts before any store call.
 async function keepChecks(
   ctx: VerbsCtx,
   p: Principal,
@@ -698,7 +717,7 @@ async function gateOf(
     base = http;
   } else if (hook.mode === "absent" && typeof cv === "object") {
     // A replacement that omits verify keeps the scheme, the reference and the HTTP declaration (ADR 0032 section 4).
-    // Open: Q8 (see ADR 0032): the response does not name what was kept.
+    // Open: an open question on #76 (Q8): the response does not name what was kept.
     ({ scheme, secret } = cv);
     if (a.httpParam && !http) return bad("http", "a webhook verb must be deployed with http=true");
     base = a.httpParam
@@ -1148,7 +1167,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (cv === "unreadable") return unavailable(ctx.dl);
       // Only the owner sets, keeps or clears `verify` (ADR 0032 section 4, item 3); a malformed one is judged below.
       const keeps = hook.mode === "absent" && typeof cv === "object";
-      if (hook.mode === "set" || (hook.mode === "none" && cv !== undefined) || keeps) {
+      if (hook.mode === "set" || hook.mode === "none" || keeps) {
         if (p.sub !== cur.owner) return forbidden(ctx);
       }
       // Only the owner may change the policy, so a write-grantee's `exec` is refused (§deployment, §security).
@@ -1293,8 +1312,11 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       const held = cur && (!ctx.webhooks || cv === "malformed") ? verifyHeld(cur, ctx) : undefined;
       if (held) return held;
       if (cur && typeof cv === "object") {
-        // A replacement keeps verify (ADR 0032 section 4): the owner alone, and the reference is checked again.
+        // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
+        // the reference is checked again.
         if (p.sub !== cur.owner) return forbidden(ctx);
+        const broken = keptRecordInvariants(cur);
+        if (broken) return broken;
         const kept = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
         if (kept instanceof Response) return kept;
       }

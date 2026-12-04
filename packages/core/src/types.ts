@@ -138,8 +138,7 @@ export interface ArtifactStore {
   put(key: string, bytes: Uint8Array, opts?: CallOpts): MaybePromise<void>;
 }
 
-// ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a
-// ledger reads no clock.
+// ADR 0032: the options of webhook verification and the record the audit hook gets.
 export type WebhookAudit = { route: string; scheme: string; reason: string };
 export type WebhooksOptions = {
   ledger: RequestLedger;
@@ -147,6 +146,8 @@ export type WebhooksOptions = {
   deliveriesPerDay?: number;
   audit?: (record: WebhookAudit) => void;
 };
+// ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a
+// ledger reads no clock.
 export type LedgerKind = "idempotency" | "webhook";
 export type LedgerReplay = { status: number; headers: [string, string][]; body: Uint8Array };
 export type IdempotencyOptions = {

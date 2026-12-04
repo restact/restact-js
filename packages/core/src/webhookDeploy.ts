@@ -60,7 +60,7 @@ export function checkWebhooks(
     ledger: l as RequestLedger,
     maxBytes: (maxBytes as number | undefined) ?? maxInput,
     deliveriesPerDay: (deliveriesPerDay as number | undefined) ?? DEFAULT_DELIVERIES_PER_DAY,
-    ...(audit ? { audit: audit as WebhooksCtx["audit"] as NonNullable<WebhooksCtx["audit"]> } : {}),
+    ...(audit ? { audit: audit as NonNullable<WebhooksCtx["audit"]> } : {}),
   };
 }
 
@@ -115,7 +115,7 @@ type Reader = {
 };
 
 // Item 4 of section 4, first refusal that applies. The route is written as discovery writes it and the deployer's
-// subject is compared byte for byte. Returns the number of routes the reference lists.
+// subject is compared byte for byte. Returns the number of distinct routes the reference lists.
 export async function checkReference(
   ctx: Reader,
   p: Principal,
@@ -128,7 +128,7 @@ export async function checkReference(
   const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
   if (got === FAIL) return unavailable(ctx.dl);
   // An absent reference, an unreadable one and a stored policy that does not parse answer alike.
-  // Open: Q6 (see ADR 0032)
+  // Open: an open question on #76 (Q6).
   const d = got === undefined ? undefined : decide(got, p);
   if (!got || !d?.canRead) return refuse("secret-denied");
   const listed = verifiersOf(got.members.verifiers, route, p.sub);
@@ -174,5 +174,7 @@ function verifiersOf(
       typeof o.owner === "string"
     );
   });
-  return mine.some((e) => e.route === route && e.owner === owner) ? mine.length : undefined;
+  return mine.some((e) => e.route === route && e.owner === owner)
+    ? new Set(mine.map((e) => e.route)).size
+    : undefined;
 }

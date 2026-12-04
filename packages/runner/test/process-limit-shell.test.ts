@@ -423,15 +423,20 @@ for (const sh of SHELLS) {
     "6a.L27 under " + sh.label + " ulimit -s 8192 is the call right after ulimit -c 0",
     OPTS,
     async () => {
-      // The shim logs each call and passes it on; the run starts the child, so every call succeeded.
-      const shim = 'ulimit() { printf "ulimit-call %s\\n" "$*" >&2; command ulimit "$@"; }';
-      const r = await run(argvWith(sh.cmd, [], shimmed(shim), skipInput()));
-      assertStarted0(r);
-      const calls = r.stderr
-        .split("\n")
-        .filter((l) => l.startsWith("ulimit-call "))
-        .map((l) => l.slice("ulimit-call ".length));
-      assert.deepEqual(calls, ["-d 917504", "-t 300", "-c 0", "-s 8192"]);
+      // limit.sh runs every ulimit call with 2>/dev/null, so the shim logs to a file in the test's own directory.
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-ulog-")));
+      try {
+        const log = join(dir, "calls");
+        const shim = 'ulimit() { printf "%s\\n" "$*" >> "' + log + '"; command ulimit "$@"; }';
+        const r = await run(argvWith(sh.cmd, [], shimmed(shim), skipInput()));
+        assertStarted0(r);
+        const calls = readFileSync(log, "utf8")
+          .split("\n")
+          .filter((l) => l !== "");
+        assert.deepEqual(calls, ["-d 917504", "-t 300", "-c 0", "-s 8192"]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
   );
 }

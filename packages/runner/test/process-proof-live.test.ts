@@ -174,7 +174,6 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
         "state",
         "the canary answered the state probe before V0 was read: " + show(s),
       );
-      if (s.k !== "state") return;
       const f = found[i] as { pid: number };
       const stack = /^Max stack size\s+(\S+)\s+(\S+)/m.exec(
         readFileSync(`/proc/${String(f.pid)}/limits`, "utf8"),

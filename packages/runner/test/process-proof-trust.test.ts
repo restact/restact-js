@@ -295,7 +295,10 @@ describe("6a.R24 judgeGrowRoom(limit, stop, v0): a canary whose start leaves no 
   test("the refusal's text says the canary counted its start and had no room, not that it stopped growing", () => {
     const r = judgeGrowRoom(L, 184_549_376, 704_593_921) as Refusal;
     const text = refusalText(r);
-    assert.match(text, /a canary counts 704593921 bytes of its data limit once its threads are up/);
+    assert.match(
+      text,
+      /a canary counts 704593921 bytes \(672 MiB\) of its data limit once its threads are up/,
+    );
     assert.ok(!text.includes("stopped growing"), text);
   });
 });

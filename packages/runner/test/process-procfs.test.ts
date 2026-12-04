@@ -783,6 +783,7 @@ test("6a.P18 keys named like Object.prototype members in the text change nothing
     "data",
     "fileSize",
     "processes",
+    "stack",
   ]);
   assert.equal(JSON.stringify(Object.getOwnPropertyNames(Object.prototype).sort()), before);
   assert.equal(({} as Record<string, unknown>).inactiveFile, undefined);

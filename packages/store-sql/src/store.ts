@@ -436,11 +436,22 @@ export function sqlStore(
     },
   };
 
+  // The writers sit in `extra`; only a string counts, so a malformed row reads as unrecorded (not owned).
+  const writers = (r: Row): { codeBy?: string; declBy?: string } => {
+    if (r.extra == null) return {};
+    const x = json(r.extra) as { codeBy?: unknown; declBy?: unknown } | null;
+    return {
+      ...(typeof x?.codeBy === "string" ? { codeBy: x.codeBy } : {}),
+      ...(typeof x?.declBy === "string" ? { declBy: x.declBy } : {}),
+    };
+  };
+
   const header = (r: Row): VerbHeader => ({
     pattern: r.pattern as string,
     name: r.name as string,
     declarations: json(r.declarations) as VerbHeader["declarations"],
     ...access(r),
+    ...writers(r),
   });
 
   const verbBody = (rec: Omit<VerbRecord, "version">) => {
@@ -577,7 +588,7 @@ export function sqlStore(
         () =>
           then(
             all(
-              `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
+              `SELECT pattern, name, declarations, owner, policy, version, extra FROM ${verbs} WHERE ns = ? ` +
                 "AND (pattern = ? OR pattern = ? OR (pattern >= ? AND pattern < ?)) " +
                 (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
                 "ORDER BY name, pattern LIMIT ?",
@@ -596,7 +607,7 @@ export function sqlStore(
         () =>
           then(
             all(
-              `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
+              `SELECT pattern, name, declarations, owner, policy, version, extra FROM ${verbs} WHERE ns = ? ` +
                 (verb === undefined ? "" : "AND name = ? ") +
                 (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
                 "ORDER BY name, pattern LIMIT ?",

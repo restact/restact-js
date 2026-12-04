@@ -120,7 +120,7 @@ names (ADR 0011 section 2), and `grants` does not repeat it.
 - `http` is whether `httpVerbs` is set.
 - `identity` is whether the core's `identity` option is configured (ADR 0028 section 2). The ceiling has no identity
   member and refuses one.
-- `query` is whether reads bind and the ObjectStore has `scan` (ADR 0031). It is the same on both tiers.
+- `query` is whether reads bind and the ObjectStore has `scan` (ADR 0031). It does not depend on whether object is `full` or `read`.
 
 | Runner                            | ObjectStore                          | VerbStore | Object |
 | --------------------------------- | ------------------------------------ | --------- | ------ |

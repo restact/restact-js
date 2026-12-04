@@ -16,16 +16,17 @@ The core applies the request checks below, serves the object data plane, deploy 
 ## Discovery document
 
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
-version of the companion extension the document targets), `features` (`query-input` always; `conditional-requests`, `data-plane`,
-`atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes` and `property-inheritance`
-while the ObjectStore is writable; `object-data-read` and `object-self-path` wherever reads bind, and
-`object-data-access`, `object-cas` and `object-remove` under the full tier (see [Grant ceiling](#grant-ceiling));
+version of the companion extension the document targets), `features` (`query-input` always; `conditional-requests`,
+`data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes` and
+`property-inheritance` while the ObjectStore is writable; `object-data-read` and `object-self-path` wherever reads
+bind, and `object-data-access`, `object-cas` and `object-remove` under the full tier (see
+[Grant ceiling](#grant-ceiling));
 `verb-object-query` wherever reads bind and the ObjectStore has `scan` (see [Query](#query)); `composition` where it is
 granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
 option; `caller-identity`, `identity-subject-kind` and `caller-groups` with the [`identity`](#caller-identity) option,
-`identity-real` with `discloseRealIdentity`, and `object-set-subject` with it under the full tier;
+`identity-real` with `discloseRealIdentity`, and `object-set-subject` with the `identity` option under the full tier;
 `secrets-management` with the `secrets` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
@@ -215,7 +216,9 @@ nothing does. For object:
 | any, with `grants.object: "deny"` | any                                  | any       | `none` |
 
 The tokens follow the tier: `object-data-read` and `object-self-path` under `full` and `read`, and `object-data-access`,
-`object-cas` and `object-remove` under `full` alone. `composition` is advertised when compose is granted. A verb that
+`object-cas` and `object-remove` under `full` alone. `verb-object-query` is advertised under `full` and `read` where the
+ObjectStore has `scan`, and `object-set-subject` under `full` with the `identity` option. `composition` is advertised
+when compose is granted. A verb that
 `requires` a token the host does not advertise is `501`. A verb that writes can declare `requires=object-data-access`,
 which a read-tier host refuses.
 

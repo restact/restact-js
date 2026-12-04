@@ -126,7 +126,8 @@ describe("a non-reader's answer equals the absent-path answer", () => {
     r.spy.calls.length = 0;
     await r.call("PUT", PATH, { as: "bob", body: { n: 2 }, headers: { "if-none-match": "*" } });
     await r.call("DELETE", PATH, { as: "bob", headers: { "if-match": '"x"' } });
-    assert.deepEqual(r.spy.calls, ["getAccess", "getAccess"]);
+    // The PUT runs the free path's ancestor guard (one foreignBelow, independent of the stored object); no member read.
+    assert.deepEqual(r.spy.calls, ["getAccess", "foreignBelow", "getAccess"]);
   });
 
   it("the caller who may read the same object still gets 403, so the loop above separates the two", async () => {

@@ -685,15 +685,8 @@ async function put(
   }
   if (body.tooLarge) return problem(413, "object-too-large");
   const mount = ctx.secrets?.isMount(path) === true;
-  if (asFree && acc && !mount) {
-    // A free path would be a create by the caller, so a caller at a cap gets its 429, not a 404 that tells an existing
-    // object from an absent one (ADR 0033 section 8). The read is of the caller's own figure.
-    const dims = await objectsOver(ctx, p.sub, 1, () => sizeOf(body.members));
-    if (dims === FAIL) return unavailable(ctx.dl);
-    return dims.length > 0 ? quotaProblem(dims) : notFound(ctx);
-  }
-  // At a mount path a refused non-reader runs the free path's checks below as the creator, so no refusal tells an
-  // existing object from an absent one; it ends in not-found where a create would succeed.
+  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, so no refusal
+  // tells an existing object from an absent one; it ends in not-found only where a create would succeed.
   const phantom = asFree && !!acc;
   const absent = !acc || phantom;
   // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner

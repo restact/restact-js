@@ -326,13 +326,18 @@ export function objectImport(
     // A free path is a create by the caller, so where it would succeed and the caller's figure is full the answer is
     // the quota's (ADR 0033 section 8). A held write is checked at its commit.
     if (hold) return "not-found";
-    return after(
-      objectsOver(ctx, p.sub, 1, () => size),
-      (dims) => {
-        if (dims === FAIL) throw down();
-        return dims.length > 0 ? dims : "not-found";
-      },
-    );
+    // A free path runs the ancestor-creation guard before the quota, so a non-reader gets its 409 as well.
+    return after(cas ? "clear" : foreignCheck(ctx, p, `/${at}`), (c) => {
+      if (c === "lost") throw down();
+      if (c === "claimed") return "ancestor-claim";
+      return after(
+        objectsOver(ctx, p.sub, 1, () => size),
+        (dims) => {
+          if (dims === FAIL) throw down();
+          return dims.length > 0 ? dims : "not-found";
+        },
+      );
+    });
   };
 
   // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the frame's buffer for `at`, and

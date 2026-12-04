@@ -473,7 +473,7 @@ Writes:
   `json` `"s"` stores `s` and reads back as `text`; `text` `{"a":1}` stores a string.
 - stub: members after the write at exactly `maxObjectBytes` pass, one byte over is `object-too-large` and nothing is
   buffered; a non-reader without `write` gets what the same call gets at a free path: `object-too-large` for an
-  oversize value or name, else `not-found`.
+  oversize value or name, `ancestor-claim` under strict binding where a free path would refuse, else `not-found`.
 - stub: a read-only store answers every write `unsupported-feature`; `object=deny` gives `forbidden` before
   `forbidden-side-effect`.
 - stub: each of steps 1 to 6 refuses with no store call, in the order of section 6.

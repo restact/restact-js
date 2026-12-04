@@ -298,8 +298,10 @@ Uploaded components:
   ETag is computed by the core, so a value cannot choose it.
 - A request: the core validates the path and makes every refusal that does not depend on stored data before
   any store call, so a store never sees a refused path. It reads owner and policy, decides authority, and only
-  then checks preconditions and size and writes, so a non-reader's answer does not depend on the members, and
-  with `getAccess` its time does not either. Every write is tied to the version its authority was decided on,
+  then checks preconditions and size and writes. A non-reader's answer does not depend on the stored members: a
+  write it may not make runs the checks a create at a free path runs (the body measured as stored, the policy, the
+  ancestor-creation guard under strict binding, the owner quota) and is `404` only where that create would succeed.
+  With `getAccess` its time does not depend on the stored members either. Amended 2026-12-04, for #404. Every write is tied to the version its authority was decided on,
   and only a store with atomic conditional writes is written, so a caller racing another's create cannot take
   ownership.
 - A deployer: every registration is tied to the version its authority was decided on, so one racing another

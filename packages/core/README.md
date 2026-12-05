@@ -1481,8 +1481,7 @@ declarations (`http`, `verify`, `verify_secret`; `http` is left out when the red
 A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside visible ASCII, space and tab
 (`0x20` to `0x7e` and `0x09`) is `malformed-header`, wherever it appears, ignored elements included.
 `meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
-while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`. The design is in
-[ADR 0032](../../docs/decisions/0032-webhook-verification.md).
+while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
 
 ### Deliveries
 
@@ -1508,8 +1507,10 @@ reaches none after it:
 The claim is accepted when the verb answered below `400` and its writes committed, and released when no write can have
 landed (an error return, a status of `400` or more, a trap, a limit, or a commit refused before its first store write), so
 the sender's retry runs again. Where a write may have landed and the commit did not complete, it is accepted, and a
-redelivery is answered as a replay. A verified delivery's writes are not refused for want of a credential; the object's
-`$policy` decides what the anonymous principal may write.
+redelivery is answered as a replay. A verified delivery runs as the anonymous caller and relaxes nothing, so on a host
+with authentication configured its verb may not write objects: the write is refused `401` `unauthorized`, as an
+anonymous caller's is, and the claim is released. Where no authentication is configured, the object's `$policy` decides
+what the anonymous principal may write.
 
 A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
 `invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless

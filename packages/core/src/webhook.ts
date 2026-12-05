@@ -49,7 +49,7 @@ export const KEY_FLOOR = 16;
 const MAC_BYTES = 32;
 const TOLERANCE_SECS = 300n;
 const TIMESTAMP_RETAIN_MS = 360_000;
-const GITHUB_RETAIN_MS = 72 * 3_600_000;
+export const GITHUB_RETAIN_MS = 72 * 3_600_000;
 
 const enc = new TextEncoder();
 const TIMESTAMP = /^[0-9]{1,19}$/;

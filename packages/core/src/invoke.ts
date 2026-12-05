@@ -644,17 +644,7 @@ async function runFrame(
   const fr = httpFrame(ctx, rec, eff, view, record);
   // The frame's deadline starts at the runner call, so a component's build does not use it up.
   let frameEnd = performance.now() + deadlineMs;
-  const objects = objectImport(
-    ctx,
-    rec,
-    eff,
-    record,
-    route.pattern,
-    p,
-    () => frameEnd,
-    ownChain,
-    verified !== undefined,
-  );
+  const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd, ownChain);
   // One id for the frame's driver call, so an operator's executor event names this route, owner and caller.
   let exec: ReturnType<typeof ctx.executors.begin> | undefined;
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;

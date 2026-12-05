@@ -12,6 +12,7 @@ import type { Secrets } from "./secrets.ts";
 import type { ObjectStore } from "./types.ts";
 import {
   type AuditReason,
+  GITHUB_RETAIN_MS,
   importKey,
   KEY_FLOOR,
   keyBytes,
@@ -41,7 +42,13 @@ export type DeliveryInput = {
 };
 // What steps 4 to 6 hand to step 7: the verified bytes, the replay scope (a digest, never the MAC) and how long the
 // claim is kept (ADR 0032 section 6).
-export type Verified = { body: Uint8Array; scope: string; retainUntil: number };
+export type Verified = {
+  body: Uint8Array;
+  scope: string;
+  retainUntil: number;
+  // Set where the scheme signs no timestamp: the retention then runs from the accept.
+  retainFloorMs?: number;
+};
 export type DeliveryVerifier = {
   // Steps 1 and 2: the bounded body, or the refusal.
   preflight(input: DeliveryInput): Promise<Response | { body: Uint8Array }>;
@@ -351,6 +358,7 @@ export function createDeliveryVerifier(o: {
       body,
       scope: await replayScope(route, v.secret, computed),
       retainUntil: retainUntilMs(parsed, t),
+      ...(parsed.timestamp === undefined ? { retainFloorMs: GITHUB_RETAIN_MS } : {}),
     });
 
     // Step 6.

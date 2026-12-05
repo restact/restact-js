@@ -24,7 +24,7 @@ export type WebhooksConfig = {
   deliveriesPerDay: number;
   // The caps of every delivery's ledger claim, counted among deliveries only (ADR 0032 section 1).
   caps: LedgerCaps;
-  // When the ledger's sweep last started, shared with idempotency's sweeper through sweepOnce.
+  // When the ledger's sweep last started; the sweepOnce function is idempotency's, the state is this option's own.
   sweep: { last: number };
   audit?: (r: WebhookAudit) => void;
 };

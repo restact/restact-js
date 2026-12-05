@@ -6,10 +6,9 @@ import { calls } from "./compose.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
-import { pipeRig, ready } from "./webhookPipeline.helpers.ts";
+import { keyReads, pipeRig, ready } from "./webhookPipeline.helpers.ts";
 
 const DETAIL = "this verb accepts only signed deliveries at its own route";
-const keyOps = (r: ReturnType<typeof pipeRig>) => r.b.ops.filter((o) => o.op === "resolve").length;
 const childRuns = (r: ReturnType<typeof pipeRig>) =>
   r.runs.filter((x) => x.source !== "PARENT").length;
 
@@ -17,6 +16,7 @@ describe("a composed call to a gated verb", () => {
   it("is 403 forbidden at the child, passed up, before the child runs, reads a key or claims", async () => {
     const r = pipeRig();
     await ready(r);
+    const deployReads = keyReads(r);
     r.run((_o, c) => {
       if (c.source !== "PARENT") return "ok";
       const imp = (
@@ -38,7 +38,7 @@ describe("a composed call to a gated verb", () => {
     assert.equal(b.detail, DETAIL);
     assert.equal(r.runs.length, 1, "only the parent ran (the intercept fired)");
     assert.equal(childRuns(r), 0);
-    assert.equal(keyOps(r), 0, "no key was read");
+    assert.equal(keyReads(r), deployReads, "no key was read beyond the deploy's");
     assert.equal(r.rec.claims.length, 0);
     assert.equal(r.audits.length, 0, "a call that is not a delivery is not audited as one");
   });
@@ -48,12 +48,13 @@ describe("core.invoke of a gated verb", () => {
   it("is 403 forbidden with the gate's detail and never runs", async () => {
     const r = pipeRig();
     await ready(r);
+    const deployReads = keyReads(r);
     const out = await r.core.invoke("a/b:v", new Uint8Array(), { principal: who("alice") });
     assert.equal(out.ok, false);
     if (out.ok) return;
     assert.deepEqual([out.status, out.code, out.detail], [403, "forbidden", DETAIL]);
     assert.equal(r.runs.length, 0);
-    assert.equal(keyOps(r), 0);
+    assert.equal(keyReads(r), deployReads, "no key was read beyond the deploy's");
     assert.equal(r.rec.claims.length, 0);
   });
 

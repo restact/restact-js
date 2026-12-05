@@ -28,6 +28,8 @@ export type Opts = {
   idempotency?: unknown;
   objects?: (inner: ObjectStore) => ObjectStore;
   mcp?: true;
+  // false is an open host: no provider is configured, so the anonymous principal may write (the object's policy decides).
+  configured?: boolean;
 };
 
 export function pipeRig(o: Opts = {}) {
@@ -45,6 +47,7 @@ export function pipeRig(o: Opts = {}) {
     ...(o.idempotency === undefined ? {} : { idempotency: o.idempotency }),
     ...(o.objects ? { objects: o.objects } : {}),
     ...(o.mcp ? { mcp: true as const } : {}),
+    ...(o.configured === undefined ? {} : { configured: o.configured }),
   });
   // One entry per run of the verb: its input bytes. A test that expects no run asserts this stays empty.
   const runs: { input: Uint8Array; source: string }[] = [];
@@ -100,6 +103,8 @@ export async function patterned(r: PRig, pattern: string) {
   assert.notEqual(await r.innerVerbs.put?.({ ...bare, pattern } as never, null), false);
 }
 
+// Key reads so far. A test that expects none beyond the deploy's snapshots this after ready(), which reads the key once.
+export const keyReads = (r: PRig) => r.b.ops.filter((o) => o.op === "resolve").length;
 export const code = async (res: Response) =>
   ((await res.clone().json()) as { restact_code?: string }).restact_code;
 export const stored = async (r: PRig, path: string) => (await r.inner.getObject(path))?.members;

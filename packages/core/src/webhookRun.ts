@@ -28,7 +28,12 @@ export async function admitDelivery(
   const owner = rec.owner;
   const now = Date.now();
   sweepOnce(wh, now);
-  const held: Held = { scope: v.scope, holder: hex128(), retainUntil: v.retainUntil };
+  const held: Held = {
+    scope: v.scope,
+    holder: hex128(),
+    retainUntil: v.retainUntil,
+    ...(v.retainFloorMs === undefined ? {} : { retainFloorMs: v.retainFloorMs }),
+  };
   let a: LedgerAnswer | undefined;
   // Set only if the gate reached the store, so a gate that threw first releases nothing.
   let pending: unknown;

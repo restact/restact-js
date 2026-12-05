@@ -8,6 +8,9 @@ type Maybe<T> = T | Promise<T>;
 export type Settle = {
   scope: string;
   holder: string;
+  // The accept's own clock and retention; a release carries neither.
+  now?: number;
+  retainUntil?: number;
   result: LedgerReplay | undefined;
   // Whether the request's signal was already aborted when the core called, so a test can tell a bound of its own from the request's.
   aborted: boolean | undefined;
@@ -45,6 +48,8 @@ export function recordingLedger(
       accepts.push({
         scope,
         holder,
+        now,
+        retainUntil,
         result,
         aborted: opts?.signal?.aborted,
         hadSignal: opts?.signal !== undefined,

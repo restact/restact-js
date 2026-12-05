@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { replayScope } from "../src/webhook.ts";
 import { assertProblem } from "./helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
+import { text } from "./object.helpers.ts";
 import { macOf, SCHEMES, signed } from "./webhookDelivery.helpers.ts";
 import {
   BODY,
@@ -38,9 +39,9 @@ describe("a genuine delivery runs the verb once, as anonymous, on the verified b
 
   // The credential on the request is not the run's principal, so a verb a bearer could write through cannot.
   it("runs as anonymous whatever credential the request carries", async () => {
-    const r = pipeRig();
+    const r = pipeRig({ configured: false });
     await ready(r, { policy: { read: ["public"], write: ["sub:alice"] } });
-    r.run((o) => o.set?.("hit", "by-alice"));
+    r.run((o) => o.set?.("hit", text("by-alice")));
     const res = await send(r, { as: "alice" });
     assert.equal(
       res.status >= 400,
@@ -51,9 +52,9 @@ describe("a genuine delivery runs the verb once, as anonymous, on the verified b
   });
 
   it("the control: the same verb writes where anonymous may", async () => {
-    const r = pipeRig();
+    const r = pipeRig({ configured: false });
     await ready(r, { policy: PUBLIC });
-    r.run((o) => o.set?.("hit", "yes"));
+    r.run((o) => o.set?.("hit", text("yes")));
     const res = await send(r, { as: "alice" });
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal((await stored(r, "/a/b"))?.hit, "yes");
@@ -94,6 +95,53 @@ describe("the replay guard", () => {
     );
   });
 
+  // GitHub signs no timestamp, so its window runs from acceptance, not from verification (H§http-verify).
+  it("github: a run that takes time is retained 72 hours from its accept, not from its verification", async () => {
+    const r = pipeRig({ scheme: "github" });
+    await ready(r);
+    r.run(async () => {
+      await new Promise((res) => setTimeout(res, 25));
+      return "ok";
+    });
+    assert.equal((await send(r)).status, 200);
+    await r.rec.until(() => r.rec.accepts.length >= 1, 1500, "the accept");
+    const a = r.rec.accepts[0];
+    assert.ok(a?.now !== undefined && a.retainUntil !== undefined);
+    assert.ok(
+      a.retainUntil >= a.now + 72 * 3600_000,
+      `${a.retainUntil - a.now} ms from the accept`,
+    );
+  });
+
+  it("stripe: a timestamped delivery keeps its signed window at accept", async () => {
+    const r = pipeRig({ scheme: "stripe" });
+    await ready(r);
+    const t = Math.floor(Date.now() / 1000);
+    assert.equal((await send(r, { t })).status, 200);
+    await r.rec.until(() => r.rec.accepts.length >= 1, 1500, "the accept");
+    assert.equal(r.rec.accepts[0]?.retainUntil, t * 1000 + 360_000);
+  });
+
+  for (const scheme of ["stripe", "standard-webhooks"] as const) {
+    it(`${scheme}: the same delivery with an extra junk v1 candidate is still a replay (the scope hashes the computed MAC)`, async () => {
+      const r = pipeRig({ scheme });
+      await ready(r);
+      const t = Math.floor(Date.now() / 1000);
+      const sig = signed(scheme, KEY, BODY, { t, id: "msg_1" });
+      assert.equal((await send(r, { t, headers: sig })).status, 200);
+      const [field] = Object.entries(sig).filter(([k]) => /signature/i.test(k));
+      assert.ok(field, "a signature field");
+      // A well-formed length, so the scheme keeps it as a candidate beside the genuine one.
+      const junk =
+        scheme === "stripe"
+          ? `${field[1]},v1=${"0".repeat(64)}`
+          : `${field[1]} v1,${Buffer.alloc(32).toString("base64")}`;
+      const again = await send(r, { t, headers: { ...sig, [field[0]]: junk } });
+      assert.equal(again.headers.get("restact-webhook-replay"), "1", await again.clone().text());
+      assert.equal(r.runs.length, 1);
+    });
+  }
+
   for (const scheme of SCHEMES) {
     it(`${scheme}: the same delivery again is 200, empty, marked a replay, and the verb does not run`, async () => {
       const r = pipeRig({ scheme });
@@ -127,13 +175,19 @@ describe("the replay guard", () => {
     const gate = new Promise<void>((res) => {
       open = res;
     });
+    // The verb says when it has started, so the duplicate is sent while the first is provably in flight.
+    let began!: () => void;
+    const started = new Promise<void>((res) => {
+      began = res;
+    });
     r.run(async () => {
+      began();
       await gate;
       return "ok";
     });
     const t = Math.floor(Date.now() / 1000);
     const first = send(r, { t });
-    await r.rec.until(() => r.runs.length === 1, 5000, "the first run");
+    await started;
     const dup = await send(r, { t });
     await assertProblem(dup, 409, "conflict");
     assert.deepEqual(
@@ -145,6 +199,14 @@ describe("the replay guard", () => {
     assert.equal((await first).status, 200);
     const later = await send(r, { t });
     assert.equal(later.headers.get("restact-webhook-replay"), "1");
+  });
+
+  // A core with only webhooks has no idempotency request to start the sweep, so a delivery starts it (H§http-verify).
+  it("a delivery starts the ledger sweep", async () => {
+    const r = pipeRig();
+    await ready(r);
+    assert.equal((await send(r)).status, 200);
+    await r.rec.until(() => r.rec.sweeps.length >= 1, 1500, "the sweep");
   });
 
   it("a full ledger is 503 unavailable, audited guard-full, and nothing runs", async () => {

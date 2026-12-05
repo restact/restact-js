@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { assertProblem } from "./helpers.ts";
 import { signed, WRONG_KEY } from "./webhookDelivery.helpers.ts";
-import { type PRig, patterned, pipeRig, ready, send } from "./webhookPipeline.helpers.ts";
+import { keyReads, type PRig, patterned, pipeRig, ready, send } from "./webhookPipeline.helpers.ts";
 
 // A stored requirement the server cannot meet makes step 3 refuse 501; the execute policy cannot, since a gated verb
 // admits anonymous.
@@ -29,7 +29,8 @@ describe("the order of the steps through the core", () => {
     const r = pipeRig({ webhooks: { maxBytes: 8 } });
     await ready(r);
     await unmeetable(r);
-    await assertProblem(await send(r, { body: new Uint8Array(64) }), 413, "too-large");
+    // The wire code is payload-too-large; "too-large" is the audit reason.
+    await assertProblem(await send(r, { body: new Uint8Array(64) }), 413, "payload-too-large");
     assert.deepEqual(
       r.audits.map((a) => a.reason),
       ["too-large"],
@@ -49,6 +50,7 @@ describe("the order of the steps through the core", () => {
   it("2 before 3: a delivery to a path that is not the record's pattern is 403 wrong-route", async () => {
     const r = pipeRig();
     await ready(r);
+    const deployReads = keyReads(r);
     await patterned(r, "e/{id}");
     const b = await assertProblem(await send(r, { path: "/e/x:v" }), 403, "forbidden");
     assert.equal(b.detail, "this verb accepts only signed deliveries at its own route");
@@ -56,15 +58,16 @@ describe("the order of the steps through the core", () => {
       r.audits.map((a) => a.reason),
       ["wrong-route"],
     );
-    assert.equal(r.b.ops.filter((o) => o.op === "resolve").length, 0, "no key was read");
+    assert.equal(keyReads(r), deployReads, "no key was read beyond the deploy's");
     none(r);
   });
 
   it("4 before 5: a missing field is refused before any key is read", async () => {
     const r = pipeRig();
     await ready(r);
+    const deployReads = keyReads(r);
     await assertProblem(await send(r, { headers: {} }), 403, "signature-invalid");
-    assert.equal(r.b.ops.filter((o) => o.op === "resolve").length, 0);
+    assert.equal(keyReads(r), deployReads, "no key was read beyond the deploy's");
     none(r);
   });
 

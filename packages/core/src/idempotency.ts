@@ -20,7 +20,8 @@ export type IdemCtx = {
   // Shared by every request of one core: the time of the last sweep started (#368).
   sweep: { last: number };
 };
-export type Held = { scope: string; holder: string; retainUntil: number };
+// retainFloorMs: a claim whose window runs from its acceptance (GitHub signs no timestamp) is kept at least this long from it.
+export type Held = { scope: string; holder: string; retainUntil: number; retainFloorMs?: number };
 export type Claim = { held: Held } | { answer: Response; replay: boolean };
 
 const MIN_RETENTION = 1000;
@@ -299,6 +300,9 @@ export function commitClaim(
   );
 }
 
+const retainAtAccept = (h: Held, now = Date.now()) =>
+  Math.max(h.retainUntil, now + (h.retainFloorMs ?? 0));
+
 // A webhook delivery's claim keeps no result (ADR 0032 section 6).
 export function acceptClaim(
   c: { ledger: RequestLedger },
@@ -306,7 +310,7 @@ export function acceptClaim(
   kind: LedgerKind,
 ): Promise<void> {
   return bounded((signal) =>
-    c.ledger.accept(kind, h.scope, h.holder, Date.now(), h.retainUntil, undefined, { signal }),
+    c.ledger.accept(kind, h.scope, h.holder, Date.now(), retainAtAccept(h), undefined, { signal }),
   );
 }
 

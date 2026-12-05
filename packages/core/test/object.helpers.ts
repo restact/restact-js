@@ -26,6 +26,8 @@ export type Obj = Record<string, ((...a: unknown[]) => unknown) | undefined> & {
   get?: (name: string) => unknown;
   getAt?: (path: string, name: string) => unknown;
 };
+// A verb result that is an empty output (a 204 answers with no body), which JSON never writes.
+export const EMPTY = Symbol("empty output");
 export type Fn = (o: Obj, c: StubCall) => unknown | Promise<unknown>;
 
 // Returned by a stub verb to end the invocation with this error, as a trap or an error return does.
@@ -74,6 +76,7 @@ export function objectRig(
           },
         });
         const v = await fn(strict, c);
+        if (v === EMPTY) return outOk("");
         const f = (v as Fail | undefined)?.fail;
         if (f && typeof f === "object") return outErr(f.code, f.message, f.minted);
         return outOk(JSON.stringify(v, (_k, x) => (x === undefined ? NONE : x)));

@@ -10,6 +10,10 @@ Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are un
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
 
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-04), for #76: sections 1, 5 and 7, a claim counts only the
+live entries of its own kind against the caps it passes, so webhook deliveries never refuse a keyed request. Ruled by
+Christopher Byrd, 2026-12-04.
+
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").
 
@@ -133,10 +137,12 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   records a claim for `holder` and answers `claimed`, unless the caps refuse it: then `full`, and nothing is
   recorded or discarded. On a present entry it answers `mismatch` when both fingerprints are present and differ, then
   `in-flight` for a live claim, or `done` with the stored result.
-- The caps count live entries (claimed or done, not expired). The owner's count and bytes and the total count and
-  bytes each stay at or below their cap. A claim reserves `reserveBytes` against both byte caps; `accept` replaces
-  the reservation with the stored result's size. A store may exceed a cap by at most the number of claims racing for
-  its last free place (section 7 of this record names store-sql's case); a sequential caller never sees one exceeded.
+- The caps count live entries (claimed or done, not expired) of the claim's own kind: the owner's entries of that kind
+  against the owner caps, and every entry of that kind against the total caps. For each kind, the owner's count and
+  bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against both byte
+  caps; `accept` replaces the reservation with the stored result's size. A store may exceed a cap by at most the number
+  of claims racing for its last free place (section 7 of this record names store-sql's case); a sequential caller never
+  sees one exceeded.
 - `accept` and `release` act only on a live claim held by `holder`, and answer `false` otherwise, so a holder whose
   claim lapsed and was claimed again cannot finish the newer claim. `accept` turns the claim into a done entry with an
   optional result and the given `retainUntil`; `release` removes it.
@@ -149,7 +155,8 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
 - `sweep`, when present, deletes at most `limit` expired entries and windows that `charge` refuses (two newer windows
   of the same owner); store-sql keeps one more (section 7). It never changes what `claim` or `charge` answers, so
   correctness never depends on it.
-- Kinds never see each other's entries: the same scope under two kinds is two entries. A future operator reset
+- Kinds never see each other's entries: the same scope under two kinds is two entries, and one kind's entries never
+  count against a claim of the other. A future operator reset
   removes `idempotency` entries and keeps `webhook` ones (P l.2140-2142, H l.1017-1020).
 
 The core passes every time (`now`, `leaseUntil`, `retainUntil`) from its own clock, so a store reads no clock.
@@ -244,7 +251,8 @@ amends ADR 0022 section 5 when accepted.
   reserves `maxResultBytes`, so the byte caps bound what the ledger can hold whatever the results turn out to be.
 
 A caller that fills its own caps gets `503` for its own keyed requests and for nobody else's until its entries
-expire. The total caps bound the ledger for all callers.
+expire. The total caps bound the keyed entries for all callers. Webhook deliveries count against ADR 0032's
+`webhooks.caps` alone, so they never fill these caps.
 
 ### 6. The replay
 
@@ -259,13 +267,15 @@ this feature, and none is added: `Restact-Webhook-Replay` belongs to `webhook-ve
 One table, `{prefix}ledger`, keyed by (`ns`, `kind`, `scope`), with `owner`, `holder`, `state`,
 `fingerprint`, `lease_until`, `retain_until`, `bytes`, `status`, `headers` (JSON text) and `body` (a blob
 column of its own, as ADR 0016's extension path requires for binary). An index on (`ns`, `owner`,
-`retain_until`) serves the owner caps. A second table, `{prefix}ledger_charge`, keyed by (`ns`, `owner`,
+`retain_until`) serves the owner caps, and the key's (`ns`, `kind`) prefix the total caps. A second table,
+`{prefix}ledger_charge`, keyed by (`ns`, `owner`,
 `win`), holds the counts of `charge`. The column is `win` because `window` is reserved on Postgres. The schema
 number in `meta` steps from 1 to 2 (ADR 0016 section 5); both tables are created with `IF NOT EXISTS`, so the step is
 safe to run again.
 
 `claim` is an insert-or-update conditioned on the existing row being expired or lapsed, with the cap checks as
-subqueries in the same statement, followed by a read of the row when nothing changed, which classifies the answer.
+subqueries in the same statement, each over the rows of the claim's `kind`, followed by a read of the row when nothing
+changed, which classifies the answer.
 SQLite and D1 serialise writers, so their caps are exact. Postgres at `READ COMMITTED` lets two racing claims both
 pass a count, so its caps can be exceeded by the number of claims racing for the last place; the contract allows that
 (section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `charge` is an
@@ -294,7 +304,7 @@ non-durable ledger is accepted here: the draft allows eviction, and a restart is
 | a request's key, guessed or stolen from another caller | nothing                                                      | the guesser's subject is in the scope, so its request is a new one and runs under its own authority                      |
 | a repeat after revocation                              | nothing                                                      | resolution and the execute policy run before the claim (section 3)                                                       |
 | the anonymous principal                                | nothing new                                                  | the key is ignored for it, so no shared identity replays a result to another caller                                      |
-| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound the ledger; reservations bound bytes before a result exists                         |
+| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound each kind's entries; reservations bound bytes before a result exists                |
 | a verb's code                                          | what its own outcome stores, once, for the caller who ran it | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
 | a verb that writes then fails                          | a second run on a repeat                                     | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
 | a payload swapped under one key                        | `422`                                                        | the fingerprint covers the method, the content type and the input                                                        |
@@ -340,7 +350,8 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
 - ADR 0009 section 6's "Idempotency-Key is ignored" holds only without the option. ADR 0023 section 5's README line
   that restact-js ignores the key changes to name the option and the `504` rule.
 - ADR 0022 section 5 gains a second bookkeeping exemption (section 4).
-- ADR 0032 adds the `webhook` kind's rules on the same seam; a host that sets both options can pass one ledger.
+- ADR 0032 adds the `webhook` kind's rules on the same seam; a host that sets both options can pass one ledger, and
+  each kind is counted against its own option's caps.
 
 ## Open questions
 

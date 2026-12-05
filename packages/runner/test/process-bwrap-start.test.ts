@@ -654,7 +654,10 @@ async function layoutOf(): Promise<SystemLayout> {
 }
 
 // One canary under the preset: the real launcherFor, spawnChild and awaitStart, the pair the proof itself uses.
-async function startOne(o: { taskLimit?: number; mode?: "test" | "skip" } = {}): Promise<Live> {
+// helloMs shortens the hello wait (awaitStart's windowMs; its default is 10 s) for a test that expects the timeout.
+async function startOne(
+  o: { taskLimit?: number; mode?: "test" | "skip"; helloMs?: number } = {},
+): Promise<Live> {
   needBwrap();
   const host = await hostFacts();
   const checked = checkProcessOptions({});
@@ -672,7 +675,8 @@ async function startOne(o: { taskLimit?: number; mode?: "test" | "skip" } = {}):
   };
   const spawned = await spawnX(spec);
   const { awaitStart } = await loadSpawn();
-  return { spawned, started: awaitStart(spawned, host), host, spec, taken: 0 };
+  const started = awaitStart(spawned, host, o.helloMs === undefined ? {} : { windowMs: o.helloMs });
+  return { spawned, started, host, spec, taken: 0 };
 }
 
 async function until<T>(f: () => T | undefined, ms: number, what: string): Promise<T> {
@@ -834,7 +838,7 @@ function fdLinks(pid: number): [number, string][] {
 }
 
 test(
-  "6b.C04 W2, 1 canary: no process in the sandbox holds the status pipe, descriptor 3 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
+  "6b.C04 W2, 1 canary: no process in the sandbox holds the status stream, descriptor 3 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
   W2,
   async () => {
     const live: Live[] = [];
@@ -845,19 +849,24 @@ test(
       const { node, init, childPid } = await judge(c, hello, await scan([hello]));
       assert.ok(!("code" in init), "judgeInit passes: " + show(init));
       const p = "/proc/" + String(node.pid);
-      // Node opens its own handles at the lowest free numbers, so a number proves nothing. The status pipe is known by its
+      // Node opens its own handles at the lowest free numbers, so a number proves nothing. The status stream is known by its
       // identity: the outer bubblewrap holds its descriptor 4 for the sandbox's life, and both ends share one inode.
-      const pipeLink = readlinkSync("/proc/" + String(c.spawned.pid) + "/fd/4");
-      assert.match(pipeLink, /^pipe:\[\d+\]$/, "the outer's descriptor 4 is the status pipe");
+      // Node hands bubblewrap the stream as a socket pair, so the link reads socket:[n] (pipe:[n] on another Node).
+      const streamLink = readlinkSync("/proc/" + String(c.spawned.pid) + "/fd/4");
+      assert.match(
+        streamLink,
+        /^(pipe|socket):\[\d+\]$/,
+        "the outer's descriptor 4 is the status stream",
+      );
       for (const [who, pid] of [
         ["the canary", node.pid],
         ["the sandbox init", childPid],
       ] as const) {
-        const leaks = fdLinks(pid).filter(([, link]) => link === pipeLink);
+        const leaks = fdLinks(pid).filter(([, link]) => link === streamLink);
         assert.deepEqual(
           leaks.map(([fd, link]) => "fd " + String(fd) + " -> " + link),
           [],
-          who + " (pid " + String(pid) + ") holds the status pipe " + pipeLink,
+          who + " (pid " + String(pid) + ") holds the status stream " + streamLink,
         );
       }
       assert.throws(
@@ -1043,22 +1052,28 @@ test(
 );
 
 test(
-  "6b.C07 W2, 1 canary at a task limit of 4 (an internal spec; Node does not start under 4 in bubblewrap): task-limit naming 4",
+  "6b.C07 W2, 1 canary at a task limit of 4 (an internal spec): a start timeout at hello, the command exec'd and not exited, canary-timeout",
   W2,
   async () => {
     const live: Live[] = [];
     await guarded(live, async () => {
-      // 4 tasks are the init, Node's main thread and two more, so Node's platform threads cannot all start, whatever the lazy
-      // pool does. The count inside the sandbox's user namespace holds only the sandbox's own tasks, so 11 lets Node reach ready.
-      const c = await startOne({ taskLimit: 4, mode: "skip" });
+      // Measured with bubblewrap 0.13.1 and Node 22.23.4: task limits 4 and 6 give no hello within 10 s, 8 to 11 give ready,
+      // and no value gives an exit. Node waits on its threads instead of exiting. https://github.com/stackumi/restact-js/issues/506
+      // The hello wait is 3 s here (startOne's helloMs), so the test costs less than the default 10 s.
+      const c = await startOne({ taskLimit: 4, mode: "skip", helloMs: 3_000 });
       live.push(c);
       const o = await c.started.outcome;
-      assert.equal(o.k, "exited", "Node does not start under 4 tasks: " + show(o));
-      if (o.k !== "exited") return;
-      const status = await c.spawned.status();
+      assert.deepEqual(
+        o,
+        { k: "timeout", step: "hello", ms: 3_000 },
+        "no hello under 4 tasks: " + show(o),
+      );
+      await childPidOf(c);
+      const status = c.spawned.statusNow();
       assert.ok(
-        status.k === "ok" && status.childPid !== undefined && status.exitCode !== undefined,
-        "the command ran and exited, so the stream has both members: " + show(status),
+        status.k === "ok" && status.childPid !== undefined && status.exitCode === undefined,
+        "the command was exec'd and has not exited, so the stream has a child-pid and no exit-code: " +
+          show(status),
       );
       const { shellInputOf } = await loadSpawn();
       const { readHostUserns } = await loadBwrapHost();
@@ -1067,16 +1082,15 @@ test(
         userNamespace: c.host.userNamespace,
         preset: { status, host: readHostUserns() },
       });
-      assert.deepEqual(codes(rs), ["task-limit"], show(rs));
-      assert.equal(val(rs[0], "taskLimit"), "4");
-      // The catalogue carries the child's stderr as the raw line when it wrote any.
-      const head = o.stderrHead;
-      assert.equal(
-        rs[0]?.raw,
-        head === "" ? undefined : head,
-        "the raw line is the child's stderr",
-      );
+      // A timeout is not an exited outcome, so neither task-limit nor a bwrap-* code applies.
+      assert.deepEqual(codes(rs), ["canary-timeout"], show(rs));
     });
+    // guarded has ended the sandbox: nothing carrying the canary's id is left.
+    assert.deepEqual(
+      holders(live[0]?.spawned.id as string),
+      [],
+      "no process carries the canary's id after the end",
+    );
   },
 );
 

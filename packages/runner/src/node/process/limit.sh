@@ -11,7 +11,7 @@
 # Exit status: 2 for a usage line, 3 for a refusal. A wrapper can change it, so the host reads the lines.
 # A function exported by a bash parent stands in for a regular builtin or utility of its name (special builtins are
 # found first; dash and busybox import no function). unset -f on a name that is not a function succeeds in all three.
-unset -f '[' cd kill printf read readlink test true ulimit 2>/dev/null || :
+unset -f '[' cd kill printf read readlink test true ulimit 2>&- || :
 # +C: a noclobber inherited through SHELLOPTS would silently skip the oom_score_adj write.
 set -f -u +e +x +v +C
 NL='
@@ -147,10 +147,15 @@ case $1 in
 esac
 
 # ---- Step 2 ----
-cd / 2>/dev/null || {
+cd / 2>&- || {
   refuse shell-cd
   finish
 }
+# A /dev/null that does not open to write ends a non-interactive shell at its first redirection (a special builtin's
+# redirection error, POSIX 2.8.1), so it is checked before any other use of it, in both modes, with stderr closed.
+# [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control.
+# attempt: dev-null-write
+{ true 3>/dev/null && [ -w /dev/null ]; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 
 # ---- Step 3: the reach test ----
 # Calls <callback> with each newline-ended entry of <list>, in order.
@@ -290,9 +295,6 @@ reach_test() {
   kill -0 "$$" 2>/dev/null || refuse self-signal
   # attempt: self-environ
   { true 3<"/proc/$$/environ"; } 2>/dev/null || refuse self-environ
-  # attempt: dev-null-write
-  # [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control.
-  { true 3>/dev/null && [ -w /dev/null ]; } 2>/dev/null || refusep dev-null-write /dev/null
   # attempt: self-proc-owner
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067

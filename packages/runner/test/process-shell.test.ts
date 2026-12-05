@@ -59,7 +59,7 @@ const INPUT: ShellInput = {
 };
 const ID = "0123456789abcdef0123456789abcdef";
 
-test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-u/-p and SC3067 on test -O, each with a reason", () => {
+test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-s/-u/-p and SC3067 on test -O, each with a reason", () => {
   const lines = limitScript().split("\n");
   let seen = 0;
   for (const [i, line] of lines.entries()) {
@@ -83,8 +83,8 @@ test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-u/-p and SC3067 on
     if (d[1] === "SC3045") {
       assert.match(
         next,
-        /\bulimit\s+-[dtcup]\b/,
-        "line " + String(i + 1) + ": SC3045 is for ulimit -d, -t, -c, -u or -p",
+        /\bulimit\s+-[dtcsup]\b/,
+        "line " + String(i + 1) + ": SC3045 is for ulimit -d, -t, -c, -s, -u or -p",
       );
     } else {
       assert.match(next, /\btest\s+-O\b/, "line " + String(i + 1) + ": SC3067 is for test -O");

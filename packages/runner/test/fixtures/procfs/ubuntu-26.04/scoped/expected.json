@@ -109,6 +109,12 @@
       "hard": {
         "$big": "28076"
       }
+    },
+    "stack": {
+      "soft": {
+        "$big": "8388608"
+      },
+      "hard": "unlimited"
     }
   },
   "cgroup": {

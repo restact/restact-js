@@ -32,7 +32,8 @@ options (ADR 0024 section 1). These ceilings are server-wide and blind to tenant
 
 The core half remains, with #301. A tree holds at most 8 frames (ADR 0010 section 3), and a frame holds its executor
 while it runs and while it waits on a child, so the default `maxWorkers` of 9 (`pool.ts:117`) and `maxProcesses` of 9
-fit one deepest tree and one spare (ADR 0010 section 4, ADR 0024 section 1). The process executor starts a child for
+fit one deepest tree and one spare, though a flat call waits for one of the pool's `size` running places (2 by default,
+`scheduler.ts:405`), and that figure is what binds the calls that compose nothing (ADR 0010 section 4, ADR 0024 section 1). The process executor starts a child for
 every frame (ADR 0024 section 1), at about 200 ms of CPU each (ADR 0023 section 8). One caller can therefore hold every
 executor, with one deep tree or several shallow ones, while every other caller's calls queue until their deadlines: "one
 caller can hold the process pool: availability, not confidentiality" (ADR 0023 section 8, ADR 0024 Consequences).
@@ -157,8 +158,9 @@ therefore counts the anonymous bucket as a caller. A `calls` below 8 caps that c
 can bind before `calls` does: a component's frame holds its artifact and its input (section 12), so 64 MiB holds 8
 frames of a component whose artifact and input come to 8 MiB, and fewer of a larger one.
 
-Why A: the bound #301 asks for then holds on every host that does not opt out, at defaults that still let one caller's
-deepest tree run.
+Why A: the bound #301 asks for holds on every host that does not opt out and sizes its pool for the shares in use, at
+defaults that still let one caller's deepest tree run. It does not hold at the default pool: the default `size` of 2 lets
+two spinning calls hold every running place, and admission's counts do not bound them (Consequences).
 
 ### 8. Anonymous callers
 
@@ -363,7 +365,11 @@ Cost: it is an exception to ruling C's "charged to the verified caller's subject
 request, whose key comes from the stored record's owner. A delivery passes admission twice. The owner's own calls and
 its verbs' deliveries share one share, so a burst of signed deliveries can refuse the owner's own calls `429`, bounded
 by the MAC and by `deliveriesPerDay`. The read shares the anonymous bucket, so anonymous callers who fill it refuse a
-delivery's read `429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived.
+delivery's read `429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived. A
+component's artifact is known only when the driver is called, after step 7's claim and step 8's charge, so a component
+whose input and artifact together exceed the owner's share gets R12's `413` there: its claim is released, but its account
+charge stays spent. Since `webhooks.maxBytes` is at most 12 MiB and a share at least 16 MiB, only the artifact can cause
+it, and such a verb answers `413` to every delivery, so its owner sees it at the first one.
 
 Why B: only a sender with a valid MAC reaches an owner's share, the owner that chose to receive deliveries pays for
 their runs as it pays their account, and one owner's deliveries no longer refuse another's.
@@ -434,8 +440,8 @@ Residual risks:
 - The counts live in one core's memory, so N processes or N cores admit N times each limit (Consequences).
 - On workerd the count is advisory until #316 holds the bound in the executors (ADR 0023 ruling 27).
 - Under R2, an open host bounds no caller's calls.
-- The limits are per key: at the default pool of 9, any two keys, the anonymous bucket among them, hold every executor
-  (Consequences).
+- The limits are per key: at the default pool `size` of 2, any two calls, from one key or two, hold every running place,
+  and admission alone does not close that (Consequences).
 - `calls` bounds starts in flight, not their rate: a caller at its limit can keep starting children back to back, each
   about 200 ms of CPU on the process executor.
 - Under R3, calls that hold no executor are counted, so the bound is conservative on the in-process runner and while a
@@ -540,12 +546,15 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
 - The counts are per core instance. A deployment of N processes, or of N cores in one process, admits N times each limit
   and N times `maxBytes`, so an operator divides the figures by N for a deployment-wide bound. On workerd the count is
   advisory, and the bound is #316's.
-- Sizing: `maxWorkers` and `maxProcesses` at `calls` for each key that may run at once, plus 1, where the anonymous
+- Sizing: the pool's `size`, the number of calls it runs at once, at `calls` for each key that may run at once, plus 1, where the anonymous
   bucket counts as a key on a host with a principal provider (R2). At the defaults that is 17 for one identified caller
   beside anonymous callers, and 25 for two. Under admission a key holds at most `calls` executors whatever its trees, so
   this rule takes over from "about 8 per concurrent tree" (ADR 0010 section 4, ADR 0024 Consequences), which still holds
-  for a host that turns admission off. The limits are per key, not per attacker: at the default pool of 9 one key alone
-  cannot shut another out, but any two keys can, the anonymous bucket and one account included (section 7).
+  for a host that turns admission off. `maxWorkers` and `maxProcesses` only let a composing tree's waiting parents go
+  beyond `size`. Admission alone closes "one caller holds the pool" only when `size` exceeds the shares in use: at the
+  default `size` of 2 two calls hold the pool, so the gap stays open there. It closes there only with a larger default
+  `size` or fair queueing per caller key in the scheduler, which is a runner change (ADR 0023). The limits are per key,
+  not per attacker, so any keys that together may run `size` calls can shut another out (section 7).
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of
   admitted calls and those of queued jobs, and both hold.
 - Three answers share `429` `quota`: admission's root refusal carries `Retry-After` and "nothing ran", while ADR 0033's
@@ -616,7 +625,7 @@ Each slice writes its failing tests first.
    with the runner not called; a child so refused gives its parent `payload-too-large`; a share over `maxBytes` is a
    `RangeError`; the ledger's third refusal has its own tests. Also the option's types, ranges, floor, `false` and
    defaults, and both adapters passing the `429` and its `Retry-After` through.
-4. Deploys, builds and the real pool (Closes #248 and #301, Refs #316). Tests: `validate` and `compile` charged to the
+4. Deploys, builds and the real pool (Closes #248, Part of #301, Refs #316). Tests: `validate` and `compile` charged to the
    deployer and refused before the body is read, with nothing stored; a cold build's leader charged its component and a
    waiter not, and the leader's deadline uncounting the build; on a real `createPool` at `calls: 2`, a caller's third
    concurrent call is `429` while a second caller's call runs and returns. The README's sizing rule lands here. Webhook

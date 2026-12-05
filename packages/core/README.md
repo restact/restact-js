@@ -118,6 +118,72 @@ Once the deadline has passed the core makes no further store write for the reque
 back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called
 `core.fetch`, such as Express's `express.raw`, is read outside the deadline.
 
+## Admission
+
+The core bounds how many verb calls, and how many bytes they hold, each caller may have at once. Without a bound one
+caller could hold every executor while every other caller's calls queued until their deadlines. The option is on by
+default and `false` turns it off:
+
+```ts
+createCore({
+  // ...
+  admission: {
+    maxBytes: 268435456, // the server's total, 256 MiB
+    caller: { calls: 8, bytes: 67108864 }, // one verified caller, 64 MiB
+    anonymous: { calls: 8, bytes: 134217728 }, // all anonymous callers together, 128 MiB
+  },
+});
+```
+
+`calls` is the verb calls a caller holds at once, composed calls included; `bytes` is what they hold; `maxBytes` is
+the server's total. A member left out takes the figure above. Every figure is a whole number, `calls` is at least 1 and
+each byte figure at least 16 MiB. A wrong type throws a `TypeError` and a number out of range a `RangeError`, and so
+does a `caller.bytes` or `anonymous.bytes` above `maxBytes`.
+
+A call is charged to its root caller's verified subject, whoever owns the verb and however deep the call sits in a tree;
+anonymous callers share one bucket. The bucket applies only when a principal provider is configured: on an open host
+there are no callers to tell apart, so only `maxBytes` counts. A call holds one slot from the moment it is admitted until
+it settles. It also holds its input, and a component its artifact too. Outputs, object values and log lines are not
+counted, and object reads and writes are not admitted.
+
+A signed webhook delivery is charged twice. Its body read is charged to the sender, which is the anonymous bucket since
+providers send no credential, and the read is admitted before its first byte, after the `Content-Length` bound of step 1.
+Once the signature verifies, its run is charged to the verb's owner in a tree of its own, which the verified bytes enter
+before the replay claim, and the read's slot is then released. A delivery refused before that holds a slot of the bucket
+only until its answer and spends nothing of the owner's. A refusal at the owner's limit is `429` `quota`, or `503` when the
+server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a resend later runs. The
+delivery's composed calls charge the owner as any tree's do, and the run keeps the anonymous principal's authority. The
+owner's own calls and its deliveries' runs count against the same limits.
+
+A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
+is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component
+is charged to the call that leads it, for the component's size while the build runs, and to no call that waits on it.
+
+| Situation                                                      | Answer                                                                    |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| a caller is at its `calls` or `bytes`                          | `429` `quota`, "nothing ran", `Retry-After: 1`                            |
+| the server is at `maxBytes`                                    | `503` `unavailable`, "nothing ran", `Retry-After: 1`                      |
+| a call that cannot fit its share or `maxBytes`, even when idle | `413` `payload-too-large`, "nothing ran", no `Retry-After`                |
+| a composed call past the limit                                 | the parent gets `quota` or `unavailable`; see [Composition](#composition) |
+
+The refusal comes at once, with no queue, before the request body is read, and after the refusals that run nothing
+(`404`, `403`, `405`, `501` and the anonymous `401`). A declared `Content-Length` that cannot fit is refused unread;
+a body with none is charged as it arrives and the read stops at the first chunk that does not fit. A caller over both
+limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
+`detail` is the signal. The details name no principal and no figure.
+
+**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each caller that
+may run at once, plus 1, and count the anonymous bucket as a caller on a host with a principal provider. At the defaults
+that is 17 for one identified caller beside anonymous callers and 25 for two. `maxWorkers`, or `maxProcesses` for the
+process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds what a caller may
+hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold every running
+place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A host with
+`admission: false` sizes at about 8 per concurrent tree.
+
+The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
+bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core
+frees each slot itself when its frame settles, and as a backstop 2 s after the request deadline, whatever a runner does.
+
 ## Trusted verbs
 
 A runner that does not report `preempts: true` cannot end a verb that is inside a native builtin call when the deadline
@@ -1173,8 +1239,12 @@ own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server 
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
 stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
-receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
-concurrent tree.
+receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size the pool's `size` and `maxWorkers` as [Admission](#admission) says.
+
+Every frame of a tree counts as one call against its root caller's `calls` limit, so a `calls` below 8 caps the depth
+of a chain: with `calls: 4`, a chain whose fifth frame is called gets `429` (`quota`) at that frame, where the depth
+limit of 8 would answer `508` only at a ninth. The refusal reaches the parent as a catchable `quota`; a parent that
+passes it up answers `429` with "the verb may have written" and no `Retry-After`.
 
 `core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
 
@@ -1488,7 +1558,8 @@ while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
 ### Deliveries
 
 A `POST` to a gated verb's own route passes these steps in order, after the method checks, and a refusal at one step
-reaches none after it:
+reaches none after it. Under [admission](#admission) the body read is charged to the sender's bucket from after
+step 1's length check, and the run to the verb owner from after step 6:
 
 1. Size: a `Content-Length` over `maxBytes`, or a body that passes it while read, is `413`.
 2. Route: a path other than the record's own pattern is `403` `forbidden`, "this verb accepts only signed deliveries at
@@ -1502,6 +1573,7 @@ reaches none after it:
 7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
    the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
    `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+   Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim taken.
 8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
 9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes.
    `Idempotency-Key` is never read.
@@ -1550,7 +1622,9 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
 
 Nothing ran, so the request can be retried: the core refused the call before the runner was handed the verb, or the
-runner refused it for want of an executor.
+runner refused it for want of an executor. An [admission](#admission) refusal is the same: `429` for the caller's own
+limit and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent
+passed up is "the verb may have written", since the root had begun.
 
 ```http
 HTTP/1.1 503 Service Unavailable
@@ -1744,7 +1818,9 @@ bound; verbs do not publish events or call connectors here, so nothing else need
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
-runner gets the `compose`, `object`, `request` and `response` imports and nothing else.
+runner gets the `compose`, `object`, `request` and `response` imports and nothing else. The call is admitted as an
+HTTP call is, charged to `principal`, and refused `{ ok: false, status: 429, code: "quota", detail }` (or `503`) with no
+`Retry-After`.
 
 `core.invoke` fixes its own request deadline at entry, from the same `requestTimeoutMs`, so host code that calls a
 verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
@@ -1808,11 +1884,20 @@ curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Beare
 ```
 
 The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
-`initialize`, `ping` and `tools/list` need no credential. Each `tools/call` is authenticated on its own, with the
-same provider and policy as the equivalent HTTP request, and a refusal comes back as a tool error (`isError: true`)
-whose structured content is the Problem Details object HTTP would have sent. The principal provider sees the
-`POST <base>/mcp` request for every tool call, so a provider that scopes authority by path or method must refuse at
-`/mcp` (for instance, a credential carrying less than full authority is refused); `bearerProvider` is not affected.
+Every `POST` is authenticated once, from its header fields, before its body is read, with the same provider as the
+equivalent HTTP request. A request with no credential is the anonymous caller, so `initialize`, `ping` and `tools/list`
+need none. A credential the provider refuses is an HTTP `401` with the provider's challenge, for every message and
+before any byte of the body is read, and not a tool error. Once authenticated, a refusal of a tool call comes back as a
+tool error (`isError: true`) whose structured content is the Problem Details object HTTP would have sent. The
+principal provider sees the `POST <base>/mcp` request for every message, so a provider that scopes authority by path
+or method must refuse at `/mcp` (for instance, a credential carrying less than full authority is refused);
+`bearerProvider` is not affected.
+
+Every message is [admitted](#admission) before its body is read and holds one call and its body's bytes, charged to the
+caller's share (the anonymous bucket for a request with no credential), until it is answered. A full share is an HTTP
+`429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. An `invoke_verb` runs in
+that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and `get_object` too, which
+HTTP serves.
 
 The four tools are the same for every caller:
 
@@ -1839,10 +1924,11 @@ newest. An `MCP-Protocol-Version` header naming another revision is `400`; a req
 
 `invoke_verb` honors `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers `400` to it.
 
-`maxRequestBytes` caps the request body, 4 MiB by default. The body is read before authentication, so a body over
-the cap is `413` (`payload-too-large`) as an HTTP response, not a tool error. This leaves a gap: verb input between
-4 MiB and the 12 MiB HTTP limit works over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it, which
-also raises what the core reads before it knows the caller.
+`maxRequestBytes` caps the request body, 4 MiB by default. A declared length over the cap is `413`
+(`payload-too-large`) as an HTTP response after authentication and before any byte is read, and so is a body without
+one that reaches the cap, not a tool error. This leaves a gap: verb input between 4 MiB and the 12 MiB HTTP limit works
+over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it; the bytes are charged to the caller's share as
+they arrive.
 
 Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included, unless its origin is in
 `origins`. A browser MCP client served from

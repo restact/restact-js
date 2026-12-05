@@ -171,12 +171,12 @@ reference (H l.775-777). A replacement that omits `verify` keeps the scheme and 
 it states `http` itself. It re-checks items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored
 record, so it follows VALIDATE. Its response names what it kept, and only that, in a member `kept` that holds parameter
 names, never the reference: `["http", "verify", "verify_secret"]`, or `["verify", "verify_secret"]` when the replacement
-states `http=true`, since the `http` declaration is then its own, not kept. A deployment that states `verify`, and one
-on a verb with no gate, has no `kept` member. The draft asks a server to name what it kept (a SHOULD) and gives no
-member; restactd sends none. A `PUT …:verb/policy` re-checks the `execute` invariant. When `verifiers` lists more than
-one route, the deploy response carries the draft's shared-secret warning in a `warnings` array (H l.883-887). restact-js
-offers no `runs_as`, `llm` or `webhook` capability, so the rules of H l.864-880 have nothing to withhold and their
-parameters stay unrecognized.
+states `http=true`, since the `http` declaration is then its own, not kept; that exception awaits Christopher Byrd's
+confirmation (Rulings, Q8). A deployment that states `verify`, and one on a verb with no gate, has no `kept` member. The
+draft asks a server to name what it kept (a SHOULD) and gives no member; restactd sends none. A `PUT …:verb/policy`
+re-checks the `execute` invariant. When `verifiers` lists more than one route, the deploy response carries the draft's
+shared-secret warning in a `warnings` array (H l.883-887). restact-js offers no `runs_as`, `llm` or `webhook`
+capability, so the rules of H l.864-880 have nothing to withhold and their parameters stay unrecognized.
 
 `verify=none` (H l.848-852, l.860-862):
 
@@ -432,10 +432,15 @@ The options the rulings of 2026-12-04 did not take:
 - ADR 0029 sections 1, 5 and 7 are amended: a claim counts only the live entries of its own kind, and `memoryLedger`
   and store-sql's `claim` gain a `kind` term in their counts. Deliveries never refuse a keyed request, and the two
   options' caps are tuned apart.
-- At the defaults the webhook entries can reach about a million rows. store-sql counts live entries inside each
-  `claim` statement, so a delivery's claim against a full webhook ledger reads up to that many rows. Slice V3 measures
-  a claim against a ledger filled to the defaults on SQLite and Postgres; if it is too slow for the request path, the
-  defaults come down before release.
+- At the defaults the webhook entries can reach about a million rows. store-sql checks the caps inside each `claim`
+  statement with four subqueries, the owner's and the total count and the owner's and the total `SUM(bytes)`, and a
+  claim reads every row of its namespace and kind, dead ones included until a sweep deletes them (store-sql README,
+  #373). So a claim's cost grows with the rows held at any fill, not only when the ledger is full. SQLite and D1
+  serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. The cheaper
+  levers come first: skip the two byte subqueries when `reserveBytes` is 0, as it is for every delivery, and add the
+  index of #373 on `retain_until` (after `kind`, since the counts filter by kind), which removes the dead-row reads.
+  Slice V3 measures a claim against a ledger filled to the defaults on SQLite, Postgres and D1; if it is still too slow
+  for the request path, `totalCount` comes down first, before release.
 - A replacement that keeps a gate answers with `kept`, a member restactd does not send; a client that compares the two
   servers' deploy answers ignores it.
 
@@ -459,7 +464,9 @@ Christopher Byrd, 2026-12-04, on #76. Each is written into the section named, wh
   `webhooks.caps`, and a keyed request only keyed entries against `idempotency.caps`, so deliveries never refuse a
   keyed request (section 6). ADR 0029 sections 1, 5 and 7 are amended to match, and both ledgers gain a `kind` term in
   their counts.
-- Q8 (a). A member `kept` names the parameters a replacement kept (section 4).
+- Q8 (a). `kept: ["http", "verify", "verify_secret"]` (section 4). One exception, awaiting Christopher Byrd's
+  confirmation: a replacement that restates `http=true` names `["verify", "verify_secret"]`, because its `http` was
+  replaced, not kept.
 - Q9 (a). A sink that throws or rejects is caught, and the record goes to the console line (section 9).
 - Q10 (a) and (c). A byte other than visible ASCII, space or tab in any scheme's field is `malformed-header` (section
   2). A registry change that states it for all four schemes is proposed separately.
@@ -472,7 +479,6 @@ ruling decided.
 - Section 3: the cache key includes the scheme, and a refresh claims its window before the backend read.
 - Section 3: a first load that fails, finds no key or finds a short one is remembered for one window, and one cut by a
   deadline is not. A refresh whose read fails or finds no key answers `403` "does not match", as restactd does.
-- Section 4: `kept` leaves out `http` when the replacement states it, since it names only what was kept (Q8 (a)).
 - Section 5: a scheme field that a verb declares in `request_headers` is still judged by name at step 3, and the verb
   reads the value step 4 accepted. Q1 (a) said only that `entryView` skips the fields; the name check is the draft's,
   since the ceiling and the fixed deny govern what a verb may read (H l.952-954).
@@ -491,6 +497,7 @@ bear on the mount this record reads and belong to ADR 0030. One more, filed as s
 - H l.903-905 orders steps 1 to 9 "for a request to a verify-gated verb" and does not place the method check. This
   record checks the method first (section 5), since a request with another method is not an invocation. Proposed
   informative text: "A request whose method the verb's kind does not accept is refused as for any verb, before step 1."
+
 ## Slices
 
 Each slice is one specialist pair; test-engineer writes the failing tests first.
@@ -514,7 +521,8 @@ Each slice is one specialist pair; test-engineer writes the failing tests first.
   `403`, the sweep a delivery starts, and assertions that the key, the MAC and the body reach no response, log or
   audit record. With it, the per-kind counts of ADR 0029 section 1 as amended, in `memoryLedger`, store-sql's `claim`
   and the ledger contract; tests first: one kind's live entries at its caps, per owner and in total, never refuse a
-  claim of the other kind, on every store, and the timing of a claim against a ledger filled to section 1's defaults.
+  claim of the other kind, on every store, and the timing of a claim against a ledger filled to section 1's defaults
+  on SQLite, Postgres and D1 (Consequences).
   Needs ADR 0029 L1 and L3 (PR-4, PR-6), PR B and V2. Fenced: `invoke.ts` after PR-6.
 - V4 (PR-10b, W5). A Hono black box on the real runner with store-sql SQLite: a signed delivery per scheme runs once,
   a replay after a core restart is answered as one, a forged one is refused, and the account bounds a flood. Needs V3.

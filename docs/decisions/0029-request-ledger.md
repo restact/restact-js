@@ -10,7 +10,9 @@ Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are un
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
 
-Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-04), for #76: sections 1, 5 and 7, a claim counts only the live entries of its own kind against the caps it passes, so webhook deliveries never refuse a keyed request. Ruled by Christopher Byrd, 2026-12-04.
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-04), for #76: sections 1, 5 and 7, a claim counts only the
+live entries of its own kind against the caps it passes, so webhook deliveries never refuse a keyed request. Ruled by
+Christopher Byrd, 2026-12-04.
 
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").
@@ -262,12 +264,14 @@ this feature, and none is added: `Restact-Webhook-Replay` belongs to `webhook-ve
 
 ### 7. store-sql
 
-One table, `{prefix}ledger`, keyed by (`ns`, `kind`, `scope`), with `owner`, `holder`, `state`, `fingerprint`,
-`lease_until`, `retain_until`, `bytes`, `status`, `headers` (JSON text) and `body` (a blob column of its own, as ADR
-0016's extension path requires for binary). An index on (`ns`, `owner`, `retain_until`) serves the owner caps, and the
-key's (`ns`, `kind`) prefix the total caps. A second table, `{prefix}ledger_charge`, keyed by (`ns`, `owner`, `win`),
-holds the counts of `charge`. The column is `win` because `window` is reserved on Postgres. The schema number in `meta`
-steps from 1 to 2 (ADR 0016 section 5); both tables are created with `IF NOT EXISTS`, so the step is safe to run again.
+One table, `{prefix}ledger`, keyed by (`ns`, `kind`, `scope`), with `owner`, `holder`, `state`,
+`fingerprint`, `lease_until`, `retain_until`, `bytes`, `status`, `headers` (JSON text) and `body` (a blob
+column of its own, as ADR 0016's extension path requires for binary). An index on (`ns`, `owner`,
+`retain_until`) serves the owner caps, and the key's (`ns`, `kind`) prefix the total caps. A second table,
+`{prefix}ledger_charge`, keyed by (`ns`, `owner`,
+`win`), holds the counts of `charge`. The column is `win` because `window` is reserved on Postgres. The schema
+number in `meta` steps from 1 to 2 (ADR 0016 section 5); both tables are created with `IF NOT EXISTS`, so the step is
+safe to run again.
 
 `claim` is an insert-or-update conditioned on the existing row being expired or lapsed, with the cap checks as
 subqueries in the same statement, each over the rows of the claim's `kind`, followed by a read of the row when nothing
@@ -300,7 +304,7 @@ non-durable ledger is accepted here: the draft allows eviction, and a restart is
 | a request's key, guessed or stolen from another caller | nothing                                                      | the guesser's subject is in the scope, so its request is a new one and runs under its own authority                      |
 | a repeat after revocation                              | nothing                                                      | resolution and the execute policy run before the claim (section 3)                                                       |
 | the anonymous principal                                | nothing new                                                  | the key is ignored for it, so no shared identity replays a result to another caller                                      |
-| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound the ledger; reservations bound bytes before a result exists                         |
+| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound each kind's entries; reservations bound bytes before a result exists                |
 | a verb's code                                          | what its own outcome stores, once, for the caller who ran it | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
 | a verb that writes then fails                          | a second run on a repeat                                     | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
 | a payload swapped under one key                        | `422`                                                        | the fingerprint covers the method, the content type and the input                                                        |

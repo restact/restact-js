@@ -286,6 +286,13 @@ export function shellRefusals(r: ShellReport, i: ShellInput): readonly Refusal[]
 const FDS = /^(?:|[1-9][0-9]*(?:,[1-9][0-9]*)*)$/;
 const MAX_FD = 2_147_483_647;
 
+// A descriptor list by the rule above: empty, or decimal numbers from 1 with no leading zero, joined by single commas.
+// Undefined for anything else, so "3,x" never reads as [3, NaN].
+export function parseFdList(list: string): readonly number[] | undefined {
+  if (!FDS.test(list)) return undefined;
+  return list === "" ? [] : list.split(",").map(Number);
+}
+
 // The child's id and the descriptor list the shell appended, from process.argv: exactly those two arguments, in that
 // order, and undefined for anything else. The child closes the listed descriptors before it reads a byte, so 0 to 2
 // (its channel and stderr), a repeat and a number over 2^31 - 1 are never valid.
@@ -299,8 +306,8 @@ export function parseChildArgs(
   if (!idArg.startsWith("--restact-id=") || !listArg.startsWith("--restact-fds=")) return undefined;
   const id = idArg.slice("--restact-id=".length);
   const list = listArg.slice("--restact-fds=".length);
-  if (!CHILD_ID.test(id) || !FDS.test(list)) return undefined;
-  const fds = list === "" ? [] : list.split(",").map(Number);
+  const fds = parseFdList(list);
+  if (!CHILD_ID.test(id) || fds === undefined) return undefined;
   if (fds.some((n) => n < 3 || n > MAX_FD) || new Set(fds).size !== fds.length) return undefined;
   return { id, fds };
 }

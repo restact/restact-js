@@ -1,6 +1,6 @@
-// Task 6b.3: a contained start under the bubblewrap preset (ADR 0024 sections 7 and 8; design note, "Task 6b.3"). Ids 6b.C01
-// to 6b.C10 are the note's; each name starts with its id and class. No test here changes production code's
-// contract beyond the note's signatures, and the choices where the note is silent are listed below.
+// Task 6b.3: a contained start under the bubblewrap preset (ADR 0024 sections 7 and 8). Ids 6b.C01 to 6b.C10 name the
+// cases; each test name starts with its id and class. The signatures the tests rely on are listed below, with the
+// choices where the ADR is silent.
 //
 // Ungated (no bubblewrap, no namespace):
 //  - 6b.C01 pure and B1: launcherFor's shape, and the argv a preset spawn hands its launcher, read through a stand-in
@@ -8,8 +8,8 @@
 //    launcher's preset field: a test may edit the prefix, never drop the preset. Also the status stream through
 //    Spawned.status() and statusNow(), read from stand-ins that write to descriptor 4. A stand-in is one /bin/sh and
 //    nothing else; the cases are a fixed list of 2 argv reads and 6 stream reads, one after another.
-//  - 6b.C02 pure: classifyStart with a status, each row of the note's table. 6b.C09 B2: no process at all (a stand-in
-//    Spawned and an injected clock), #452: after a breach, more chunks leave one breach in events.
+//  - 6b.C02 pure: classifyStart with a status, each row of ADR 0024 section 8's status table. 6b.C09 B2: no process
+//    at all (a stand-in Spawned and an injected clock), #452: after a breach, more chunks leave one breach in events.
 //  - 6b.C10 pure: .github/workflows/ci.yml installs bubblewrap and sets RESTACT_BWRAP=1 on both test steps. No earlier test
 //    reads ci.yml; this file's pin is a text check of that one file.
 //
@@ -24,7 +24,7 @@
 //    one readlink), each under 16 MiB; timeout 10 s.
 //
 // The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope lines below, one at a
-// time, each after the one before passed. The scope lines of the design note's section 5 for this file, from packages/runner:
+// time, each after the one before passed. The scope lines for this file, from packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=60 timeout -k 10 30 node --test --test-name-pattern='^6b\.C08 ' test/process-bwrap-start.test.ts
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=60 timeout -k 10 30 node --test --test-name-pattern='^6b\.C03 ' test/process-bwrap-start.test.ts
@@ -42,7 +42,7 @@
 //  - The W1 runs use a process group of their own; each ends with runArgv's group kill at 8 s and a wait for the close.
 //  - Files only in a directory this file makes with mkdtemp under the OS temp directory, removed in after().
 //
-// Choices where the note is silent (an implementer follows them, or changes the test with a reason):
+// Choices where the ADR is silent (an implementer follows them, or changes the test with a reason):
 //  - launcherFor(o, host, layout): none gives { prefix: [], node: host.node, root: host.root } with no preset; bubblewrap gives
 //    { prefix: bwrapArgv({ node: host.node, root: host.root, layout }), node: INSIDE.node, root: INSIDE.root,
 //    preset: { k: "bubblewrap", statusFd: 4, layout } }; uid throws naming 6c and operator throws naming 6d.
@@ -76,7 +76,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { HostFacts } from "../src/node/process/host.ts";
 import type { Launcher } from "../src/node/process/launchers.ts";
-import type { Spawned, SpawnSpec, Started } from "../src/node/process/spawn.ts";
+import type { SpawnSpec } from "../src/node/process/spawn.ts";
 import {
   BWRAP,
   type BwrapStatus,
@@ -87,20 +87,33 @@ import {
   parseStatusStream,
   type SystemLayout,
 } from "../src/process/bubblewrap.ts";
-import { encodeHello, PROTOCOL_VERSION, type Probe, type Report } from "../src/process/frames.ts";
+import { encodeHello, PROTOCOL_VERSION } from "../src/process/frames.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
 import { parseLimits } from "../src/process/procfs.ts";
 import { type Refusal, refusalText } from "../src/process/refusals.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
 import {
+  ask,
+  childPidOf,
+  guarded,
+  judge,
+  type Live,
   layoutOf,
   limitShell,
+  loadBwrapHost,
+  loadLaunchers,
+  loadSpawn,
   needBwrap,
   REPORTER_INSIDE,
+  readyPid,
   runArgv,
+  scan,
+  spawnX,
   startOf,
-  WSKIP,
+  startOne,
+  W1,
+  W2,
 } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { holders, hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
@@ -111,18 +124,11 @@ import { shellLines } from "./process-reach-helpers.ts";
 type Exited = Extract<StartOutcome, { k: "exited" }>;
 type PresetInput = { status: BwrapStatus; host: HostUserns };
 
-const loadLaunchers = () => import("../src/node/process/launchers.ts");
-const loadSpawn = () => import("../src/node/process/spawn.ts");
-const loadBwrapHost = () => import("../src/node/process/bubblewrap.ts");
-const loadProof = () => import("../src/node/process/proof.ts");
-const spawnX = async (spec: SpawnSpec): Promise<Spawned> => (await loadSpawn()).spawnChild(spec);
 const classifyWith = async (
   o: StartOutcome,
   c: { shell: ShellInput; userNamespace: boolean; preset?: PresetInput },
 ): Promise<readonly Refusal[]> => (await import("../src/process/start.ts")).classifyStart(o, c);
 
-const W2 = { skip: WSKIP, timeout: 30_000 };
-const W1 = { skip: WSKIP, timeout: 10_000 };
 const UNGATED = { skip: LINUX };
 
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), "restact-bwrap-start-"));
@@ -133,7 +139,7 @@ const val = (r: Refusal | undefined, k: string): string =>
 const codes = (rs: readonly Refusal[]) => rs.map((r) => r.code);
 const line = (rest: string) => "restact-limit/1 " + rest;
 
-// The layout of a usr-merged host, as the note shows it; the pure tests do not read this host's own.
+// The layout of a usr-merged host, as ADR 0024 section 7 shows it; the pure tests do not read this host's own.
 const LAYOUT: SystemLayout = [
   { path: "/usr/bin", kind: "dir" },
   { path: "/usr/lib", kind: "dir" },
@@ -691,152 +697,6 @@ test("6b.C10 pure: the ci job installs bubblewrap, prints its version and the Ap
 });
 
 // ---- the W tests ----------------------------------------------------------------------------------------------------
-
-type Live = {
-  spawned: Spawned;
-  started: Started;
-  host: HostFacts;
-  spec: SpawnSpec;
-  taken: number; // the report events already handed out
-};
-
-// One canary under the preset: the real launcherFor, spawnChild and awaitStart, the pair the proof itself uses.
-// helloMs shortens the hello wait (awaitStart's windowMs; its default is 10 s) for a test that expects the timeout.
-async function startOne(
-  o: { taskLimit?: number; mode?: "test" | "skip"; helloMs?: number } = {},
-): Promise<Live> {
-  needBwrap();
-  const host = await hostFacts();
-  const checked = checkProcessOptions({});
-  assert.equal(checked.reach, "test");
-  const { launcherFor } = await loadLaunchers();
-  const launcher = launcherFor(checked, host, await layoutOf());
-  assert.ok(launcher.preset, "launcherFor gives the default options a preset launcher");
-  const spec: SpawnSpec = {
-    launcher,
-    host,
-    mode: o.mode ?? "test",
-    dataBytes: CANARY_DATA,
-    taskLimit: o.taskLimit ?? (checked.taskLimit as number),
-    extraDescriptor: true,
-  };
-  const spawned = await spawnX(spec);
-  const { awaitStart } = await loadSpawn();
-  const started = awaitStart(spawned, host, o.helloMs === undefined ? {} : { windowMs: o.helloMs });
-  return { spawned, started, host, spec, taken: 0 };
-}
-
-async function until<T>(f: () => T | undefined, ms: number, what: string): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const v = f();
-    if (v !== undefined) return v;
-    if (Date.now() > deadline) assert.fail(what + " did not happen within " + String(ms) + " ms");
-    await sleep(10);
-  }
-}
-
-// The hello's pid, or a failure that carries what the host saw, so a refused user namespace names itself.
-async function readyPid(c: Live): Promise<number> {
-  const o = await c.started.outcome;
-  if (o.k !== "ready") {
-    assert.fail(
-      "the canary did not reach ready under the preset: " +
-        show(o) +
-        "; status " +
-        show(c.spawned.statusNow()) +
-        "; stderr " +
-        JSON.stringify(c.spawned.stderrHead()),
-    );
-  }
-  return o.pid;
-}
-
-async function childPidOf(c: Live): Promise<number> {
-  return until(
-    () => {
-      const s = c.spawned.statusNow();
-      return s.k === "ok" ? s.childPid : undefined;
-    },
-    2_000,
-    "a child-pid in the status stream",
-  );
-}
-
-async function ask(c: Live, p: Probe, ms = 10_000): Promise<Report> {
-  const e = c.started.channel.probe(p);
-  assert.ok(e.ok, "the probe encodes and is not outstanding");
-  c.spawned.write(e.bytes);
-  return until(
-    () => {
-      const bad = c.started.events.find((x) => x.k === "breach" || x.k === "not-started");
-      assert.equal(bad, undefined, "no breach while a probe is out");
-      const reports = c.started.events.filter((x) => x.k === "report");
-      const r = reports[c.taken];
-      if (r?.k !== "report") return undefined;
-      c.taken += 1;
-      return r.r;
-    },
-    ms,
-    "an answer to the probe " + p.k,
-  );
-}
-
-// The test's own end, with none of the code under test: the snapshot, the group SIGKILL, the wait by start time.
-async function endAll(list: readonly { spawned: Spawned }[]): Promise<string[]> {
-  const seen: { pid: number; start: bigint }[] = [];
-  for (const c of list) {
-    for (const pid of holders(c.spawned.id)) {
-      const start = startOf(pid);
-      if (start !== undefined) seen.push({ pid, start });
-    }
-  }
-  for (const c of list) c.spawned.killGroup();
-  const alive = (p: { pid: number; start: bigint }) => startOf(p.pid) === p.start;
-  const deadline = Date.now() + 1_000;
-  let left = seen.filter(alive);
-  while (left.length > 0 && Date.now() < deadline) {
-    await sleep(20);
-    left = left.filter(alive);
-  }
-  for (const p of left) {
-    if (alive(p)) {
-      try {
-        process.kill(p.pid, "SIGKILL");
-      } catch {
-        // Gone between the check and the signal.
-      }
-    }
-  }
-  return left.map((p) => String(p.pid));
-}
-
-async function guarded(live: Live[], body: () => Promise<void>): Promise<void> {
-  let ok = false;
-  try {
-    await body();
-    ok = true;
-  } finally {
-    const left = await endAll(live);
-    if (ok) assert.deepEqual(left, [], "processes outlived the group SIGKILL by more than 1 s");
-    else if (left.length > 0) console.error("left after the kill, signalled by pid:", left);
-  }
-}
-
-async function scan(hello: readonly number[]) {
-  return (await loadProof()).readProcEntries(hello);
-}
-
-async function judge(c: Live, hello: number, entries: Awaited<ReturnType<typeof scan>>) {
-  const { findChild } = await import("../src/process/proof.ts");
-  const { judgeInit } = await import("../src/process/bubblewrap.ts");
-  const node = findChild(entries, c.spawned.argv, hello);
-  assert.equal(node.k, "one", "the canary is found once: " + show(node));
-  if (node.k !== "one") throw new Error("unreachable");
-  const childPid = await childPidOf(c);
-  const init = judgeInit(entries, c.spawned.pid, childPid, node.pid);
-  return { node, childPid, init };
-}
 
 test(
   "6b.C03 W2, 1 canary under launcherFor(checkProcessOptions({}), readHostFacts(), readSystemLayout()): ready, a child-pid, judgeInit passing",

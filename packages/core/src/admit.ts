@@ -10,11 +10,11 @@ import {
 import { problem } from "./problem.ts";
 import {
   CALLER_FULL,
-  WEBHOOK_FULL,
   HOST_FULL,
   NOTHING_RAN,
   retryAfterSeconds,
   TOO_LARGE,
+  WEBHOOK_FULL,
   withClause,
 } from "./texts.ts";
 import type { Principal } from "./types.ts";

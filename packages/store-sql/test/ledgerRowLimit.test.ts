@@ -102,7 +102,7 @@ describe("d1Store ledger, the row limit", () => {
     };
     assert.equal((await store.ledger.claim(c)).state, "claimed");
     assert.equal(
-      await store.ledger.accept("idempotency", c.scope, c.holder, c.now, c.retainUntil, {
+      await store.ledger.accept("idempotency", c.scope, c.holder, c.now, c.retainUntil, c.caps, {
         status: 200,
         headers,
         body,

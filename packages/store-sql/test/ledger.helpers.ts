@@ -49,7 +49,7 @@ export function sqlLedgerSuite(env: Env): void {
       const a = ledgerOf(await env.open(prefix));
       const body = new Uint8Array(1_048_576).map((_, i) => i % 251);
       await a.claim({ ...C, holder: "h1" });
-      await a.accept("idempotency", C.scope, "h1", C.now, C.retainUntil, {
+      await a.accept("idempotency", C.scope, "h1", C.now, C.retainUntil, C.caps, {
         status: 200,
         headers: [["content-type", "application/octet-stream"]],
         body,
@@ -167,7 +167,7 @@ export function sqlLedgerSuite(env: Env): void {
       const refused = { message: /schema 2 is not installed under prefix/ };
       await assert.rejects(async () => l.claim({ ...C, holder: "h" }), refused);
       await assert.rejects(
-        async () => l.accept("idempotency", C.scope, "h", C.now, C.retainUntil),
+        async () => l.accept("idempotency", C.scope, "h", C.now, C.retainUntil, C.caps),
         refused,
       );
       await assert.rejects(async () => l.release("idempotency", C.scope, "h", C.now), refused);

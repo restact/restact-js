@@ -539,13 +539,16 @@ test("6b.H09 a probe that times out, one that is killed by a signal and a spawn 
     fakeProbeIo([RAN({ status: null, signal: "SIGKILL", timedOut: true }), version]).io,
   );
   assert.equal((timed as Refusal).code, "bwrap-options");
-  assert.match(String((timed as Refusal).values.status), /time/i);
+  assert.match(String(((timed as Refusal).values as Record<string, unknown>)["status"]), /time/i);
   const killed = await probeBubblewrap(
     PREFIX,
     fakeProbeIo([RAN({ status: null, signal: "SIGSEGV" }), version]).io,
   );
   assert.equal((killed as Refusal).code, "bwrap-options");
-  assert.match(String((killed as Refusal).values.status), /SIGSEGV/);
+  assert.match(
+    String(((killed as Refusal).values as Record<string, unknown>)["status"]),
+    /SIGSEGV/,
+  );
   const thrown = await probeBubblewrap(PREFIX, fakeProbeIo([errno("EAGAIN"), version]).io);
   assert.equal((thrown as Refusal).code, "bwrap-options");
 });

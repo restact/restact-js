@@ -821,6 +821,8 @@ describe("a verify_secret without a leading slash names the same reference", () 
     "/vault/db/",
     "vault/",
     "/vault/",
+    "/",
+    "//x",
     "other/db",
     "vault/db/x",
   ];

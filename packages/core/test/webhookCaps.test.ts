@@ -51,7 +51,7 @@ describe("what a delivery's claim carries as caps", () => {
     assert.deepEqual(r.rec.claims[0]?.caps, {
       ownerCount: 262_144,
       ownerBytes: 16 * MIB,
-      totalCount: 1_048_576,
+      totalCount: 65_536,
       totalBytes: 256 * MIB,
     });
   });
@@ -63,7 +63,7 @@ describe("what a delivery's claim carries as caps", () => {
     const caps = {
       ownerCount: 5,
       ownerBytes: 16 * MIB,
-      totalCount: 1_048_576,
+      totalCount: 65_536,
       totalBytes: 256 * MIB,
     };
     assert.deepEqual(r.rec.claims[0]?.caps, caps);
@@ -84,7 +84,7 @@ describe("what a delivery's claim carries as caps", () => {
     await ready(r);
     assert.equal((await send(r)).status, 200);
     assert.equal(r.rec.claims[0]?.caps.ownerCount, 5);
-    assert.equal(r.rec.claims[0]?.caps.totalCount, 1_048_576);
+    assert.equal(r.rec.claims[0]?.caps.totalCount, 65_536);
   });
 });
 

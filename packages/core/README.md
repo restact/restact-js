@@ -1538,6 +1538,7 @@ the ledger is missing or not durable, or a member is out of range.
 
 Deploy parameters, recognized only while `webhooks` is set (otherwise they are `400` unrecognized parameters):
 `verify=<github|slack|standard-webhooks|stripe>` with `verify_secret=<reference>`, or `verify=none` to clear the gate.
+The reference may be written with or without its leading `/`; it is stored with it.
 A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
 
 1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete

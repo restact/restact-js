@@ -369,7 +369,6 @@ export async function endBubblewrap(
   io: EndIo = {},
 ): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
   const read = io.readStat ?? readStatFile;
-  const beganAtMs = Date.now();
   // The start time is read and the SIGKILL sent with no await between them. The outer can still reap the init in that
   // gap; a pid reused there is the residual ADR 0024 section 8 names. The outer's exit promise settles up to 200 ms
   // after its 'exit', so liveness is read from the reaped flag and the outer's own state, never from that promise.

@@ -254,7 +254,7 @@ export type Started = Readonly<{
 // exit, or the window. A refused start has had its group killed; a child that has already exited is not signalled, and
 // a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
-  // Only the exit and the group kill matter here, and the kill's result is not read.
+  // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
   sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup"> & { killGroup(): unknown },
   host: Pick<HostFacts, "pin" | "integrity">,
   o: { windowMs?: number; clock?: Clock } = {},

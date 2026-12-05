@@ -1,7 +1,6 @@
-// Task 6b.4: the end of a sandbox by its init first (ADR 0024 section 8). Ids 6b.E01 to 6b.E07 name the cases of the
-// first
-// round and 6b.E08 to 6b.E16 the cases added by its review; each test name starts with its id and class. The
-// signatures:
+// Task 6b.4: the end of a sandbox by its init first (ADR 0024 section 8). Ids 6b.E01 to 6b.E07 name the cases of
+// the first round and 6b.E08 to 6b.E16 the cases added by its review; each test name starts with its id and class.
+// The signatures:
 //   planEnd(e: { outerExited: boolean; initStartNow?: bigint; initStart: bigint }): "kill-init" | "wait"  (proof.ts)
 //   judgeEnd's input gains initPid, initGoneAtMs, sent, and its check "init"             (src/process/proof.ts)
 //   endBubblewrap(c, f: { node: Found; init: Found }, io?): Promise<{ refusal?; ms; fallback }>
@@ -11,32 +10,30 @@
 //  - judgeEnd's input has sent?: boolean. Absent means the group kill of 6a; false means no signal was sent to the
 //    sandbox, so the end is read against the call's own time (6b.E01 pure S1).
 //  - Spawned.reaped(): boolean, true once the host has seen the outer's 'exit' (the flag behind killGroup).
-//    endBubblewrap
-//    reads it synchronously, with no await before the init's start-time read and the SIGKILL.
+//    endBubblewrap reads it synchronously, with no await before the init's start-time read and the SIGKILL.
 //  - Spawned.killGroup(): boolean, true only when it signalled; endBubblewrap's fallback takes that value.
 //  - endBubblewrap's third parameter io?: { readStat?: (pid: number) => string }, the reader of /proc/<pid>/stat
-//    text. It
-//    throws as readFileSync does; only ENOENT and ESRCH mean a pid is gone, any other error reads as unknown (6b.E13).
+//    text. It throws as readFileSync does; only ENOENT and ESRCH mean a pid is gone, any other error reads as
+//    unknown (6b.E13).
 //
 // Ungated: 6b.E01, 6b.E02 and 6b.E08 are pure (no process, no timer). 6b.E09 to 6b.E16 call endBubblewrap with a
 // stand-in canary and a process.kill recorder that passes nothing through, so no signal leaves the test. 6a's judgeEnd
 // cases stay in process-proof.test.ts and process-proof-trust.test.ts.
 //
-// Process counts and bounds of 6b.E09 to 6b.E16: at most one 'sleep 5' child each (6b.E09, E10, E11 and E15 start one;
+// Process counts and bounds of 6b.E09 to 6b.E16: at most one 'sleep 5' child each (6b.E09, E10, E12, E15 and the two outer-stat tests after E15 start one;
 // the rest start none), started by the test with its pid and start time recorded, killed by the test in a finally after
 // a start-time check, and awaited for at most 1 s. Each test's timeout is 5 s and its call under test takes at most
 // 1.25 s (END_WAIT_MS plus the 250 ms exit grace). The recorder is restored in a finally on every path.
 //
-// W tests (6b.E03 to 6b.E07) start the real /usr/bin/bwrap. Every one is skipped unless RESTACT_BWRAP=1; with it set
-// each FAILS, not skips, when /usr/bin/bwrap is absent or a user namespace is refused (the canary does not reach
-// ready).
-//  - W2: Node canaries under the preset that never grow (the only probe sent is 6b.E04's loop): at most 2 at once in
-//    this file (only 6b.E05 starts 2, the rest 1), 3 processes each (outer, init, Node) plus Node's 11 to 15 threads,
-//    about 100 MiB resident each, RLIMIT_DATA 896 MiB, RLIMIT_CPU 300 s; timeout 30 s. 6b.E04's looping canary burns
-//    one
-//    CPU until its end, which is the first thing the test does after a 300 ms check that it loops. 6b.E06 adds one
-//    stray, sh -c 'sleep 30; :' restact-stray-<token> and its one sleep: a fixed count of two processes, bounded at
-//    30 s.
+// W tests (6b.E03 to 6b.E07) start the real /usr/bin/bwrap. Every one is skipped unless RESTACT_BWRAP=1; with it
+// set each FAILS, not skips, when /usr/bin/bwrap is absent or a user namespace is refused (the canary does not
+// reach ready).
+//  - W2: Node canaries under the preset that never grow (the only probe sent is 6b.E04's loop): at most 2 at once
+//    in this file (only 6b.E05 starts 2, the rest 1), 3 processes each (outer, init, Node) plus Node's 11 to 15
+//    threads, about 100 MiB resident each, RLIMIT_DATA 896 MiB, RLIMIT_CPU 300 s; timeout 30 s. 6b.E04's looping
+//    canary burns one CPU until its end, which is the first thing the test does after a 300 ms check that it loops.
+//    6b.E06 adds one stray, sh -c 'sleep 30; :' restact-stray-<token> and its one sleep: a fixed count of two
+//    processes, bounded at 30 s.
 //
 // The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, after
 // the lines of process-bwrap-start.test.ts passed. The scope line for this file, from packages/runner:
@@ -59,9 +56,9 @@
 // another way fails loudly instead of passing on an empty record.
 //
 // Choices where the ADR is silent (an implementer follows them, or changes the test with a reason):
-//  - judgeEnd's init check runs only when initPid is given, so 6a's calls are unchanged. With initPid, an initGoneAtMs
-//    absent or more than END_WAIT_MS (1,000 ms) after the kill is proof-end with check "init", pid the init's,
-//    waitMs 1000.
+//  - judgeEnd's init check runs only when initPid is given, so 6a's calls are unchanged. With initPid, an
+//    initGoneAtMs absent or more than END_WAIT_MS (1,000 ms) after the kill is proof-end with check "init", pid the
+//    init's, waitMs 1000.
 //  - planEnd gives "wait" when the init's start time is unreadable (initStartNow absent): nothing is signalled blind.
 //  - endBubblewrap with the outer exited before the call returns refusal proof-canary-lost, fallback false, and sends
 //    no signal to the init, Node, the outer or its group (6b.E07).
@@ -738,7 +735,7 @@ test(
         reaped: () => true,
         killGroupSends: false,
       });
-      // The test ends the sleeper 300 ms in, so the init reads as gone within the window without the host sending anything.
+      // The test ends the sleeper 300 ms in, so the init reads as gone within the window with nothing sent by the host.
       const timer = setTimeout(killNow, 300);
       try {
         const { r, sent } = await endWith(s.c, { node: ABSENT, init: sleeper });
@@ -879,7 +876,7 @@ test(
   async () => {
     await withSleeper(async (sleeper, killNow) => {
       // Spawned.exited resolves up to 200 ms after the outer's 'exit'. In that window the outer is gone and its init
-      // may be an orphan or a reused pid: the host must not signal it. The exit resolves 150 ms in, dated before the call.
+      // may be an orphan or a reused pid: the host must not signal it. The exit resolves 150 ms in, dated before it.
       const dated = Date.now() - 20;
       const exited = sleep(150).then((): Exit => ({ code: null, signal: "SIGKILL", atMs: dated }));
       const s = standIn({ exited, reaped: () => true, killGroupSends: false });
@@ -893,6 +890,40 @@ test(
         clearTimeout(timer);
       }
     });
+  },
+);
+
+// The outer's own stat is the second guard behind reaped(): a zombie or an absent outer is not alive even while the host
+// has not seen its 'exit'. The outer here is this process, so its stat is edited or withheld by pid.
+function outerStatTest(name: string, readOuter: (real: string) => string): void {
+  test(name, STAND_IN, async () => {
+    await withSleeper(async (sleeper, killNow) => {
+      const readStat = (pid: number): string => {
+        const real = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+        return pid === process.pid ? readOuter(real) : real;
+      };
+      const s = standIn({ exited: NEVER, reaped: () => false, killGroupSends: false });
+      const timer = setTimeout(killNow, 300);
+      try {
+        const { sent } = await endWith(s.c, { node: ABSENT, init: sleeper }, { readStat });
+        assert.deepEqual(sent, [], "an outer that reads as gone means no signal: " + show(sent));
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
+}
+
+outerStatTest(
+  "6b.E15 stand-in S2 (outer stat Z): the outer is a zombie though not reaped: nothing is sent",
+  // The state is the first field after the last ')' of the comm; Z marks a zombie.
+  (real) => real.slice(0, real.lastIndexOf(")") + 1) + " Z" + real.slice(real.lastIndexOf(")") + 3),
+);
+
+outerStatTest(
+  "6b.E15 stand-in S2 (outer stat ENOENT): the outer's entry is absent though not reaped: nothing is sent",
+  () => {
+    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
   },
 );
 

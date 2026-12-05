@@ -8,8 +8,8 @@
 //    launcher's preset field: a test may edit the prefix, never drop the preset. Also the status stream through
 //    Spawned.status() and statusNow(), read from stand-ins that write to descriptor 4. A stand-in is one /bin/sh and
 //    nothing else; the cases are a fixed list of 2 argv reads and 6 stream reads, one after another.
-//  - 6b.C02 pure: classifyStart with a status, each row of ADR 0024 section 8's status table. 6b.C09 B2: no process at all (a stand-in
-//    Spawned and an injected clock), #452: after a breach, more chunks leave one breach in events.
+//  - 6b.C02 pure: classifyStart with a status, each row of ADR 0024 section 8's status table. 6b.C09 B2: no process
+//    at all (a stand-in Spawned and an injected clock), #452: after a breach, more chunks leave one breach in events.
 //  - 6b.C10 pure: .github/workflows/ci.yml installs bubblewrap and sets RESTACT_BWRAP=1 on both test steps. No earlier test
 //    reads ci.yml; this file's pin is a text check of that one file.
 //
@@ -77,7 +77,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { HostFacts } from "../src/node/process/host.ts";
 import type { Launcher } from "../src/node/process/launchers.ts";
-import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
+import type { SpawnSpec } from "../src/node/process/spawn.ts";
 import {
   BWRAP,
   type BwrapStatus,
@@ -137,7 +137,7 @@ const val = (r: Refusal | undefined, k: string): string =>
 const codes = (rs: readonly Refusal[]) => rs.map((r) => r.code);
 const line = (rest: string) => "restact-limit/1 " + rest;
 
-// The layout of a usr-merged host, as the note shows it; the pure tests do not read this host's own.
+// The layout of a usr-merged host, as ADR 0024 section 7 shows it; the pure tests do not read this host's own.
 const LAYOUT: SystemLayout = [
   { path: "/usr/bin", kind: "dir" },
   { path: "/usr/lib", kind: "dir" },

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy, discovery, listing, rig, routeOf, stored } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
+import { httpRig, refusedDeploy } from "./http.helpers.ts";
 import { putFn, putRaw } from "./invoke.helpers.ts";
 
 const UI = "application/vnd.restact.ui+json";
@@ -172,5 +173,88 @@ describe("invoking a view (draft §The media type)", () => {
     }
     assert.ok(!/script-src/.test(csp), "no script source is allowed");
     assert.equal(res.headers.get("content-disposition"), null);
+  });
+});
+
+// An HTTP verb is forced to kind=function when stored, so the kind rule must judge the type, not the raw kind.
+describe("HTTP verbs are not exempt from the kind rule", () => {
+  const post = (r: ReturnType<typeof httpRig>, query: string, kind?: string) =>
+    r.call("POST", `/modules?verb=library%3AhomeView${kind ? `&kind=${kind}` : ""}&${query}`, {
+      as: "alice",
+      body: "export default () => 'x'",
+      headers: { "content-type": "text/javascript" },
+    });
+
+  it("refuses http=true with kind=action", async () => {
+    const r = httpRig();
+    await refusedDeploy(r, await post(r, `http=true&${q(UI)}`, "action"), "produces");
+  });
+
+  it("refuses http=true with no kind", async () => {
+    const r = httpRig();
+    await refusedDeploy(r, await post(r, `http=true&${q(UI)}`), "produces");
+  });
+
+  it("accepts http=true with kind=function, and tags it a view", async () => {
+    const r = httpRig();
+    const res = await post(r, `http=true&${q(UI)}`, "function");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(await roleOf(r, "library:homeView"), "view");
+  });
+
+  // The type is a producing declaration wherever it is carried (essence comparison, as for produces).
+  for (const t of [UI, UI.toUpperCase(), `${UI}; charset=utf-8`]) {
+    it(`refuses http_produces ${JSON.stringify(t)} on kind=action, naming http_produces`, async () => {
+      const r = httpRig();
+      await refusedDeploy(
+        r,
+        await post(
+          r,
+          `http=true&produces=text%2Fplain&http_produces=${encodeURIComponent(t)}`,
+          "action",
+        ),
+        "http_produces",
+      );
+    });
+  }
+
+  it("accepts http_produces of the type on kind=function", async () => {
+    const r = httpRig();
+    const res = await post(
+      r,
+      `http=true&produces=text%2Fplain&http_produces=${encodeURIComponent(UI)}`,
+      "function",
+    );
+    assert.equal(res.status, 201, await res.clone().text());
+  });
+});
+
+// Role is derived, never stored: a record written around the deploy cannot claim one.
+describe("a stored role member never reaches a descriptor", () => {
+  const metaRole = async (r: ReturnType<typeof rig>, route: string) => {
+    const res = await r.call("GET", `/${route}/meta`, { as: "alice" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = (await res.json()) as { verb?: { role?: unknown }; role?: unknown };
+    return body.verb?.role ?? body.role;
+  };
+  const cases: [string, Record<string, unknown>][] = [
+    ["library:get", { kind: "function", produces: UI, role: "view" }],
+    ["library:onCreate", { kind: "function", role: "view" }],
+    ["library:homeView", { kind: "action", produces: UI, role: "view" }],
+  ];
+  for (const [route, declarations] of cases) {
+    it(`${route} carrying role "view" is not shown as a view in discovery or meta`, async () => {
+      const r = rig();
+      await putRaw(r, route, { declarations });
+      assert.notEqual(await roleOf(r, route), "view");
+      assert.notEqual(await metaRole(r, route), "view");
+    });
+  }
+
+  it("a stored role accessor on a plain function shows no role", async () => {
+    const r = rig();
+    await putRaw(r, "library:plain", { declarations: { kind: "function", role: "accessor" } });
+    assert.equal(await roleOf(r, "library:plain"), undefined);
+    assert.equal(await metaRole(r, "library:plain"), undefined);
   });
 });

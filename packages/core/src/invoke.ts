@@ -1,3 +1,13 @@
+import {
+  type Cell,
+  chargedRead,
+  chargedRefusals,
+  enter,
+  openCell,
+  openOwnerCell,
+  refusalResponse,
+  type Slot,
+} from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
@@ -167,7 +177,14 @@ export async function resolve(
 // Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
 // `ids` is the tree's cache of pairwise subjects by verb owner (ADR 0028 section 4). `own` is true while every verb
 // from the root down to the frame that made this place is owned by the caller (section 8); the root's empty chain is own.
-type Place = { depth: number; ancestors: readonly string[]; ids: PairwiseCache; own: boolean };
+type Place = {
+  depth: number;
+  ancestors: readonly string[];
+  ids: PairwiseCache;
+  own: boolean;
+  // The tree's admission, absent when the host turned it off (ADR 0036).
+  cell?: Cell;
+};
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
 const MAX_FANOUT = 16;
@@ -262,7 +279,13 @@ function composeImport(
             : undefined,
         input: () => Promise.resolve(bytes),
         ...(sink ? { onLog: sink } : {}),
-        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key], ids: at.ids, own: at.own },
+        at: {
+          depth: at.depth + 1,
+          ancestors: [...at.ancestors, key],
+          ids: at.ids,
+          own: at.own,
+          ...(at.cell ? { cell: at.cell } : {}),
+        },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
             ? problem(508, "composition-cycle")
@@ -337,6 +360,9 @@ async function runVerb(
 ): Promise<Done> {
   const st: Progress = { called: false, done: false };
   if (o.at !== undefined) return runFrame(ctx, route, p, o, st);
+  // The tree is the caller's, keyed by the root's verified principal alone (ADR 0036 section 2).
+  const cell = o.slot?.cell ?? openCell(ctx.admission, p, ctx.dl.at);
+  if (cell) o = { ...o, cell };
   // The root opens the tree's one log budget; composed frames draw on it through the sink composeImport hands them.
   const raw = o.onLog ?? ctx.log;
   const budget = raw ? logBudget(raw, ctx.maxTreeLogLines, ctx.maxTreeLogBytes) : undefined;
@@ -421,29 +447,58 @@ function utf8Length(s: string): number {
   return n;
 }
 
+type FrameOpts = {
+  // HTTP only: the method and request checks that sit between resolution and authority.
+  check?: (rec: VerbRecord) => Response | undefined;
+  // `refuse` charges each chunk of a body being read (ADR 0036 R6); a known input is charged after it is returned.
+  input: (
+    refuse?: (chunk: Uint8Array) => Response | undefined,
+  ) => Promise<Uint8Array | Response | null>;
+  // A root's declared Content-Length: checked and charged before any byte is read.
+  declared?: number;
+  // The root's tree admission, from runVerb; a child's is on its place.
+  cell?: Cell;
+  // A frame the caller already entered, which it also releases: the /mcp request's (ADR 0036 R10).
+  slot?: Slot;
+  onLog?: VerbLog;
+  // A composed call: its place in the tree, and the step after `requires` that refuses a cycle, depth or an
+  // exhausted tree and otherwise gives the wall limit to run under.
+  at?: Place;
+  admit?: () => Response | undefined;
+  // The tree's deadline on the `performance.now()` clock; the child's limit is measured from it at the runner call.
+  until?: number;
+  // The root of an HTTP request only: every other frame sees the synthetic request.
+  request?: { method: string; headers: Headers };
+  // The root of an HTTP action only (ADR 0029): where the claim it makes is left for the caller to settle.
+  idem?: { held?: Held };
+  // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
+  hook?: Hook;
+};
+
+// The frame's admission slot is released on every way the frame ends (ADR 0036 R3), by the core's own lifecycle and
+// never on a driver's word.
 async function runFrame(
   ctx: VerbsCtx,
   route: Route,
   caller: Principal,
-  o: {
-    // HTTP only: the method and request checks that sit between resolution and authority.
-    check?: (rec: VerbRecord) => Response | undefined;
-    input: () => Promise<Uint8Array | Response | null>;
-    onLog?: VerbLog;
-    // A composed call: its place in the tree, and the step after `requires` that refuses a cycle, depth or an
-    // exhausted tree and otherwise gives the wall limit to run under.
-    at?: Place;
-    admit?: () => Response | undefined;
-    // The tree's deadline on the `performance.now()` clock; the child's limit is measured from it at the runner call.
-    until?: number;
-    // The root of an HTTP request only: every other frame sees the synthetic request.
-    request?: { method: string; headers: Headers };
-    // The root of an HTTP action only (ADR 0029): where the claim it makes is left for the caller to settle.
-    idem?: { held?: Held };
-    // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
-    hook?: Hook;
-  },
+  o: FrameOpts,
   st: Progress,
+): Promise<Done> {
+  const hold: { slot?: Slot } = {};
+  try {
+    return await frameBody(ctx, route, caller, o, st, hold);
+  } finally {
+    hold.slot?.release();
+  }
+}
+
+async function frameBody(
+  ctx: VerbsCtx,
+  route: Route,
+  caller: Principal,
+  o: FrameOpts,
+  st: Progress,
+  hold: { slot?: Slot },
 ): Promise<Done> {
   // The caller until a verified delivery is accepted; then the anonymous principal (step 9).
   let p = caller;
@@ -462,15 +517,39 @@ async function runFrame(
   // request is judged by size and route alone (ADR 0032 section 5). Without the option a gated verb stays held below.
   const wh = ctx.webhooks;
   const gated = wh !== undefined && verifyGated(rec);
+  const root = o.at === undefined;
+  let cell = o.at?.cell ?? o.cell;
+  let slot = o.slot;
   let pre: Uint8Array | undefined;
   if (wh && gated && o.hook) {
+    // A delivery's read is admitted after step 1's declared-length check and before its first byte, and charged
+    // to the sender's key as the request's body is (ADR 0036 section 17).
+    let charge: ((chunk: Uint8Array) => Response | undefined) | undefined;
+    const readCell = cell;
+    const admitRead =
+      o.hook.req && readCell
+        ? () => {
+            const s = enter(readCell, o.declared ?? 0);
+            if (typeof s === "string") {
+              st.done = true;
+              return refusalResponse(s, true);
+            }
+            slot = hold.slot = s;
+            charge = chargedRead(s);
+            return undefined;
+          }
+        : undefined;
     const r = await wh.verifier.preflight({
       request: o.hook.req ?? new Request("http://localhost/", { method: "POST" }),
       record: rec,
       path: route.pattern,
       dl: ctx.dl,
+      ...(admitRead ? { admit: admitRead, refuse: (c: Uint8Array) => charge?.(c) } : {}),
     });
-    if (r instanceof Response) return r;
+    if (r instanceof Response) {
+      if (chargedRefusals.has(r)) st.done = true;
+      return r;
+    }
     pre = r.body;
   }
   const rules = parseVerbStored(rec.policy);
@@ -573,6 +652,16 @@ async function runFrame(
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
+  // After every refusal that runs nothing and before the body is read (ADR 0036 R8).
+  if (o.declared !== undefined && o.declared > MAX_INPUT) return problem(413, "payload-too-large");
+  if (!slot && cell) {
+    const s = enter(cell, o.declared ?? 0);
+    if (typeof s === "string") {
+      if (root) st.done = true;
+      return refusalResponse(s, root);
+    }
+    slot = hold.slot = s;
+  }
   // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run as anonymous on the
   // verified bytes. The MCP facet carries no request, so its call stops at step 4 with the fields it lacks.
   let verified: Uint8Array | undefined;
@@ -586,15 +675,33 @@ async function runFrame(
     });
     if (v instanceof Response) return v;
     if (!o.hook.req) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
-    // Admission (ADR 0036 R11) slots in here: the body read is charged to the sender before step 1, and the run to
-    // the verb owner now, after step 6 and before step 7's claim.
+    // The run is charged to the verb owner now, after step 6 and before step 7's claim, in a tree of its own that
+    // the verified bytes enter; the read's tree is released once the run's is held (ADR 0036 section 17).
+    if (rec.owner === null) return problem(503, "unavailable");
+    const ownerCell = openOwnerCell(ctx.admission, rec.owner, ctx.dl.at);
+    if (ownerCell) {
+      const s = enter(ownerCell, v.body.length);
+      if (typeof s === "string") {
+        st.done = true;
+        return refusalResponse(s, true);
+      }
+      hold.slot?.release();
+      slot = hold.slot = s;
+      cell = ownerCell;
+    }
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     p = ANONYMOUS;
     verified = v.body;
   }
   const key = routeKey(route);
-  const at = o.at ?? { depth: 0, ancestors: [key], ids: new Map(), own: true };
+  const at = o.at ?? {
+    depth: 0,
+    ancestors: [key],
+    ids: new Map(),
+    own: true,
+    ...(cell ? { cell } : {}),
+  };
   // Every frame runs as the caller, so a frame runs as its verb's owner exactly when the caller owns that verb. A
   // child of another owner breaks the chain for itself and everything below it.
   const ownChain = at.own && p.sub !== null && p.sub === rec.owner;
@@ -611,9 +718,22 @@ async function runFrame(
   // A root takes the request's deadline as its tree deadline (#240); a child's is set by its parent.
   const until = o.until ?? ctx.dl.at;
   // Not a const: a component's call lets go of it (below), so the frame the driver builds is the only copy it holds.
-  let input = verified ?? (await o.input());
-  if (input instanceof Response) return input;
+  // An adopted slot's bytes are the request's, already counted.
+  const owned = slot !== undefined && slot === hold.slot;
+  let input = verified ?? (await o.input(owned ? chargedRead(slot) : undefined));
+  if (input instanceof Response) {
+    // A charged read's refusal already says nothing ran; a root labels no answer twice.
+    if (root && chargedRefusals.has(input)) st.done = true;
+    return input;
+  }
   if (input === null) return problem(413, "payload-too-large");
+  if (owned && slot) {
+    const r = slot.need(input.length);
+    if (r) {
+      if (root) st.done = true;
+      return refusalResponse(r, root);
+    }
+  }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
   // every frame but the HTTP root never reach it, so a key there is ignored.
   if (o.idem && ctx.idempotency && o.request && !gated && p.sub !== null) {
@@ -689,10 +809,17 @@ async function runFrame(
         rec,
         until,
         o.at === undefined,
+        slot,
       );
       if (built instanceof Response) {
         if (ranOrNot.has(built)) st.done = true;
         return built;
+      }
+      // A component's artifact is held for the call's life beside its input (ADR 0036 R6).
+      const over = slot?.charge(built.art.length);
+      if (over) {
+        if (root) st.done = true;
+        return refusalResponse(over, root);
       }
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
@@ -902,9 +1029,10 @@ export async function facetInvoke(
   route: Route,
   input: Input,
   p: Principal,
+  slot?: Slot,
 ): Promise<Response | Ran> {
   // The facet's call carries no request, so a verify-gated verb meets steps 1 to 4 and no more (ADR 0032 section 8).
-  const d = await runVerb(ctx, route, p, { input, hook: {} });
+  const d = await runVerb(ctx, route, p, { input, hook: {}, ...(slot ? { slot } : {}) });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
 
@@ -1026,8 +1154,11 @@ async function answerInner(
       return bad("a GET or HEAD carries no content; send the input as ?input=");
     }
   }
+  const len = req.headers.get("content-length")?.trim();
+  const declared = !get && len !== undefined && /^\d{1,15}$/.test(len) ? Number(len) : undefined;
   const d = await runVerb(ctx, route, p, {
     request: { method: m, headers: req.headers },
+    ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
     ...(get ? {} : { idem, hook }),
     check(rec) {
@@ -1045,10 +1176,10 @@ async function answerInner(
         }
       }
     },
-    input: () =>
+    input: (refuse) =>
       get
         ? Promise.resolve(query.length > MAX_INPUT ? null : query)
-        : readBytes(req, MAX_INPUT, ctx.dl),
+        : readBytes(req, MAX_INPUT, ctx.dl, refuse),
   });
   if (d instanceof Response) return d;
   // Only a committed success is stored: a plain action's output, or an HTTP verb's status below 400 (its writes committed

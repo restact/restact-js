@@ -1,3 +1,4 @@
+import type { AdmissionOptions } from "./admit.ts";
 import type { ExecutorContext } from "./executors.ts";
 
 export type { ExecutorContext };
@@ -410,6 +411,9 @@ export type CoreOptions<H = unknown> = {
   dataProperties?: readonly DataProperty[];
   // ADR 0017: absent or false, `mcp-facet` is neither advertised nor served. maxRequestBytes defaults to 4 MiB.
   mcp?: boolean | { maxRequestBytes?: number };
+  // ADR 0036: how many verb calls and bytes each caller, the anonymous bucket and the server may hold at once. On by
+  // default; `false` turns it off. A member left out takes its default.
+  admission?: AdmissionOptions | false;
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
   // ADR 0025: the operator's ceiling over what a verb may be granted. A member is "allow", the default, or "deny", which

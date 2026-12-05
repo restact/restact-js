@@ -54,6 +54,8 @@ export type StaticInput = Readonly<{
     | Readonly<{
         binary: Reading<"executable" | "not-regular" | "not-executable">;
         layout: SystemLayout;
+        // probeBubblewrap's result: a refusal joins the list, a pass adds nothing.
+        probe?: { ok: true; version: string } | Refusal;
       }>
     | undefined;
 }>;
@@ -312,6 +314,8 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
         values: { path: BWRAP, found: b.k === "absent" ? "absent" : b.v },
       });
     }
+    const probe = i.preset.probe;
+    if (probe !== undefined && !("ok" in probe)) out.push(probe);
     out.push(...judgeLayout(i.preset.layout));
   }
   return out;

@@ -60,6 +60,7 @@ const FEATURES = [
   "data-plane",
   "data-properties",
   "identity-subject-kind",
+  "idempotency-key",
   "invocation-write-scope",
   "mcp-facet",
   "object-cas",
@@ -349,7 +350,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: the required features are the 25 the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the 27 the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });

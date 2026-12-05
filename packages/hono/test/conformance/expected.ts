@@ -29,6 +29,7 @@ export const REQUIRED_FEATURES: string[] = [
   "data-plane",
   "data-properties",
   "identity-subject-kind",
+  "idempotency-key",
   "invocation-write-scope",
   "mcp-facet",
   "object-cas",

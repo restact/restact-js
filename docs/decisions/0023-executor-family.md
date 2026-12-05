@@ -231,11 +231,24 @@ that comment.
 
 ### 7. Deno and Bun
 
-The pool is the driver, exported and tested as it is: `createPool` ran unchanged on Deno 2.9.7 and Bun 1.4.4 and ended a
-loop, a builtin and a hung import, with no thread or CPU use left. It needs no opt-out there or on Node, being the only
-planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
-composition on them, once slice 12 passes. If load shows a `terminate()` that does not stop the thread, the fallback is
+The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
+needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts`
+there already; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a `terminate()` that does not stop the thread, the fallback is
 a Web Worker driver on the same scheduler.
+
+On Deno and Bun every call ends at its limit with the right outcome, but `terminate()` does not always reclaim the
+worker (#487). Measured through `createPool`, with the slice 12 smokes holding each leak as an expected failure:
+
+| Case | Deno 2.9.7 | Bun 1.4.4 | Node 22 |
+|---|---|---|---|
+| Wasm loop | `timeout`, then the thread spins at about one core | the same, and the executor counts as lost | clean |
+| JS verb that holds off QuickJS's interrupt (reads through a deep prototype chain) | `timeout`, then the thread spins | the same, and the executor counts as lost | clean |
+| Hung import | the worker parked in `Atomics.wait` survives: a thread and about 25 MiB per kill, kept after `close()` (#494) | clean | clean |
+| Memory bomb | clean | clean | clean |
+
+On Deno, `terminate()` stops no code that does not yield; on Bun it does not stop a wasm loop (oven-sh/bun#44886), and
+the JS runner is itself wasm. Outside the pool, a Web Worker's `terminate()` fails the same way on both runtimes. The
+options are on #263.
 
 ### 8. Where ADR 0022 and #248 attach
 

@@ -1,0 +1,17 @@
+{
+  "name": "@restact/example-two-principal-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "node ../../packages/runner/scripts/ensure-gen.ts && tsc --noEmit",
+    "start": "node ../../packages/runner/scripts/ensure-gen.ts && node src/main.ts",
+    "test": "node ../../packages/runner/scripts/ensure-gen.ts && node --test test/*.test.ts",
+    "test:coverage": "node ../../packages/runner/scripts/ensure-gen.ts && node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@restact/core": "workspace:*",
+    "@restact/runner": "workspace:*",
+    "jose": "6.2.18"
+  }
+}

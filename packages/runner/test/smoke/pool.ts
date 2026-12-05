@@ -2,17 +2,24 @@
 // package script lists, and nothing here needs more. In this order:
 //   1. a loop and a memory bomb, which the runner ends itself, so no thread is left: each is followed by a check that
 //      the pool serves the next call, then one of idle CPU and lost executors;
-//   2. a hung import: a blocked thread uses no CPU, so it runs before the contract, where memory the contract freed
-//      would hide its growth;
+//   2. a hung import;
 //   3. the contract suite over createPool;
-//   4. every case that leaves a spinning thread, AFTER the contract so it cannot skew the contract's timing checks: a
-//      JS verb that escapes the QuickJS interrupt, a wasm loop, then composition (a lost parent).
+//   4. a JS verb that escapes the QuickJS interrupt (a prototype-chain loop), then a wasm loop. Their threads spin, so
+//      they run after the contract;
+//   5. composition, ending with a lost parent.
 // On Deno and Bun terminate() does not stop a thread that never yields: plain JS on Deno, wasm on both, and the JS
 // runner is wasm too. On Deno it also does not end a worker blocked in Atomics.wait, though its exit event still
-// fires, so executors.lost stays 0. These are known failures (restact-js #487; the hung import's memory is #494).
-// xfail runs the check and requires it to fail, so it goes red when a runtime or a fix makes the case clean. Its
-// line does not start with FAIL. The idle checks of 4 compare with the CPU spent before the case, because the
-// contract's own wasm loop leaves a thread spinning (Bun also logs a slot-lost event for it, a warning only).
+// fires, so executors.lost stays 0 there (the lost parent of 5 leaves such a thread too, with no signal to see it by).
+// These are known failures (restact-js #487 and #494). xfail runs the check and requires it to fail, so it goes red
+// when
+// a runtime or a fix makes the case clean. Its line does not start with FAIL.
+// How a leak shows. Deno denies a script the read of /proc/self (even with --allow-read=/proc/self/task), so the
+// process's threads cannot be counted there; on Bun the count after close is the same as before. So a leak is read
+// from CPU against the second before the case (base), from executors.lost (Bun), and for the hung import, which
+// uses no CPU, from memory growth (about 100 MiB on Deno, 2 on Bun, 0 on Node). Two spinning threads fill a 2 vCPU
+// runner, so on Deno the spinning cases of 4 run one per process (an argument names the case), where no earlier
+// leak holds a core. On Bun the slot-lost log comes from the contract's own wasm loop and from the smoke's wasm loop
+// and prototype-chain loop (a warning only).
 import { readFile } from "node:fs/promises";
 import { runContract } from "../../src/contract/index.ts";
 import { createPool } from "../../src/node/index.ts";
@@ -22,7 +29,7 @@ const dec = new TextDecoder();
 const verb = (body: string) => `function invoke(input) { ${body} }`;
 const gen = (name: string) => new URL(`../../gen/${name}`, import.meta.url);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const bun = "Bun" in globalThis;
+const deno = "Deno" in globalThis;
 const MiB = 1 << 20;
 
 type Pool = ReturnType<typeof createPool>;
@@ -37,8 +44,13 @@ export const closePools = () => Promise.all([...live].map((p) => p.close()));
 
 type Result = [pass: boolean, detail: unknown];
 
-export async function poolSmoke(): Promise<string[]> {
+// `only` names one case to run alone ("proto-chain" or "wasm-loop"), for the Deno runs that need a quiet process.
+export async function poolSmoke(only?: string): Promise<string[]> {
   const log: string[] = [];
+  const alone = ["proto-chain", "wasm-loop"];
+  if (only !== undefined && !alone.includes(only)) return [`FAIL pool smoke: unknown case ${only}`];
+  // Deno runs the spinning cases of 4 one per process, so the main run leaves them out.
+  const want = (id: string) => (only === undefined ? !(deno && alone.includes(id)) : only === id);
   const check = (name: string, pass: boolean, detail: unknown) =>
     log.push(`${pass ? "ok" : "FAIL"} pool ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
   // A known failure (issue): the check must fail. Where `leaks` is false the runtime is measured clean, so it is plain.
@@ -86,126 +98,129 @@ export async function poolSmoke(): Promise<string[]> {
     });
     check(`${name}: the pool serves the next call`, await up(p), null);
   };
-  // By default 1.5 s after the kill the thread is gone: nothing counted lost (never fires on Deno for a blocked worker, so that
-  // is not claimed there) and the process is idle, not spinning.
   const cpuOver = async (ms: number) => {
     const c0 = process.cpuUsage();
     await sleep(ms);
     const c1 = process.cpuUsage(c0);
     return Math.round((c1.user + c1.system) / 1000);
   };
-  // Waits (up to 20 s) for threads leaked by earlier cases to end, then returns the CPU over one second: 0 where they
-  // do, and where one never ends, what it costs.
-  const quiesce = async () => {
-    let cpu = await cpuOver(1_000);
-    for (let i = 0; i < 20 && cpu >= 200; i++) cpu = await cpuOver(1_000);
-    return cpu;
-  };
-  // `base` is the CPU over the same second before the case: after the contract's own wasm loop, a thread is already
-  // spinning in this process, so the case must add no more than that.
-  const idle = async (pool: Pool, lost: boolean, base = 0, settle = 1_500): Promise<Result> => {
+  // 1.5 s after the kill the runner's own limits have ended the call: nothing counted lost and the process is idle.
+  // `base` is the CPU over one second before the case, so a thread an earlier case left spinning is not counted.
+  const idle = async (pool: Pool, base = 0, settle = 1_500): Promise<Result> => {
     await sleep(settle);
     const cpuMs = await cpuOver(1_000);
     return [
-      (!lost || pool.executors.lost === 0) && cpuMs < base + 200,
+      pool.executors.lost === 0 && cpuMs < base + 200,
       { executors: pool.executors, cpuMs, base },
     ];
+  };
+  // Closes the pool, then expects the signals read before the close (`seen`) to show a leak (leaky) or none.
+  const leaks = async (leaky: boolean, issue: number, name: string, pool: Pool, seen: Result) => {
+    await pool.close();
+    await xfail(leaky, issue, name, async () => seen);
   };
   const warm = (p: Pool) => p.invoke(verb("return ''"), enc.encode(""), { deadlineMs: 30_000 });
 
   // 1. The runner's interrupt ends a plain loop, and the heap cap ends a memory bomb, so neither reaches terminate().
-  const p = make(opts);
-  await warm(p);
-  await ends(p, "a loop", "for (;;) {}", "timeout");
-  await ends(
-    p,
-    "a memory bomb",
-    "var k = []; for (;;) k.push(new Uint8Array(1 << 20));",
-    "memory-limit",
-    { deadlineMs: 30_000, heapBytes: 4 << 20 },
-  );
-  {
-    const [pass, detail] = await idle(p, true);
+  if (want("basic")) {
+    const p = make(opts);
+    await warm(p);
+    await ends(p, "a loop", "for (;;) {}", "timeout");
+    await ends(
+      p,
+      "a memory bomb",
+      "var k = []; for (;;) k.push(new Uint8Array(1 << 20));",
+      "memory-limit",
+      {
+        deadlineMs: 30_000,
+        heapBytes: 4 << 20,
+      },
+    );
+    const [pass, detail] = await idle(p);
     check(
       "after a loop and a memory bomb: no executor is lost and no CPU is used while idle",
       pass,
       detail,
     );
+    await p.close();
   }
-  await p.close();
 
-  // A hung import: the worker is blocked in Atomics.wait. Bun and Node end it cleanly; Deno leaves the thread and
-  // its memory behind (restact-js #494). A blocked thread uses no CPU, so this one runs before the contract: after it,
-  // memory the contract freed would mask the growth.
-  {
+  // 2. A hung import: the worker is blocked in Atomics.wait. Bun and Node end it cleanly; Deno leaves the thread and
+  // its memory behind (restact-js #494). A blocked thread uses no CPU, so it runs before the contract, where memory
+  // the contract freed would hide the growth.
+  if (want("hung")) {
     const hp = make(opts);
     await warm(hp);
-    const base = await quiesce();
-    await ends(hp, "a hung import", "return compose('v', '');", "timeout", {
-      imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } },
-    });
-    check("after a hung import: no CPU is in use while idle", (await idle(hp, false, base))[0], {
-      base,
-    });
+    const hang = { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } };
+    await ends(hp, "a hung import", "return compose('v', '');", "timeout", { imports: hang });
     const kill = () =>
       hp.invoke(verb("return compose('v', '');"), enc.encode(""), {
         deadlineMs: 300,
-        imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } },
+        imports: hang,
       });
-    await xfail(!bun, 494, "repeated hung imports do not grow memory", async () => {
-      for (let i = 0; i < 5; i++) await kill(); // settle
-      await sleep(1_500);
-      const r0 = process.memoryUsage().rss;
-      for (let i = 0; i < 5; i++) await kill();
-      await sleep(1_500);
-      const growth = Math.round((process.memoryUsage().rss - r0) / MiB);
-      return [growth <= 50, { growthMiB: growth }];
-    });
-    await hp.close();
+    for (let i = 0; i < 5; i++) await kill(); // settle
+    await sleep(1_500);
+    const r0 = process.memoryUsage().rss;
+    for (let i = 0; i < 5; i++) await kill();
+    await sleep(1_500);
+    const growthMiB = Math.round((process.memoryUsage().rss - r0) / MiB);
+    // Deno never counts the blocked worker lost, so that is not claimed there.
+    const lostOk = deno || hp.executors.lost === 0;
+    await leaks(
+      deno,
+      494,
+      "after a hung import: no executor is lost and memory does not grow",
+      hp,
+      [lostOk && growthMiB <= 20, { executors: hp.executors, growthMiB }],
+    );
   }
 
   // 3. The contract suite.
-  const report = await runContract(() => make(opts), { makeGated: gated });
-  for (const r of report.results)
-    if (r.status !== "pass") log.push(`FAIL pool contract ${r.message}`);
-  check(
-    "contract suite passes",
-    report.ok && report.results.every((r) => r.status === "pass"),
-    report.results.filter((r) => r.status !== "pass").map((r) => [r.id, r.status]),
-  );
-  log.push(
-    `pool contract ${report.results.filter((r) => r.status === "pass").length}/${report.results.length}`,
-  );
+  if (want("contract")) {
+    const report = await runContract(() => make(opts), { makeGated: gated });
+    for (const r of report.results)
+      if (r.status !== "pass") log.push(`FAIL pool contract ${r.message}`);
+    check(
+      "contract suite passes",
+      report.ok && report.results.every((r) => r.status === "pass"),
+      report.results.filter((r) => r.status !== "pass").map((r) => [r.id, r.status]),
+    );
+    log.push(
+      `pool contract ${report.results.filter((r) => r.status === "pass").length}/${report.results.length}`,
+    );
+  }
 
   // 4. Cases that leave a spinning thread, each on its own pool so one is not blamed for another's thread.
   // A JS verb the QuickJS interrupt cannot end for seconds: reads through a 100,000-deep prototype chain. Only
   // terminate() ends it, and on Deno and Bun the thread keeps spinning.
-  {
+  if (want("proto-chain")) {
+    const base = await cpuOver(1_000);
     const cp = make(opts);
     await warm(cp);
-    const base = await quiesce();
     await ends(
       cp,
       "a prototype-chain loop",
-      "var o = {}; for (var i = 0; i < 100000; i++) o = Object.create(o); for (;;) { if (o.missing !== undefined) return 'x'; }",
+      "var o = {}; for (var i = 0; i < 100000; i++) o = Object.create(o); " +
+        "for (;;) { if (o.missing !== undefined) return 'x'; }",
       "timeout",
     );
-    await xfail(
+    const seen = await idle(cp, base, 0);
+    await leaks(
       true,
       487,
-      "after a prototype-chain loop: no executor is lost and no CPU is used while idle",
-      () => idle(cp, true, base, 0),
+      "after a prototype-chain loop: no executor is lost and no CPU is used",
+      cp,
+      seen,
     );
-    await cp.close();
   }
 
   // A wasm verb that spins is ended by the deadline too, with fuel far past what it can burn first.
-  {
-    const wp = make(opts);
-    const base = await quiesce();
+  if (want("wasm-loop")) {
     const probe = new Uint8Array(
       await readFile(new URL("../fixtures/wasm/probe.wasm", import.meta.url)),
     );
+    const base = await cpuOver(1_000);
+    const wp = make(opts);
     const compiled = await wp.wasmVerbs.compile(probe, { recompile: false });
     check("wasm probe compiles", compiled.ok, compiled);
     if (compiled.ok) {
@@ -222,18 +237,13 @@ export async function poolSmoke(): Promise<string[]> {
         !o.ok && o.error.code === "timeout" && ms >= 1_450 && ms < 6_000,
         { o, ms },
       );
-      await xfail(
-        true,
-        487,
-        "after a wasm loop: no executor is lost and no CPU is used while idle",
-        () => idle(wp, true, base),
-      );
     }
-    await wp.close();
+    const seen = await idle(wp, base);
+    await leaks(true, 487, "after a wasm loop: no executor is lost and no CPU is used", wp, seen);
   }
 
   // Composition under the default maxWorkers; the small pool above cannot hold a tree of depth 8.
-  {
+  if (want("compose")) {
     const kp = make({});
     const text = (o: { ok: boolean; value?: Uint8Array }) =>
       o.ok && o.value ? dec.decode(o.value) : o;

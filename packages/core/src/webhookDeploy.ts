@@ -37,7 +37,7 @@ const DEFAULT_DELIVERIES_PER_DAY = 65536;
 const DEFAULT_CAPS: LedgerCaps = {
   ownerCount: 262_144,
   ownerBytes: 16 * 1024 * 1024,
-  totalCount: 1_048_576,
+  totalCount: 65_536,
   totalBytes: 256 * 1024 * 1024,
 };
 

@@ -48,6 +48,7 @@ import {
   type RefusalCode,
   refusalText,
 } from "../src/process/refusals.ts";
+import { parseFdList } from "../src/process/shell.ts";
 import { spyKills, startOf, until } from "./process-bwrap-helpers.ts";
 import {
   awaitReady,
@@ -1077,9 +1078,8 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
     ],
     listed: [3],
   };
-  // The input shape is wider than the code's today (the seams above), so the call goes through a local type; a thrown
-  // error is a failure of the judge, not a refusal.
-  const call = judgeStatusStream as unknown as (h: In) => Refusal | undefined;
+  // A thrown error is a failure of the judge, not a refusal.
+  const call: (h: In) => Refusal | undefined = judgeStatusStream;
   const judge = (over: Partial<In>): Refusal | undefined => {
     try {
       return call({ ...base, ...over });
@@ -1286,14 +1286,7 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
 describe("6b.R09 parseFdList reads the descriptor list by the limit shell's own rule", () => {
   // The seam: src/process/shell.ts exports parseFdList(list: string): readonly number[] | undefined, the FDS rule of
   // parseChildArgs: empty, or decimal numbers from 1 with no leading zero, joined by single commas.
-  const parse = async (s: string) => {
-    const m = (await import("../src/process/shell.ts")) as unknown as {
-      parseFdList?: (list: string) => readonly number[] | undefined;
-    };
-    if (typeof m.parseFdList !== "function")
-      assert.fail("parseFdList is not exported by src/process/shell.ts");
-    return m.parseFdList(s);
-  };
+  const parse = (s: string) => parseFdList(s);
   test("a good list gives its numbers, and the empty list gives []", async () => {
     assert.deepEqual(await parse("3"), [3]);
     assert.deepEqual(await parse("3,5,12"), [3, 5, 12]);
@@ -1331,12 +1324,7 @@ describe("6b.R09 fdLinks reads a process's descriptor links within a cap, and on
     startTime(pid: number): bigint | undefined;
   };
   type FdLinks = (pid: number, startTime: bigint, io?: Io) => unknown;
-  const load = async (): Promise<FdLinks> => {
-    const m = (await loadProof()) as unknown as { fdLinks?: FdLinks };
-    if (typeof m.fdLinks !== "function")
-      assert.fail("fdLinks is not exported by src/node/process/proof.ts");
-    return m.fdLinks;
-  };
+  const load = async (): Promise<FdLinks> => (await loadProof()).fdLinks;
   const dirOf = (n: number): string[] => Array.from({ length: n }, (_, i) => String(i));
   const io = (n: number, calls: string[] = [], startNow: bigint | "absent" = 500n): Io => ({
     readdir: (p) => {
@@ -1532,12 +1520,7 @@ test(
 // The seam: src/node/process/proof.ts exports listedFds(pid): readonly number[] | { denied: string } | "malformed",
 // the last argument of the process's command line when it is --restact-fds=<list>. A read that fails keeps its errno.
 type ListedFds = (pid: number) => unknown;
-const loadListedFds = async (): Promise<ListedFds> => {
-  const m = (await loadProof()) as unknown as { listedFds?: ListedFds };
-  if (typeof m.listedFds !== "function")
-    assert.fail("listedFds is not exported by src/node/process/proof.ts");
-  return m.listedFds;
-};
+const loadListedFds = async (): Promise<ListedFds> => (await loadProof()).listedFds;
 
 // Runs `sh -c 'sleep 30; :' sh <arg>` detached: the shell stays the process (the trailing `:` stops an exec of the
 // sleep), so its command line ends with the argument. Counts: 2 processes (the shell, its one sleep), the sleep bounds

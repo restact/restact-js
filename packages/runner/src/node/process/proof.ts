@@ -1,5 +1,6 @@
 // The startup proof's steps (ADR 0024 section 6, slice 6a): they start canaries through the limit shell, ask each for
-// its state, grow the control and two growers, and end every canary by a group SIGKILL. The decisions are the pure
+// its state, grow the control and two growers, and end every canary: by a group SIGKILL, or under a preset launcher by
+// its init first and the group after 1 s, with step 5 killing one idle canary's outer alone. The decisions are the pure
 // functions of src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the
 // pid it found by identity and compares. Every canary this module starts is ended in the finally of prove, on every
 // path.
@@ -45,6 +46,7 @@ import {
   startProof,
 } from "../../process/proof.ts";
 import { type Refusal, refuse } from "../../process/refusals.ts";
+import { parseFdList } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import type { CodecBreach } from "../../process/wire.ts";
 import { endBubblewrap, probeBubblewrap, readBwrapBinary, readHostUserns } from "./bubblewrap.ts";
@@ -98,8 +100,8 @@ function statusOf(x: Exit): string {
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
 
 // One process's entry (NSpid, start time and parent pid), or undefined when both files are gone. A file that is there
-// but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
-// the pids that can match.
+// but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is
+// read apart, for the pids that can match.
 function readEntry(pid: number): ProcEntry | undefined {
   const base = "/proc/" + String(pid) + "/";
   let gone = 0;
@@ -266,38 +268,69 @@ export function awaitAnswer(c: LiveCanary, probe: Probe, ms: number): Promise<An
 
 // ---- the status stream's holders (step 4 under a preset) ------------------------------------------------------------
 
-// The link texts of a process's descriptors: "gone" when the process has left, a denial when its directory cannot be
-// read. A descriptor that closes between the listing and its read is simply not there.
-function fdLinks(pid: number): readonly string[] | { denied: string } | "gone" {
+// No sandbox process holds anywhere near this many descriptors; a longer directory is refused unread.
+const MAX_FD_ENTRIES = 4096;
+
+type FdLinksIo = {
+  readdir(path: string): string[];
+  readlink(path: string): string;
+  startTime(pid: number): bigint | undefined;
+};
+const REAL_FD_IO: FdLinksIo = {
+  readdir: (p) => readdirSync(p),
+  readlink: (p) => readlinkSync(p),
+  startTime: (pid) => readEntry(pid)?.startTime,
+};
+
+// The link texts of a process's descriptors: "gone" when the process has left or its start time no longer matches the
+// one found (the reads would then be of a reused pid), a denial when its directory cannot be read, "too-large" above
+// MAX_FD_ENTRIES. A descriptor that closes between the listing and its read is not there. The start time is read last.
+export function fdLinks(
+  pid: number,
+  startTime: bigint,
+  io: FdLinksIo = REAL_FD_IO,
+): readonly string[] | { denied: string } | "gone" | "too-large" {
   const dir = "/proc/" + String(pid) + "/fd";
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = io.readdir(dir);
   } catch (e) {
     return errnoOf(e) === "ENOENT" ? "gone" : { denied: errnoOf(e) ?? "EIO" };
   }
+  if (names.length > MAX_FD_ENTRIES) return "too-large";
   const out: string[] = [];
   for (const name of names) {
     try {
-      out.push(readlinkSync(dir + "/" + name));
+      out.push(io.readlink(dir + "/" + name));
     } catch (e) {
       if (!vanished(e)) return { denied: errnoOf(e) ?? "EIO" };
     }
   }
-  return out;
+  return io.startTime(pid) === startTime ? out : "gone";
 }
 
-// The descriptor list the limit shell passed Node, from the end of its command line.
-function listedFds(pid: number): readonly number[] | undefined {
-  const argv = readArgv(pid);
+// The descriptor list the limit shell passed Node, from the last argument of its command line. A failed read keeps its
+// errno; a process with no command line (gone or a zombie), a last argument that is not --restact-fds= and a list
+// that fails the limit shell's own rule are "malformed".
+export function listedFds(pid: number): readonly number[] | { denied: string } | "malformed" {
+  let argv: readonly string[] | undefined;
+  try {
+    argv = parseCmdline(readFileSync("/proc/" + String(pid) + "/cmdline"));
+  } catch (e) {
+    return { denied: errnoOf(e) ?? "EIO" };
+  }
   const last = argv?.at(-1);
   const prefix = "--restact-fds=";
-  if (last === undefined || !last.startsWith(prefix)) return undefined;
-  const list = last.slice(prefix.length);
-  return list === "" ? [] : list.split(",").map(Number);
+  if (last === undefined || !last.startsWith(prefix)) return "malformed";
+  return parseFdList(last.slice(prefix.length)) ?? "malformed";
 }
 
-function readStatusStreamHolders(l: Live, nodePid: number, initPid: number): Refusal | undefined {
+function readStatusStreamHolders(
+  l: Live,
+  node: { pid: number; startTime: bigint },
+  init: { pid: number; startTime: bigint },
+): Refusal | undefined {
+  const nodePid = node.pid;
   const outerPid = l.c.spawned.pid;
   let outer: string | { denied: string };
   try {
@@ -309,12 +342,12 @@ function readStatusStreamHolders(l: Live, nodePid: number, initPid: number): Ref
     outerPid,
     nodePid,
     outer,
-    holders: [nodePid, initPid].map((pid) => ({ pid, links: fdLinks(pid) })),
+    holders: [node, init].map((h) => ({ pid: h.pid, links: fdLinks(h.pid, h.startTime) })),
     listed: listedFds(nodePid),
   });
 }
 
-// ---- step 5: the outer's death under a preset -------------------------------------------------------------------------
+// ---- step 5: the outer's death under a preset ----------------------------------------------------------------------
 
 /**
  * Kills the canary's outer alone (its group holds nothing else: --new-session) and waits at most END_WAIT_MS for the
@@ -490,17 +523,20 @@ const killIfSame = (pid: number, startTime: bigint): void => {
   }
 };
 
-// Group-kills every canary, closes its stdin (an idle child that left the group exits at end of file), signals the
-// process found for it when its start time still matches, and waits at most END_WAIT_MS for all of them. A canary
-// that said hello but was never identified is looked for by its spawned argv, which carries its random id.
+// Ends every canary still alive and waits at most END_WAIT_MS for all of them. Each one has its stdin closed (an idle
+// child that left the group exits at end of file). A preset canary with a verified init is ended by it (endBubblewrap
+// signals only what it verified, and the group only after 1 s); every other canary has the group kill and a signal to
+// the process found for it when its start time still matches. A canary that said hello but was never identified is
+// looked for by its spawned argv, which carries its random id.
 async function reapAll(lives: readonly Live[]): Promise<void> {
-  // A preset canary with a verified init is ended by it (endBubblewrap signals only what it verified, and the group
-  // only after 1 s); every other canary has the group kill and the pid found for it.
   const viaInit: Promise<unknown>[] = [];
   for (const l of lives) {
     l.c.spawned.closeStdin();
     if (l.found !== undefined && l.init !== undefined) {
-      viaInit.push(endBubblewrap(l.c, { node: l.found, init: l.init }).catch(() => undefined));
+      // An end that fails leaves the group kill as the only signal left.
+      viaInit.push(
+        endBubblewrap(l.c, { node: l.found, init: l.init }).catch(() => l.c.spawned.killGroup()),
+      );
       continue;
     }
     l.c.spawned.killGroup();
@@ -686,7 +722,14 @@ async function steps(
         readHostState(f),
       ),
     );
-    if (preset && l.init !== undefined) check(readStatusStreamHolders(l, f.pid, l.init.pid));
+    if (preset) {
+      if (l.init === undefined) {
+        throw new Error(
+          "restact: internal error: a preset canary reached its state check without its init",
+        );
+      }
+      check(readStatusStreamHolders(l, f, l.init));
+    }
   };
 
   // A preset canary is ended by its verified init, never by the group alone.
@@ -830,6 +873,7 @@ async function steps(
     if (idle.init === undefined) {
       throw new Error("restact: internal error: the reap canary has no init");
     }
+    await state(idle);
     check(await reapCanary(idle.c, { init: idle.init }));
   }
 

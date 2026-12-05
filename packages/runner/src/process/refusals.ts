@@ -332,7 +332,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ": " +
       val(v, "reason") +
       (hasErrno(hostFileReason(v)) ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
-    fix: (v) => HOST_FILE_FIX[hostFileReason(v)],
+    fix: (v) => {
+      const reason = hostFileReason(v);
+      // A descriptor directory is not a file the kernel writes, so the 1 MiB wording would mislead.
+      if (reason === "too-large" && /^\/proc\/[0-9]+\/fd$/.test(String(v.path))) {
+        return "the directory lists more than 4,096 descriptors, which no process of the sandbox holds: check what holds them";
+      }
+      return HOST_FILE_FIX[reason];
+    },
     optOut: "none",
   },
   "host-pid-one": {
@@ -762,14 +769,19 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "bwrap-init": {
+    // Check "status" means no init was named at all, so no process and no /proc check exist to speak of.
     cause: (v) =>
-      "the process " +
-      val(v, "childPid") +
-      ", which bubblewrap's status names as the sandbox's init, failed the host's check " +
-      val(v, "check") +
-      " in its own /proc",
-    fix: () =>
-      "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
+      v.check === "status"
+        ? "bubblewrap's status stream named no init within 2000 ms of the child's hello"
+        : "the process " +
+          val(v, "childPid") +
+          ", which bubblewrap's status names as the sandbox's init, failed the host's check " +
+          val(v, "check") +
+          " in its own /proc",
+    fix: (v) =>
+      v.check === "status"
+        ? "report this text with the output of `bwrap --version`; the host read the status stream and found no `child-pid` in it"
+        : "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
     optOut: "launcher",
   },
   "proof-end": {

@@ -3,7 +3,11 @@
 // error and throws a RangeError naming the field, before any reader exists. Zero is allowed: it only refuses more.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createChildChannel, createHostChannel, createProofChannel } from "../src/process/channel.ts";
+import {
+  createChildChannel,
+  createHostChannel,
+  createProofChannel,
+} from "../src/process/channel.ts";
 import {
   decodeFromChild,
   decodeFromHost,
@@ -50,7 +54,11 @@ const entries: Entry[] = [
     run: (l) => createChildChannel(l),
     caps: { maxFrameBytes: MAX_FRAME_BYTES, maxItems: undefined },
   },
-  { name: "createFrameReader", run: (l) => createFrameReader(l), caps: { maxFrameBytes: MAX_FRAME_BYTES } },
+  {
+    name: "createFrameReader",
+    run: (l) => createFrameReader(l),
+    caps: { maxFrameBytes: MAX_FRAME_BYTES },
+  },
   {
     name: "encodeLog",
     run: (l) => encodeLog({ stream: "log", line: "x" }, l),
@@ -61,20 +69,32 @@ const entries: Entry[] = [
     run: (l) => encodeDone({ ok: true, value: undefined }, "none", l),
     caps: { maxFrameBytes: MAX_FRAME_BYTES },
   },
-  { name: "encodeProbe", run: (l) => encodeProbe({ k: "ping" }, l), caps: { maxFrameBytes: MAX_FRAME_BYTES } },
+  {
+    name: "encodeProbe",
+    run: (l) => encodeProbe({ k: "ping" }, l),
+    caps: { maxFrameBytes: MAX_FRAME_BYTES },
+  },
   {
     name: "encodeReport",
     run: (l) => encodeReport({ k: "pong", heldBytes: 0 }, l),
     caps: { maxFrameBytes: MAX_FRAME_BYTES },
   },
   { name: "encodeJob", run: (l) => encodeJob(job, l), caps: { maxFrameBytes: MAX_FRAME_BYTES } },
-  { name: "decodeFromChild", run: (l) => decodeFromChild(raw, l), caps: { maxItems: MAX_LIST_ITEMS } },
+  {
+    name: "decodeFromChild",
+    run: (l) => decodeFromChild(raw, l),
+    caps: { maxItems: MAX_LIST_ITEMS },
+  },
   {
     name: "decodeFromHost",
     run: (l) => decodeFromHost(raw, { k: "first" }, l),
     caps: { maxItems: undefined },
   },
-  { name: "decodeReport", run: (l) => decodeReport(raw, "pong", l), caps: { maxItems: MAX_LIST_ITEMS } },
+  {
+    name: "decodeReport",
+    run: (l) => decodeReport(raw, "pong", l),
+    caps: { maxItems: MAX_LIST_ITEMS },
+  },
 ];
 
 const rangeError = (field: string) => ({ name: "RangeError", message: new RegExp(field) });

@@ -7,10 +7,10 @@
 import type { Reply } from "../dispatch.ts";
 import {
   type ChildMessage,
+  checkLimits,
   decodeFromChild,
   decodeFromHost,
   decodeReport,
-  checkLimits,
   type Encoded,
   encodeJob,
   encodeProbe,

@@ -73,34 +73,37 @@ describe("admission on the real pool", () => {
     }
   });
 
-  it("two callers each sending two spinning calls at the default pool size: an identified caller is served before either second spin ends (#301)", async () => {
-    // One place per key, so mallory and eve hold the pool with one spin each and queue their second; alice's key has not
-    // run, so she goes ahead of both queued spins.
+  it("two callers each sending two spinning calls at the default pool size: an identified caller is served ahead of their queued second spins (#301)", async () => {
+    // One place per key: mallory and eve each run one spin (2 s wall) and queue a second (5 s wall, counted from its
+    // request). First-in first-out serves alice only when the second spins end near 5 s; the key order serves her
+    // when the first spins free their places near 2 s.
     const pool = await makePool();
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
+      await put(r, "slow:v", { src: verb("while (true) {}"), query: "wall_ms=5000" });
       await put(r, "up:v", { src: verb("return 'up'") });
-      const ends: number[] = [];
-      const spin = (as: string) =>
-        r
-          .call("POST", "/spin:v", { as: who(as), body: "x" })
-          .finally(() => ends.push(performance.now()));
-      const spins = [spin("mallory"), spin("eve"), spin("mallory"), spin("eve")];
+      const spin = (route: string, as: string) =>
+        r.call("POST", `/${route}`, { as: who(as), body: "x" });
+      const start = performance.now();
+      const spins = [
+        spin("spin:v", "mallory"),
+        spin("spin:v", "eve"),
+        spin("slow:v", "mallory"),
+        spin("slow:v", "eve"),
+      ];
       await new Promise((f) => setTimeout(f, 300));
       const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
-      const aliceEnd = performance.now();
+      const waited = performance.now() - start;
       assert.equal(
         alice.status,
         200,
         `an identified caller still gets an executor: ${alice.status}`,
       );
       await Promise.all(spins);
-      const sorted = [...ends].sort((x, y) => x - y);
-      assert.equal(sorted.length, 4);
       assert.ok(
-        aliceEnd < (sorted[2] as number),
-        "alice was answered before either second spin ended",
+        waited < 3500,
+        `alice ran when the first spins freed their places, not after the queued ones: ${Math.round(waited)} ms`,
       );
     } finally {
       await pool.close();

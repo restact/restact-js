@@ -1,3 +1,4 @@
+export type { AdmissionOptions } from "./admit.ts";
 export { createCore } from "./core.ts";
 export { memoryLedger } from "./ledger.ts";
 export { memoryStore } from "./memory.ts";

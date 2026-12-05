@@ -28,6 +28,9 @@ export type Opts = {
   idempotency?: unknown;
   objects?: (inner: ObjectStore) => ObjectStore;
   mcp?: true;
+  // The admission option, passed through to the core.
+  admission?: unknown;
+  requestTimeoutMs?: number;
   // false is an open host: no provider is configured, so the anonymous principal may write (the object's policy decides).
   configured?: boolean;
 };
@@ -47,6 +50,8 @@ export function pipeRig(o: Opts = {}) {
     ...(o.idempotency === undefined ? {} : { idempotency: o.idempotency }),
     ...(o.objects ? { objects: o.objects } : {}),
     ...(o.mcp ? { mcp: true as const } : {}),
+    ...(o.admission === undefined ? {} : { admission: o.admission }),
+    ...(o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: o.requestTimeoutMs }),
     ...(o.configured === undefined ? {} : { configured: o.configured }),
   });
   // One entry per run of the verb: its input bytes. A test that expects no run asserts this stays empty.

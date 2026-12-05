@@ -39,6 +39,11 @@ export type DeliveryInput = {
   // The decoded object path the request named, in pattern form, without a leading slash.
   path: string;
   dl: Deadline;
+  // Steps 1 and 2 only: called once the declared length passed the bound and before the first byte is read, so the
+  // read is admitted before it starts (ADR 0036 section 17). A response is the refusal.
+  admit?: () => Response | undefined;
+  // Called with each chunk as it is read; a response ends the read and is the answer.
+  refuse?: (chunk: Uint8Array) => Response | undefined;
 };
 // What steps 4 to 6 hand to step 7: the verified bytes, the replay scope (a digest, never the MAC) and how long the
 // claim is kept (ADR 0032 section 6).
@@ -259,7 +264,14 @@ export function createDeliveryVerifier(o: {
     return { route, v } as const;
   }
 
-  async function preflight({ request, record, path, dl }: DeliveryInput): Promise<Outcome> {
+  async function preflight({
+    request,
+    record,
+    path,
+    dl,
+    admit,
+    refuse: chunk,
+  }: DeliveryInput): Promise<Outcome> {
     const of = verifyOf(record);
     if (of.refusal) return of.refusal;
     const { route, v } = of;
@@ -278,7 +290,9 @@ export function createDeliveryVerifier(o: {
     ) {
       return refuse("too-large", problem(413, "payload-too-large"));
     }
-    const read = await readBytes(request, webhooks.maxBytes, dl);
+    const gate = admit?.();
+    if (gate) return gate;
+    const read = await readBytes(request, webhooks.maxBytes, dl, chunk);
     if (read instanceof Response) return read;
     if (read === null) return refuse("too-large", problem(413, "payload-too-large"));
 

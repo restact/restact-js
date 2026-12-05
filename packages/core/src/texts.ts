@@ -20,6 +20,11 @@ const OPERATOR_PREFIX = "operator: ";
 export const isIntegrity = (message: string) => message.startsWith(INTEGRITY_PREFIX);
 export const isOperator = (message: string) => message.startsWith(OPERATOR_PREFIX);
 
+// Admission's refusals (ADR 0036): fixed causes that name no principal and no figure.
+export const CALLER_FULL = "the caller is holding as many verb calls or bytes as the server allows";
+export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
+export const TOO_LARGE = "the call is larger than the server will hold for one call";
+
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 
 // Retry-After is at least a second and at most 30 (the failed-start backoff's ceiling).
@@ -51,6 +56,14 @@ export function clientAnswer(
       detail: withClause(UNAVAILABLE, NOTHING_RAN),
       headers: { "retry-after": retryAfterSeconds(fresh.retryAfterMs) },
     };
+  }
+  // A child's admission refusal that its parent passed up: the root's run had begun.
+  if (
+    fresh === undefined &&
+    ((s.status === 429 && s.code === "quota" && s.detail === CALLER_FULL) ||
+      (s.status === 413 && s.code === "payload-too-large" && s.detail === TOO_LARGE))
+  ) {
+    return { detail: withClause(s.detail, MAY_HAVE_WRITTEN), headers: {} };
   }
   if (s.status === 504 && s.code === "timeout") {
     return { detail: withClause(s.detail, MAY_HAVE_WRITTEN), headers: {} };

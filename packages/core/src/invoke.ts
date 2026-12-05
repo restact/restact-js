@@ -675,7 +675,7 @@ async function frameBody(
     });
     if (v instanceof Response) return v;
     if (!o.hook.req) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
-    // The run is charged to the verb owner now, after step 6 and before step 7's claim, in a tree of its own that
+    // The run is charged to the verb owner's webhook account now, after step 6 and before step 7's claim, in a tree of its own that
     // the verified bytes enter; the read's tree is released once the run's is held (ADR 0036 section 17).
     if (rec.owner === null) return problem(503, "unavailable");
     const ownerCell = openOwnerCell(ctx.admission, rec.owner, ctx.dl.at);

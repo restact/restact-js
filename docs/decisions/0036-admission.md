@@ -1,5 +1,9 @@
 # 0036. Admission
 
+Amended 2026-12-05, for #76: Chris's ruling of 2026-12-05 on section 17 (R11): a verified delivery's run and its body
+bytes are charged to the verb owner's webhook account key, a key of its own with a caller-sized share, not to the
+owner's own key.
+
 Status: Accepted, 2026-12-04, for #248 and #301, with the twelve rulings of section "Rulings". It adds a pointer line to
 ADR 0023 section 8, replaces a Consequences line of ADR 0024, amends ADR 0017 sections 2, 3 and 5, and adds an amendment
 line to ADR 0032 and to ADR 0035.
@@ -61,8 +65,8 @@ Admission only admits or refuses. It grants no authority, so nothing it does let
   to its root caller (ruling C). A build is charged to the caller that leads its flight (ADR 0023 section 8).
 - The key is taken once per tree from the root's validated principal. It is never read from request input, and nothing a
   verb or a later frame does changes it.
-- A verified webhook delivery's run is the one exception: once its signature verifies, it is charged to the verb owner,
-  and its body read before that to its sender (R11, section 17).
+- A verified webhook delivery's run is the one exception: once its signature verifies, it is charged to the verb owner's
+  webhook account, a key apart from the owner's own, and its body read before that to its sender (R11, section 17).
 
 ### 3. When a reservation is taken and released
 
@@ -173,7 +177,7 @@ caller's calls, so one client of an open host can still hold every executor.
 Why A: on an open host every request comes from one anonymous party, so a per-caller bound has nothing to be fair
 between, and applying the bucket there would turn ordinary local load into `429`.
 
-A verified webhook delivery's run is charged to its verb owner, and its read to its sender (R11, section 17); on an open
+A verified webhook delivery's run is charged to its verb owner's webhook account, and its read to its sender (R11, section 17); on an open
 host neither has a key.
 
 ### 9. What holds a slot
@@ -352,27 +356,29 @@ read is still admitted before it is read: its frame is entered after resolution,
 for a declared length over `webhooks.maxBytes`, and before the first byte. A delivery refused at steps 2 to 6 has held
 that frame, one of the sender's calls and its bytes, until its answer, and has spent nothing of the owner's.
 
-The run is charged to the verb owner's key, as ADR 0032 section 7 charges the owner's webhook account. After step 6 and
-before step 7's replay claim, the delivery enters a new tree under the owner's key with the verified bytes as its input,
+The run is charged to the verb owner's webhook account key, as ADR 0032 section 7 charges the owner's webhook account:
+a key of its own (`w:` and the owner, which no caller's `s:` key or the anonymous key can equal) with a share the size
+of a caller's, never the owner's own key (Chris, 2026-12-05). After step 6 and before step 7's replay claim, the
+delivery enters a new tree under that key with the verified bytes as its input,
 then releases the read's tree; for that moment the bytes count twice, which errs toward refusing. A refusal there is
 `429` `quota`, or `503` for `maxBytes`, "nothing ran" with `Retry-After: 1`, or `413` for bytes beyond the owner's share
 itself (R12). It holds no claim and charges no account, as R8 keeps a refused request from holding an Idempotency-Key
-claim. The delivery's composed children charge the owner, as any tree's children charge its key. The run's authority
+claim. The delivery's composed children charge the webhook account, as any tree's children charge its key. The run's authority
 stays the anonymous principal's, since admission grants nothing (section 1). ADR 0032 gains an "Amended by ADR 0036"
 line, since its section 7 account is no longer the only draw on the owner's.
 
 Cost: it is an exception to ruling C's "charged to the verified caller's subject" and to section 2, for this one kind of
-request, whose key comes from the stored record's owner. A delivery passes admission twice. The owner's own calls and
-its verbs' deliveries share one share, so a burst of signed deliveries can refuse the owner's own calls `429`, bounded
-by the MAC and by `deliveriesPerDay`. The read shares the anonymous bucket, so anonymous callers who fill it refuse a
+request, whose key comes from the stored record's owner. A delivery passes admission twice. A burst of signed deliveries can fill
+the owner's webhook share and be refused `429` past it, bounded by the MAC and by `deliveriesPerDay`, but it never
+refuses the owner's own calls, and the owner's own calls never refuse a delivery. The read shares the anonymous bucket, so anonymous callers who fill it refuse a
 delivery's read `429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived. A
 component's artifact is known only when the driver is called, after step 7's claim and step 8's charge, so a component
 whose input and artifact together exceed the owner's share gets R12's `413` there: its claim is released, but its account
 charge stays spent. Since `webhooks.maxBytes` is at most 12 MiB and a share at least 16 MiB, only the artifact can cause
 it, and such a verb answers `413` to every delivery, so its owner sees it at the first one.
 
-Why B: only a sender with a valid MAC reaches an owner's share, the owner that chose to receive deliveries pays for
-their runs as it pays their account, and one owner's deliveries no longer refuse another's.
+Why B: only a sender with a valid MAC reaches an owner's webhook share, the owner that chose to receive deliveries pays
+for their runs as it pays their account, and one owner's deliveries refuse neither another's nor the owner's own calls.
 
 ### 18. A call that can never fit
 
@@ -419,7 +425,7 @@ most 8 at once (R10). It cannot spend an identified caller's share. The limits b
 attacker, though: the anonymous bucket's 8 calls and one account's 8 hold all 9 executors of the default pool, and every
 other caller's calls then queue until their deadlines; the sizing rule under Consequences closes that.
 
-A webhook sender spends an owner's share only with a valid MAC under a key bound to the route (R11, ADR 0032 section 5).
+A webhook sender spends an owner's webhook share only with a valid MAC under a key bound to the route (R11, ADR 0032 section 5).
 Before the signature verifies, its body is charged as its own request's, and a delivery refused at steps 2 to 6 spends
 nothing of the owner's.
 
@@ -450,8 +456,8 @@ Residual risks:
   a caller at its limit is refused over `/mcp` an object read that HTTP serves.
 - Under R11, a delivery's read is admitted before its route and authorization checks, so anonymous senders can hold the
   bucket with deliveries later refused `403`, as they can with any slow anonymous body; anonymous callers who fill the
-  bucket delay every owner's deliveries with `429`; and a burst of signed deliveries can refuse its owner's own calls
-  `429`.
+  bucket delay every owner's deliveries with `429`; and a burst of signed deliveries can fill its owner's webhook
+  share and be refused `429` there, which leaves the owner's own calls and share untouched.
 
 ## Runtimes
 
@@ -484,7 +490,7 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   its deadline. Lost.
 - Charging the verb owner. Ruling C charges the caller. Charging the owner would let the callers of a popular verb
   refuse one another, and a composed child of another owner would charge someone who started nothing. Lost for calls in
-  general; R11 charges the owner for a verified delivery's run alone (section 17).
+  general; R11 charges the owner's webhook account, not the owner's own key, for a verified delivery's run alone (section 17).
 - A timer per tree for the expiry. ADR 0022 section 8 gives admission no clock of its own, and a sweep at each `enter`
   and `charge`, read off the clock, needs none. Lost.
 - A step that ends a tree when its root is done, beside the frame releases. A root released before its children leaves
@@ -594,8 +600,8 @@ replace the one-line change to 6A's sentence on the `/mcp` body and the approval
 - R10. Section 16: a `/mcp` request authenticates from its header fields before its body is read, and the body is
   charged to that caller's share; a request with no credential charges the anonymous share; a failed credential is `401`
   before any byte is read. ADR 0017 is amended to match.
-- R11. Section 17: a webhook delivery's body read is charged to the anonymous sender, and the verb owner is charged once
-  the signature verifies.
+- R11. Section 17: a webhook delivery's body read is charged to the anonymous sender, and the verb owner's webhook account is
+  charged once the signature verifies, under a key of its own with a caller-sized share (Chris, 2026-12-05).
 - R12. Section 18: a call larger than its whole share or the server's total is `413` with no `Retry-After`, and a share
   above the total is refused at startup.
 

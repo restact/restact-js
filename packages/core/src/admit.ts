@@ -1,5 +1,12 @@
 // Admission wired into the core (ADR 0036): the createCore option, the per-tree cell, a frame's slot, and the refusals.
-import { type Admission, callerKey, createAdmission, type Frame, type Tree } from "./admission.ts";
+import {
+  type Admission,
+  callerKey,
+  createAdmission,
+  type Frame,
+  type Tree,
+  webhookKey,
+} from "./admission.ts";
 import { problem } from "./problem.ts";
 import {
   CALLER_FULL,
@@ -90,14 +97,15 @@ export function checkAdmission(
   };
 }
 
-// A verified delivery's run is charged to the verb owner's key, not its request's (ADR 0036 section 17).
+// A verified delivery's run is charged to the verb owner's webhook account, a key apart from the owner's own and from
+// its request's (ADR 0036 section 17).
 export function openOwnerCell(
   a: AdmissionCtx | undefined,
   owner: string,
   deadlineAt: number,
 ): Cell | undefined {
   if (!a) return undefined;
-  const key = callerKey({ sub: owner }, a.configured);
+  const key = webhookKey(owner, a.configured);
   return { tree: a.ledger.tree(key, deadlineAt), cap: a.ledger.capacity(key) };
 }
 

@@ -49,6 +49,11 @@ const HEX_MAC = /^[0-9a-f]{64}$/;
 const B64_MAC = /^[A-Za-z0-9+/]{43}=$/;
 const B64_PADDED = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
+// Chris's ruling on #76: a byte outside visible ASCII in a stripe or standard-webhooks field is malformed, ignored
+// elements included, so one delivery verifies on every server or on none. Space is allowed only where it separates.
+const VISIBLE = /^[\x21-\x7e]*$/;
+const VISIBLE_OR_SPACE = /^[\x20-\x7e]*$/;
+
 const bad = (reason: FieldReason): FieldResult => ({ ok: false, reason });
 
 // Headers.get joins repeated lines with ", ", and no scheme's value holds that sequence, so a field sent twice
@@ -108,7 +113,7 @@ export function parseFields(scheme: Scheme, headers: Headers, nowSecs: bigint): 
     case "stripe": {
       const value = field(headers, "Stripe-Signature");
       if (value === null) return bad("missing-header");
-      if (value === undefined) return bad("malformed-header");
+      if (value === undefined || !VISIBLE.test(value)) return bad("malformed-header");
       let ts: string | undefined;
       let v1 = 0;
       const candidates: Uint8Array[] = [];
@@ -138,7 +143,7 @@ export function parseFields(scheme: Scheme, headers: Headers, nowSecs: bigint): 
       if (id === null || ts === null || sig === null) return bad("missing-header");
       if (id === undefined || ts === undefined || sig === undefined) return bad("malformed-header");
       // The id is signed as the bytes the sender wrote; a runtime hands them over one char per byte.
-      if (id === "" || !TIMESTAMP.test(ts) || [...id].some((c) => c.charCodeAt(0) > 0xff)) {
+      if (id === "" || !TIMESTAMP.test(ts) || !VISIBLE.test(id) || !VISIBLE_OR_SPACE.test(sig)) {
         return bad("malformed-header");
       }
       let v1 = 0;

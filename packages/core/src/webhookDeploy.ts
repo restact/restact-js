@@ -127,10 +127,11 @@ export async function checkReference(
   if (!secret.startsWith("/") || !secrets.isMount(secret)) return refuse("secret-not-mount");
   const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
   if (got === FAIL) return unavailable(ctx.dl);
-  // An absent reference, an unreadable one and a stored policy that does not parse answer alike.
-  // Open: an open question on #76 (Q6).
-  const d = got === undefined ? undefined : decide(got, p);
-  if (!got || !d?.canRead) return refuse("secret-denied");
+  // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (Chris's ruling on #76).
+  if (!got) return refuse("secret-denied");
+  const d = decide(got, p);
+  if (!d) return unavailable(ctx.dl);
+  if (!d.canRead) return refuse("secret-denied");
   const listed = verifiersOf(got.members.verifiers, route, p.sub);
   if (listed === undefined) return refuse("secret-not-bound");
   const version = got.members.version;

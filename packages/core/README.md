@@ -1461,11 +1461,16 @@ A deployment that sets `verify` is checked in this order, and nothing is written
 4. `403` with the first that applies: `secret-not-mount` (the reference is not under a mount), `secret-denied` (the
    deployer may not read it, or it does not exist), `secret-not-bound` (the reference's `verifiers` member does not list
    this route and the deployer) or `secret-too-short` (the key is under 16 bytes, or a `standard-webhooks` key that does
-   not decode). A secrets backend that fails is `503` and nothing deploys.
+   not decode). A secrets backend that fails is `503` and nothing deploys, and so does a reference whose stored `$policy`
+   does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration and checks items 1 and 4 again,
 so an owner who removes the route from `verifiers` stops the next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
+The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
+declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.
+A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside visible ASCII (`0x21` to `0x7e`, plus space in
+`webhook-signature`) is `malformed-header`, wherever it appears, ignored elements included.
 `meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
 while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`. The design is in
 [ADR 0032](../../docs/decisions/0032-webhook-verification.md).

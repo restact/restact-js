@@ -93,7 +93,12 @@ function load(io: StaticIo, path: string): { k: "text"; t: string } | Reading<ne
   return { k: "text", t };
 }
 
-function read<T>(io: StaticIo, path: string, parse: (s: string) => T | undefined): Reading<T> {
+/** One file read through the bounded reader and parsed; a file that is not there is `absent`. */
+export function read<T>(
+  io: StaticIo,
+  path: string,
+  parse: (s: string) => T | undefined,
+): Reading<T> {
   const f = load(io, path);
   if (f.k !== "text") return f;
   const v = parse(f.t);

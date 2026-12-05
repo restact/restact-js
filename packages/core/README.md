@@ -1722,7 +1722,8 @@ Content-Type: application/json
 
 The first request runs the verb. A repeat of it within the retention window gets the stored answer, with the same
 status, header fields and body, and the verb does not run. [ADR 0029](../../docs/decisions/0029-request-ledger.md) is the
-reasoning. Without `idempotency` the core ignores the header.
+reasoning. With `idempotency`, discovery advertises the feature `idempotency-key`; without it the core ignores the
+header and does not advertise the feature.
 
 Options, each checked by `createCore`, which throws a `TypeError` that names the member:
 

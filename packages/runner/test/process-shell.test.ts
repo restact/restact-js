@@ -133,9 +133,10 @@ test("6a.L02 limit.sh never evals, sources, uses backquotes, redirects stdout or
   assert.deepEqual(at(/(^|[^0-9])1>>?/), [], "1> or 1>>");
   assert.deepEqual(at(/>&\s*1(?!\d)/), [], ">&1");
   assert.deepEqual(
-    at(/(^|[^0-9])(?:|[0-9]{2,}|1)>&\s*-/),
+    // A word ending in a digit (x2>&-, "$v"2>&-) is not a descriptor number, so it closes descriptor 1 too.
+    at(/(?<!(?:^|[\s;&|(){}<>])[02-9])>&\s*-/),
     [],
-    ">&- on descriptor 1, 1>&-, or a multi-digit descriptor",
+    ">&- on descriptor 1, 1>&-, a multi-digit descriptor, or a digit glued to a word",
   );
   assert.deepEqual(at(/(^|[^0-9])1>&\s*(?!2(?!\d))/), [], "1>& to anything but 2");
   // A persistent redirect would leave a descriptor of the shell's own open in the child.

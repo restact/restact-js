@@ -200,30 +200,25 @@ const signals = (n: number) =>
 const exitedWith = (stderrHead: string) =>
   classify({ k: "exited", code: 3, signal: null, stderrHead }, SHELL);
 
-test("6b.C01 a head of exactly 4,096 bytes that ends in its end line is no cut", async () => {
+test("6b.L11 pure a head of exactly 4,096 bytes that ends in its end line is no cut", async () => {
   const rs = await exitedWith(sized(signals(3), line("end 99") + "\n", HEAD));
   assert.deepEqual(codes(rs), ["reach-host-signal", "reach-host-signal", "reach-host-signal"]);
 });
 
-test("6b.C01 a head of 4,096 bytes cut inside a line puts the cut last and does not parse the partial line", async () => {
-  const rs = await exitedWith(sized(signals(3), line("refuse host-signal pid=12"), HEAD));
-  assert.deepEqual(codes(rs), [
-    "reach-host-signal",
-    "reach-host-signal",
-    "reach-host-signal",
-    "shell-report-cut",
-  ]);
+test("6b.L11 pure a head of 4,096 bytes cut inside a line puts the cut last and does not parse the partial line", async () => {
+  const rs = await exitedWith(sized(signals(91), line("refuse host-signal pid=12"), HEAD));
+  assert.deepEqual(codes(rs), [...Array<string>(91).fill("reach-host-signal"), "shell-report-cut"]);
   const cut = rs.at(-1);
-  assert.equal(val(cut, "listed"), "3");
+  assert.equal(val(cut, "listed"), "91");
   assert.equal(val(cut, "bytes"), String(HEAD));
   assert.deepEqual(
-    rs.slice(0, 3).map((r) => val(r, "pid")),
-    ["1001", "1002", "1003"],
+    rs.slice(0, 91).map((r) => val(r, "pid")),
+    Array.from({ length: 91 }, (_, i) => String(1001 + i)),
     "pid=12 is not one of them",
   );
 });
 
-test("6b.C01 a head of 4,095 bytes with no end line is no cut", async () => {
+test("6b.L11 pure a head of 4,095 bytes with no end line is no cut", async () => {
   const rs = await exitedWith(sized(signals(3), line("refuse host-signal pid=12"), HEAD - 1));
   assert.deepEqual(codes(rs), ["reach-host-signal", "reach-host-signal", "reach-host-signal"]);
 });

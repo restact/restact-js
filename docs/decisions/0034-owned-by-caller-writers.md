@@ -23,7 +23,8 @@ on SQLite and a `compat` raise, because an older build replacing code would leav
 ### 2. A code-only PUT keeps declBy unless it changes a derived declaration
 
 A PUT to `.../code` sets `codeBy`. For a WebAssembly component the host also rewrites the derived declarations (the
-imports, through `componentOver`), and on a language switch it clamps or drops the declared memory limit (`asScript` and `componentOver`).
+imports, through `componentOver`), and on a language switch it clamps or drops the declared memory limit (`asScript`
+and `componentOver`).
 The write compares the declarations before and after, by value. When they are equal, `declBy` is kept. When they
 differ, `declBy` is kept only if it already names the writer; otherwise it is unset, which counts as another
 principal's. Only a write that sets every declaration (a full deploy) names its writer again, so only the owner's full

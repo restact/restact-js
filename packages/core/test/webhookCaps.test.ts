@@ -60,12 +60,15 @@ describe("what a delivery's claim carries as caps", () => {
     const r = pipeRig({ webhooks: { caps: { ownerCount: 5 } } });
     await ready(r);
     assert.equal((await send(r)).status, 200);
-    assert.deepEqual(r.rec.claims[0]?.caps, {
+    const caps = {
       ownerCount: 5,
       ownerBytes: 16 * MIB,
       totalCount: 1_048_576,
       totalBytes: 256 * MIB,
-    });
+    };
+    assert.deepEqual(r.rec.claims[0]?.caps, caps);
+    await r.rec.until(() => r.rec.accepts.length >= 1, 1500, "the accept");
+    assert.deepEqual(r.rec.accepts[0]?.caps, caps, "the delivery's accept carries the webhook caps");
   });
 
   it("idempotency.caps does not reach a delivery's claim", async () => {

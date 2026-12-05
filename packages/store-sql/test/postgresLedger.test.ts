@@ -98,7 +98,6 @@ if (!URL) {
       const caps = { ...BIG, totalBytes: 1000 };
       const racers = 8;
       const result = { status: 200, headers: [] as [string, string][], body: new Uint8Array(400) };
-      const resultBytes = result.body.length + 2; // the body plus "[]" for no headers
       for (let i = 0; i < racers; i++) {
         const c = claim(sc(200 + i), "h" + i, caps, "o" + i);
         assert.equal((await l.claim(c)).state, "claimed", "every racer holds room in flight");
@@ -106,26 +105,25 @@ if (!URL) {
       const accepted = await Promise.all(
         Array.from({ length: racers }, (_, i) =>
           Promise.resolve(
-            l.accept(
-              "idempotency",
-              sc(200 + i),
-              "h" + i,
-              1_000_000,
-              87_400_000,
-              caps as never,
-              result,
-            ),
+            l.accept("idempotency", sc(200 + i), "h" + i, 1_000_000, 87_400_000, caps, result),
           ),
         ),
       );
       const stored = accepted.filter(Boolean).length;
       assert.ok(stored >= 2, "the two results the total holds are stored, got " + stored);
-      assert.ok(
-        stored * resultBytes <= caps.totalBytes + (racers - 1) * resultBytes,
-        "the stored total passed the cap by more than one result per extra racer, got " + stored,
+      // Sequential accepts see the committed total, so a further result cannot fit whatever the race stored.
+      const extra = claim(sc(300), "extra", BIG, "o300");
+      assert.equal((await l.claim(extra)).state, "claimed");
+      assert.equal(
+        await l.accept("idempotency", sc(300), "extra", 1_000_000, 87_400_000, caps, {
+          ...result,
+          body: new Uint8Array(400),
+        }),
+        false,
+        "the race left the stored total at or past the cap",
       );
       for (let i = 0; i < racers; i++) {
-        const again = await l.claim(claim(sc(200 + i), "late" + i, caps, "o" + i));
+        const again = await l.claim(claim(sc(200 + i), "late" + i, BIG, "o" + i));
         assert.equal(
           again.state,
           accepted[i] ? "done" : "claimed",

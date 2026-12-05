@@ -1,7 +1,7 @@
 // A ledger that records every call the core makes and can be made to misbehave (ADR 0029 section 3), so a test sees
 // what the core asked of the store where HTTP cannot show it. The default behaviour is memoryLedger's.
 
-import type { LedgerAnswer, LedgerClaim, LedgerReplay, RequestLedger } from "../src/index.ts";
+import type { LedgerAnswer, LedgerCaps, LedgerClaim, LedgerReplay, RequestLedger } from "../src/index.ts";
 import { memoryLedger } from "../src/index.ts";
 
 type Maybe<T> = T | Promise<T>;
@@ -11,6 +11,8 @@ export type Settle = {
   // The accept's own clock and retention; a release carries neither.
   now?: number;
   retainUntil?: number;
+  // The caps the core passed an accept; a release carries none.
+  caps?: LedgerCaps;
   result: LedgerReplay | undefined;
   // Whether the request's signal was already aborted when the core called, so a test can tell a bound of its own from the request's.
   aborted: boolean | undefined;
@@ -50,6 +52,7 @@ export function recordingLedger(
         holder,
         now,
         retainUntil,
+        caps,
         result,
         aborted: opts?.signal?.aborted,
         hadSignal: opts?.signal !== undefined,

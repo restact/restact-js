@@ -719,7 +719,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         assert.equal(await accept(sc(1)), true, "about 550 stored");
         assert.equal(await accept(sc(2)), false, "about 1100 would be past the cap");
         assert.equal(
-          await state(l, { scope: sc(2), owner: "b", holder: "retry", reserveBytes: 600, caps }),
+          await state(l, { scope: sc(2), owner: "b", holder: "retry", reserveBytes: 400, caps }),
           "claimed",
           "the key is free: no entry, done or in flight, is left behind",
         );
@@ -773,12 +773,29 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         assert.equal((await l.claim(claimOf({ scope: sc(2), holder: "g", caps }))).state, "done");
       });
 
+      it("accepts a result-less accept even when the stored total is already over the cap", async () => {
+        const l = await make();
+        await l.claim(claimOf({ scope: sc(1), owner: "a", reserveBytes: 100 }));
+        await l.claim(claimOf({ scope: sc(2), owner: "b", reserveBytes: 100 }));
+        assert.equal(await putBody(l, sc(1), enc("x".repeat(500)), BIG), true);
+        const small = { ...BIG, totalBytes: 300 };
+        assert.equal(
+          await l.accept("idempotency", sc(2), "holder-a", N, N + DAY, small),
+          true,
+          "about 500 stored against 300: nothing new is stored, so nothing is refused",
+        );
+        assert.equal(
+          (await l.claim(claimOf({ scope: sc(2), holder: "g", caps: small }))).state,
+          "done",
+        );
+      });
+
       it("accepts a claim whose reserveBytes equals totalBytes on an empty ledger, and refuses one byte more", async () => {
         const l = await make();
         const caps = { ...BIG, totalBytes: 1000 };
         assert.equal(await state(l, { scope: sc(1), reserveBytes: 1000, caps }), "claimed");
         assert.equal(
-          await state(l, { scope: sc(2), owner: "b", reserveBytes: 1001, caps }),
+          await state(l, { scope: sc(2), reserveBytes: 1001, caps }),
           "full",
         );
       });

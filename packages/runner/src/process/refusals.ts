@@ -48,6 +48,7 @@ const CODES = [
   "canary-breach",
   "canary-timeout",
   "proof-control",
+  "proof-memory-start",
   "proof-memory-low",
   "proof-memory-unlimited",
   "proof-canary-lost",
@@ -138,6 +139,7 @@ type ValuesByCode = {
   "canary-breach": { probe: Scalar; fault: Scalar };
   "canary-timeout": { probe: Scalar; step: Scalar; waitMs: Scalar };
   "proof-control": { reached: Scalar; controlBytes: Scalar; died: YesNo };
+  "proof-memory-start": { start: Scalar; stop: Scalar; bandLow: Scalar; bandHigh: Scalar };
   "proof-memory-low": { reached: Scalar; bandLow: Scalar; bandHigh: Scalar };
   "proof-memory-unlimited": { reached: Scalar; stop: Scalar; limit: Scalar };
   "proof-canary-lost": { canary: Scalar; status: Scalar };
@@ -223,12 +225,14 @@ const WRITE_FIX =
   "make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; " +
   "in the uid preset, use files the slot uid neither owns nor can write";
 const ULIMIT_FIX =
-  "use a /bin/sh whose ulimit sets -d, -t, -c, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
-  "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)";
+  "use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
+  "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`)";
 const SHELL_LIMITS_FIX =
-  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do";
+  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do";
 const PROOF_LIMITS_FIX =
-  "use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back";
+  "use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back";
+const PROOF_MEMORY_START_FIX =
+  "raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it";
 const HELLO_FIX =
   "reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, " +
   "and a launcher must pass descriptors 0 to 2 byte for byte";
@@ -596,11 +600,24 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes",
     optOut: "none",
   },
+  "proof-memory-start": {
+    cause: (v) =>
+      "a canary counts " +
+      bytes(v, "start") +
+      " of its data limit once its threads are up, which leaves " +
+      bytes(v, "stop") +
+      " to grow, below the band of 0.5 times (the limit minus 512 MiB) to the limit, " +
+      bytes(v, "bandLow") +
+      " to " +
+      bytes(v, "bandHigh"),
+    fix: () => PROOF_MEMORY_START_FIX,
+    optOut: "none",
+  },
   "proof-memory-low": {
     cause: (v) =>
       "a canary stopped growing at " +
       bytes(v, "reached") +
-      ", below the band of 0.5 to 1 times the limit, " +
+      ", below the band of 0.5 times (the limit minus 512 MiB) to the limit, " +
       bytes(v, "bandLow") +
       " to " +
       bytes(v, "bandHigh"),
@@ -612,11 +629,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "a canary reached " +
       bytes(v, "reached") +
-      " and was stopped at " +
+      ", more than its stop of " +
       bytes(v, "stop") +
-      ", above the limit of " +
+      " or the limit of " +
       bytes(v, "limit") +
-      ", so no data limit held",
+      " allows, so no data limit held",
     fix: () =>
       "use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last",
     optOut: "none",

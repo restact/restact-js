@@ -32,6 +32,11 @@ export const MAX_LIST_ITEMS = 65_536;
 export const OVER_CAP_TEXT =
   "the executor sent more than the channel carries: 64 MiB a frame, 65,536 list items";
 
+// A canary grows in steps of CANARY_STEP_BYTES to its stop, then makes one request of CANARY_FINAL_BYTES: the grower's
+// data limit refuses it, the control's grant shows. Both sides read these.
+export const CANARY_STEP_BYTES = 16 * 1_048_576;
+export const CANARY_FINAL_BYTES = 64 * 1_048_576;
+
 export const FROM_CHILD = { hello: 0x01, error: 0x02, call: 0x03, log: 0x04, done: 0x05 } as const;
 export const FROM_HOST = { job: 0x81, result: 0x82 } as const;
 // The ranges of the proof probes and reports. Only the proof channel and the child's probe reads take the defined tags;

@@ -37,8 +37,14 @@ async function levels(extra: Record<string, unknown>, tenant?: string) {
 // The probe runs at the first driver and is memoized per isolate, so the frozen clock is installed before it.
 test("the probe saw a frozen clock: anonymous stays L1 whatever the options say; identified tenants are unchanged", async () => {
   let reads = 0;
-  const perf = mock.method(globalThis.performance, "now", () => (reads++, 1000));
-  const date = mock.method(Date, "now", () => (reads++, 1_700_000_000_000));
+  const perf = mock.method(globalThis.performance, "now", () => {
+    reads++;
+    return 1000;
+  });
+  const date = mock.method(Date, "now", () => {
+    reads++;
+    return 1_700_000_000_000;
+  });
   try {
     const create = await loadFront();
     create({

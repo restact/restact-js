@@ -55,7 +55,8 @@ function durable(t: TestContext) {
       }
     }
     rmSync(dir, { recursive: true, force: true });
-    if (errors.length > 0) throw errors[0];
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "teardown failed");
   });
   const file = join(dir, "restact.db");
   const backend = memorySecrets();
@@ -79,7 +80,7 @@ async function boot(
   let down = false;
   // Registered before anything below can throw, so the store handle is closed on a failed boot; each part stops even
   // when an earlier one throws.
-  d.stops.push(async () => {
+  const stop = async () => {
     if (down) return;
     down = true;
     try {
@@ -91,7 +92,8 @@ async function boot(
         closeStore();
       }
     }
-  });
+  };
+  d.stops.push(stop);
   pool = await makePool({ onLog: (e: { line: string }) => d.lines.push(e.line) });
   const core = createCore({
     basePath: BASE,
@@ -111,7 +113,6 @@ async function boot(
     },
   } as unknown as CoreOptions);
   srv = await mount(core);
-  const stop = d.stops[d.stops.length - 1] as () => Promise<void>;
   const origin = srv.origin;
   const call = (path: string, init: RequestInit = {}) => fetch(`${origin}${BASE}${path}`, init);
   const alice = (path: string, init: RequestInit = {}) =>

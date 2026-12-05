@@ -1607,9 +1607,9 @@ stored (`<pattern>:<verb>`), its scheme (`unknown` when the stored `verify` memb
 
 An accepted delivery is not audited. Nor are the answers that have no listed reason, among them an admission refusal, a
 body that could not be read, a request timeout, a ledger or charge store failure, a wrong method, step 3's refusals (the
-execute policy and the `500` and `501` checks) and the `403` of a composed call or `core.invoke`. An operator who alerts
-on the hook has to watch those elsewhere. The record never holds a key, a signature, the key's length or a body, and
-neither does a response or a console line.
+execute policy and the `400`, `500`, `501` and `503` checks that follow it) and the `403` of a composed call or
+`core.invoke`. An operator who alerts on the hook has to watch those elsewhere. The record never holds a key, a
+signature, the key's length or a body, and neither does a response or a console line.
 
 With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
 is caught and the record goes to the console as if there were no function. The core calls the function synchronously, so

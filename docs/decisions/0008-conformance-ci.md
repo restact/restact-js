@@ -267,7 +267,7 @@ The run, in order:
    starve it, as `restact-conformance --profile core`; it is killed after 5 minutes, so a hung check fails the run
    before the job's timeout. Its environment is built from scratch: `PATH`,
    `RESTACT_BASE_URL=http://127.0.0.1:<port>/restact`, `RESTACT_CONFORMANCE_NO_SETUP=1`,
-   `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the six fixture variables (the second pass adds
+   `RESTACT_CONFORMANCE_TIMING=1`, the six tokens, the six fixture variables (the second pass adds
    `RESTACT_FIX_HTTP`), and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
    `memoryStore()`: twenty-nine in all: `ancestor-creation-guard`, `atomic-conditional`, `caller-groups`,
@@ -293,7 +293,7 @@ The run, in order:
    - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (126 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (68 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (72 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -536,3 +536,11 @@ today, because the core serves no `/props` for a verb (restact-js#186, which tra
 `AUTHZ/REDEPLOY-MANAGE-403` and `OPT/VERB-OWNED-04`, which the runner runs only in implicit binding
 (stackumi/restactd#1954); and `OPT/VERB-OWNED-03`, `OPT/WSCOPE-PUBLISH` and the three `OPT/WSCOPE-RUNS-AS-` checks,
 whose features the core does not advertise.
+
+Amendment line, 2026-12-05 (#463): the asset job pins release `nightly-20261205`, asset
+`restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be`. The first pass is 126 PASS, 0 FAIL, 1 WARN and 72
+SKIP; `EXPECTED_SKIPS` is 72. The four expected reds of the write-scope checks (`OPT/WSCOPE-PATCH`, `-SETBYTES`,
+`-SETBYTESAT` and `-SHARED`, stackumi/restactd#1936 and #1938) are gone from the list: the binary now skips them, for
+`active-properties`, `object-binary-write` and the verb's `/props`, none of which the core advertises or serves. The
+second pass is unchanged at 26 PASS, 0 FAIL and 2 SKIP.

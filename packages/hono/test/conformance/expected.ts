@@ -1,4 +1,4 @@
-// Data only: the expected reds of restact-conformance from restactd main 35d222806 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd nightly-20261205 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
@@ -7,12 +7,6 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // The write-scope checks. Until restactd#1938 lands, PATCH fails a server that refuses the reserved :update accessor
-  // deploy; until restactd#1936 lands, SETBYTES, SETBYTESAT and SHARED fail a server without the features they use.
-  { id: "OPT/WSCOPE-PATCH", outcome: "FAIL", issue: "stackumi/restactd#1938" },
-  { id: "OPT/WSCOPE-SETBYTES", outcome: "FAIL", issue: "stackumi/restactd#1936" },
-  { id: "OPT/WSCOPE-SETBYTESAT", outcome: "FAIL", issue: "stackumi/restactd#1936" },
-  { id: "OPT/WSCOPE-SHARED", outcome: "FAIL", issue: "stackumi/restactd#1936" },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
@@ -22,7 +16,7 @@ export const EXPECTED_PASSES = 126;
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 68;
+export const EXPECTED_SKIPS = 72;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [

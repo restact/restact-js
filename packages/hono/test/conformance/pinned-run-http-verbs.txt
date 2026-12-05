@@ -1,33 +1,48 @@
-target: http://127.0.0.1:36585/restact
+target: http://127.0.0.1:45383/restact
 advertised features: ancestor-creation-guard, atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, idempotency-key, identity-subject-kind, invocation-write-scope, mcp-facet, object-binding, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, property-inheritance, put-null-removes, query-input, secrets-management, source-languages, typed-values, verb-http-handler, verb-object-query, verb-owned-by-caller, verb-reference-deployment, webhook-verification
+restact: webhook delivery refused: route=confwh-github:recv scheme=github reason=missing-header
+restact: webhook delivery refused: route=confwh-github:recv scheme=github reason=mismatch
+restact: webhook delivery refused: route=confwh-github:recv scheme=github reason=replay
+restact: webhook delivery refused: route=confwh-stripe:recv scheme=stripe reason=missing-header
+restact: webhook delivery refused: route=confwh-stripe:recv scheme=stripe reason=mismatch
+restact: webhook delivery refused: route=confwh-stripe:recv scheme=stripe reason=stale-timestamp
+restact: webhook delivery refused: route=confwh-stripe:recv scheme=stripe reason=replay
+restact: webhook delivery refused: route=confwh-slack:recv scheme=slack reason=missing-header
+restact: webhook delivery refused: route=confwh-slack:recv scheme=slack reason=mismatch
+restact: webhook delivery refused: route=confwh-slack:recv scheme=slack reason=stale-timestamp
+restact: webhook delivery refused: route=confwh-slack:recv scheme=slack reason=replay
+restact: webhook delivery refused: route=confwh-standardwebhooks:recv scheme=standard-webhooks reason=missing-header
+restact: webhook delivery refused: route=confwh-standardwebhooks:recv scheme=standard-webhooks reason=mismatch
+restact: webhook delivery refused: route=confwh-standardwebhooks:recv scheme=standard-webhooks reason=stale-timestamp
+restact: webhook delivery refused: route=confwh-standardwebhooks:recv scheme=standard-webhooks reason=replay
 
-  SKIP OBJ/READ-TIER-GET objects §The read tier (the server does not expose props for a deployed verb (GET answered 404)) [4 ms]
+  SKIP OBJ/READ-TIER-GET objects §The read tier (the server does not expose props for a deployed verb (GET answered 404)) [3 ms]
   SKIP OPT/HTTPV-ABSENT http-verbs §Feature tokens and absent servers ('verb-http-handler' is advertised) [0 ms]
-  PASS OPT/HTTPV-GUEST-DECL http-verbs §The guest contract [891 ms]
-  PASS OPT/HTTPV-SETTER-STICKY http-verbs §The guest contract [490 ms]
-  PASS OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS http-verbs §The guest contract [94 ms]
-  PASS OPT/HTTPV-DEPLOY-PARAMS http-verbs §Deployment parameters [2270 ms]
-  PASS OPT/HTTPV-STATUS-BASELINE http-verbs §Status     [1040 ms]
-  PASS OPT/HTTPV-STATUS-REFUSED http-verbs §Status     [1737 ms]
-  PASS OPT/HTTPV-HEADERS http-verbs §Response header fields [1232 ms]
-  PASS OPT/HTTPV-LOCATION http-verbs §The Location field [1001 ms]
-  PASS OPT/HTTPV-LOCATION-GRANT http-verbs §The Location field [1400 ms]
-  PASS OPT/HTTPV-CONTENT-TYPE http-verbs §Content type and body [506 ms]
-  PASS OPT/HTTPV-CACHING http-verbs §Caching and validators [968 ms]
-  PASS OPT/HTTPV-COMMIT http-verbs §The commit predicate [2925 ms]
-  PASS OPT/HTTPV-IDEMPOTENCY http-verbs §Other entries [522 ms]
-  PASS OPT/HTTPV-COMPOSE http-verbs §Other entries [1041 ms]
-  PASS OPT/HTTPV-ASYNC http-verbs §Other entries [455 ms]
-  PASS OPT/HTTPV-REQUEST-ACCESS http-verbs §Request access (content-type on two field lines: passed combined as `one, two`) [924 ms]
-  PASS OPT/HTTPV-REQUEST-FRAMES http-verbs §Request access [921 ms]
-  PASS OPT/HTTPV-DISCOVERY-SERVICE http-verbs §Discovery  [2 ms]
-  PASS OPT/WEBHOOK-GITHUB http-verbs §Scheme rules [482 ms]
-  PASS OPT/WEBHOOK-STRIPE http-verbs §Scheme rules [470 ms]
-  PASS OPT/WEBHOOK-SLACK http-verbs §Scheme rules [488 ms]
-  PASS OPT/WEBHOOK-STANDARD http-verbs §Scheme rules [489 ms]
-  PASS OPT/WEBHOOK-METHOD http-verbs §Verifying a delivery [493 ms]
-  PASS OPT/HTTPV-DISCOVERY-VERB http-verbs §Discovery  [487 ms]
-  PASS OPT/HTTPV-MCP-RESPONSE http-verbs §Other entries [518 ms]
-  PASS OPT/HTTPV-MCP-BINARY http-verbs §Other entries [509 ms]
+  PASS OPT/HTTPV-GUEST-DECL http-verbs §The guest contract [839 ms]
+  PASS OPT/HTTPV-SETTER-STICKY http-verbs §The guest contract [516 ms]
+  PASS OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS http-verbs §The guest contract [102 ms]
+  PASS OPT/HTTPV-DEPLOY-PARAMS http-verbs §Deployment parameters [2309 ms]
+  PASS OPT/HTTPV-STATUS-BASELINE http-verbs §Status     [1050 ms]
+  PASS OPT/HTTPV-STATUS-REFUSED http-verbs §Status     [1794 ms]
+  PASS OPT/HTTPV-HEADERS http-verbs §Response header fields [1287 ms]
+  PASS OPT/HTTPV-LOCATION http-verbs §The Location field [1054 ms]
+  PASS OPT/HTTPV-LOCATION-GRANT http-verbs §The Location field [1410 ms]
+  PASS OPT/HTTPV-CONTENT-TYPE http-verbs §Content type and body [528 ms]
+  PASS OPT/HTTPV-CACHING http-verbs §Caching and validators [997 ms]
+  PASS OPT/HTTPV-COMMIT http-verbs §The commit predicate [2951 ms]
+  PASS OPT/HTTPV-IDEMPOTENCY http-verbs §Other entries [521 ms]
+  PASS OPT/HTTPV-COMPOSE http-verbs §Other entries [1066 ms]
+  PASS OPT/HTTPV-ASYNC http-verbs §Other entries [457 ms]
+  PASS OPT/HTTPV-REQUEST-ACCESS http-verbs §Request access (content-type on two field lines: passed combined as `one, two`) [955 ms]
+  PASS OPT/HTTPV-REQUEST-FRAMES http-verbs §Request access [935 ms]
+  PASS OPT/HTTPV-DISCOVERY-SERVICE http-verbs §Discovery  [1 ms]
+  PASS OPT/WEBHOOK-GITHUB http-verbs §Scheme rules [471 ms]
+  PASS OPT/WEBHOOK-STRIPE http-verbs §Scheme rules [487 ms]
+  PASS OPT/WEBHOOK-SLACK http-verbs §Scheme rules [459 ms]
+  PASS OPT/WEBHOOK-STANDARD http-verbs §Scheme rules [485 ms]
+  PASS OPT/WEBHOOK-METHOD http-verbs §Verifying a delivery [464 ms]
+  PASS OPT/HTTPV-DISCOVERY-VERB http-verbs §Discovery  [475 ms]
+  PASS OPT/HTTPV-MCP-RESPONSE http-verbs §Other entries [481 ms]
+  PASS OPT/HTTPV-MCP-BINARY http-verbs §Other entries [506 ms]
 
 26 passed, 0 failed, 0 warned, 2 skipped

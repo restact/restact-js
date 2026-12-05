@@ -154,13 +154,13 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 126, failed: 4, warned: 1, skipped: 68 });
+    assert.deepEqual(p.summary, { passed: 126, failed: 0, warned: 1, skipped: 72 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -237,7 +237,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /67 checks skipped, expected 68/,
+      /71 checks skipped, expected 72/,
     );
   });
 
@@ -343,21 +343,19 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 4 FAIL and 1 WARN entry, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 5);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 4);
+  test("8: expected.ts holds 1 WARN entry and no FAIL, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 1);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 5);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
-    // The write-scope cells, each mapped to the restactd issue that turns it green.
-    const by = new Map(EXPECTED.map((e) => [e.id, e.issue]));
-    assert.equal(by.get("OPT/WSCOPE-PATCH"), "stackumi/restactd#1938");
-    for (const id of ["SETBYTES", "SETBYTESAT", "SHARED"]) {
-      assert.equal(by.get(`OPT/WSCOPE-${id}`), "stackumi/restactd#1936", id);
-    }
+    assert.ok(
+      !EXPECTED.some((e) => e.id.startsWith("OPT/WSCOPE-")),
+      "the write-scope checks pass or skip",
+    );
   });
 
   test("8: the required features are the 29 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
@@ -423,6 +421,20 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       assert.equal(by.get(`OPT/WEBHOOK-${c}`), "PASS", c);
     }
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"]);
+  });
+
+  test("a webhook check that turns FAIL or SKIP in the pinned second run is a problem", () => {
+    const failed = pinnedHttp.replace(/PASS (OPT\/WEBHOOK-GITHUB) /, "FAIL $1 ");
+    const skipped = pinnedHttp.replace(/PASS (OPT\/WEBHOOK-GITHUB) /, "SKIP $1 ");
+    assert.notEqual(failed, pinnedHttp);
+    assert.notEqual(skipped, pinnedHttp);
+    const f = judge(parseOutput(failed), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join("\n");
+    assert.match(f, /OPT\/WEBHOOK-GITHUB is FAIL and not on the expected list/);
+    const s = judge(parseOutput(skipped), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
+      "\n",
+    );
+    assert.match(s, /\d+ checks skipped, expected \d+/);
+    assert.match(s, /\d+ checks passed, expected \d+/);
   });
 
   test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {

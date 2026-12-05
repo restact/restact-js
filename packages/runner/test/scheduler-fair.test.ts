@@ -221,6 +221,7 @@ test("fair: a nested job whose token is not held here starts at once, and the ke
   assert.equal(r.done, false);
   assert.deepEqual(tf.starts(), ["a1", "n1"], "a root of the key started beside the capped key");
   await end("n1");
+  assert.deepEqual(tf.starts(), ["a1", "n1"], "a2 started while a1 still held the key's share");
   await end("a1");
   assert.deepEqual(
     tf.starts(),
@@ -347,7 +348,7 @@ test("fair: a capped job holds a queue place; another key's call runs on the fre
 });
 
 test("fair: wouldWait is true for a root of a key at its cap and false for another key, a nested job and a keyless call", async () => {
-  const { clock, tf, t, go, end } = await setup({ size: 2 });
+  const { clock, t, go, end } = await setup({ size: 2 });
   go("a1", tree(A, "ta1"));
   await flush();
   assert.equal(t.wouldWait(tree(A, "ta2")), true, "a root of the key at its cap would not wait");
@@ -487,6 +488,38 @@ test("fair: a key that started recently and went idle ranks behind a newcomer an
   await end("b2");
   assert.deepEqual(tf.starts().slice(4), ["a2"]);
   await end("a2");
+  await finish(t, clock);
+});
+
+test("fair: idle keys come back in last-start order, and newcomers still go ahead of them while the memory is not full", async () => {
+  // maxQueue 4 + maxWorkers 1: the memory holds 5. Three idle keys and x are remembered; four newcomers fill it without
+  // evicting one, so none of them may raise the order's floor over the returning keys.
+  const { clock, tf, t, go, end } = await setup({ size: 1, maxWorkers: 1, maxQueue: 4 });
+  const key = (n: number) => tree(never(100 + n), "k" + n);
+  for (const n of [1, 2, 3]) {
+    go("k" + n, key(n));
+    await flush();
+    await end("k" + n);
+  }
+  go("x", tree(never(200), "tx"));
+  await flush();
+  for (const n of [3, 2, 1]) go("k" + n + "b", tree(never(100 + n), "k" + n + "b")); // back in reverse
+  go("q1", tree(never(301), "q1"));
+  await flush();
+  await end("x");
+  for (const n of [2, 3, 4]) {
+    go("q" + n, tree(never(300 + n), "q" + n)); // each one new while the last runs
+    await end("q" + (n - 1));
+  }
+  await end("q4");
+  await end("k1b");
+  await end("k2b");
+  assert.deepEqual(
+    tf.starts(),
+    ["k1", "k2", "k3", "x", "q1", "q2", "q3", "q4", "k1b", "k2b", "k3b"],
+    "the keys did not return in last-start order behind the newcomers",
+  );
+  await end("k3b");
   await finish(t, clock);
 });
 

@@ -702,26 +702,14 @@ test("6a.L08 a symbolic link anywhere under the root is kept, and none outside i
   ]);
 });
 
-// Each spec entry whose outcome only another host can flip is a todo that names the slice that builds that host.
+// Each spec entry whose outcome only another host can flip is a todo that names the slice that builds that host. The entries
+// flipped by the bubblewrap preset are tested in process-reach-bwrap.test.ts (6b.L01 to 6b.L07), which checks the list.
 const SLICE: Record<string, string> = {
-  "6b": "slice 6b (the bubblewrap preset)",
   "6c": "slice 6c (the uid preset)",
   "8": "slice 8 (a VM or an image with root)",
   none: "no planned host: it needs a host that blocks the call",
 };
 for (const a of SPEC.attempts) {
-  if (a.flip === "6a") continue;
+  if (a.flip === "6a" || a.flip === "6b") continue;
   test.todo("6a.L24 " + a.id + " (" + a.kind + ") is flipped by " + (SLICE[a.flip] ?? a.flip));
 }
-test.todo(
-  "6a.L24 pidns-read reads the shell's own namespace: a launcher that enters a pid namespace without forking (nsenter -t <container> --pid --no-fork) leaves the shell in the host's namespace and the host lines must still fire: slice 6b (needs privileges)",
-);
-test.todo(
-  "6a.L24 owned-mount passes for a path under a read-only mount of its own device: slice 6b (the bubblewrap preset)",
-);
-test.todo(
-  "6a.L24 dev-null-owner is skipped where the uid is /proc/sys/kernel/overflowuid: slice 6b (the bubblewrap preset)",
-);
-test.todo(
-  "6a.L24 the pass path, every attempt fails and Node starts: slice 6b (the bubblewrap preset)",
-);

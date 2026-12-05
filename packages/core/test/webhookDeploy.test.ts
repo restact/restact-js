@@ -21,6 +21,7 @@ import {
   verbRecord,
   whRig,
 } from "./webhook.helpers.ts";
+import { pipeRig, send } from "./webhookPipeline.helpers.ts";
 
 const ready = async (o: Parameters<typeof whRig>[0] = {}) => {
   const r = whRig(o);
@@ -743,5 +744,98 @@ describe("a replacement that keeps the gate names what it kept", () => {
       await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW })
     ).text();
     assert.ok(!text.includes(REF) && !text.includes(KEY) && !text.includes("acceptedBy"));
+  });
+});
+
+// restactd writes object paths without a leading slash, and the draft names the reference only as a path under the
+// secrets mount, so both spellings name one reference; the stored declaration keeps the slash form.
+describe("a verify_secret without a leading slash names the same reference", () => {
+  const bare = REF.slice(1);
+  const both: [string, (p: string) => string][] = [
+    ["slash form", (p) => p],
+    ["slashless form", (p) => p.replace(/^\//, "")],
+  ];
+
+  for (const scheme of SCHEMES) {
+    it(scheme + " deploys 201 as the slash form does and stores the slash form", async () => {
+      const r = await ready();
+      const res = await dep(r, { over: { verify: scheme, verify_secret: bare } });
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.deepEqual(storedVerify(await verbRecord(r)), {
+        scheme,
+        secret: REF,
+        acceptedBy: "alice",
+      });
+      assert.ok(
+        r.b.ops.some((o) => o.op === "resolve" && o.path === REF),
+        "the key was resolved at the slash-form path",
+      );
+    });
+  }
+
+  it("a redeploy of the slashless form over the slash form is 200 and keeps one reference", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const res = await dep(r, { over: { verify_secret: bare } });
+    assert.ok(res.status < 300, await res.clone().text());
+    assert.equal(storedVerify(await verbRecord(r))?.secret, REF);
+  });
+
+  it("a signed delivery verifies against a verb deployed with the slashless form", async () => {
+    const r = pipeRig();
+    await putRef(r as unknown as Parameters<typeof putRef>[0]);
+    const res = await dep(r, { over: { verify_secret: bare } });
+    assert.equal(res.status, 201, await res.clone().text());
+    const out = await send(r);
+    assert.equal(out.status, 200, await out.clone().text());
+    assert.equal(r.runs.length, 1, "the verb ran once");
+  });
+
+  const refusals: [string, string, (r: ReturnType<typeof whRig>) => Promise<void>, string][] = [
+    ["not under the mount", "/other/db", async () => {}, "secret-not-mount"],
+    ["absent", REF, async () => {}, "secret-denied"],
+    [
+      "unreadable",
+      REF,
+      (r) => putRef(r, { as: "bob", verifiers: listing({ route: ROUTE, owner: "alice" }) }),
+      "secret-denied",
+    ],
+    ["not bound", REF, (r) => putRef(r, { verifiers: "[]" }), "secret-not-bound"],
+    ["a short key", REF, (r) => putRef(r, { value: "a".repeat(15) }), "secret-too-short"],
+  ];
+  for (const [name, path, setup, code] of refusals) {
+    for (const [form, spell] of both) {
+      it(name + " is " + code + " in the " + form, async () => {
+        const r = whRig();
+        await setup(r);
+        await refused(r, await dep(r, { over: { verify_secret: spell(path) } }), 403, code);
+      });
+    }
+  }
+
+  const noncanonical = [
+    "//vault/db",
+    "vault//db",
+    "/vault//db",
+    "vault/db/",
+    "/vault/db/",
+    "other/db",
+    "vault/db/x",
+  ];
+  for (const secret of noncanonical) {
+    it(JSON.stringify(secret) + " is secret-not-mount", async () => {
+      const r = await ready();
+      await refused(r, await dep(r, { over: { verify_secret: secret } }), 403, "secret-not-mount");
+    });
+  }
+
+  it("a redeploy that keeps the gate is unchanged", async () => {
+    const r = await ready();
+    assert.equal((await dep(r, { over: { verify_secret: bare } })).status, 201);
+    const before = await verbRecord(r);
+    const res = await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW });
+    assert.ok(res.status < 300, await res.clone().text());
+    assert.equal(storedVerify(await verbRecord(r))?.secret, REF);
+    assert.equal(storedVerify(await verbRecord(r))?.scheme, storedVerify(before)?.scheme);
   });
 });

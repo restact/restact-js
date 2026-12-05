@@ -155,7 +155,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 110, failed: 19, warned: 1, skipped: 69 });
+    assert.deepEqual(p.summary, { passed: 125, failed: 4, warned: 1, skipped: 69 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -218,7 +218,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /109 checks passed, expected 110/,
+      /124 checks passed, expected 125/,
     );
   });
 
@@ -344,22 +344,21 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 19 FAIL and 1 WARN entry, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 20);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 19);
+  test("8: expected.ts holds 4 FAIL and 1 WARN entry, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 5);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 4);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 20);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 5);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
-    // The write-scope cells, each mapped to the restactd issue that turns it green, and the probe cells to theirs.
+    // The write-scope cells, each mapped to the restactd issue that turns it green.
     const by = new Map(EXPECTED.map((e) => [e.id, e.issue]));
     assert.equal(by.get("OPT/WSCOPE-PATCH"), "stackumi/restactd#1938");
     for (const id of ["SETBYTES", "SETBYTESAT", "SHARED"]) {
       assert.equal(by.get(`OPT/WSCOPE-${id}`), "stackumi/restactd#1936", id);
     }
-    assert.equal(EXPECTED.filter((e) => e.issue === "stackumi/restactd#1953").length, 15);
   });
 
   test("8: the required features are the 28 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
@@ -525,7 +524,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     net: "/f/net.wasm",
     counter: "/r/counter.js",
     http: "/f/http_probe.wasm",
-    objprobe: "/f/obj_probe_sdk.wasm",
+    objprobe: "/f/obj_probe_wscope_sdk.wasm",
     bytes: "/f/bytes_sdk.wasm",
   };
 
@@ -570,7 +569,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_CONFORMANCE_TIMING, "1");
     assert.equal(env.RESTACT_FIX_DEMO, "/f/demo.wasm");
     assert.equal(env.RESTACT_FIX_COUNTER, "/r/counter.js");
-    assert.equal(env.RESTACT_FIX_OBJPROBE, "/f/obj_probe_sdk.wasm");
+    assert.equal(env.RESTACT_FIX_OBJPROBE, "/f/obj_probe_wscope_sdk.wasm");
     assert.equal(env.RESTACT_FIX_BYTES, "/f/bytes_sdk.wasm");
     assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
@@ -659,8 +658,11 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     "http_probe.wasm",
     "netizen.wasm",
     "obj_probe_sdk.wasm",
+    "obj_probe_wscope_sdk.wasm",
     "word_count.wasm",
   ];
+  // The asset ships eight fixtures; the harness uses seven (obj_probe_sdk.wasm is for the events check this core skips).
+  const used = all.filter((f) => f !== "obj_probe_sdk.wasm");
 
   test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
     const d = fakeAsset(true, all);
@@ -675,12 +677,12 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(d, "fixtures/netizen.wasm"),
       counter: join(d, "fixtures/counter.js"),
       http: join(d, "fixtures/http_probe.wasm"),
-      objprobe: join(d, "fixtures/obj_probe_sdk.wasm"),
+      objprobe: join(d, "fixtures/obj_probe_wscope_sdk.wasm"),
       bytes: join(d, "fixtures/bytes_sdk.wasm"),
     });
   });
 
-  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all seven real fixtures", () => {
+  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all seven fixtures it uses", () => {
     const d = fakeCheckout(true);
     const a = fakeAsset(false, all);
     const r = resolveInputs({
@@ -694,7 +696,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(a, "fixtures/netizen.wasm"),
       counter: join(a, "fixtures/counter.js"),
       http: join(a, "fixtures/http_probe.wasm"),
-      objprobe: join(a, "fixtures/obj_probe_sdk.wasm"),
+      objprobe: join(a, "fixtures/obj_probe_wscope_sdk.wasm"),
       bytes: join(a, "fixtures/bytes_sdk.wasm"),
     });
   });
@@ -736,7 +738,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       () => resolveInputs({ RESTACTD_DIR: co, RESTACT_CONFORMANCE_FIXTURES: "fx" }),
       /absolute/,
     );
-    for (const name of all) {
+    for (const name of used) {
       const bad = fakeAsset(
         false,
         all.filter((f) => f !== name),
@@ -773,7 +775,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         }),
       /does not exist/,
     );
-    for (const name of all) {
+    for (const name of used) {
       const bad = fakeAsset(
         true,
         all.filter((f) => f !== name),
@@ -809,7 +811,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_COUNTER=${join(d, "fixtures/counter.js")}`));
     assert.match(
       r.stdout,
-      new RegExp(`RESTACT_FIX_OBJPROBE=${join(d, "fixtures/obj_probe_sdk.wasm")}`),
+      new RegExp(`RESTACT_FIX_OBJPROBE=${join(d, "fixtures/obj_probe_wscope_sdk.wasm")}`),
     );
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_BYTES=${join(d, "fixtures/bytes_sdk.wasm")}`));
   });
@@ -1115,11 +1117,24 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         },
         body: "{}",
       });
-      assert.ok(
-        [401, 403].includes(bobWrite.status),
-        `bob's write to /conf answered ${bobWrite.status}`,
+      assert.equal(bobWrite.status, 403, "bob's write to /conf");
+      assert.equal(
+        ((await bobWrite.json()) as { restact_code?: string }).restact_code,
+        "forbidden",
       );
-      // The root listing holds exactly the anchor set.
+      // Controls: the owner overwrites the anchor, and bob may create a path of his own.
+      const put = (path: string, token: string) =>
+        fetch(`${s.baseUrl}/v1${path}`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: "{}",
+        });
+      assert.equal((await put("/conf", s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200);
+      assert.equal((await put("/bob-fresh", s.tokens.RESTACT_TOKEN_BOB)).status, 201);
+      await fetch(`${s.baseUrl}/v1/bob-fresh`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}` },
+      });
       // The whole store holds exactly the anchor set: the ports' own anchors and what they hang from.
       const anchors = new Set<string>();
       for (const { q } of PORTS) {
@@ -1128,10 +1143,6 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       }
       const stored = (await s.objects.scan?.("/", undefined, 1000))?.items.map((i) => i.path) ?? [];
       assert.deepEqual(stored.sort(), [...anchors].sort());
-      // Nothing beyond the ports' own anchors: the checks create their own objects.
-      for (const path of ["/idem", "/wssubj", "/ws"]) {
-        assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 404, path);
-      }
     } finally {
       await s.close();
     }

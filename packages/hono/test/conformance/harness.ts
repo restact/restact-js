@@ -307,7 +307,7 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
     net: f("netizen.wasm"),
     counter: f("counter.js"),
     http: f("http_probe.wasm"),
-    objprobe: f("obj_probe_sdk.wasm"),
+    objprobe: f("obj_probe_wscope_sdk.wasm"),
     bytes: f("bytes_sdk.wasm"),
   };
   for (const p of [bin, ...Object.values(fixtures)]) {

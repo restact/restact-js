@@ -131,7 +131,7 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
 `restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` and `OPT/WEBHOOK-`
-checks (HTTP Verbs, the MCP facet and webhook verification) against a core with `httpVerbs` and `webhooks` on. It exits 0 only when both runs match their
+checks and `OBJ/READ-TIER-GET` (HTTP Verbs, the MCP facet and webhook verification) against a core with `httpVerbs` and `webhooks` on. It exits 0 only when both runs match their
 expected-red lists in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass
 count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `EXPECTED_SKIPS` or `HTTPV_SKIPS`, or a
 harness fault each fail it. Design:

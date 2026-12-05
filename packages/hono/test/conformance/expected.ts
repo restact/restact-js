@@ -13,43 +13,15 @@ export const EXPECTED: Expected[] = [
   { id: "OPT/WSCOPE-SETBYTES", outcome: "FAIL", issue: "stackumi/restactd#1936" },
   { id: "OPT/WSCOPE-SETBYTESAT", outcome: "FAIL", issue: "stackumi/restactd#1936" },
   { id: "OPT/WSCOPE-SHARED", outcome: "FAIL", issue: "stackumi/restactd#1936" },
-  // The probe verb the other Wasm cells deploy (obj_probe_sdk.wasm) imports `event` and `get-bytes`, which this core
-  // does not implement, so it refuses the deploy (403 disallowed-import). Until restactd#1953 lands (a probe that imports only
-  // base object ops) the cells fail.
-  ...[
-    "ROWS",
-    "INSIDE",
-    "SAME-ANSWER",
-    "SET",
-    "SETAT",
-    "CREATE",
-    "400-SYNTAX",
-    "400-EMPTY",
-    "400-TOO-MANY",
-    "400-ADDRESSABLE",
-    "400-ROUTE",
-    "NONE",
-    "FUNCTION",
-    "COMPOSED",
-    "ECHO",
-  ].map(
-    (c): Expected => ({
-      id: `OPT/WSCOPE-${c}`,
-      outcome: "FAIL",
-      issue: "stackumi/restactd#1953",
-    }),
-  ),
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 110;
+export const EXPECTED_PASSES = 125;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
-// moves the count. A pin bump (ADR 0008) updates it in the same PR. Nine skips are new with strict binding and the
-// fixtures: REC/IDEM-01 (the core does not advertise idempotency-key, stackumi/restact-js#527), REDEPLOY-GRANTEE,
-// REDEPLOY-MANAGE-403 and VERB-OWNED-04 (written for implicit binding, stackumi/restactd#1954), and VERB-OWNED-03,
-// WSCOPE-PUBLISH and the three WSCOPE-RUNS-AS checks (features not advertised).
+// moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
+// 2026-12-05 amendment.
 export const EXPECTED_SKIPS = 69;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
@@ -85,9 +57,8 @@ export const REQUIRED_FEATURES: string[] = [
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
-// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` checks and `OBJ/READ-TIER-GET` (the
-// read tier the core's object-data-read token promises; it skips until the core serves a verb's `/props`), against a core with `httpVerbs` and `webhooks` on. A bump of
-// RESTACT_CONFORMANCE_TAG re-checks the list.
+// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` checks and `OBJ/READ-TIER-GET`, against a
+// core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
 
 // The core refuses a verify_secret without a leading slash (webhookDeploy.ts), and the checks send the mount's path as the

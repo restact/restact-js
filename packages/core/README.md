@@ -50,9 +50,11 @@ A discovery entry for a verb the caller wholly owns, with the token advertised:
 
 `ownedByCaller` is `true` when the caller owns the verb, the owner made the latest code write, and the owner made the
 latest declarations write. A code or declarations write by another principal, or an anonymous write, makes it `false`.
-A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only. A policy write
-does not count, and the anonymous caller always reads `false`. The writers are recorded on create and deploy, and a
-code-only PUT records the code writer alone; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
+A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only, and a code
+PUT by anyone else that changes a derived declaration (a component's imports, a script's dropped memory limit) leaves
+the declarations writer unset. A policy write does not count, and the anonymous caller always reads `false`. The
+writers are recorded on create and deploy, and a code-only PUT records the code writer and keeps the declarations writer
+unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
 With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry carries the member beside `route` and
 `verb`. Without it, the member is absent.
 

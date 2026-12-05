@@ -11,7 +11,7 @@ import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
-import { claimKey, commitClaim, type Held, releaseClaim } from "./idempotency.ts";
+import { acceptClaim, claimKey, commitClaim, type Held, releaseClaim } from "./idempotency.ts";
 import { frameView, identityImport, type PairwiseCache } from "./identity.ts";
 import { framed, sha256Hex } from "./json.ts";
 import { objectImport } from "./objectImport.ts";
@@ -58,6 +58,10 @@ import {
   WASM,
 } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
+import { SCHEME_FIELDS } from "./webhook.ts";
+import { WRONG_ROUTE } from "./webhookDelivery.ts";
+import { ANONYMOUS, storedVerify } from "./webhookDeploy.ts";
+import { admitDelivery, type Hook } from "./webhookRun.ts";
 import { applyScope, WRITE_SCOPE_HEADER } from "./writeScope.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -466,6 +470,8 @@ type FrameOpts = {
   request?: { method: string; headers: Headers };
   // The root of an HTTP action only (ADR 0029): where the claim it makes is left for the caller to settle.
   idem?: { held?: Held };
+  // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
+  hook?: Hook;
 };
 
 // The frame's admission slot is released on every way the frame ends (ADR 0036 R3), by the core's own lifecycle and
@@ -473,13 +479,13 @@ type FrameOpts = {
 async function runFrame(
   ctx: VerbsCtx,
   route: Route,
-  p: Principal,
+  caller: Principal,
   o: FrameOpts,
   st: Progress,
 ): Promise<Done> {
   const hold: { slot?: Slot } = {};
   try {
-    return await frameBody(ctx, route, p, o, st, hold);
+    return await frameBody(ctx, route, caller, o, st, hold);
   } finally {
     hold.slot?.release();
   }
@@ -488,11 +494,13 @@ async function runFrame(
 async function frameBody(
   ctx: VerbsCtx,
   route: Route,
-  p: Principal,
+  caller: Principal,
   o: FrameOpts,
   st: Progress,
   hold: { slot?: Slot },
 ): Promise<Done> {
+  // The caller until a verified delivery is accepted; then the anonymous principal (step 9).
+  let p = caller;
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
@@ -504,6 +512,21 @@ async function frameBody(
     return unavailable(ctx.dl);
   }
   if (early) return early;
+  // Steps 1 and 2 of a delivery come before the execute check, so a body over the bound is refused first and the
+  // request is judged by size and route alone (ADR 0032 section 5). Without the option a gated verb stays held below.
+  const wh = ctx.webhooks;
+  const gated = wh !== undefined && verifyGated(rec);
+  let pre: Uint8Array | undefined;
+  if (wh && gated && o.hook) {
+    const r = await wh.verifier.preflight({
+      request: o.hook.req ?? new Request("http://localhost/", { method: "POST" }),
+      record: rec,
+      path: route.pattern,
+      dl: ctx.dl,
+    });
+    if (r instanceof Response) return r;
+    pre = r.body;
+  }
   const rules = parseVerbStored(rec.policy);
   if (!rules) return unavailable(ctx.dl);
   // A more specific definition the caller may not run is refused, never passed over for another (l.767-769).
@@ -531,9 +554,8 @@ async function frameBody(
       { detail: "the verb needs verb-http-handler, which this server does not run" },
     );
   }
-  // webhook-verification is never advertised, so a verify-gated verb is held as an HTTP verb on a host without the
-  // token is (ADR 0025 section 7).
-  if (verifyGated(rec)) {
+  // Without the token a verify-gated verb is held as an HTTP verb on a host without the token is (ADR 0025 section 7).
+  if (!wh && verifyGated(rec)) {
     return problem(
       501,
       "unsupported-feature",
@@ -541,6 +563,8 @@ async function frameBody(
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
   }
+  // The entry gate: a composed call and core.invoke are no delivery (ADR 0032 section 8).
+  if (gated && !o.hook) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
   // After authority, the declarations 500, the 405 and the 400, and after both holds (H l.231-237).
   // Each member is read once; a getter that throws is a failed store read (503), never a rejection or a run.
   let declaredImports: unknown;
@@ -588,7 +612,14 @@ async function frameBody(
   const heapBytes = capped && typeof mem === "number" ? Math.min(mem, HEAP) : undefined;
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && eff.httpVerb) {
-    const v = entryView(ctx, eff.httpVerb, o.request.method, o.request.headers);
+    const sv = gated ? storedVerify(decls) : undefined;
+    const v = entryView(
+      ctx,
+      eff.httpVerb,
+      o.request.method,
+      o.request.headers,
+      typeof sv === "object" ? SCHEME_FIELDS[sv.scheme] : [],
+    );
     if (v instanceof Response) return v;
     view = v;
   }
@@ -608,6 +639,26 @@ async function frameBody(
       return refusalResponse(s, root);
     }
     slot = hold.slot = s;
+  }
+  // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run as anonymous on the
+  // verified bytes. The MCP facet carries no request, so its call stops at step 4 with the fields it lacks.
+  let verified: Uint8Array | undefined;
+  if (wh && gated && o.hook && pre) {
+    const v = await wh.verifier.authenticate({
+      request: o.hook.req ?? new Request("http://localhost/", { method: "POST" }),
+      record: rec,
+      path: route.pattern,
+      dl: ctx.dl,
+      body: pre,
+    });
+    if (v instanceof Response) return v;
+    if (!o.hook.req) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
+    // Admission (ADR 0036 R11) slots in here: the body read is charged to the sender before step 1, and the run to
+    // the verb owner now, after step 6 and before step 7's claim.
+    const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
+    if (answer) return answer;
+    p = ANONYMOUS;
+    verified = v.body;
   }
   const key = routeKey(route);
   const at = o.at ?? {
@@ -635,7 +686,7 @@ async function frameBody(
   // Not a const: a component's call lets go of it (below), so the frame the driver builds is the only copy it holds.
   // An adopted slot's bytes are the request's, already counted.
   const owned = slot !== undefined && slot === hold.slot;
-  let input = await o.input(owned ? chargedRead(slot) : undefined);
+  let input = verified ?? (await o.input(owned ? chargedRead(slot) : undefined));
   if (input instanceof Response) {
     // A charged read's refusal already says nothing ran; a root labels no answer twice.
     if (root && chargedRefusals.has(input)) st.done = true;
@@ -651,7 +702,7 @@ async function frameBody(
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
   // every frame but the HTTP root never reach it, so a key there is ignored.
-  if (o.idem && ctx.idempotency && o.request && p.sub !== null) {
+  if (o.idem && ctx.idempotency && o.request && !gated && p.sub !== null) {
     const c = await claimKey(ctx.idempotency, ctx.dl, p.sub, routeKey(route), o.request, input);
     if (c !== undefined) {
       if ("held" in c) o.idem.held = c.held;
@@ -828,7 +879,16 @@ async function frameBody(
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240).
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
-    const refusedCommit = await objects.commit();
+    // A delivery's claim settles on what the commit reports (ADR 0032 section 6): complete is accept; refused or cut
+    // short is accept only where a write it issued may have landed.
+    let refusedCommit: Response | undefined;
+    let complete = false;
+    try {
+      refusedCommit = await objects.commit();
+      complete = refusedCommit === undefined;
+    } finally {
+      if (o.hook) o.hook.accept = complete || objects.mayHaveLanded();
+    }
     if (refusedCommit) return refusedCommit;
     return h === undefined
       ? { rec, output: out.value }
@@ -937,7 +997,7 @@ export async function facetInvoke(
   p: Principal,
   slot?: Slot,
 ): Promise<Response | Ran> {
-  const d = await runVerb(ctx, route, p, { input, ...(slot ? { slot } : {}) });
+  const d = await runVerb(ctx, route, p, { input, hook: {}, ...(slot ? { slot } : {}) });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
 
@@ -1020,12 +1080,19 @@ export async function serveInvoke(
 
 async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): Promise<Response> {
   const idem: { held?: Held; settled?: true } = {};
+  const hook: Hook = { req };
   try {
-    return await answerInner(ctx, req, p, route, idem);
+    return await answerInner(ctx, req, p, route, idem, hook);
   } finally {
     // Every outcome but a committed success gives the claim back (ADR 0029 section 4).
     if (idem.held && !idem.settled && ctx.idempotency)
       await releaseClaim(ctx.idempotency, idem.held);
+    // A delivery's claim is accepted only where the verb committed or a write may have landed (ADR 0032 section 6).
+    if (hook.held && ctx.webhooks) {
+      await (hook.accept
+        ? acceptClaim(ctx.webhooks, hook.held, "webhook")
+        : releaseClaim(ctx.webhooks, hook.held, undefined, "webhook"));
+    }
   }
 }
 
@@ -1035,6 +1102,7 @@ async function answerInner(
   p: Principal,
   route: Route,
   idem: { held?: Held; settled?: true },
+  hook: Hook,
 ): Promise<Response> {
   const m = req.method;
   const get = m === "GET" || m === "HEAD";
@@ -1057,7 +1125,7 @@ async function answerInner(
     request: { method: m, headers: req.headers },
     ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
-    ...(get ? {} : { idem }),
+    ...(get ? {} : { idem, hook }),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";

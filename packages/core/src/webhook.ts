@@ -4,6 +4,14 @@
 export type Scheme = "github" | "slack" | "standard-webhooks" | "stripe";
 export const SCHEMES: readonly Scheme[] = ["github", "slack", "standard-webhooks", "stripe"];
 
+// The fields each scheme reads, lowercase: entryView leaves their values to step 4 (ADR 0032 section 5).
+export const SCHEME_FIELDS: Record<Scheme, readonly string[]> = {
+  github: ["x-hub-signature-256"],
+  slack: ["x-slack-request-timestamp", "x-slack-signature"],
+  "standard-webhooks": ["webhook-id", "webhook-signature", "webhook-timestamp"],
+  stripe: ["stripe-signature"],
+};
+
 export type FieldReason =
   | "missing-header"
   | "malformed-header"
@@ -41,7 +49,7 @@ export const KEY_FLOOR = 16;
 const MAC_BYTES = 32;
 const TOLERANCE_SECS = 300n;
 const TIMESTAMP_RETAIN_MS = 360_000;
-const GITHUB_RETAIN_MS = 72 * 3_600_000;
+export const GITHUB_RETAIN_MS = 72 * 3_600_000;
 
 const enc = new TextEncoder();
 const TIMESTAMP = /^[0-9]{1,19}$/;

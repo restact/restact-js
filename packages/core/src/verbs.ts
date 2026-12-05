@@ -185,14 +185,34 @@ const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redire
 // Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
 const formDecode = (raw: string) => new URLSearchParams(`x=${raw}`).get("x") as string;
 
+// URLSearchParams turns bytes that are not UTF-8 into U+FFFD, which would deploy a route or text never sent; a
+// malformed escape such as %zz is not bytes and stays literal.
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+function isUtf8Param(raw: string): boolean {
+  try {
+    for (const run of raw.match(/(?:%[0-9a-fA-F]{2})+/g) ?? []) {
+      utf8Strict.decode(Uint8Array.from(run.slice(1).split("%"), (h) => Number.parseInt(h, 16)));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The query's pairs as still-percent-encoded [key, value] text; a pair with no "=" has an empty value.
+function rawPairs(url: string): [string, string][] {
+  return new URL(url).search
+    .slice(1)
+    .split("&")
+    .map((pair) => {
+      const eq = pair.indexOf("=");
+      return eq < 0 ? [pair, ""] : [pair.slice(0, eq), pair.slice(eq + 1)];
+    });
+}
+
 // A parameter's value still percent-encoded; the caller has refused a repeated name already.
 function rawParam(url: string, name: string): string | undefined {
-  for (const pair of new URL(url).search.slice(1).split("&")) {
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? pair : pair.slice(0, eq);
-    if (formDecode(key) === name) return eq < 0 ? "" : pair.slice(eq + 1);
-  }
-  return undefined;
+  return rawPairs(url).find(([key]) => formDecode(key) === name)?.[1];
 }
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
@@ -992,6 +1012,11 @@ async function modules(
     if (!known) return bad(k, `unrecognized parameter ${k}`);
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
+  }
+  // Only recognized keys remain here; a key that is not UTF-8 was refused above as unrecognized.
+  for (const [key, value] of rawPairs(req.url)) {
+    const k = formDecode(key);
+    if (seen.has(k) && !isUtf8Param(value)) return bad(k, `parameter ${k} is not valid UTF-8`);
   }
   const verb = q.get("verb") ?? "";
   const route = parseRoute(verb, ctx.maxPathBytes);

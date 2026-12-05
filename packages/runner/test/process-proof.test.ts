@@ -1596,7 +1596,7 @@ test("6b.R09 B0, no process started: a pid that is gone gives its real errno, no
 //
 // c is { spawned: { killGroup } } over a detached sleep the test started: the outer. The init is another process the
 // test started, at its real start time. Counts per test: exactly 2 processes (the outer's `sleep 30`; the init's
-// `sleep 30` in R10, `sh -c 'true & echo $!; exec sleep 5'` in R11, whose backgrounded `true` is the zombie), a timeout
+// `sleep 30` in R10, `sh -c '(exec sleep 0.3) & echo $!; exec sleep 5'` in R11, whose backgrounded child is the zombie once it exits), a timeout
 // of 10 s, and a finally that kills both by pid after a start-time check. The kill spy lets through the outer's group
 // SIGKILL alone, so a stray signal to the init is recorded and not delivered; it is restored in a finally.
 type Held = { pid: number; start: bigint };
@@ -1673,7 +1673,7 @@ test("6b.R11 B2, 1 sleeper and 1 shell: an init that is a zombie is not gone, so
   timeout: 10_000,
 }, async () => {
   const outer = startHeld("sleep", ["30"], true);
-  const maker = startHeld("sh", ["-c", "true & echo $!; exec sleep 5"], false);
+  const maker = startHeld("sh", ["-c", "(exec sleep 0.3) & echo $!; exec sleep 5"], false);
   try {
     const line = await new Promise<string>((resolve, reject) => {
       let seen = "";

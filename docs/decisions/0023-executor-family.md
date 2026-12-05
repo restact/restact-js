@@ -78,7 +78,7 @@ since it can fail a custom driver that passed before.
 
 ### 3. The import bridge
 
-A thread blocks in `Atomics.wait` (`worker.ts:51`), a process in `readSync` on stdin, and a Dynamic Worker would
+A thread blocks in `Atomics.wait` (`worker.ts:61`), a process in `readSync` on stdin, and a Dynamic Worker would
 suspend by JSPI on one RPC method. ADR 0003's rules hold on each, from one dispatch module without `node:` imports
 (today `pool.ts:328-369`):
 
@@ -240,16 +240,20 @@ On Deno and Bun each case below ends with the outcome the contract suite expects
 reclaim the worker (#487). Measured through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the
 kill); the slice 12 smokes hold each leak as an expected failure:
 
-| Case                                                         | Deno 2.9.7                                                                                                    | Bun 1.4.4                                                               | Node 22 |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------- |
-| Wasm loop                                                    | `timeout`, then the thread spins at about 0.6 of a core                                                       | the same, and the executor counts as lost                               | clean   |
-| JS verb that keeps QuickJS from reaching its interrupt check | `timeout`, then the thread spins at 0.6 to 0.7 of a core                                                      | `timeout`, then 0.9 of a core spins on, and the executor counts as lost | clean   |
-| Hung import                                                  | the worker parked in `Atomics.wait` survives: a thread and about 25 MiB per kill, kept after `close()` (#494) | clean                                                                   | clean   |
-| Memory bomb                                                  | clean                                                                                                         | clean                                                                   | clean   |
+| Case                                                         | Deno 2.9.7                                                                          | Bun 1.4.4                                                               | Node 22 |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------- |
+| Wasm loop                                                    | `timeout`, then the thread spins at about 0.6 of a core                             | the same, and the executor counts as lost                               | clean   |
+| JS verb that keeps QuickJS from reaching its interrupt check | `timeout`, then the thread spins at 0.6 to 0.7 of a core                            | `timeout`, then 0.9 of a core spins on, and the executor counts as lost | clean   |
+| Hung import                                                  | clean: the pool wakes the worker parked in `Atomics.wait` before it ends it (below) | clean                                                                   | clean   |
+| Memory bomb                                                  | clean                                                                               | clean                                                                   | clean   |
 
 On Deno, `terminate()` stops no code that does not yield; on Bun it does not stop a wasm loop
 ([oven-sh/bun#44886](https://github.com/oven-sh/bun/issues/44886)), and the JS runner is itself wasm. Outside the pool,
 a Web Worker's `terminate()` does not stop a looping wasm module on either runtime. The options are on #263.
+
+Deno's `terminate()` also does not end a worker blocked in `Atomics.wait`, which is where a hung import parks it. So
+the thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
+exits without reading the port (#494).
 
 ### 8. Where ADR 0022 and #248 attach
 
@@ -408,7 +412,7 @@ this section says what holds now and where the code is.
   executor behind the internal seam. "Today `pool.ts:328-369`", `pool.ts:217-223` (blocked executors) and `pool.ts:228`
   (the failed start) describe the code before slice 2: the id and message checks are in `dispatch.ts`, blocked executors
   and `maxWorkers` in `scheduler.ts` (`occupied`), and the failed start in `scheduler.ts` (`start-failed`, then the
-  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:58`. The `pool.ts` lines in section 8 (`:413`,
+  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:61`. The `pool.ts` lines in section 8 (`:413`,
   `:455`, `:465`, `:506`, `:546`) describe the code before slice 3: the reservations are in `scheduler.ts` (`reserve`,
   `wouldWait`) and the copies follow them in `pool.ts` (`submit`).
 - Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in

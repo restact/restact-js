@@ -212,8 +212,10 @@ is checked first, as the ledger does (section 6), so a caller over both is told 
 `core.invoke` the detail says the same, without `Retry-After`; over `/mcp` the request's refusal is an HTTP answer
 before its body is read, `Retry-After` included (section 5, R10). The details are fixed sentences that name no principal
 and no figure, built with `NOTHING_RAN` and `MAY_HAVE_WRITTEN` (`texts.ts:6-7`), and their causes differ from the owner
-quota texts of ADR 0033 and the webhook account text of ADR 0032. Cost: a burst from one caller is refused where a queue
-would smooth it. A call whose own bytes can never fit is `413` (R12, section 18).
+quota texts of ADR 0033 and the webhook account text of ADR 0032. At the webhook account's limit the `429` says "the
+owner's webhook account has too many deliveries in flight" (`WEBHOOK_FULL`, `texts.ts`), as the draft requires. Cost: a
+burst from one caller is refused where a queue would smooth it. A call whose own bytes can never fit is `413` (R12,
+section 18).
 
 Why A: a refusal holds nothing on the server, and `Retry-After` gives the client the wait that a queue would hold for
 it.
@@ -431,9 +433,9 @@ most 8 at once (R10). It cannot spend an identified caller's share. The limits b
 attacker, though: the anonymous bucket's 8 calls and one account's 8 hold all 9 executors of the default pool, and every
 other caller's calls then queue until their deadlines; the sizing rule under Consequences closes that.
 
-A webhook sender spends an owner's webhook share only with a valid MAC under a key bound to the route (R11, ADR 0032 section 5).
-Before the signature verifies, its body is charged as its own request's, and a delivery refused at steps 2 to 6 spends
-nothing of the owner's.
+A webhook sender spends an owner's webhook share only with a valid MAC under a key bound to the route (R11, ADR 0032
+section 5). Before the signature verifies, its body is charged as its own request's, and a delivery refused at steps 2
+to 6 spends nothing of the owner's.
 
 An attacker who writes a verb that a caller invokes can spend that caller's share, since the verb's children are charged
 to the root, as it can already spend that caller's compute. It cannot spend another caller's share or free a slot early
@@ -496,7 +498,8 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   its deadline. Lost.
 - Charging the verb owner. Ruling C charges the caller. Charging the owner would let the callers of a popular verb
   refuse one another, and a composed child of another owner would charge someone who started nothing. Lost for calls in
-  general; R11 charges the owner's webhook account, not the owner's own key, for a verified delivery's run alone (section 17).
+  general; R11 charges the owner's webhook account, not the owner's own key, for a verified delivery's run alone
+  (section 17).
 - A timer per tree for the expiry. ADR 0022 section 8 gives admission no clock of its own, and a sweep at each `enter`
   and `charge`, read off the clock, needs none. Lost.
 - A step that ends a tree when its root is done, beside the frame releases. A root released before its children leaves
@@ -608,8 +611,8 @@ replace the one-line change to 6A's sentence on the `/mcp` body and the approval
 - R10. Section 16: a `/mcp` request authenticates from its header fields before its body is read, and the body is
   charged to that caller's share; a request with no credential charges the anonymous share; a failed credential is `401`
   before any byte is read. ADR 0017 is amended to match.
-- R11. Section 17: a webhook delivery's body read is charged to the anonymous sender, and the verb owner's webhook account is
-  charged once the signature verifies, under a key of its own with a caller-sized share (Chris, 2026-12-05).
+- R11. Section 17: a webhook delivery's body read is charged to the anonymous sender, and the verb owner's webhook
+  account is charged once the signature verifies, under a key of its own with a caller-sized share (Chris, 2026-12-05).
 - R12. Section 18: a call larger than its whole share or the server's total is `413` with no `Retry-After`, and a share
   above the total is refused at startup.
 
@@ -639,11 +642,11 @@ Each slice writes its failing tests first.
    with the runner not called; a child so refused gives its parent `payload-too-large`; a share over `maxBytes` is a
    `RangeError`; the ledger's third refusal has its own tests. Also the option's types, ranges, floor, `false` and
    defaults, and both adapters passing the `429` and its `Retry-After` through.
-4. Deploys, builds and the real pool (Closes #248, Part of #301, Refs #316). Tests: `validate` and `compile` charged to the
-   deployer and refused before the body is read, with nothing stored; a cold build's leader charged its component and a
-   waiter not, and the leader's deadline uncounting the build; on a real `createPool` at `calls: 2`, a caller's third
-   concurrent call is `429` while a second caller's call runs and returns. The README's sizing rule lands here. Webhook
-   deliveries are charged as R11 rules by whichever of this slice and ADR 0032's pipeline slice lands second, with tests
-   that a delivery's read charges its sender's key from before step 1, that its run charges the owner's key from after
-   step 6 and before the claim, that a refusal there holds no claim and charges no account, and that a forged delivery
-   charges no owner.
+4. Deploys, builds and the real pool (Closes #248, Part of #301, Refs #316). Tests: `validate` and `compile` charged to
+   the deployer and refused before the body is read, with nothing stored; a cold build's leader charged its component
+   and a waiter not, and the leader's deadline uncounting the build; on a real `createPool` at `calls: 2`, a caller's
+   third concurrent call is `429` while a second caller's call runs and returns. The README's sizing rule lands here.
+   Webhook deliveries are charged as R11 rules by whichever of this slice and ADR 0032's pipeline slice lands second,
+   with tests that a delivery's read charges its sender's key from before step 1, that its run charges the owner's
+   webhook account key from after step 6 and before the claim, that a refusal there holds no claim and charges no
+   account, and that a forged delivery charges no owner.

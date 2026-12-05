@@ -1,5 +1,5 @@
-// ADR 0036 section 17 as ruled on 2026-12-05: a verified delivery's run, and the bytes it holds, are charged to the verb
-// owner's webhook-account key, a key of its own with a share of the caller's size, never to the owner's own key.
+// ADR 0036 section 17 as ruled on 2026-12-05: a verified delivery's run, and the bytes it holds, are charged to the
+// verb owner's webhook-account key, a key of its own with a share of the caller's size, never to the owner's own key.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { adm, MiB, refusedRoot, until } from "./admission.helpers.ts";

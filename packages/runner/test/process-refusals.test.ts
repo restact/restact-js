@@ -97,9 +97,11 @@ const textOf = (code: string) => refusalText(refusalOf(code));
 const shown = (v: string | number | bigint) =>
   typeof v === "string" ? escapeAndCut(v).line.slice(1, -1) : String(v);
 // Nine codes offer the launcher opt-out: host-pid-one, the seven bwrap codes and proof-reap.
+// reach-dev-null-write offers none: the limit shell ends on it before any other step, in both modes, so `uncontained`
+// cannot clear it (ADR 0024 section 4; the design note's section 10).
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
   (c) =>
-    c.startsWith("reach-") ||
+    (c.startsWith("reach-") && c !== "reach-dev-null-write") ||
     c.startsWith("bwrap-") ||
     c === "host-pid-one" ||
     c === "proof-reap" ||
@@ -361,8 +363,14 @@ describe("6a.O13 the opt-outs", () => {
     textOf(code)
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
-  test("the codes that offer uncontained are the reach codes, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
-    assert.equal(OFFERS_UNCONTAINED.length, 36);
+  test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
+    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit and the nine of 6b: 35.
+    assert.equal(OFFERS_UNCONTAINED.length, 35);
+    assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
+  });
+  test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
+    assert.deepEqual(optOuts("reach-dev-null-write"), ["Opt-out: none clears this."]);
+    assert.ok(!textOf("reach-dev-null-write").includes("uncontained"));
   });
   // Exact text, so a softened or reworded cost fails: the base on every code, the root-host sentence on two,
   // the no-wrapper sentence on two, and nothing else.
@@ -382,7 +390,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 24); // 60 codes less the 36 that offer uncontained
+    assert.equal(rest.length, 25); // 60 codes less the 35 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);

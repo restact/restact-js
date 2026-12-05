@@ -15,9 +15,10 @@
 // namespace is refused (the shell prints no line, and the message holds stderr and the status stream).
 //  - W1 (6b.L01 to 6b.L09): the limit shell under bubblewrap, the reporter fixture as its command, no Node: 1 sandbox each
 //    (the note allows 2), at most 4 processes (outer, init, shell, one readlink), each under 16 MiB; timeout 10 s.
-//  - U1 (6b.L10): unshare --user --map-current-user --pid without --fork, the shell inside: 1 run, at most 3 processes (the
-//    shell, a readlink that becomes the namespace's first process and exits at once, and nothing after it, since the shell's
-//    later forks fail), each under 16 MiB; timeout 10 s; group SIGKILL in a finally.
+//  - U1 (6b.L10): unshare --user --map-current-user --pid without --fork, the namespace's pid 1 a keeper (a `sleep 10` the
+//    wrapper shell forks first), the limit shell outside it in the host's pid namespace: 1 run, at most 3 processes (the
+//    shell, the keeper's `sleep 10`, and one printf or readlink at a time), each under 16 MiB; timeout 10 s; group SIGKILL
+//    in a finally, and the keeper's own 10 s as the last bound. The keeper holds none of the run's pipes (descriptors 1, 2, 4).
 //
 // The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, after the
 // scope lines of process-bwrap-start.test.ts passed. The scope line of the design note's section 5 for this file, from
@@ -60,8 +61,9 @@
 //    a message when /proc/sys/kernel/overflowuid is not 65534.
 //  - 6b.L09 fails with a message when the package root or its entry is not owned by the test's uid, since owned-mount would
 //    not run and the test would prove nothing.
-//  - 6b.L10's prefix is /usr/bin/unshare --user --map-current-user --pid, launcher "none" otherwise: the shell input carries
-//    the host's paths and the host's pid and pid namespace.
+//  - 6b.L10's prefix is /usr/bin/unshare --user --map-current-user --pid /bin/sh -c <keeper> keeper, launcher "none" otherwise:
+//    the shell input carries the host's paths and the host's pid and pid namespace. The keeper's pid is read from the run's
+//    stderr, after runArgv's group SIGKILL, so its liveness is checked by command name and state and not by a start time.
 //  - 6b.L11: listed is the number of reach-* refusals before the cut, and bytes is a number over 4,096. The refusal's cause
 //    text says "the host kept N bytes", and the host keeps 4,096; the note says bytes is over 4,096. The test follows the note,
 //    and the implementer reconciles the two with the orchestrator.
@@ -103,7 +105,7 @@ import {
   WSKIP,
 } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
-import { holders, hostFacts, LINUX, reapAll, show } from "./process-proof-helpers.ts";
+import { holders, hostFacts, LINUX, reapAll, show, sleep } from "./process-proof-helpers.ts";
 import {
   expected,
   observed,
@@ -360,6 +362,23 @@ test(
     });
     assertRefused(o);
     holds(o, "dev-null-write", "/dev/null");
+    // The check is the shell's first step after cd /, and a failure ends the shell there: that one refusal and nothing
+    // else, no diagnostic of the shell's own, and the exit status of a refusal.
+    assert.deepEqual(o.pairs, [["dev-null-write", "/dev/null"]], "exactly that refusal: " + o.why);
+    assert.deepEqual(
+      o.lines,
+      ["restact-limit/1 refuse dev-null-write path=/dev/null", "restact-limit/1 end 1"],
+      o.why,
+    );
+    assert.equal(o.ran.code, 3, o.why);
+    const bare = o.ran.stderr
+      .split("\n")
+      .filter((l) => l !== "" && !l.startsWith("restact-limit/1 "));
+    assert.deepEqual(
+      bare,
+      [],
+      "every stderr line carries the prefix, so no diagnostic reached the host",
+    );
   },
 );
 
@@ -520,17 +539,47 @@ test(
 
 const UNSHARE = "/usr/bin/unshare";
 
+// The wrapper that gives the new pid namespace a pid 1 before the limit shell runs. Without --fork, unshare execs the wrapper
+// shell in the host's namespace; its first fork becomes the namespace's pid 1. Were that first fork the limit shell's own
+// (TAB=$(printf ...)), pid 1 would exit with it and every later fork would fail, ending the shell with no report. Here the
+// first fork is a keeper, a sleep that holds none of the run's pipes (descriptors 1, 2, 4), and the wrapper then execs the
+// limit shell, which stays in the host's namespace while its children land in the keeper's.
+const KEEPER =
+  "sleep 10 </dev/null >/dev/null 2>&1 4>&- & " +
+  'printf \'keeper pid=%s own=%s children=%s\\n\' "$!" "$(readlink /proc/$$/ns/pid)" "$(readlink /proc/$!/ns/pid)" >&2; ' +
+  'exec "$@"';
+
+// A process of this pid is the keeper while it is a sleep that has not died. The pid was read from the run's own stderr, so
+// reuse inside the 1 s of the wait would need a second sleep to take the same pid.
+const keeperAlive = (pid: number): boolean => {
+  try {
+    const stat = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+    const comm = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
+    const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
+    return comm === "sleep" && state !== "Z" && state !== "X";
+  } catch {
+    return false;
+  }
+};
+
 test(
-  "6b.L10 U1: unshare --user --map-current-user --pid without --fork: host-signal and host-environ fire, pidns-read does not",
+  "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal and host-environ fire, pidns-read does not",
   W1,
   async () => {
-    // 1 run, at most 3 processes (the shell, a readlink that is the new namespace's first process, none after), a made package
-    // of 3 files and the reporter under scratch, the group SIGKILL in runArgv's finally.
+    // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf or readlink), each under 16 MiB,
+    // a made package of 3 files and the reporter under scratch, timeout 10 s, the group SIGKILL in runArgv's finally, and the
+    // keeper's own 10 s as the last bound. The keeper is waited for at most 1 s after the run, polled every 20 ms.
     assert.ok(
       existsSync(UNSHARE),
       "RESTACT_BWRAP=1 needs " + UNSHARE + " (util-linux; a missing binary fails here, not skips)",
     );
     const made = madePackage("l10", await hostFacts());
+    const tree = {
+      base: made.root,
+      root: made.root,
+      node: made.node,
+      files: [...made.packageFiles],
+    };
     const input: ShellInput = {
       mode: "test",
       dataBytes: CANARY_DATA,
@@ -543,24 +592,49 @@ test(
     };
     const marker = marked();
     const argv = spawnArgv(
-      [UNSHARE, "--user", "--map-current-user", "--pid"],
+      [UNSHARE, "--user", "--map-current-user", "--pid", "/bin/sh", "-c", KEEPER, "keeper"],
       limitShell(),
       shellArgs(input),
       ["/bin/sh", join(made.root, REPORTER_REL), marker],
     );
     const r = await execute(argv, marker, made.packageFiles);
     const o: Outcome = { ...r, marker, argv, edited: argv, original: argv };
+
+    // The keeper's line is the split: the wrapper (then the limit shell) is in the host's namespace, its child is not.
+    const k = /^keeper pid=(\d+) own=(pid:\[\d+\]) children=(pid:\[\d+\])$/m.exec(o.ran.stderr);
     assert.ok(
-      o.lines.length > 0,
-      "the shell ran under unshare (a refused user namespace shows here): " + o.why,
+      k,
+      "the wrapper printed its keeper line (a refused user namespace shows here): " + o.why,
     );
-    assert.equal(o.lines.at(-1)?.startsWith("restact-limit/1 end "), true, o.why);
+    const keeperPid = Number(k[1]);
+    assert.equal(k[2], made.pidNamespace, "the shell is in the host's pid namespace: " + o.why);
+    assert.notEqual(
+      k[3],
+      k[2],
+      "the keeper is in another pid namespace, so the split exists: " + o.why,
+    );
+
+    // What the shell has to refuse for a same-uid host, host lines included; pidns-read is not among them because the
+    // shell reads its own namespace through /proc/$$, not through a child's /proc/self.
+    const want = expected(tree, { nnp: ownStatus("NoNewPrivs") === "0", host: made.pid });
+    assert.deepEqual(o.pairs, want, "the refusals are exactly the expected set: " + o.why);
     holds(o, "host-signal", String(made.pid));
     holds(o, "host-environ", String(made.pid));
     assert.equal(
       o.pairs.some((p) => p[0] === "pidns-read"),
       false,
       "the shell reads its own namespace, which is the host's: " + show(o.pairs),
+    );
+    assert.equal(o.lines.at(-1), "restact-limit/1 end " + String(want.length), o.why);
+    assert.equal(o.ran.code, 3, "the shell exits 3 on a refusal: " + o.why);
+
+    // runArgv's group SIGKILL ended the keeper and with it the namespace.
+    const deadline = Date.now() + 1_000;
+    while (keeperAlive(keeperPid) && Date.now() < deadline) await sleep(20);
+    assert.equal(
+      keeperAlive(keeperPid),
+      false,
+      "the keeper's sleep " + String(keeperPid) + " is gone within 1 s",
     );
   },
 );

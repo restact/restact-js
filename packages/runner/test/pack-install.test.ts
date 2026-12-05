@@ -348,7 +348,7 @@ export const Executor = defineExecutor({ DurableObject, RpcTarget, bundles: { js
 export default { fetch: () => new Response("executor") };
 `;
 // One tenant tree, so the slot is the tenant's L2 slot and nothing is retired: the real abortIsolate would end the
-// local workerd process. driver.validate takes no tree (it runs anonymous, at L1), so it is not called here.
+// local workerd process. driver.validate takes no tree (it runs anonymous, at L2 on this local clock), so it is not called here.
 const FRONT = `
 import { RpcTarget } from "cloudflare:workers";
 import { createWorkerdDriver } from "./dist/workerd/index.js";

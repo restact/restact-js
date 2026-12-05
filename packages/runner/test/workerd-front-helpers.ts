@@ -292,3 +292,26 @@ export const wasmCall = (o: Partial<WasmCallOpts> = {}): WasmCallOpts => ({
   memoryBytes: 4 * MiB,
   ...o,
 });
+
+export const opts = (o: Record<string, unknown> = {}) => ({ deadlineMs: 5000, ...o });
+export const NAMES = (tenant: string, level: string, n: number) =>
+  Array.from({ length: n }, (_, i) => `${tenant}:${level}:${i}`);
+
+// One call per slot is not enough to see every start slot, so many calls; the slot a call lands on is random.
+export async function levels(extra: Record<string, unknown>, tenant?: string) {
+  const { driver, fake } = await mk({}, extra);
+  for (let i = 0; i < 80; i++) {
+    const o = await driver.invoke(
+      SRC,
+      IN,
+      opts(tenant ? { tree: { token: "t" + i, tenant } } : {}),
+    );
+    assert.equal(o.ok, true, JSON.stringify(o));
+  }
+  const admits = fake.ops("tryAdmit");
+  assert.ok(admits.length > 0, "no tryAdmit reached the namespace");
+  return {
+    slots: [...new Set(admits.map((t) => t.slot))].sort(),
+    levels: [...new Set(admits.map((t) => (t.arg as AdmitArg).level))],
+  };
+}

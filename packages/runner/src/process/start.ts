@@ -8,8 +8,8 @@ import type { Refusal } from "./refusals.ts";
 import { parseShellReport, type ShellInput, shellRefusals } from "./shell.ts";
 import type { CodecBreach } from "./wire.ts";
 
-// The bytes of a child's stderr the host keeps (src/node/process/spawn.ts reads exactly this many).
-const STDERR_HEAD_BYTES = 4096;
+// The bytes of a child's stderr the host keeps; src/node/process/spawn.ts reads exactly this many.
+export const STDERR_HEAD_BYTES = 4096;
 const encoder = new TextEncoder();
 
 // "probe" is the kind of the probe outstanding when a breach or a timeout happened, and "none" before the first.

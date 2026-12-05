@@ -153,9 +153,10 @@ cd / 2>&- || {
 }
 # A /dev/null that does not open to write ends a non-interactive shell at its first redirection (a special builtin's
 # redirection error, POSIX 2.8.1), so it is checked before any other use of it, in both modes, with stderr closed.
-# [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control.
+# [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control in
+# reach mode; in skip mode no later test uses -w, and a host whose filter blocks it must still start, so the open alone decides.
 # attempt: dev-null-write
-{ true 3>/dev/null && [ -w /dev/null ]; } 2>&- || { refusep dev-null-write /dev/null; finish; }
+{ true 3>/dev/null && { [ "$mode" = skip ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 
 # ---- Step 3: the reach test ----
 # Calls <callback> with each newline-ended entry of <list>, in order.

@@ -132,8 +132,11 @@ test("6a.L02 limit.sh never evals, sources, uses backquotes, redirects stdout or
   assert.deepEqual(at(/(^|[^0-9&<>])>>?\s*[^&\s>]/), [], "stdout to a file");
   assert.deepEqual(at(/(^|[^0-9])1>>?/), [], "1> or 1>>");
   assert.deepEqual(at(/>&\s*1(?!\d)/), [], ">&1");
-  assert.deepEqual(at(/(^|[^0-9])>&\s*-/), [], "a bare >&-, which closes descriptor 1");
-  assert.deepEqual(at(/(^|[^0-9])1>&\s*-/), [], "1>&-");
+  assert.deepEqual(
+    at(/(^|[^0-9])(?:|[0-9]{2,}|1)>&\s*-/),
+    [],
+    ">&- on descriptor 1, 1>&-, or a multi-digit descriptor",
+  );
   assert.deepEqual(at(/(^|[^0-9])1>&\s*(?!2(?!\d))/), [], "1>& to anything but 2");
   // A persistent redirect would leave a descriptor of the shell's own open in the child.
   assert.deepEqual(at(/\bexec\s+\d*[<>]/), [], "exec N< or exec N>");
@@ -178,6 +181,11 @@ test("6b.L12 the first line of limit.sh that names /dev/null is its check, after
   const cd = code.findIndex((l) => /^\s*cd\s+\/(\s|$)/.test(l));
   assert.ok(cd >= 0, "the cd / line");
   assert.ok(cd < first, "cd / comes before the first line that names /dev/null: " + check);
+  assert.match(
+    check,
+    /^\{ true 3>\/dev\/null/,
+    "the check is top-level code, so it runs in both modes",
+  );
   assert.match(check, /3>\/dev\/null/, "the check opens /dev/null to write: " + check);
   assert.match(check, /(?:\[|\btest)\s+-w\s+\/dev\/null\b/, "and tests it with -w: " + check);
   assert.match(

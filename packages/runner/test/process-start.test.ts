@@ -184,6 +184,56 @@ test("6a.C03 an exit with a complete shell report gives that report's refusals, 
   ]);
 });
 
+// The host keeps 4,096 bytes of stderr. A head is built to an exact size: whole lines, a line the parser ignores as padding,
+// then the tail. Each case below is one pure classification; nothing spawns.
+const HEAD = 4096;
+const sized = (whole: readonly string[], tail: string, total: number): string => {
+  const base = whole.map((l) => l + "\n").join("");
+  const pad = total - Buffer.byteLength(base + tail);
+  assert.ok(pad >= 2, "room for a padding line: " + pad);
+  const head = base + "x".repeat(pad - 1) + "\n" + tail;
+  assert.equal(Buffer.byteLength(head), total);
+  return head;
+};
+const signals = (n: number) =>
+  Array.from({ length: n }, (_, i) => line("refuse host-signal pid=" + String(1001 + i)));
+const exitedWith = (stderrHead: string) =>
+  classify({ k: "exited", code: 3, signal: null, stderrHead }, SHELL);
+
+test("6b.C01 a head of exactly 4,096 bytes that ends in its end line is no cut", async () => {
+  const rs = await exitedWith(sized(signals(3), line("end 99") + "\n", HEAD));
+  assert.deepEqual(codes(rs), ["reach-host-signal", "reach-host-signal", "reach-host-signal"]);
+});
+
+test("6b.C01 a head of 4,096 bytes cut inside a line puts the cut last and does not parse the partial line", async () => {
+  const rs = await exitedWith(sized(signals(3), line("refuse host-signal pid=12"), HEAD));
+  assert.deepEqual(codes(rs), [
+    "reach-host-signal",
+    "reach-host-signal",
+    "reach-host-signal",
+    "shell-report-cut",
+  ]);
+  const cut = rs.at(-1);
+  assert.equal(val(cut, "listed"), "3");
+  assert.equal(val(cut, "bytes"), String(HEAD));
+  assert.deepEqual(
+    rs.slice(0, 3).map((r) => val(r, "pid")),
+    ["1001", "1002", "1003"],
+    "pid=12 is not one of them",
+  );
+});
+
+test("6b.C01 a head of 4,095 bytes with no end line is no cut", async () => {
+  const rs = await exitedWith(sized(signals(3), line("refuse host-signal pid=12"), HEAD - 1));
+  assert.deepEqual(codes(rs), ["reach-host-signal", "reach-host-signal", "reach-host-signal"]);
+});
+
+test("6b.C01 a 4,096-byte head ending in an end line with no newline counts as complete, so it is no cut", async () => {
+  // Pinned as the code behaves: an end line anywhere in the head makes the report whole, newline or not.
+  const rs = await exitedWith(sized(signals(3), line("end 9"), HEAD));
+  assert.deepEqual(codes(rs), ["reach-host-signal", "reach-host-signal", "reach-host-signal"]);
+});
+
 test("6a.C03 a shell report wins over a task limit, and a usage line is a shell-usage refusal", async () => {
   const stderrHead = line("usage bad-data") + "\n";
   const rs = await classify({ k: "exited", code: 2, signal: null, stderrHead }, SKIP);

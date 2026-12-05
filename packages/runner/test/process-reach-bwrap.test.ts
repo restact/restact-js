@@ -6,9 +6,9 @@
 // Ungated (no bubblewrap, no namespace):
 //  - 6b.L00 pure: the spec's flip "6b" entries are exactly the ids that 6b.L01 to 6b.L07 name, so the todo loop in
 //    process-shell.test.ts can skip them.
-//  - 6b.L11 B1: no wrapper in reach mode ends with shell-report-cut, bytes over 4,096 (issue #441). Bounded as 6a.R13 is:
-//    1 spawn, at most 2 processes alive (the shell and a readlink), timeout 10 s, a finally that group-kills the spawn and
-//    waits at most 1 s. It fails now because src/process/start.ts does not yet add the refusal.
+//  - 6b.L11 B1: no wrapper in reach mode ends with shell-report-cut, bytes 4,096, the head the host kept (issue #441). Bounded
+//    as 6a.R13 is: 1 spawn, at most 2 processes alive (the shell and a readlink), timeout 10 s, a finally that group-kills
+//    the spawn and waits at most 1 s.
 //
 // W tests (6b.L01 to 6b.L09) start the real /usr/bin/bwrap, and 6b.L10 (U1) starts util-linux unshare. Every one is skipped
 // unless RESTACT_BWRAP=1; with it set each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user
@@ -64,9 +64,7 @@
 //  - 6b.L10's prefix is /usr/bin/unshare --user --map-current-user --pid /bin/sh -c <keeper> keeper, launcher "none" otherwise:
 //    the shell input carries the host's paths and the host's pid and pid namespace. The keeper's pid is read from the run's
 //    stderr, after runArgv's group SIGKILL, so its liveness is checked by command name and state and not by a start time.
-//  - 6b.L11: listed is the number of reach-* refusals before the cut, and bytes is a number over 4,096. The refusal's cause
-//    text says "the host kept N bytes", and the host keeps 4,096; the note says bytes is over 4,096. The test follows the note,
-//    and the implementer reconciles the two with the orchestrator.
+//  - 6b.L11: listed is the number of refusals before the cut, and bytes is the 4,096 the host kept.
 //  - 6a's four todos that name 6b in process-shell.test.ts are removed: 6b.L08 (dev-null-owner skipped), 6b.L09 (owned-mount
 //    passes), 6b.L10 (the shell in the host's pid namespace; unshare in place of nsenter) and 6b.C08 (the pass path) replace them.
 //

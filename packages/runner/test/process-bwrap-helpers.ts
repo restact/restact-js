@@ -102,6 +102,7 @@ export async function runArgv(argv: readonly string[], o: { marker?: string } = 
       // 8 s, under the W1 test's 10 s.
       const timer = setTimeout(() => {
         timedOut = true;
+        killInit(init);
         kill();
       }, 8_000);
       child.on("error", (e) => {
@@ -129,6 +130,16 @@ export async function runArgv(argv: readonly string[], o: { marker?: string } = 
   }
 }
 
+// The init is signalled by pid only while its start time still matches, so a reused pid is never hit.
+function killInit(init: { pid: number; start: bigint } | undefined): void {
+  if (init === undefined || init.pid <= 1 || startOf(init.pid) !== init.start) return;
+  try {
+    process.kill(init.pid, "SIGKILL");
+  } catch {
+    // Gone between the check and the signal.
+  }
+}
+
 async function endRun(
   marker: string | undefined,
   init: { pid: number; start: bigint } | undefined,
@@ -141,13 +152,7 @@ async function endRun(
       if (start !== undefined) seen.push({ pid: p, start });
     }
   }
-  if (init !== undefined && init.pid > 1 && startOf(init.pid) === init.start) {
-    try {
-      process.kill(init.pid, "SIGKILL");
-    } catch {
-      // Gone between the check and the signal.
-    }
-  }
+  killInit(init);
   kill();
   const alive = (p: { pid: number; start: bigint }) => startOf(p.pid) === p.start;
   const deadline = Date.now() + 1_000;

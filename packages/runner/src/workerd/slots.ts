@@ -31,10 +31,8 @@ export function checkSlots(v: unknown): SlotCounts {
   };
 }
 
-/** The anonymous bucket is L1 only on a frozen clock (hosted Cloudflare), where callers who cannot be told apart never
- * share an isolate's state. L1's retire calls abortIsolate, which ends a local workerd or wrangler dev process, so
- * where the clock advances the bucket runs at L2; preempts is false there, so only trusted verbs run. Identified
- * tenants are L2, or L1 under freshIsolatePerCall, on either clock. */
+/** The anonymous bucket is L1 only on a frozen clock: L1's retire ends a local workerd, and only trusted verbs run at L2.
+ * Identified tenants follow freshIsolatePerCall on either clock (ADR 0026 section 7). */
 export const levelFor = (
   tenant: string,
   freshIsolatePerCall: boolean,

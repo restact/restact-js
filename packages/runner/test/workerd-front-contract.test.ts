@@ -125,7 +125,8 @@ function executorNamespace(gate?: Promise<void>) {
   const exec = (name: string, arg: AdmitArg) => {
     let e = execs.get(name);
     if (!e) {
-      const level = arg.level === "L1" ? "L1" : "L2";
+      // Anonymous slots reuse at L1: it stands in for the hosted level, so the run still covers the setup that can report preempts: true.
+      const level = arg.level === "L1" || name.startsWith("anon:") ? "L1" : "L2";
       e = new Executor(
         {},
         { LOADER: loader(gate) },

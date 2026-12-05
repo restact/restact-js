@@ -25,7 +25,9 @@ const SECRET = "EXECUTOR-SECRET-TEXT";
 const opts = (o: Record<string, unknown> = {}) => ({ deadlineMs: 5000, ...o });
 const argOf = (o: Op) => o.arg as AdmitArg;
 
-test("every start slot of the anonymous bucket is reachable, at level L1", async () => {
+// This file runs on the real clock, which advances, so the anonymous bucket is at L2 here; the frozen clock is in
+// workerd-front-anon-level-frozen.test.ts.
+test("every start slot of the anonymous bucket is reachable, at level L2", async () => {
   const { driver, fake } = await mk();
   const first = new Set<string>();
   for (let i = 0; i < 200; i++) {
@@ -36,20 +38,20 @@ test("every start slot of the anonymous bucket is reachable, at level L1", async
     assert.ok(t, "no tryAdmit for a free slot");
     first.add(t.slot);
   }
-  assert.deepEqual([...first].sort(), ["anon:L1:0", "anon:L1:1", "anon:L1:2", "anon:L1:3"]);
+  assert.deepEqual([...first].sort(), ["anon:L2:0", "anon:L2:1", "anon:L2:2", "anon:L2:3"]);
 });
 
 test("slot object names carry tenant, level and index (section 6)", async () => {
   const cases: [string, Record<string, unknown>, Record<string, unknown>, string[], string][] = [
-    // anonymous: L1 whatever freshIsolatePerCall says, and no option makes it L2
-    ["anonymous", {}, {}, ["anon:L1:0", "anon:L1:1", "anon:L1:2", "anon:L1:3"], "L1"],
-    ["anonymous, slots", { slots: { anonymous: 2 } }, {}, ["anon:L1:0", "anon:L1:1"], "L1"],
+    // anonymous: L2 on an advancing clock whatever freshIsolatePerCall says
+    ["anonymous", {}, {}, ["anon:L2:0", "anon:L2:1", "anon:L2:2", "anon:L2:3"], "L2"],
+    ["anonymous, slots", { slots: { anonymous: 2 } }, {}, ["anon:L2:0", "anon:L2:1"], "L2"],
     [
       "anonymous, fresh",
       { freshIsolatePerCall: true },
       {},
-      ["anon:L1:0", "anon:L1:1", "anon:L1:2", "anon:L1:3"],
-      "L1",
+      ["anon:L2:0", "anon:L2:1", "anon:L2:2", "anon:L2:3"],
+      "L2",
     ],
     ["identified", {}, { tenant: TENANT }, [TENANT + ":L2:0", TENANT + ":L2:1"], "L2"],
     [

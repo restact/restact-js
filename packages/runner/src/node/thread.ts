@@ -73,6 +73,7 @@ function thread(
   const ended = new Promise<void>((r) => {
     gone = r;
   });
+  let first = true;
   let ending = false; // the scheduler asked for the end: the exit that follows is not a loss
   let reported = false;
   const report = (e: ExecutorExit) => {
@@ -83,7 +84,10 @@ function thread(
 
   w.on("message", (m: unknown) => {
     if (ending) return;
-    up(); // whatever it says first counts as started
+    // Ready is only a first message that is a ready; any other first message leaves it unresolved, so the scheduler
+    // still counts the worker as started but a later breach is a failed start.
+    if (first && typeof m === "object" && m !== null && (m as { t?: unknown }).t === "ready") up();
+    first = false;
     // A reply nobody read (the flag still set) means the worker's bridge is out of step with ours.
     if (
       typeof m === "object" &&

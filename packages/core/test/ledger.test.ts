@@ -53,7 +53,15 @@ describe("memoryLedger", () => {
     };
     await l.claim({ ...base, holder: "h" });
     const body = new Uint8Array([1, 2, 3]);
-    await l.accept("idempotency", base.scope, "h", 1000, 9000, { status: 200, headers: [], body });
+    await l.accept(
+      "idempotency",
+      base.scope,
+      "h",
+      1000,
+      9000,
+      base.caps,
+      { status: 200, headers: [], body },
+    );
     body.fill(9);
     const a = (await l.claim({ ...base, holder: "g" })) as { result?: { body: Uint8Array } };
     assert.deepEqual([...(a.result?.body ?? [])], [1, 2, 3]);
@@ -83,7 +91,7 @@ describe("memoryLedger lazy sweep", () => {
     const l = await load();
     for (let i = 0; i < 200; i++) {
       await l.claim({ ...base, scope: sc(1000 + i), holder: "h", retainUntil: 1500 });
-      await l.accept("idempotency", sc(1000 + i), "h", 1000, 1500);
+      await l.accept("idempotency", sc(1000 + i), "h", 1000, 1500, base.caps);
     }
     for (let i = 0; i < 200; i++) {
       await l.claim({ ...base, ...later, scope: sc(5000 + i), holder: "g" });

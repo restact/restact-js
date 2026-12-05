@@ -44,7 +44,7 @@ export function recordingLedger(
       claims.push(c);
       return o.claim ? o.claim(c, inner) : inner.claim(c, opts);
     },
-    accept: (kind, scope, holder, now, retainUntil, result, opts) => {
+    accept: (kind, scope, holder, now, retainUntil, caps, result, opts) => {
       accepts.push({
         scope,
         holder,
@@ -55,7 +55,7 @@ export function recordingLedger(
         hadSignal: opts?.signal !== undefined,
       });
       wake();
-      return inner.accept(kind, scope, holder, now, retainUntil, result, opts);
+      return inner.accept(kind, scope, holder, now, retainUntil, caps, result, opts);
     },
     release: (kind, scope, holder, now, opts) => {
       releases.push({

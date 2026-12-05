@@ -645,7 +645,8 @@ describe("admission ledger: the deadline heap", () => {
   });
 
   it("AD42 a seeded model with distinct and equal deadlines, middle releases and an advancing clock agrees after every step", () => {
-    for (let seed = 1; seed <= 40; seed++) {
+    // Enough seeds to reach a mid-heap release that needs an up-sift; 40 missed it.
+    for (let seed = 1; seed <= 2000; seed++) {
       let s = seed * 2654435761;
       const rnd = (n: number): number => {
         s = (s + 0x6d2b79f5) | 0;

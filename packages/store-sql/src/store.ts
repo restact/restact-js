@@ -1048,6 +1048,9 @@ export function sqlStore(
         // Each kind counts only its own rows (ADR 0029 section 1).
         const mine = `ns = ? AND kind = ? AND owner = ? AND ${alive("")}`;
         const all_ = `ns = ? AND kind = ? AND ${alive("")}`;
+        // A claim that reserves no bytes is decided by the counts alone: the byte sums scan every live row of the owner
+        // or the kind (ADR 0029 section 1).
+        const sums = reserve > 0;
         // One statement: the insert is skipped when a cap refuses it, and a conflicting row is replaced only when it
         // is absent in the sense of the contract. SQLite and D1 serialise writers; on Postgres a race for the last
         // place can overshoot a cap by the number of racers, which the contract allows.
@@ -1057,9 +1060,13 @@ export function sqlStore(
               "bytes, status, headers, body) " +
               "SELECT ?, ?, ?, ?, ?, 'claimed', ?, CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), NULL, NULL, NULL " +
               `WHERE (SELECT COUNT(*) FROM ${led} WHERE ${mine}) < CAST(? AS BIGINT) ` +
-              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${mine}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              (sums
+                ? `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${mine}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) `
+                : "") +
               `AND (SELECT COUNT(*) FROM ${led} WHERE ${all_}) < CAST(? AS BIGINT) ` +
-              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${all_} AND state = 'done') + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              (sums
+                ? `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${all_} AND state = 'done') + CAST(? AS BIGINT) <= CAST(? AS BIGINT) `
+                : "") +
               "ON CONFLICT (ns, kind, scope) DO UPDATE SET owner = excluded.owner, holder = excluded.holder, " +
               "state = 'claimed', fingerprint = excluded.fingerprint, lease_until = excluded.lease_until, " +
               "retain_until = excluded.retain_until, bytes = excluded.bytes, status = NULL, headers = NULL, " +
@@ -1068,9 +1075,9 @@ export function sqlStore(
               ...[ns, c.kind, c.scope, c.owner, c.holder, fp],
               ...[lease, retain, reserve],
               ...[ns, c.kind, c.owner, now, now, oc],
-              ...[ns, c.kind, c.owner, now, now, reserve, ob],
+              ...(sums ? [ns, c.kind, c.owner, now, now, reserve, ob] : []),
               ...[ns, c.kind, now, now, tc],
-              ...[ns, c.kind, now, now, reserve, tb],
+              ...(sums ? [ns, c.kind, now, now, reserve, tb] : []),
               ...[now, now],
             ],
           ),

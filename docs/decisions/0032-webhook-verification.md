@@ -17,8 +17,9 @@ listed under "Not a ruling". The caps ruling amends ADR 0029 sections 1, 5 and 7
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R11): section 7's sentence that the webhook
 account is "the only compute account, drawing on nothing of the owner's". Admission charges a delivery's run to the verb
-owner's admission share from after step 6 of section 5 and before step 7's claim, so the run also holds one of the
-owner's admission calls and its bytes; its body read is charged to its sender from before step 1.
+owner's admission webhook-account key, a key and share of its own, from after step 6 of section 5 and before step 7's
+claim, so the run holds one of that account's admission calls and its bytes, none of the owner's own; its body read is
+charged to its sender from before step 1.
 
 References: #76, #339, #265, stackumi/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this
@@ -438,11 +439,12 @@ The options the rulings of 2026-12-04 did not take:
   and store-sql's `claim` gain a `kind` term in their counts. Deliveries never refuse a keyed request, and the two
   options' caps are tuned apart.
 - At the defaults the webhook entries can reach about a million rows. store-sql checks the caps inside each `claim`
-  statement with four subqueries, the owner's and the total count and the owner's and the total `SUM(bytes)`, and a
+  statement with subqueries: a delivery's claim runs the two count subqueries, the owner's and the total, and a
   claim reads every row of its namespace and kind, dead ones included until a sweep deletes them (store-sql README,
   #373). So a claim's cost grows with the rows held at any fill, not only when the ledger is full. SQLite and D1
-  serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. The cheaper
-  levers come first: skip the two byte subqueries when `reserveBytes` is 0, as it is for every delivery, and add the
+  serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. A claim that
+  reserves no bytes, as every delivery's does, is decided by the count caps alone, so `memoryLedger` and store-sql's
+  statement carry no byte check or `SUM(bytes)` subquery for it (ADR 0029 section 1). The other lever is the
   index of #373 on `retain_until` (after `kind`, since the counts filter by kind), which removes the dead-row reads.
   Slice V3 measures a claim against a ledger filled to the defaults on SQLite, Postgres and D1; if it is still too slow
   for the request path, `totalCount` comes down first, before release.

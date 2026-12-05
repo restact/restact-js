@@ -147,13 +147,17 @@ it settles. It also holds its input, and a component its artifact too. Outputs, 
 counted, and object reads and writes are not admitted.
 
 A signed webhook delivery is charged twice. Its body read is charged to the sender, which is the anonymous bucket since
-providers send no credential, and the read is admitted before its first byte, after the `Content-Length` bound of step 1.
-Once the signature verifies, its run is charged to the verb's owner in a tree of its own, which the verified bytes enter
-before the replay claim, and the read's slot is then released. A delivery refused before that holds a slot of the bucket
-only until its answer and spends nothing of the owner's. A refusal at the owner's limit is `429` `quota`, or `503` when the
-server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a resend later runs. The
-delivery's composed calls charge the owner as any tree's do, and the run keeps the anonymous principal's authority. The
-owner's own calls and its deliveries' runs count against the same limits.
+providers send no credential, and the read is admitted before its first byte, after the `Content-Length` bound of
+step 1. Once the signature verifies, its run is charged to the verb owner's webhook account, a key apart from the
+owner's own with a share of a caller's size, in a tree of its own, which the verified bytes enter before the replay
+claim, and the read's slot is then released. A delivery refused before that holds a slot of the bucket only until its
+answer and spends nothing of the owner's. A refusal at the webhook account's limit is `429` `quota` naming that account,
+or `503` when the server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a
+resend later runs. The delivery's composed calls charge the webhook account as any tree's charge its key, and the run
+keeps the anonymous principal's authority. The owner's own calls and its deliveries' runs count against separate shares,
+so a burst of deliveries is refused `429` at the webhook share and never refuses the owner's own calls at the owner's
+share. Both still draw on the shared `maxBytes` and the executor queue. The owner writes the signing key, so an
+identified principal that deploys a verify-gated verb can hold both shares at once, twice a caller's calls and bytes.
 
 A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
 is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component
@@ -172,13 +176,14 @@ a body with none is charged as it arrives and the read stops at the first chunk 
 limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
 `detail` is the signal. The details name no principal and no figure.
 
-**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each caller that
-may run at once, plus 1, and count the anonymous bucket as a caller on a host with a principal provider. At the defaults
-that is 17 for one identified caller beside anonymous callers and 25 for two. `maxWorkers`, or `maxProcesses` for the
-process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds what a caller may
-hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold every running
-place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A host with
-`admission: false` sizes at about 8 per concurrent tree.
+**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each key that may
+run at once, plus 1. The anonymous bucket and a `w:` webhook account each count as a key on a host with a principal
+provider, and an owner that signs its own deliveries holds both its own key and one. At the defaults that is 17 for one
+identified caller beside anonymous callers, and 25 for two or for one that also receives deliveries. `maxWorkers`, or
+`maxProcesses` for the process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds
+what a caller may hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold
+every running place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A
+host with `admission: false` sizes at about 8 per concurrent tree.
 
 The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
 bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core
@@ -1522,6 +1527,7 @@ Options:
   256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
   and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
   refuse one.
+- `audit`: a function that receives the record of each refusal that carries a listed reason (see [Audit](#audit)).
 - A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
 
 A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
@@ -1532,6 +1538,7 @@ the ledger is missing or not durable, or a member is out of range.
 
 Deploy parameters, recognized only while `webhooks` is set (otherwise they are `400` unrecognized parameters):
 `verify=<github|slack|standard-webhooks|stripe>` with `verify_secret=<reference>`, or `verify=none` to clear the gate.
+The reference may be written with or without its leading `/`; it is stored with it.
 A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
 
 1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
@@ -1590,6 +1597,34 @@ what the anonymous principal may write.
 A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
 `invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
 an earlier step refuses first.
+
+### Audit
+
+A refusal that carries one of the reasons below produces one record, `{ route, scheme, reason }`: the verb's route as
+stored (`<pattern>:<verb>`), its scheme (`unknown` when the stored `verify` member cannot be read) and one reason:
+
+- `too-large`, `wrong-route`, `missing-header`, `malformed-header`, `stale-timestamp`, `future-timestamp`: steps 1, 2
+  and 4.
+- `owner-changed`, `not-bound`, `secret-denied`, `secret-unavailable`, `key-too-short`: the key at step 5. A `not-bound`
+  for a verb whose stored `verify` member cannot be read has scheme `unknown` and comes before step 1.
+- `mismatch`, or `rate-limited` for a mismatch within 10 seconds of a key refresh, or of a mismatch under a key just
+  read (a first load whose own delivery verified starts no window): step 6.
+- `replay`, `in-flight`, `guard-full`, `quota`: steps 7 and 8.
+
+An accepted delivery is not audited. Nor are the answers that have no listed reason, among them an admission refusal, a
+body that could not be read, a request timeout, a ledger or charge store failure, a wrong method, step 3's refusals (the
+execute policy and the `400`, `500`, `501` and `503` checks that follow it) and the `403` of a composed call or
+`core.invoke`. An operator who alerts on the hook has to watch those elsewhere. The record never holds a key, a
+signature, the key's length or a body, and neither does a response or a console line.
+
+With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
+is caught and the record goes to the console as if there were no function. The core calls the function synchronously, so
+a slow synchronous one delays the answer; it does not wait for a returned promise.
+
+Without `audit`, the core prints `restact: webhook delivery refused: route=<route> scheme=<scheme> reason=<reason>` with
+`console.warn`. The first line for a route and reason goes out at once. Later ones in the same second are held, and the
+newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
+deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
 
 ## Verbs: resolution and invocation
 
@@ -1688,7 +1723,8 @@ Content-Type: application/json
 
 The first request runs the verb. A repeat of it within the retention window gets the stored answer, with the same
 status, header fields and body, and the verb does not run. [ADR 0029](../../docs/decisions/0029-request-ledger.md) is the
-reasoning. Without `idempotency` the core ignores the header.
+reasoning. With `idempotency`, discovery advertises the feature `idempotency-key`; without it the core ignores the
+header and does not advertise the feature.
 
 Options, each checked by `createCore`, which throws a `TypeError` that names the member:
 
@@ -2008,7 +2044,8 @@ replay guard.
   (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, with one difference: a claim reserves
   `reserveBytes` against the owner's byte cap until `accept` replaces it with the result's size, but counts only one
   entry against the total, and `totalBytes` counts stored results at their real size. A claim is refused while the
-  stored total has less than `reserveBytes` free.
+  stored total has less than `reserveBytes` free. A claim with `reserveBytes` 0 is decided by the count caps alone,
+  so a caller that stores a result must reserve for it.
 
 `memoryLedger()` is a ledger in process memory with `durable: false`; it drops dead entries as claims and charges arrive, so
 its size follows the live set. It copies result bytes on the way in and out. The

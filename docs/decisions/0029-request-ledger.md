@@ -44,8 +44,8 @@ What the draft requires of a server that honors `Idempotency-Key`:
   `invocation-write-scope` (ADR 0035, 2026-12-04): the ledger stores the response with the field applied, a replay sets
   it from the record, and a repeat with another scope replays.
 
-No feature token says that a server honors the header (SQ6 below). The conformance check `REC/IDEM-01` skips on
-restact-js today with "the repeat re-executed" (ADR 0008).
+Before this decision no feature token said that a server honors the header, and the conformance check `REC/IDEM-01`
+skipped on restact-js with "the repeat re-executed" (ADR 0008). SQ6 below records the token since registered.
 
 What main does: `answer` in `invoke.ts` never reads `Idempotency-Key` (ADR 0009 section 6). No store keeps a
 record of a request. The core README tells a verb to make itself safe to retry, and #243 settled that as the release
@@ -145,12 +145,16 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   against the owner caps, and every entry of that kind against the total caps. For each kind, the owner's count and
   bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against the
   owner's byte cap and counts one entry against the total count; the total byte cap counts stored results only, and a
-  claim needs `reserveBytes` of it free. `accept` replaces the owner's reservation with the stored result's size and
-  stores the result only if it fits the total byte cap, which the caller passes to `accept` as `caps`, else it removes
-  the claim and answers `false` (section 5); a result-less `accept` stores nothing and skips that check. A store may
-  exceed a cap by at most the number of claims racing for its last free place (section 7 of this record names
-  store-sql's case); the total byte cap, by the results racing in `accept` for its last room (section 7). A sequential
-  caller never sees one exceeded.
+  claim needs `reserveBytes` of it free. A claim that reserves no bytes (`reserveBytes` 0, as a webhook delivery's is)
+  is decided by the count caps alone, even when the owner or the kind is already over a byte cap. Such a claim adds no
+  bytes, and the only caller that makes one (a webhook delivery) stores no result; a caller that stores a result
+  reserves for it (idempotency reserves `maxResultBytes`, at least 1). Skipping the byte check also spares store-sql's
+  byte sums, which scan every live row of the owner or the kind. `accept` replaces the owner's reservation with the
+  stored result's size and stores the result only if it fits the total byte cap, which the caller passes to `accept` as
+  `caps`, else it removes the claim and answers `false` (section 5); a result-less `accept` stores nothing and skips
+  that check. A store may exceed a cap by at most the number of claims racing for its last free place (section 7 of this
+  record names store-sql's case); the total byte cap, by the results racing in `accept` for its last room (section 7). A
+  sequential caller never sees one exceeded.
 - `accept` and `release` act only on a live claim held by `holder`, and answer `false` otherwise, so a holder whose
   claim lapsed and was claimed again cannot finish the newer claim. `accept` turns the claim into a done entry with an
   optional result and the given `retainUntil`; `release` removes it.
@@ -258,8 +262,9 @@ amends ADR 0022 section 5 when accepted.
 - `caps` (amended 2026-12-04, #447): per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all
   overridable. A claim reserves `maxResultBytes` against its owner's byte cap and counts one entry against both count
   caps. The total byte cap counts stored results at their real size, and a claim is refused while less than
-  `maxResultBytes` of it is free. `accept` takes the caps and stores a result only if it fits the total byte cap;
-  otherwise the claim is released, as for a result over `maxResultBytes`.
+  `maxResultBytes` of it is free. A claim that reserves no bytes is decided by the counts alone (section 1). `accept`
+  takes the caps and stores a result only if it fits the total byte cap; otherwise the claim is released, as for a
+  result over `maxResultBytes`.
 
 A caller that fills its own caps gets `503` for its own keyed requests. Other callers are refused only when the total
 caps are full: by stored results (16 callers at their own byte caps, at the defaults) or by 65536 claims in flight (4096
@@ -303,7 +308,8 @@ single-statement driver is enough.
 
 ### 8. Discovery and conformance
 
-Nothing is advertised: no token exists (SQ6). The conformance harness (ADR 0008) configures `idempotency` with the
+With `idempotency` set, discovery advertises `idempotency-key` (SQ6); without it the token is absent, since the core
+then ignores the header. The conformance harness (ADR 0008) configures `idempotency` with the
 store it already uses, and `REC/IDEM-01` moves from the skip list to the expected passes.
 
 ### 9. Options
@@ -371,10 +377,9 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
 
 ## Open questions
 
-- SQ6 (plan section 6, optional), filed as stackumi/restact#235: no
-  feature token tells a client that a server honors `Idempotency-Key`. Proposed: register `idempotency-key`
-  (provisional) for "the server honors Idempotency-Key as the taxonomy section requires". restact-js does not wait for
-  it, and advertises `idempotency-key` once the token is registered.
+- SQ6 (plan section 6, optional), stackumi/restact#235: the token `idempotency-key` (provisional) tells a client that
+  a server honors `Idempotency-Key` as the taxonomy section requires. The core advertises it with `idempotency`
+  (section 8).
 - Accepted (Nathan, 2026-11-29), no spec change: the limits of section 5 (1024 entries and 16 MiB per caller, 65536
   entries and 256 MiB in total, `maxResultBytes` 1 MiB with eviction above it), the `400` for a malformed key
   (section 2) and the bounded overshoot on Postgres (section 7).

@@ -4,6 +4,10 @@ Status: Accepted, 2026-12-04, for #248 and #301, with the twelve rulings of sect
 ADR 0023 section 8, replaces a Consequences line of ADR 0024, amends ADR 0017 sections 2, 3 and 5, and adds an amendment
 line to ADR 0032 and to ADR 0035.
 
+Amended 2026-12-05, for #76: Chris's ruling of 2026-12-05 on section 17 (R11): a verified delivery's run and its body
+bytes are charged to the verb owner's webhook account key, a key of its own with a caller-sized share, not to the
+owner's own key.
+
 Sections 1 to 6 record what was decided before the nine choices, each with its source. Sections 7 to 15 are the nine
 choices posted on #248, in the same order, as ruled. Section 16 is the `/mcp` body within choice 6, ruled again, and
 sections 17 and 18 are two choices that the review of this record raised. The options that lost are under Alternatives
@@ -61,8 +65,8 @@ Admission only admits or refuses. It grants no authority, so nothing it does let
   to its root caller (ruling C). A build is charged to the caller that leads its flight (ADR 0023 section 8).
 - The key is taken once per tree from the root's validated principal. It is never read from request input, and nothing a
   verb or a later frame does changes it.
-- A verified webhook delivery's run is the one exception: once its signature verifies, it is charged to the verb owner,
-  and its body read before that to its sender (R11, section 17).
+- A verified webhook delivery's run is the one exception: once its signature verifies, it is charged to the verb owner's
+  webhook account, a key apart from the owner's own, and its body read before that to its sender (R11, section 17).
 
 ### 3. When a reservation is taken and released
 
@@ -173,8 +177,8 @@ caller's calls, so one client of an open host can still hold every executor.
 Why A: on an open host every request comes from one anonymous party, so a per-caller bound has nothing to be fair
 between, and applying the bucket there would turn ordinary local load into `429`.
 
-A verified webhook delivery's run is charged to its verb owner, and its read to its sender (R11, section 17); on an open
-host neither has a key.
+A verified webhook delivery's run is charged to its verb owner's webhook account, and its read to its sender (R11,
+section 17); on an open host neither has a key.
 
 ### 9. What holds a slot
 
@@ -208,8 +212,10 @@ is checked first, as the ledger does (section 6), so a caller over both is told 
 `core.invoke` the detail says the same, without `Retry-After`; over `/mcp` the request's refusal is an HTTP answer
 before its body is read, `Retry-After` included (section 5, R10). The details are fixed sentences that name no principal
 and no figure, built with `NOTHING_RAN` and `MAY_HAVE_WRITTEN` (`texts.ts:6-7`), and their causes differ from the owner
-quota texts of ADR 0033 and the webhook account text of ADR 0032. Cost: a burst from one caller is refused where a queue
-would smooth it. A call whose own bytes can never fit is `413` (R12, section 18).
+quota texts of ADR 0033 and the webhook account text of ADR 0032. At the webhook account's limit the `429` says "the
+owner's webhook account has too many deliveries in flight" (`WEBHOOK_FULL`, `texts.ts`), as the draft requires. Cost: a
+burst from one caller is refused where a queue would smooth it. A call whose own bytes can never fit is `413` (R12,
+section 18).
 
 Why A: a refusal holds nothing on the server, and `Retry-After` gives the client the wait that a queue would hold for
 it.
@@ -352,27 +358,34 @@ read is still admitted before it is read: its frame is entered after resolution,
 for a declared length over `webhooks.maxBytes`, and before the first byte. A delivery refused at steps 2 to 6 has held
 that frame, one of the sender's calls and its bytes, until its answer, and has spent nothing of the owner's.
 
-The run is charged to the verb owner's key, as ADR 0032 section 7 charges the owner's webhook account. After step 6 and
-before step 7's replay claim, the delivery enters a new tree under the owner's key with the verified bytes as its input,
-then releases the read's tree; for that moment the bytes count twice, which errs toward refusing. A refusal there is
-`429` `quota`, or `503` for `maxBytes`, "nothing ran" with `Retry-After: 1`, or `413` for bytes beyond the owner's share
-itself (R12). It holds no claim and charges no account, as R8 keeps a refused request from holding an Idempotency-Key
-claim. The delivery's composed children charge the owner, as any tree's children charge its key. The run's authority
-stays the anonymous principal's, since admission grants nothing (section 1). ADR 0032 gains an "Amended by ADR 0036"
-line, since its section 7 account is no longer the only draw on the owner's.
+The run is charged to the verb owner's webhook account key, as ADR 0032 section 7 charges the owner's webhook account: a
+key of its own (`w:` and the owner, which no caller's `s:` key or the anonymous key can equal) with a share the size of
+a caller's, never the owner's own key (Chris, 2026-12-05). After step 6 and before step 7's replay claim, the delivery
+enters a new tree under that key with the verified bytes as its input, then releases the read's tree; for that moment
+the bytes count twice, which errs toward refusing. A refusal there is `429` `quota`, or `503` for `maxBytes`, "nothing
+ran" with `Retry-After: 1`, or `413` for bytes beyond the webhook share itself (R12). The `429` names the webhook
+account, not the caller, and a composed child's refusal that its parent passes up keeps that text and its "may have
+written" clause. It holds no claim and charges no account, as R8 keeps a refused request from holding an Idempotency-Key
+claim. The delivery's composed children charge the webhook account, as any tree's children charge its key. The run's
+authority stays the anonymous principal's, since admission grants nothing (section 1). ADR 0032 gains an "Amended by ADR
+0036" line, since its section 7 account now draws on the admission ledger.
 
 Cost: it is an exception to ruling C's "charged to the verified caller's subject" and to section 2, for this one kind of
-request, whose key comes from the stored record's owner. A delivery passes admission twice. The owner's own calls and
-its verbs' deliveries share one share, so a burst of signed deliveries can refuse the owner's own calls `429`, bounded
-by the MAC and by `deliveriesPerDay`. The read shares the anonymous bucket, so anonymous callers who fill it refuse a
-delivery's read `429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived. A
-component's artifact is known only when the driver is called, after step 7's claim and step 8's charge, so a component
-whose input and artifact together exceed the owner's share gets R12's `413` there: its claim is released, but its account
-charge stays spent. Since `webhooks.maxBytes` is at most 12 MiB and a share at least 16 MiB, only the artifact can cause
-it, and such a verb answers `413` to every delivery, so its owner sees it at the first one.
+request, whose key comes from the stored record's owner. A delivery passes admission twice. A burst of signed deliveries
+can fill the owner's webhook share and be refused `429` past it, bounded by the MAC and by `deliveriesPerDay`, but it
+never refuses the owner's own calls at the owner's share, and the owner's own calls never refuse a delivery at the
+webhook share. Both still draw on the shared `maxBytes` (`503`) and the executor queue, so a burst can refuse an owner's
+call there. The owner writes the signing key, so any identified principal that deploys a verify-gated verb can sign its
+own deliveries and hold two caller-sized shares, its `s:` key and its `w:` key: twice the calls and bytes, 16 calls and
+128 MiB at the defaults. The read shares the anonymous bucket, so anonymous callers who fill it refuse a delivery's read
+`429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived. A component's artifact
+is known only when the driver is called, after step 7's claim and step 8's charge, so a component whose input and
+artifact together exceed the webhook share gets R12's `413` there: its claim is released, but its account charge stays
+spent. Since `webhooks.maxBytes` is at most 12 MiB and a share at least 16 MiB, only the artifact can cause it, and such
+a verb answers `413` to every delivery, so its owner sees it at the first one.
 
-Why B: only a sender with a valid MAC reaches an owner's share, the owner that chose to receive deliveries pays for
-their runs as it pays their account, and one owner's deliveries no longer refuse another's.
+Why B: only a sender with a valid MAC reaches an owner's webhook share, the owner that chose to receive deliveries pays
+for their runs as it pays their account, and one owner's deliveries refuse neither another's nor the owner's own calls.
 
 ### 18. A call that can never fit
 
@@ -404,14 +417,15 @@ Why A: a refusal that will not change says so, as the input cap's `413` does.
 
 ## Threat model
 
-An attacker who controls a request, from one account or many, spends only its own key's calls and bytes. The key comes
-from the verified principal, never from input, and a credential that fails is `401` before admission and before any byte
-is read, over `/mcp` too (R10). Many accounts multiply the per-caller bound, and `maxBytes` (`503`) and the runner's
-`maxQueue` and `maxQueuedBytes` still hold over all of them. A declared length that cannot fit is refused unread; a body
-without one is charged as it arrives and cut at the first chunk over; a body that trickles is cut at the request
-deadline (`408`). The answer depends on counts alone and its detail names no principal or figure, so it tells a caller
-nothing about another caller beyond whether the server's total is full. R12's `413` lets a caller find the size of its
-own share by probing with declared lengths, never another's.
+An attacker who controls a request, from one account or many, spends only its own keys' calls and bytes: its `s:` key
+and, for a verb it deploys with a signing key it writes, its `w:` key as well, a second caller-sized share. The key
+comes from the verified principal, never from input, and a credential that fails is `401` before admission and before
+any byte is read, over `/mcp` too (R10). Many accounts multiply the per-caller bound, and `maxBytes` (`503`) and the
+runner's `maxQueue` and `maxQueuedBytes` still hold over all of them. A declared length that cannot fit is refused
+unread; a body without one is charged as it arrives and cut at the first chunk over; a body that trickles is cut at the
+request deadline (`408`). The answer depends on counts alone and its detail names no principal or figure, so it tells a
+caller nothing about another caller beyond whether the server's total is full. R12's `413` lets a caller find the size
+of its own share by probing with declared lengths, never another's.
 
 An anonymous attacker can fill the anonymous bucket and refuse other anonymous callers, which ruling C accepts with one
 shared bucket, and webhook deliveries' reads with them (R11). Its `/mcp` bodies are charged to that bucket as well, at
@@ -419,9 +433,9 @@ most 8 at once (R10). It cannot spend an identified caller's share. The limits b
 attacker, though: the anonymous bucket's 8 calls and one account's 8 hold all 9 executors of the default pool, and every
 other caller's calls then queue until their deadlines; the sizing rule under Consequences closes that.
 
-A webhook sender spends an owner's share only with a valid MAC under a key bound to the route (R11, ADR 0032 section 5).
-Before the signature verifies, its body is charged as its own request's, and a delivery refused at steps 2 to 6 spends
-nothing of the owner's.
+A webhook sender spends an owner's webhook share only with a valid MAC under a key bound to the route (R11, ADR 0032
+section 5). Before the signature verifies, its body is charged as its own request's, and a delivery refused at steps 2
+to 6 spends nothing of the owner's.
 
 An attacker who writes a verb that a caller invokes can spend that caller's share, since the verb's children are charged
 to the root, as it can already spend that caller's compute. It cannot spend another caller's share or free a slot early
@@ -450,8 +464,8 @@ Residual risks:
   a caller at its limit is refused over `/mcp` an object read that HTTP serves.
 - Under R11, a delivery's read is admitted before its route and authorization checks, so anonymous senders can hold the
   bucket with deliveries later refused `403`, as they can with any slow anonymous body; anonymous callers who fill the
-  bucket delay every owner's deliveries with `429`; and a burst of signed deliveries can refuse its owner's own calls
-  `429`.
+  bucket delay every owner's deliveries with `429`; and a burst of signed deliveries can fill its owner's webhook
+  share and be refused `429` there, which leaves the owner's own calls and share untouched.
 
 ## Runtimes
 
@@ -484,7 +498,8 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   its deadline. Lost.
 - Charging the verb owner. Ruling C charges the caller. Charging the owner would let the callers of a popular verb
   refuse one another, and a composed child of another owner would charge someone who started nothing. Lost for calls in
-  general; R11 charges the owner for a verified delivery's run alone (section 17).
+  general; R11 charges the owner's webhook account, not the owner's own key, for a verified delivery's run alone
+  (section 17).
 - A timer per tree for the expiry. ADR 0022 section 8 gives admission no clock of its own, and a sweep at each `enter`
   and `charge`, read off the clock, needs none. Lost.
 - A step that ends a tree when its root is done, beside the frame releases. A root released before its children leaves
@@ -541,20 +556,22 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
 
 ## Consequences
 
-- A caller with more than `calls` verb calls at once gets `429` where its calls queued. Once ADR 0032 is built, a
-  verified delivery's run is charged to its verb owner and its read to its sender (R11).
+- A caller with more than `calls` verb calls at once gets `429` where its calls queued. A verified delivery's run is
+  charged to its verb owner's webhook account and its read to its sender (R11).
 - The counts are per core instance. A deployment of N processes, or of N cores in one process, admits N times each limit
   and N times `maxBytes`, so an operator divides the figures by N for a deployment-wide bound. On workerd the count is
   advisory, and the bound is #316's.
-- Sizing: the pool's `size`, the number of calls it runs at once, at `calls` for each key that may run at once, plus 1, where the anonymous
-  bucket counts as a key on a host with a principal provider (R2). At the defaults that is 17 for one identified caller
-  beside anonymous callers, and 25 for two. Under admission a key holds at most `calls` executors whatever its trees, so
-  this rule takes over from "about 8 per concurrent tree" (ADR 0010 section 4, ADR 0024 Consequences), which still holds
-  for a host that turns admission off. `maxWorkers` and `maxProcesses` only let a composing tree's waiting parents go
-  beyond `size`. Admission alone closes "one caller holds the pool" only when `size` exceeds the shares in use: at the
-  default `size` of 2 two calls hold the pool, so the gap stays open there. It closes there only with a larger default
-  `size` or fair queueing per caller key in the scheduler, which is a runner change (ADR 0023). The limits are per key,
-  not per attacker, so any keys that together may run `size` calls can shut another out (section 7).
+- Sizing: the pool's `size`, the number of calls it runs at once, at `calls` for each key that may run at once, plus 1,
+  where the anonymous bucket counts as a key on a host with a principal provider (R2), and a `w:` key counts as a key of
+  its own. At the defaults that is 17 for one identified caller beside anonymous callers, and 25 for two. An owner that
+  also receives deliveries adds a key, so 25 for one such caller, since the owner signs its own deliveries (section 17).
+  Under admission a key holds at most `calls` executors whatever its trees, so this rule takes over from "about 8 per
+  concurrent tree" (ADR 0010 section 4, ADR 0024 Consequences), which still holds for a host that turns admission off.
+  `maxWorkers` and `maxProcesses` only let a composing tree's waiting parents go beyond `size`. Admission alone closes
+  "one caller holds the pool" only when `size` exceeds the shares in use: at the default `size` of 2 two calls hold the
+  pool, so the gap stays open there. It closes there only with a larger default `size` or fair queueing per caller key
+  in the scheduler, which is a runner change (ADR 0023). The limits are per key, not per attacker, so any keys that
+  together may run `size` calls can shut another out (section 7).
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of
   admitted calls and those of queued jobs, and both hold.
 - Three answers share `429` `quota`: admission's root refusal carries `Retry-After` and "nothing ran", while ADR 0033's
@@ -594,8 +611,8 @@ replace the one-line change to 6A's sentence on the `/mcp` body and the approval
 - R10. Section 16: a `/mcp` request authenticates from its header fields before its body is read, and the body is
   charged to that caller's share; a request with no credential charges the anonymous share; a failed credential is `401`
   before any byte is read. ADR 0017 is amended to match.
-- R11. Section 17: a webhook delivery's body read is charged to the anonymous sender, and the verb owner is charged once
-  the signature verifies.
+- R11. Section 17: a webhook delivery's body read is charged to the anonymous sender, and the verb owner's webhook
+  account is charged once the signature verifies, under a key of its own with a caller-sized share (Chris, 2026-12-05).
 - R12. Section 18: a call larger than its whole share or the server's total is `413` with no `Retry-After`, and a share
   above the total is refused at startup.
 
@@ -625,11 +642,11 @@ Each slice writes its failing tests first.
    with the runner not called; a child so refused gives its parent `payload-too-large`; a share over `maxBytes` is a
    `RangeError`; the ledger's third refusal has its own tests. Also the option's types, ranges, floor, `false` and
    defaults, and both adapters passing the `429` and its `Retry-After` through.
-4. Deploys, builds and the real pool (Closes #248, Part of #301, Refs #316). Tests: `validate` and `compile` charged to the
-   deployer and refused before the body is read, with nothing stored; a cold build's leader charged its component and a
-   waiter not, and the leader's deadline uncounting the build; on a real `createPool` at `calls: 2`, a caller's third
-   concurrent call is `429` while a second caller's call runs and returns. The README's sizing rule lands here. Webhook
-   deliveries are charged as R11 rules by whichever of this slice and ADR 0032's pipeline slice lands second, with tests
-   that a delivery's read charges its sender's key from before step 1, that its run charges the owner's key from after
-   step 6 and before the claim, that a refusal there holds no claim and charges no account, and that a forged delivery
-   charges no owner.
+4. Deploys, builds and the real pool (Closes #248, Part of #301, Refs #316). Tests: `validate` and `compile` charged to
+   the deployer and refused before the body is read, with nothing stored; a cold build's leader charged its component
+   and a waiter not, and the leader's deadline uncounting the build; on a real `createPool` at `calls: 2`, a caller's
+   third concurrent call is `429` while a second caller's call runs and returns. The README's sizing rule lands here.
+   Webhook deliveries are charged as R11 rules by whichever of this slice and ADR 0032's pipeline slice lands second,
+   with tests that a delivery's read charges its sender's key from before step 1, that its run charges the owner's
+   webhook account key from after step 6 and before the claim, that a refusal there holds no claim and charges no
+   account, and that a forged delivery charges no owner.

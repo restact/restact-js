@@ -678,7 +678,8 @@ function webhookParams(
       "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
     );
   }
-  return { mode: "set", scheme: v as Scheme, secret: s };
+  // The draft asks only for a path under the secrets mount; restactd writes object paths without the leading "/".
+  return { mode: "set", scheme: v as Scheme, secret: s.startsWith("/") ? s : `/${s}` };
 }
 
 // Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
@@ -1158,7 +1159,7 @@ async function modules(
   );
   if (code instanceof Response) return code;
   const over = code && slot?.need(code.length);
-  if (over) return refusalResponse(over, true);
+  if (over) return refusalResponse(over, true, slot?.cell);
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   const frame = deployFrame(route, p);
@@ -1371,7 +1372,7 @@ async function verbPath(
     );
     if (code instanceof Response) return code;
     const over = code && slot?.need(code.length);
-    if (over) return refusalResponse(over, true);
+    if (over) return refusalResponse(over, true, slot?.cell);
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     const frame = deployFrame(r, p);
     let built: Component | undefined;

@@ -65,6 +65,12 @@ export function callerKey(
   return (p.sub === null ? ANONYMOUS : `s:${p.sub}`) as CallerKey;
 }
 
+// A verb owner's webhook account: a "w:" key cannot equal a caller's "s:" or the anonymous "a" key, and it takes a
+// caller's share (ADR 0036 section 17).
+export function webhookKey(owner: string, configured: boolean): CallerKey | null {
+  return configured ? (`w:${owner}` as CallerKey) : null;
+}
+
 // Trees holding a live frame, a min-heap on deadline so a sweep touches only the expired ones and stops at the first live one.
 function expiryHeap() {
   const a: TreeRec[] = [];

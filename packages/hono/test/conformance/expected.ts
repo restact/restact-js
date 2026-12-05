@@ -35,6 +35,7 @@ export const REQUIRED_FEATURES: string[] = [
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "idempotency-key",
   "identity-subject-kind",
   "invocation-write-scope",
   "mcp-facet",

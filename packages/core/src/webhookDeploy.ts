@@ -143,7 +143,14 @@ export async function checkReference(
   scheme: Scheme,
 ): Promise<Response | { listed: number }> {
   const secrets = ctx.secrets as Secrets;
-  if (!secret.startsWith("/") || !secrets.isMount(secret)) return refuse("secret-not-mount");
+  // Canonical as restactd judges it: every segment non-empty, so a "{id}" segment cannot match an empty one.
+  const canonical =
+    secret.startsWith("/") &&
+    secret
+      .slice(1)
+      .split("/")
+      .every((s) => s !== "");
+  if (!canonical || !secrets.isMount(secret)) return refuse("secret-not-mount");
   const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
   if (got === FAIL) return unavailable(ctx.dl);
   // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (ADR 0032).

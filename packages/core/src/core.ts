@@ -466,6 +466,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
+    ...(idempotency ? ["idempotency-key"] : []),
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),

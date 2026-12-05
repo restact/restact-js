@@ -206,6 +206,11 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   run itself, by an import that calls `abort()`. With `asyncImports` true an abort also ends a call that is waiting
   for a place or suspended in an import, as `timeout`. A `signal` that is not an `AbortSignal` of the runner's own realm resolves
   `host-error` before anything runs, so a signal made in another realm (a `vm` context) is refused.
+- `tree`: `{ token, tenant, nested? }`, the call's tree and the caller it is charged to, which `@restact/core` sets.
+  `token` names the tree (1 to 128 printable ASCII characters), `tenant` its caller (`anon`, or 16 to 64 lowercase
+  hex characters) and `nested: true` a frame below the root. The pool counts it against the caller's share (see
+  below), workerd fills a slot by it, and the in-process runner checks it and otherwise ignores it. A malformed one
+  resolves `host-error` before anything runs. The pool never sends it to a worker.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no

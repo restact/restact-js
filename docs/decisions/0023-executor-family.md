@@ -454,7 +454,7 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
   false` does not change what it passes: the key follows the provider, not admission.
 - A malformed `tree` (a token that breaks the id rule, a tenant that is neither `anon` nor 16 to 64 lowercase hex
   characters, a `nested` that is not a boolean) resolves `host-error` before anything runs, on every driver. One parser,
-  moved out of `workerd/slots.ts`, serves them all.
+  re-exported by `tree.ts` from `workerd/slots.ts`, which stays outside the workerd front's closure, serves them all.
 - A call with no tree joins one keyless group with no cap. A pool that is never given a tree, by an embedder or by the
   core on an open host, keeps today's first-in, first-out order exactly.
 
@@ -477,8 +477,12 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
 ### The pick
 
 - When a running place and an executor are both free, the scheduler starts an eligible job of the key whose last start
-  is oldest. A key with no start on record goes first, ties go to the older job, and within a key the oldest eligible
-  job goes. A job of a key at its cap is skipped, so it blocks nothing behind it. The keyless group is one key in this
+  is oldest, and the oldest eligible job within a key. A key whose record went idle keeps its last start in a bounded
+  memory (`maxQueue` + `maxWorkers` entries when finite, else 1024; only the hashed tenant and a counter). When the
+  memory is full its oldest entry is evicted and a watermark rises to that entry's last start; the watermark never
+  falls. A key with neither a record nor an entry ranks at the watermark, so a held tree's key, whose last start is
+  older, beats any newcomer. Without the watermark, rotating newcomers would starve a held tree's child. Ties go to the
+  older job. A job of a key at its cap is skipped, so it blocks nothing behind it. The keyless group is one key in this
   order.
 - A key's record (its last start and its held trees) lives while it has a queued, in-transit or assigned job, so there
   are at most `maxQueue` + `maxWorkers` + the calls in transit. A pick scans the queue, at most `maxQueue` jobs.

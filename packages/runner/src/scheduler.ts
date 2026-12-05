@@ -141,7 +141,7 @@ const START_FAILED = "the pool could not start a worker";
 // executor or a reservation in transit, so records number at most maxQueue + maxWorkers + the calls in transit.
 type Tenant = {
   key: string | undefined; // undefined: the keyless group
-  last: number; // when a job of the key last started; -1 before any
+  last: number; // when a job of the key last started; the watermark before any
   queued: number;
   active: number; // jobs that hold an executor, keyless ones too
   transit: number; // reservations of a root that will not wait: each takes an executor
@@ -196,6 +196,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const queue: Job[] = [];
   const tenants = new Map<string | undefined, Tenant>();
   let starts = 0; // counts job starts, for the order between keys
+  // The last start of keys whose record went idle, bounded, and a watermark that only rises when the oldest entry is
+  // evicted. A key with no record and no entry ranks at the watermark. Without it, rotating newcomers (each one new to
+  // the order) would beat a held tree's key for ever and starve its child.
+  const remembered = new Map<string | undefined, number>();
+  const rememberMax = Number.isFinite(maxQueue) ? maxQueue + maxWorkers : 1024;
+  let watermark = -1;
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
   let wantWarm = false; // a kill left fewer than `size` executors: replace them when a place is free
@@ -390,14 +396,34 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const tenantOf = (key: string | undefined): Tenant => {
     let t = tenants.get(key);
     if (!t) {
-      t = { key, last: -1, queued: 0, active: 0, transit: 0, held: new Map() };
+      const kept = remembered.get(key);
+      remembered.delete(key);
+      t = { key, last: kept ?? watermark, queued: 0, active: 0, transit: 0, held: new Map() };
       tenants.set(key, t);
     }
     return t;
   };
   const prune = (t: Tenant) => {
-    if (t.queued === 0 && t.transit === 0 && t.active === 0 && tenants.get(t.key) === t)
-      tenants.delete(t.key);
+    if (t.queued === 0 && t.transit === 0 && t.active === 0 && tenants.get(t.key) === t) forget(t);
+  };
+  const forget = (t: Tenant) => {
+    tenants.delete(t.key);
+    if (t.last <= watermark) return; // ranks at the watermark anyway
+    remembered.set(t.key, t.last);
+    if (remembered.size <= rememberMax) return;
+    let oldest: string | undefined;
+    let at = Number.POSITIVE_INFINITY;
+    let found = false;
+    for (const [k, v] of remembered)
+      if (v < at) {
+        oldest = k;
+        at = v;
+        found = true;
+      }
+    if (found) {
+      remembered.delete(oldest);
+      watermark = Math.max(watermark, at);
+    }
   };
   // A tree counts against its tenant while any of its jobs holds an executor, blocked or not, and while a root of it is
   // in transit.

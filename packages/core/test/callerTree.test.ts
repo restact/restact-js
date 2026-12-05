@@ -2,6 +2,7 @@
 // for, so the scheduler can share places between callers. The runner here only records; what it does with the tree is
 // the runner's own suite.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
@@ -93,6 +94,11 @@ describe("an invocation's tree: the root caller", () => {
     const t = needTree(nth(r, 0), "the root call");
     assert.match(t.tenant, TENANT);
     assert.equal(t.nested, undefined);
+    assert.equal(
+      t.tenant,
+      createHash("sha256").update("s:alice").digest("hex").slice(0, 32),
+      "the first 32 hex of SHA-256 over the caller key",
+    );
   });
 
   it("one subject keeps one tenant and gets a new token per request; two subjects get different tenants", async () => {
@@ -261,7 +267,6 @@ describe("a deploy's driver calls carry the deployer, as a root", () => {
     assert.match(t.tenant, TENANT);
     assert.equal(t.nested, undefined);
     r.stub.calls.length = 0;
-    await post(r, "k:v", "alice").catch(() => undefined);
     const invoked = await post(r, "w:v", "alice");
     assert.equal(invoked.status, 200, await invoked.clone().text());
     const run = needTree(treeOf(r.w.invokes[0]?.opts), "the component's run");
@@ -281,8 +286,9 @@ describe("a cold build runs under the tree of the call that leads it", () => {
     assert.ok(build >= 0, "the miss rebuilt the artifact");
     const t = needTree(r.w.compileTrees[build] as Tree | undefined, "the build");
     const run = needTree(treeOf(r.w.invokes[0]?.opts), "the run");
-    assert.deepEqual(t, run, "the build and the run are one call's tree");
-    assert.equal(t.nested, undefined);
+    // A build is counted and ordered under its leader's key but never capped, so it is always nested.
+    assert.deepEqual(t, { ...run, nested: true }, "the build is the leader's tree, nested");
+    assert.equal(run.nested, undefined, "the root's own run is not nested");
     assert.match(t.tenant, TENANT);
   });
 

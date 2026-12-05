@@ -83,27 +83,28 @@ describe("admission on the real pool", () => {
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
       await put(r, "slow:v", { src: verb("while (true) {}"), query: "wall_ms=5000" });
       await put(r, "up:v", { src: verb("return 'up'") });
+      const ends: Record<string, number> = {};
       const spin = (route: string, as: string) =>
-        r.call("POST", `/${route}`, { as: who(as), body: "x" });
-      const start = performance.now();
-      const spins = [
-        spin("spin:v", "mallory"),
-        spin("spin:v", "eve"),
-        spin("slow:v", "mallory"),
-        spin("slow:v", "eve"),
-      ];
-      await new Promise((f) => setTimeout(f, 300));
+        r
+          .call("POST", `/${route}`, { as: who(as), body: "x" })
+          .finally(() => (ends[`${route}/${as}`] = performance.now()));
+      const spins = [spin("spin:v", "mallory"), spin("spin:v", "eve")];
+      // The 2 s spins are in the pool before the 5 s ones queue, so the queued ones are older than alice's call.
+      await new Promise((f) => setTimeout(f, 150));
+      spins.push(spin("slow:v", "mallory"), spin("slow:v", "eve"));
+      await new Promise((f) => setTimeout(f, 150));
       const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
-      const waited = performance.now() - start;
+      const aliceEnd = performance.now();
       assert.equal(
         alice.status,
         200,
         `an identified caller still gets an executor: ${alice.status}`,
       );
       await Promise.all(spins);
+      const firstSlow = Math.min(ends["slow:v/mallory"] as number, ends["slow:v/eve"] as number);
       assert.ok(
-        waited < 3500,
-        `alice ran when the first spins freed their places, not after the queued ones: ${Math.round(waited)} ms`,
+        aliceEnd < firstSlow,
+        "alice was answered before the first queued 5 s spin ended: first-in first-out would serve them first",
       );
     } finally {
       await pool.close();

@@ -23,7 +23,7 @@ on SQLite and a `compat` raise, because an older build replacing code would leav
 ### 2. A code-only PUT keeps declBy unless it changes a derived declaration
 
 A PUT to `.../code` sets `codeBy`. For a WebAssembly component the host also rewrites the derived declarations (the
-imports, through `componentOver`), and on a language switch it clamps or drops the declared memory limit (`asScript`).
+imports, through `componentOver`), and on a language switch it clamps or drops the declared memory limit (`asScript` and `componentOver`).
 The write compares the declarations before and after, by value. When they are equal, `declBy` is kept. When they
 differ, `declBy` is kept only if it already names the writer; otherwise it is unset, which counts as another
 principal's. Only a write that sets every declaration (a full deploy) names its writer again, so only the owner's full
@@ -38,8 +38,8 @@ creation, so the create write sets that writer to the owner and it never differs
 ### 4. An anonymous write leaves the writer unset
 
 A write with no recorded author drops the writer instead of keeping the previous one, so the owner reads `false` until
-the owner restores it: a full deploy by the owner restores both writers, and a code PUT restores the code writer, and the declarations writer only if the code PUT left the
-declarations unchanged.
+the owner restores it: a full deploy by the owner restores both writers, and a code PUT restores the code writer only.
+The declarations writer survives an anonymous code PUT only when that PUT left the declarations unchanged.
 `replaced()` in `verbRecord.ts` keeps `codeBy` only when no code is written, as it does `artifactHashes`. A policy write
 and an artifact repin keep both writers.
 

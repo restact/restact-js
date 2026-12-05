@@ -1156,8 +1156,8 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
           ...wasmOver,
           ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
         });
-        // ADR 0034: declarations this write changed were not set by a writer who is not the recorded one, so declBy
-        // then names no principal; only a full deploy names its writer again.
+        // ADR 0034: a code write that changes a derived declaration keeps declBy only when it names the writer;
+        // otherwise it names no principal until a full deploy.
         if (
           !sameJson(cur.declarations, rec.declarations) &&
           !(p.sub !== null && cur.declBy === p.sub)

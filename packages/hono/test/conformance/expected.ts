@@ -29,6 +29,7 @@ export const REQUIRED_FEATURES: string[] = [
   "data-plane",
   "data-properties",
   "identity-subject-kind",
+  "invocation-write-scope",
   "mcp-facet",
   "object-cas",
   "object-data-access",
@@ -43,6 +44,7 @@ export const REQUIRED_FEATURES: string[] = [
   "source-languages",
   "typed-values",
   "verb-object-query",
+  "verb-owned-by-caller",
   "verb-reference-deployment",
 ];
 

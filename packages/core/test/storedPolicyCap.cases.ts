@@ -108,14 +108,17 @@ export function storedPolicyCap(label: string, make: () => Env) {
       assert.deepEqual(await e.objects.getObject(PATH), before);
     });
 
-    it("a non-reader without write who sends an over-size policy gets 404, not 413: no size oracle", async () => {
+    // The free path refuses this body with 413, so a non-reader gets 413 too: a 404 here would tell an existing object
+    // from an absent one (#404, draft non-reader rule).
+    it("a non-reader without write who sends an over-size policy gets the free path's 413: no size oracle", async () => {
       const e = make();
       await seed(e.objects, PATH, {
         members: { n: 1 },
         policy: { read: ["owner"], write: ["owner"] },
       });
       const before = await e.objects.getObject(PATH);
-      await assertProblem(await put(e, putBody(policyRaw(CAP + 1)), "bob"), 404, "not-found");
+      const hidden = await put(e, putBody(policyRaw(CAP + 1)), "bob");
+      await assertProblem(hidden, 413, "object-too-large");
       assert.deepEqual(await e.objects.getObject(PATH), before);
     });
 

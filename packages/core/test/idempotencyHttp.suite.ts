@@ -743,6 +743,45 @@ export function idempotencySuite(a: Adapter) {
       }
     });
 
+    // 1000 quoted pairs: 2000 characters of header value, 4000 bytes as the JSON a store keeps (#369). The raw count
+    // fits under 3000 and the JSON count does not; 6000 holds either, so the refusal comes from the size.
+    for (const [most, stored] of [
+      [3000, false],
+      [6000, true],
+    ] as const) {
+      it(`headers count at their JSON size: an escaped content type under maxResultBytes ${most} is ${stored ? "" : "not "}stored`, async () => {
+        const r = await rig(a, "runner", {
+          ledger: memoryLedger(),
+          idem: { maxResultBytes: most },
+        });
+        try {
+          await r.deploy(
+            "a:esc",
+            `${Q}&http=true`,
+            String.raw`function handle(i) { return { status: 200, headers: { "Content-Type": 'text/plain; a="' + '\\"'.repeat(1000) + '"' }, body: "e" + Math.random() }; }`,
+          );
+          const k = key();
+          const first = await call(r, "a:esc", { key: k });
+          assert.equal(first.status, 200, first.text);
+          assert.equal(
+            first.headers.get("content-type")?.length,
+            2016,
+            "the escaped content type was sent",
+          );
+          const runs = r.st.runs;
+          const again = await call(r, "a:esc", { key: k });
+          assert.equal(again.status, 200, again.text);
+          assert.equal(
+            r.st.runs,
+            stored ? runs : runs + 1,
+            stored ? "the stored result replayed" : "the verb ran again",
+          );
+        } finally {
+          await r.close();
+        }
+      });
+    }
+
     // The request deadline expires during the run (a pool loop with a wall limit past it), so the request's signal is
     // aborted by the time the claim is settled; a release that borrowed that signal would be dead on arrival.
     it("release is not bound by the request's signal: a request whose deadline passed mid-run still gives the claim back", async () => {
@@ -1144,6 +1183,20 @@ export function idempotencyOptionTests() {
     for (const v of [MAX_INPUT + 1, 0, -1, 1.5]) {
       it(`maxResultBytes ${v} is a TypeError naming it`, () =>
         refuses({ ledger: memoryLedger(), maxResultBytes: v }, "maxResultBytes"));
+    }
+    // A ledger that names the largest result it can store bounds the option, the default included (#369).
+    const holding = (n: unknown) => ({ ...memoryLedger(), maxResultBytes: n });
+    it("maxResultBytes above the ledger's own maxResultBytes is a TypeError naming it", () =>
+      refuses({ ledger: holding(100), maxResultBytes: 101 }, "maxResultBytes"));
+    it("the default maxResultBytes above the ledger's is a TypeError naming it", () =>
+      refuses({ ledger: holding(1_048_575) }, "maxResultBytes"));
+    it("maxResultBytes equal to the ledger's is accepted, the default included", () => {
+      assert.doesNotThrow(() => make({ ledger: holding(100), maxResultBytes: 100 }));
+      assert.doesNotThrow(() => make({ ledger: holding(1_048_576) }));
+    });
+    for (const v of [0, -1, 1.5, Number.NaN, "100", null]) {
+      it(`a ledger maxResultBytes of ${String(v)} is a TypeError naming it`, () =>
+        refuses({ ledger: holding(v), maxResultBytes: 1 }, "ledger.maxResultBytes"));
     }
     // A mistyped member would otherwise fall back to a default silently, and a host believing it capped the store would not be.
     for (const v of [5, "x", [], [1]]) {

@@ -203,10 +203,10 @@ describe("object imports on the Node pool", () => {
 describe("object imports in process", () => {
   let runner: Runner;
   before(async () => {
-    runner = await tracedRunner();
+    runner = await tracedRunner({ asyncImports: false });
   });
   after(() => runner.close());
-  // The in-process runner is not an `asyncImports` runner, so a sync store is what carries the import.
+  // The synchronous build is not an `asyncImports` runner, so a sync store is what carries the import.
   reads("in process", () => ({ runner: () => runner }));
 
   // ADR 0025 row B11: where reads cannot bind the host grants no object token, so `path` is the runner's stand-in too.

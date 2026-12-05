@@ -8,7 +8,7 @@
 //   judgeHostState({ pid, fd3, environ })        fd3: "open" | "closed" | "gone" | { denied: errno };
 //                                                 environ: text | { denied: errno }
 //   judgeCanaryState(report, ctx, host)          judgeState with hostLimits: host.limits, then judgeHostState(host)
-//   judgeGrowRoom(limit, stop)                   no room for the band: refused before the grow
+//   judgeGrowRoom(limit, stop, v0)               no room for the band: proof-memory-start before the grow
 //   pidsToIdentify(entries, helloPids)           the pids whose cmdline the scan has to read
 //   findStrays(entries, argv)                    entries holding a spawned argv, for the reap of an unidentified canary
 import assert from "node:assert/strict";
@@ -19,6 +19,7 @@ import { type ProcLimits, parseLimits } from "../src/process/procfs.ts";
 import {
   CODE_RANGE_BYTES,
   findStrays,
+  growerStop,
   type HostState,
   judgeCanaryState,
   judgeEnd,
@@ -160,6 +161,7 @@ describe("6a.R28 judgeCanaryState: the report against the host's own limits, the
       "Max data size             " + String(data).padEnd(21) + String(data).padEnd(21) + "bytes",
       "Max core file size        0                    0                    bytes     ",
       "Max processes             32                   32                   processes ",
+      "Max stack size            8388608              8388608              bytes     ",
       "",
     ].join("\n");
   const limitsOf = (data: number): ProcLimits => {
@@ -249,24 +251,55 @@ describe("6a.R23 judgeEnd: an exit before the kill", () => {
   });
 });
 
-describe("6a.R24 judgeGrowRoom: a limit with no room for the band", () => {
-  // The band's low edge is (limit - R) / 2: a stop whose double lies below limit - R can never reach it.
+describe("6a.R24 judgeGrowRoom(limit, stop, v0): a canary whose start leaves no room for the band", () => {
+  // The band's low edge is (limit - R) / 2: a stop whose double lies below limit - R can never reach it. The refusal
+  // names the start, because the canary never grew: proof-memory-low is for a grower that did stop early.
   const edge = (L - CODE_RANGE_BYTES) / 2; // 192 MiB
-  test("a stop at the edge has room, one byte below it has none: proof-memory-low before the grow", () => {
-    passes(judgeGrowRoom(L, edge));
-    passes(judgeGrowRoom(L, edge + STEP));
-    const v = refusesWith(judgeGrowRoom(L, edge - 1), "proof-memory-low");
-    assert.equal(String(v["reached"]), String(edge - 1));
+  // [limit, v0, the stop growerStop plans, whether the plan has room]. The v0 pairs sit one byte either side of the
+  // largest start that leaves room: 896 MiB and 1024 MiB, from the design note's amendment for the floor on Node 24.
+  const cases = [
+    [896 * MIB, 704_593_920, 201_326_592, true],
+    [896 * MIB, 704_593_921, 184_549_376, false],
+    [1024 * MIB, 771_686_400, 268_435_456, true],
+    [1024 * MIB, 771_686_401, 251_658_240, false],
+  ] as const;
+  for (const [limit, v0, planned, room] of cases) {
+    test(`at ${String(limit)} bytes a start of ${String(v0)} plans a stop of ${String(planned)} and ${room ? "passes" : "refuses"}`, () => {
+      assert.equal(growerStop(limit, v0), planned, "the plan is the one growerStop gives");
+      const r = judgeGrowRoom(limit, planned, v0);
+      if (room) return passes(r);
+      const v = refusesWith(r, "proof-memory-start");
+      assert.equal(String(v["start"]), String(v0));
+      assert.equal(String(v["stop"]), String(planned));
+      assert.equal(String(v["bandLow"]), String((limit - CODE_RANGE_BYTES) / 2));
+      assert.equal(String(v["bandHigh"]), String(limit));
+    });
+  }
+  test("a stop at the edge has room, one byte below it has none: proof-memory-start before the grow", () => {
+    passes(judgeGrowRoom(L, edge, 704_593_920));
+    passes(judgeGrowRoom(L, edge + STEP, 704_593_920));
+    const v = refusesWith(judgeGrowRoom(L, edge - 1, 704_593_921), "proof-memory-start");
+    assert.equal(String(v["start"]), "704593921");
+    assert.equal(String(v["stop"]), String(edge - 1));
     assert.equal(String(v["bandLow"]), String(edge));
     assert.equal(String(v["bandHigh"]), String(L));
+    assert.equal(v["reached"], undefined, "a canary that never grew has no reached figure");
   });
-  test("a stop of one step at the least limit has no room, and the figure agrees with judgeGrower", () => {
-    const r = judgeGrowRoom(L, STEP);
-    assert.equal(r?.code, "proof-memory-low");
+  test("a stop of one step at the least limit has no room; a grower that stopped there is proof-memory-low", () => {
+    assert.equal(judgeGrowRoom(L, STEP, 2 ** 40)?.code, "proof-memory-start");
     assert.equal(
       judgeGrower({ reachedBytes: STEP, refused: true }, L, STEP)?.code,
       "proof-memory-low",
     );
+  });
+  test("the refusal's text says the canary counted its start and had no room, not that it stopped growing", () => {
+    const r = judgeGrowRoom(L, 184_549_376, 704_593_921) as Refusal;
+    const text = refusalText(r);
+    assert.match(
+      text,
+      /a canary counts 704593921 bytes \(672 MiB\) of its data limit once its threads are up/,
+    );
+    assert.ok(!text.includes("stopped growing"), text);
   });
 });
 

@@ -150,7 +150,7 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
   timeout: 60_000,
 }, async (t) => {
   // Bounds: class B3, 2 canaries alive at once (2 in all), a data limit of 896 MiB each, a stop that growerStop plans
-  // from each canary's own VmData (768 MiB on Node 22, 224 to 256 MiB on Node 24), then one 64 MiB request that the
+  // from each canary's own VmData (736 MiB on Node 22, 224 MiB on Node 24), then one 64 MiB request that the
   // limit refuses; a failure (the request granted) is about 2058 MiB resident in a 3 GiB scope; timeout 60 s. The
   // finally group-kills both, at most 1 s each.
   const spawns: Spawned[] = [];
@@ -164,6 +164,27 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     const hellos = await Promise.all(cs.map((c) => awaitReady(c)));
     const entries = readProcEntries(hellos);
     const found = await Promise.all(cs.map((c, i) => find(entries, c, hellos[i] as number)));
+    // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read after it.
+    const states = await Promise.all(
+      cs.map((c) => awaitAnswer(c, { k: "report", fds: [3] }, 10_000)),
+    );
+    for (const [i, s] of states.entries()) {
+      assert.equal(
+        s.k === "report" ? (plain(s.report) as { k?: unknown }).k : s.k,
+        "state",
+        "the canary answered the state probe before V0 was read: " + show(s),
+      );
+      const f = found[i] as { pid: number };
+      const stack = /^Max stack size\s+(\S+)\s+(\S+)/m.exec(
+        readFileSync(`/proc/${String(f.pid)}/limits`, "utf8"),
+      );
+      const threads = /^Threads:\s+(\d+)/m.exec(
+        readFileSync(`/proc/${String(f.pid)}/status`, "utf8"),
+      );
+      t.diagnostic(
+        `R16 canary ${String(i)} stack soft ${stack?.[1] ?? "absent"} hard ${stack?.[2] ?? "absent"}, Threads ${threads?.[1] ?? "absent"}, VmData after the state ${mib(vmDataBytes(f.pid))}`,
+      );
+    }
     // The host plans each stop from its own read of the canary's VmData, the read the proof makes after the state.
     const before = found.map((f) => vmDataBytes(f.pid));
     const stops = before.map((v0) => growerStop(L, v0));

@@ -3,8 +3,8 @@
 Hosts restactd's `js_runner.wasm` (QuickJS) through jco and runs REST:ACT verbs in it. Private and pre-release; it
 is not on npm. Design records: [ADR 0002](../../docs/decisions/0002-runner-provenance.md) (provenance and
 integrity) and [ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md) (drivers and bounds). `@restact/core`
-builds on it. It also hosts uploaded wasm components ([wasm verbs](#wasm-verbs)); async imports in process (#15) are
-not there yet.
+builds on it. It also hosts uploaded wasm components ([wasm verbs](#wasm-verbs)). Where the engine has JSPI the
+in-process runner lets an import return a promise ([async imports in process](#async-imports-in-process)).
 
 ## Node, in process
 
@@ -65,6 +65,11 @@ const fromModules = createRunner({ wasm: { modules } });
 ```
 
 Node's `fetch` cannot read `file:` URLs, so the default source fails there; use `@restact/runner/node`.
+
+The runner loads only the build it uses, so a `modules` map must hold that build's modules. Where the engine has JSPI that is
+the JSPI build: the names under `gen/js_runner_jspi/`, and `gen/wasm_runner_jspi/` for wasm verbs, keyed by their
+gen-relative path. A map that holds only the synchronous build's modules there fails every script call with `host-error`
+(a component call is `unavailable`); build the runner with `asyncImports: false` to use it. A map may hold several builds.
 
 ## Wasm verbs
 
@@ -181,8 +186,10 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   `@restact/runner`); retry once the load lands, or await an `invoke` or `validate`. If the load has failed
   permanently (tampered bytes) it
   returns the same `host-error` Outcome as `invoke`. Otherwise it returns an `Outcome` as `invoke` does, bad arguments
-  and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from the compiled
-  modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after return,
+  and a closed runner included. Where `asyncImports` is `true` it answers `host-error` with a fixed message that names
+  `asyncImports: false`, at once, without loading or instantiating anything: the runner has not compiled the synchronous
+  modules. Construct the runner with `asyncImports: false` to use it; `@restact/core` never calls it. On the synchronous
+  build it blocks the thread, cannot be preempted, and builds its instance from the compiled modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after return,
   as in `invoke`. Each nested level keeps its own instance alive on the one thread, so a tree of depth d peaks at about
   (d + 1) times the 24 MiB heap plus the spare (measured: an 8-deep tree holding 18 MiB per level peaked 172 MiB above
   base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request on that
@@ -192,15 +199,17 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   a deadline of its own, such as the request deadline of `@restact/core`; the core passes it on `invoke`, `validate`, a
   deploy's `wasmVerbs.compile` and `wasmVerbs.invoke` (a shared build's compile gets none). A call whose signal is
   already aborted resolves `timeout` before it does any work. On the pool an abort acts as the pool's own timer does: a
-  queued call leaves the queue, a running call's worker is ended, and the call resolves `timeout`. In process a run is
-  synchronous and its imports return at once, so an abort from a timer cannot land while the verb runs. The signal is
-  checked at entry and after each await before the run (the cold load), and `deadlineMs` is what ends a running call.
-  The checks at imports, interrupt ticks and the WASI clock stubs catch only an abort raised during the run itself, by
-  an import that calls `abort()`. A `signal` that is not an `AbortSignal` of the runner's own realm resolves
+  queued call leaves the queue, a running call's worker is ended, and the call resolves `timeout`. On the synchronous
+  build a run is synchronous and its imports return at once, so an abort from a timer cannot land while the verb runs.
+  The signal is checked at entry and after each await before the run (the cold load), and `deadlineMs` is what ends a
+  running call. The checks at imports, interrupt ticks and the WASI clock stubs catch only an abort raised during the
+  run itself, by an import that calls `abort()`. With `asyncImports` true an abort also ends a call that is waiting
+  for a place or suspended in an import, as `timeout`. A `signal` that is not an `AbortSignal` of the runner's own realm resolves
   `host-error` before anything runs, so a signal made in another realm (a `vm` context) is refused.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
-- `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
-  (imports may return promises). The pool has no `invokeSync`.
+- `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
+  promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
+  `invokeSync`.
 - `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
@@ -228,7 +237,7 @@ the interface's function names (`identity.subject`, `object.get`, `event.publish
 catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
 invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
-In process the functions must be synchronous; one that returns a promise gives `host-error`. `compose.invoke(verb,
+On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
 
@@ -289,26 +298,28 @@ worker slot, or `null` for the whole pool; `correlationId` is the id of the call
 `dropped` counts events of this kind held back (below). `untrustedHead` is the escaped first 4 KiB of the message of
 a worker lost by `error`. It reaches `onEvent` only and is never printed.
 
-| `kind`            | `classification`                                                                                                                  | When                                                                                        |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout`                                                                       | A worker did not come up: `new Worker` threw, it exited first, or it was not ready in 10 s. |
-| `backoff-entered` | `failed-start`                                                                                                                    | A failed start began a backoff.                                                             |
-| `backoff-left`    | `period-ended`                                                                                                                    | The backoff ended; nothing starts until a call needs a worker.                              |
-| `executor-lost`   | `exit`, `error`, `messageerror`                                                                                                   | A worker that was up ended without the pool asking.                                         |
-| `protocol-breach` | `wrong-id`, `message-while-outstanding`, `idle-message`, `unread-reply`, `malformed`, `log-flood`, `bad-log-field`, `bad-outcome` | A worker sent something the host does not accept (below). The pool ends it.                 |
-| `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                          |
-| `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                               |
-| `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.            |
+| `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout`, `protocol-breach`                                                    | A worker did not come up: `new Worker` threw, it exited first, it was not ready in 10 s, or it broke the protocol before it was ready. |
+| `backoff-entered` | `failed-start`                                                                                                                    | A failed start began a backoff.                                                                                                        |
+| `backoff-left`    | `period-ended`                                                                                                                    | The backoff ended; nothing starts until a call needs a worker.                                                                         |
+| `executor-lost`   | `exit`, `error`, `messageerror`                                                                                                   | A worker that was up ended without the pool asking.                                                                                    |
+| `protocol-breach` | `wrong-id`, `message-while-outstanding`, `idle-message`, `unread-reply`, `malformed`, `log-flood`, `bad-log-field`, `bad-outcome` | A worker sent something the host does not accept (below). The pool ends it.                                                            |
+| `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                                                                     |
+| `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                                                                          |
+| `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.                                                       |
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
-in progress `host-error`, and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
+in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
 request id that is not the next one, any message while an import request is outstanding or from an idle worker (a `ready` is accepted only as the
 worker's first message), an import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
 `stream` or `level` outside the lists, and an outcome that is not the shape of one. The worker's log lines arrive as
 raw text and the pool escapes them. A `minted` outcome holds only when the pool can derive it: a code the runner build
 attests, or a code and message the pool handed to that call from an import. So a verb's own `timeout` is `minted: false`
 (`422` through the core), and a worker's `minted` claim of `unavailable` is a `minted` `host-error` with a fixed message, since its call may have
-written; an `unavailable` the verb wrote itself stays `minted: false`. A `protocol-breach` is always printed, with or without `onEvent`.
+written; an `unavailable` the verb wrote itself stays `minted: false`. Any other error message the pool did not hand to the call is cut to its first
+4,096 UTF-8 bytes, on a character boundary and not escaped (a minted `trap` or `invalid-verb-response` detail is escaped and cut as
+above); in process a verb's message is passed whole. A `protocol-breach` is always printed, with or without `onEvent`.
 
 `start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
@@ -331,16 +342,20 @@ ended, `spare` those of them that are ready and have no call, `lost` the slots w
 kill, and `backingOff` is `size` less `live` during a failed-start backoff and 0 otherwise. A worker in its first second
 of ending is in none.
 
-A worker is ready once its spare instance is built. A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
+A worker is ready once its spare instance is built. A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. A worker that breaks the
+protocol before it reports ready is a failed start too: the call answers `unavailable` with `error.retryAfterMs` unless the
+worker made an import request for it first, which answers `host-error`, since the import may have written. The pool ends
+that worker, starts no replacement at once, and begins the backoff. The pool then starts no
 worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
 needs a new worker during the backoff answers `unavailable` at once, with `error.retryAfterMs`, the time until the backoff
 ends in milliseconds (the core turns it into a `Retry-After` header); a call that finds a spare worker, or waits behind
 busy ones, is not affected. `retryAfterMs` is on a `minted` `unavailable` the pool itself produced for a backoff, and
-never on the all-slots-lost case or on anything a worker claimed. A worker that comes up resets the period to 1 s. A slot is free again when its worker's exit is
+never on the all-slots-lost case or on anything a worker claimed. A worker that reports ready resets the period to 1 s. A slot is free again when its worker's exit is
 observed: a killed worker counts toward `maxWorkers` until then, and with every slot lost calls answer
 `unavailable` with `operator: every executor slot is lost; restart the host process`.
 
-`createRunner` takes `wasm`, `onLog`, `maxTicks` and `wasmMaxMemoryBytes` ("The memory ceiling option" above).
+`createRunner` takes `wasm`, `onLog`, `maxTicks`, `wasmMaxMemoryBytes` ("The memory ceiling option" above),
+`asyncImports`, `maxSuspended` and `maxQueue` ("Async imports in process" below).
 `maxTicks` lowers the runner's per-call
 tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
 must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
@@ -356,6 +371,46 @@ JSON string literal, quotes and escapes included, so do not escape it again. The
 U+2028/U+2029 and the Unicode format characters (category Cf, such as bidi overrides and zero-width characters,
 pinned to Unicode 17.0) are escaped too, so a line carries no raw control or invisible formatting character. An
 `onLog` that throws ends that call `host-error` and no other.
+
+## Async imports in process
+
+`createRunner` loads the JSPI build of the runner when `WebAssembly.Suspending` and `WebAssembly.promising` are both
+functions at construction, and the synchronous build otherwise. The `asyncImports` option overrides the check:
+
+| `asyncImports` | Result                                                             |
+| -------------- | ------------------------------------------------------------------ |
+| omitted        | the JSPI build where the engine has it, else the synchronous build |
+| `false`        | the synchronous build; `invokeSync` works                          |
+| `true`         | the JSPI build; the constructor throws where the engine lacks JSPI |
+| anything else  | the constructor throws                                             |
+
+The runner's `asyncImports` field reports the choice, and `preempts` stays `false` in both. Node 24 and later, Deno and
+workerd have JSPI, and so does Bun 1.4; Node 22 does not, so there the runner is the synchronous build.
+
+On the JSPI build an import may return a promise for what it would return, and the instance suspends at it while the
+thread runs other work, other calls included. An import that returns a promise is awaited whichever store it came
+from. A rejection with a plain `{ code, message }` is a refusal the verb can catch where the function has a result; any
+other rejection is `host-error`, and its text never reaches the verb. Between imports a verb runs synchronously and is
+not preempted.
+
+An awaited import races the call's deadline and its signal. At either, the wait ends, the verb runs no more code, and the
+call resolves `timeout`. The store's later result or rejection is dropped, and a store that never answers keeps neither
+an instance nor a place past the deadline. The store's operation is not cancelled: a write it accepts after the timeout
+lands. On workerd the clock is frozen while a verb runs synchronously and advances across an awaited call that does I/O.
+
+At most `maxSuspended` calls hold an instance at once, wasm verbs and scripts together; the default is 8, and the value
+must be an integer of at least 1. A call holds its place from instantiation until the verb has unwound. A call over the
+cap waits in arrival order under its own deadline and signal, and one that reaches either while waiting resolves
+`timeout` without starting. With `maxQueue` calls already waiting (default 64, an integer of at least 0; 0 means no
+waiting room) a call resolves `unavailable` at once. A waiting call is framed when it takes its place, so the queue holds
+no copy of its input. `validate` makes no import call, so it does not wait for a place. A bad `maxSuspended` or
+`maxQueue` throws a `RangeError` at construction on either build; on the synchronous build, where calls cannot overlap,
+a valid value is accepted and unused.
+
+Memory peaks at about (`maxSuspended` + 1) instances, the spare being one more: each has a 24 MiB QuickJS heap plus the
+memory outside it. `validate` takes a spare outside the cap, so each `validate` running beside a full set of calls adds one
+more instance. At the default that is nine instances on one thread, over 200 MiB when every heap is full. On workerd's
+128 MB isolate lower `maxSuspended`, or each call's `heapBytes`, to fit.
 
 ## Driver contract suite
 
@@ -509,11 +564,11 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | Driver          | CPU bound                     | Async imports           | Integrity at load | Tested in CI           |
 | --------------- | ----------------------------- | ----------------------- | ----------------- | ---------------------- |
 | Node pool       | `terminate()` at the deadline | yes, through the bridge | yes               | Node 22 and 24         |
-| Node in process | deadline at interrupt ticks   | no                      | yes               | Node 22 and 24         |
-| Deno            | deadline at interrupt ticks   | no                      | yes               | smoke                  |
-| Bun             | deadline at interrupt ticks   | no                      | yes               | smoke, known gap (#80) |
-| workerd         | platform CPU limit            | no                      | module names only | smoke                  |
-| browser         | deadline at interrupt ticks   | no                      | yes               | no                     |
+| Node in process | deadline at interrupt ticks   | Node 24 and later       | yes               | Node 22 and 24         |
+| Deno            | deadline at interrupt ticks   | yes                     | yes               | smoke                  |
+| Bun             | deadline at interrupt ticks   | yes                     | yes               | smoke, known gap (#80) |
+| workerd         | platform CPU limit            | yes                     | module names only | smoke                  |
+| browser         | deadline at interrupt ticks   | with JSPI               | yes               | no                     |
 
 Deno, Bun and browsers use the same clock stubs, so the deadline bounds them too; it is unmeasured there.
 

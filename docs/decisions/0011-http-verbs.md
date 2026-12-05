@@ -14,6 +14,8 @@ Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discov
 
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
 
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
+
 Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
 
 ## Context

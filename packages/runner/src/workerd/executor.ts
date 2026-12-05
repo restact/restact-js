@@ -1,7 +1,8 @@
 // The executor core of ADR 0026: one object is one slot. It admits one tree at a time, leases child ids, queues frames,
 // forwards the front's bridge and observes each child's end. It has no storage, timers, alarms or waitUntil so the
-// object can hibernate, and no deadline of its own: the front's clock is the only one trusted (section 4). The Durable
-// Object subclass that wraps this class, and the cloudflare:workers import, belong to the shipped script.
+// object can hibernate (the retire hook the Durable Object supplies has timers, bounded in retire.ts), and no deadline
+// of its own: the front's clock is the only one trusted (section 4). The Durable Object subclass that wraps this class,
+// and the cloudflare:workers import, belong to the shipped script.
 //
 // A frame token may be reused once its frame has ended; it only has to be unique among the session's live frames.
 
@@ -101,8 +102,8 @@ export type ExecutorOptions = {
   reuse?: "L2" | "L1";
   /**
    * The injected abortIsolate hook. Under "L1" its promise settles when the old isolate's end is observed. The hook
-   * must settle in bounded time: the slot stays busy until it does, and the executor has no timer of its own. The
-   * driver bounds it (#336).
+   * must settle in bounded time: the slot stays busy until it does, and the executor has no timer of its own.
+   * createRetire bounds it (#336).
    */
   retire?(id: string, stub: unknown): Promise<void>;
 };

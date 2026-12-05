@@ -6,6 +6,7 @@ import { grammarRefusal, splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
 import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
+import { readWriteScope, SCOPE_DETAIL, type WriteScope } from "./writeScope.ts";
 
 export type McpCtx = {
   verbs: VerbsCtx;
@@ -14,6 +15,10 @@ export type McpCtx = {
   origin: string;
   // The origin written into emitted URIs: the configured publicOrigin, else `origin`.
   publicOrigin: string;
+  // The Restact-Write-Scope field as received, or null. Only a tools/call of invoke_verb reads it.
+  scopeField: string | null;
+  // Set to the echo once a valid scope is applied, so every later answer carries the field.
+  applied: { text: string | null };
 };
 
 const VERSIONS = ["2025-06-18", "2025-11-25", "2026-07-28"] as const;
@@ -91,11 +96,13 @@ async function callTool(
   args: Record<string, Json>,
   version: string,
   authenticate: () => Promise<Principal | Response>,
+  scope: WriteScope | undefined,
 ): Promise<CallToolResult | undefined> {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return undefined;
   if (!schemaOk(tool.inputSchema, args)) return refused(problem(400, "invalid-input"), version);
-  const v = ctx.verbs;
+  // One scope for this call, as one HTTP request has one; the shared context is not mutated.
+  const v = { ...ctx.verbs, writeScope: scope };
   const raw = (args.route ?? args.path) as string | undefined;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
   // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
@@ -162,6 +169,10 @@ export async function serveMcp(
   request: Request,
   authenticate: () => Promise<Principal | Response>,
 ): Promise<Response> {
+  // Before the 405 and before any body is read: only a POST tools/call can carry the field.
+  if (ctx.scopeField !== null && request.method !== "POST") {
+    return problem(400, "invalid-input", {}, { detail: SCOPE_DETAIL.route });
+  }
   if (request.method !== "POST") return problem(405, "method-not-allowed", { allow: "POST" });
   const header = request.headers.get("mcp-protocol-version");
   if (header !== null && !VERSIONS.some((v) => v === header)) return problem(400, "invalid-input");
@@ -185,8 +196,12 @@ export async function serveMcp(
   }
   const msg = parsed as Record<string, Json>;
   if (msg.jsonrpc !== "2.0") return fail(null, -32600, "Invalid Request", 400);
+  const refuseMessage = () =>
+    problem(400, "invalid-input", {}, { detail: SCOPE_DETAIL.mcpMessage });
   // A notification (a response carries an id and is refused below).
-  if (!("id" in msg)) return new Response(null, { status: 202 });
+  if (!("id" in msg)) {
+    return ctx.scopeField !== null ? refuseMessage() : new Response(null, { status: 202 });
+  }
   const { id, method } = msg;
   if (typeof method !== "string" || (typeof id !== "string" && typeof id !== "number")) {
     return fail(null, -32600, "Invalid Request", 400);
@@ -194,6 +209,7 @@ export async function serveMcp(
   const p = msg.params;
   const params: Record<string, Json> =
     p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, Json>) : {};
+  if (ctx.scopeField !== null && method !== "tools/call") return refuseMessage();
   switch (method) {
     case "initialize":
       return reply(id, {
@@ -215,6 +231,7 @@ export async function serveMcp(
         return fail(id, -32602, "Unsupported protocol version");
       }
       const version = (asked ?? header ?? "2025-06-18") as string;
+      if (ctx.scopeField !== null && typeof params.name !== "string") return refuseMessage();
       const args = params.arguments ?? {};
       if (
         typeof params.name !== "string" ||
@@ -224,12 +241,28 @@ export async function serveMcp(
       ) {
         return fail(id, -32602, "Invalid params");
       }
+      // Decided before authentication and before the schema check, as HTTP decides it before its 401.
+      let scope: WriteScope | undefined;
+      if (ctx.scopeField !== null) {
+        const detail = params.name === "invoke_verb" ? undefined : SCOPE_DETAIL.mcpTool;
+        const read =
+          detail === undefined
+            ? readWriteScope(ctx.scopeField, ctx.verbs.maxPathBytes)
+            : { detail };
+        if ("detail" in read) {
+          const res = problem(400, "invalid-input", {}, { detail: read.detail });
+          return reply(id, { result: await refused(res, version) });
+        }
+        scope = read.scope;
+        ctx.applied.text = scope.echo;
+      }
       const out = await callTool(
         ctx,
         params.name,
         args as Record<string, Json>,
         version,
         authenticate,
+        scope,
       );
       return out ? reply(id, { result: out }) : fail(id, -32602, "Unknown tool");
     }

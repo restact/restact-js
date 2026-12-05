@@ -39,6 +39,8 @@ export type Driver = {
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
   // `get` reads this many chunk rows per query (through miniflare, 32 MiB in one query fails)
   chunksPerRead?: number;
+  // The backend refuses a row larger than this many bytes; the ledger then bounds the results it stores.
+  maxRowBytes?: number;
 };
 export type StoreOptions = {
   prefix?: string;
@@ -53,6 +55,9 @@ export type StoreOptions = {
 // database, so stores over different databases that share both share one interval.
 const sweepState = new Map<string, number>();
 const CHUNK = 1_048_576;
+// Room in a ledger row beside the result (body plus headers as JSON): scope, holder, fingerprint, fixed columns, and an
+// owner of up to 120 KiB (ADR 0029, amendment 2026-12-04).
+const LEDGER_ROW_MARGIN = 131_072;
 type Row = Record<string, unknown>;
 
 // The one sync-or-async helper: the same definition runs over a sync driver and an async one.
@@ -114,6 +119,12 @@ export function sqlStore(
   const per = driver.chunksPerRead;
   if (per !== undefined && !(Number.isSafeInteger(per) && per > 0)) {
     throw new TypeError("@restact/store-sql: chunksPerRead must be a positive safe integer");
+  }
+  const rowMax = driver.maxRowBytes;
+  if (rowMax !== undefined && !(Number.isSafeInteger(rowMax) && rowMax > LEDGER_ROW_MARGIN)) {
+    throw new TypeError(
+      `@restact/store-sql: maxRowBytes must be a safe integer above ${LEDGER_ROW_MARGIN}`,
+    );
   }
   const now = opts.now ?? Date.now;
   const sweepOpts =
@@ -436,11 +447,34 @@ export function sqlStore(
     },
   };
 
+  // The writers sit in `extra`; only a string counts, and an extra that is missing or unparseable reads as no writers
+  // (not owned) rather than failing the listing.
+  const writers = (r: Row): { codeBy?: string; declBy?: string } => {
+    if (r.extra == null) return {};
+    let x: { codeBy?: unknown; declBy?: unknown } | null;
+    try {
+      x = json(r.extra) as typeof x;
+    } catch {
+      return {};
+    }
+    return {
+      ...(typeof x?.codeBy === "string" ? { codeBy: x.codeBy } : {}),
+      ...(typeof x?.declBy === "string" ? { declBy: x.declBy } : {}),
+    };
+  };
+
+  // A stored writer that is not a string must not reach a record; header() adds the string ones back.
+  const withoutWriters = (x: unknown): object => {
+    const { codeBy: _c, declBy: _d, ...rest } = (x ?? {}) as Record<string, unknown>;
+    return rest;
+  };
+
   const header = (r: Row): VerbHeader => ({
     pattern: r.pattern as string,
     name: r.name as string,
     declarations: json(r.declarations) as VerbHeader["declarations"],
     ...access(r),
+    ...writers(r),
   });
 
   const verbBody = (rec: Omit<VerbRecord, "version">) => {
@@ -577,7 +611,7 @@ export function sqlStore(
         () =>
           then(
             all(
-              `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
+              `SELECT pattern, name, declarations, owner, policy, version, extra FROM ${verbs} WHERE ns = ? ` +
                 "AND (pattern = ? OR pattern = ? OR (pattern >= ? AND pattern < ?)) " +
                 (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
                 "ORDER BY name, pattern LIMIT ?",
@@ -596,7 +630,7 @@ export function sqlStore(
         () =>
           then(
             all(
-              `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
+              `SELECT pattern, name, declarations, owner, policy, version, extra FROM ${verbs} WHERE ns = ? ` +
                 (verb === undefined ? "" : "AND name = ? ") +
                 (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
                 "ORDER BY name, pattern LIMIT ?",
@@ -687,7 +721,7 @@ export function sqlStore(
             ([r]): VerbRecord | undefined =>
               r && {
                 // `extra` first, so a stored field can never replace a column's.
-                ...(json(r.extra) as object),
+                ...withoutWriters(json(r.extra)),
                 ...header(r),
                 lang: r.lang as string,
                 code: bytes(r.code),
@@ -987,6 +1021,7 @@ export function sqlStore(
     r === undefined ? 0 : r.body.length + (headers === null ? 0 : enc.encode(headers).length);
   const ledger: RequestLedger = {
     durable: true,
+    ...(rowMax === undefined ? {} : { maxResultBytes: rowMax - LEDGER_ROW_MARGIN }),
     claim: (c, o) =>
       ledgerReady(() => {
         const [now, lease, retain, reserve] = [

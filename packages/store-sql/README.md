@@ -277,7 +277,9 @@ makes that write count as 0 rows changed (a lost race), and any other answer let
 statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
 It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so
 the driver's raw rows are not held across groups. Left out, `get` reads all the chunks in one query. The D1 driver sets
-it to 1.
+it to 1. A driver may also set `maxRowBytes`, the largest row its backend accepts. The ledger's `maxResultBytes` is
+then 131,072 bytes less, room for the rest of the row (see [The request ledger](#the-request-ledger)). It must be a safe
+integer above 131,072, or `sqlStore` throws a `TypeError`. The D1 driver sets it to 2,000,000.
 
 ```ts
 import { sqlStore, sqliteDialect, type Driver } from "@restact/store-sql";
@@ -296,7 +298,10 @@ A `Dialect` supplies `param(i)` (the placeholder, `?` or `$1`), `blob` (the bina
 type) and four fragments the route lookup uses. `segments` is one `?` bound to a JSON array of strings, read as rows
 `(i, s)` in the key collation; on Postgres the parameter is cast through text. `empty` is the empty prefix, in the
 key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
-rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields the columns of the exported `HEADER_COLS`.
+rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields every column of the exported `HEADER_COLS`,
+`extra` included. A header reads the verb's `codeBy` and `declBy` writers from `extra`. A fragment that does not yield
+`extra` fails every route lookup (the store selects `x.extra`), so candidates fail and invocations in that namespace
+answer `503` ([ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md)).
 It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
 `CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value
 without letting the planner choose a sequential scan from the statistics: SQLite writes plain equality, Postgres
@@ -383,7 +388,11 @@ match only a live claim held by `holder`. A host on more than one instance gives
   index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
   (#373).
 - A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the byte caps.
-- On D1 a row is limited to 2,000,000 bytes (see above), so a stored result near that size fails to write.
+- On D1 a row is limited to 2,000,000 bytes (see above). The D1 store's `ledger.maxResultBytes` is 1,868,928, which
+  leaves 131,072 bytes for the row's other columns (the core counts the headers in the result, as JSON), so
+  `createCore` refuses an `idempotency.maxResultBytes` above it. The default of 1 MiB fits. The owner column holds the
+  caller's subject, which has no length cap; a subject over about 120 KiB can make that caller's own results too large
+  to store. SQLite and Postgres set no `maxResultBytes`.
 
 ## Route lookup and its index
 

@@ -120,13 +120,14 @@ describe("a non-reader's answer equals the absent-path answer", () => {
     assert.deepEqual(a, b);
   });
 
-  it("reads no members: one access read and nothing else, so cost does not follow the object's size", async () => {
+  it("reads no members: an access read and the free path's ancestor check only, so cost does not follow the object's size", async () => {
     const r = rig();
     await seed(r.inner, PATH, hidden[1] as never);
     r.spy.calls.length = 0;
     await r.call("PUT", PATH, { as: "bob", body: { n: 2 }, headers: { "if-none-match": "*" } });
     await r.call("DELETE", PATH, { as: "bob", headers: { "if-match": '"x"' } });
-    assert.deepEqual(r.spy.calls, ["getAccess", "getAccess"]);
+    // The PUT runs the free path's ancestor guard (one foreignBelow, independent of the stored object); no member read.
+    assert.deepEqual(r.spy.calls, ["getAccess", "foreignBelow", "getAccess"]);
   });
 
   it("the caller who may read the same object still gets 403, so the loop above separates the two", async () => {

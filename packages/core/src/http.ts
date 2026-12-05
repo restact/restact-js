@@ -342,7 +342,7 @@ const DEFAULT_CEILING = [
   "webhook-signature",
 ];
 // H§http-request: the protocol's categories (credentials, proxy-injected token fields, connection-specific fields of
-// RFC 9110 7.6.1) plus idempotency-key, which restact-js adds itself (ADR 0029).
+// RFC 9110 7.6.1) plus idempotency-key and restact-write-scope, which restact-js adds itself (ADRs 0029, 0035).
 const DENY = new Set([
   "authorization",
   "proxy-authorization",
@@ -365,6 +365,7 @@ const DENY = new Set([
   "transfer-encoding",
   "upgrade",
   "idempotency-key",
+  "restact-write-scope",
 ]);
 
 export type HttpVerbsOptions = NonNullable<CoreOptions["httpVerbs"]>;

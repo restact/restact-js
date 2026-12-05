@@ -89,7 +89,7 @@ test("builds in flight at close() do not go on to instantiate", async () => {
   // Control: the proxy sees instantiation, so a zero below is the fix and not a dead intercept.
   const open = gets();
   ok(
-    await (await create())({ wasm: { modules: open.modules } }).invoke(
+    await (await create())({ wasm: { modules: open.modules }, asyncImports: false }).invoke(
       verb("return 1"),
       bytes(""),
       { deadlineMs: D },
@@ -98,7 +98,7 @@ test("builds in flight at close() do not go on to instantiate", async () => {
   assert.ok(open.count() > 0, "the proxy must observe instantiation");
 
   const shut = gets();
-  const r = (await create())({ wasm: { modules: shut.modules } });
+  const r = (await create())({ wasm: { modules: shut.modules }, asyncImports: false });
   const pending = r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }); // starts the call's build and the spare
   await r.close();
   assert.equal(fail(await pending).code, "unavailable");

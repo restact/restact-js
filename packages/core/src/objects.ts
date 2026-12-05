@@ -18,6 +18,7 @@ import type {
   Stored,
   VerbHeader,
 } from "./types.ts";
+import { inScope, SCOPE_DETAIL, type WriteScope } from "./writeScope.ts";
 
 export type ObjectsCtx = {
   store: ObjectStore;
@@ -38,6 +39,8 @@ export type ObjectsCtx = {
   quota: Quota;
   // The request's deadline (#240); every store call goes through its gate.
   dl: Deadline;
+  // The request's write scope; undefined is no scope. Required so a context built without it fails to compile.
+  writeScope: WriteScope | undefined;
 };
 
 export const FAIL = Symbol("store failure");
@@ -126,6 +129,9 @@ export async function serveObject(
     // Every refusal that depends on nothing stored comes before any store call (ADR 0005 step 1).
     const anon = refuseAnon(ctx, principal);
     if (anon) return anon;
+    // Decided from the path alone, before the body or any store call, so it is the same for every stored state.
+    if (!inScope(ctx.writeScope, path))
+      return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
     const body = await readPut(ctx, request, ctx.maxBytes, !!ctx.secrets?.isMount(path));
     if (body instanceof Response) return body;
@@ -685,15 +691,8 @@ async function put(
   }
   if (body.tooLarge) return problem(413, "object-too-large");
   const mount = ctx.secrets?.isMount(path) === true;
-  if (asFree && acc && !mount) {
-    // A free path would be a create by the caller, so a caller at a cap gets its 429, not a 404 that tells an existing
-    // object from an absent one (ADR 0033 section 8). The read is of the caller's own figure.
-    const dims = await objectsOver(ctx, p.sub, 1, () => sizeOf(body.members));
-    if (dims === FAIL) return unavailable(ctx.dl);
-    return dims.length > 0 ? quotaProblem(dims) : notFound(ctx);
-  }
-  // At a mount path a refused non-reader runs the free path's checks below as the creator, so no refusal tells an
-  // existing object from an absent one; it ends in not-found where a create would succeed.
+  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, so no refusal
+  // tells an existing object from an absent one; it ends in not-found only where a create would succeed.
   const phantom = asFree && !!acc;
   const absent = !acc || phantom;
   // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner
@@ -741,13 +740,16 @@ async function put(
   const headers: Record<string, string> = { "content-type": "application/json" };
   let shown = body.members;
   const written = parseStored(next.policy);
-  if (!phantom && !policyOnly && written && admits(written.read, p, next.owner)) {
+  // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
+  if (!policyOnly && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
     if (t === FAIL) return unavailable(ctx.dl);
-    headers.etag = t;
-    shown = rep.members;
+    if (!phantom) {
+      headers.etag = t;
+      shown = rep.members;
+    }
   }
   if (absent) {
     const c = await foreignCheck(ctx, p, path);

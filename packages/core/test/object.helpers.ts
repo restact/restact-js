@@ -329,9 +329,10 @@ subscribe("worker_threads", (m) => {
 
 export const tracedPool = async (opts: PoolOpts = {}) =>
   traced(await makePool({ wasm, onLog, ...opts }), "pool");
-export const tracedRunner = async () =>
+// `asyncImports: false` forces the synchronous build, the one a runtime without JSPI gets.
+export const tracedRunner = async (extra: { asyncImports?: boolean } = {}) =>
   traced(
-    await makeRunner({ wasm, onLog } as Parameters<typeof makeRunner>[0]),
+    await makeRunner({ wasm, onLog, ...extra } as Parameters<typeof makeRunner>[0]),
     "in-process runner",
   );
 

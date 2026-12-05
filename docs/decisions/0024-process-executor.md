@@ -41,9 +41,12 @@ One child runs one job, with no reuse option (ruling 1). `size` warm spares that
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
 and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
 runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root, and then opens
-`/dev/null` to write, in every mode, before any other use of it. If it cannot, the shell ends at once with the one
-refusal `dev-null-write`, which no opt-out clears: every later step sends its errors to `/dev/null`, so with one that
-does not open none of those commands runs and their results cannot be trusted (ruling, Nathan, 2026-12-04, issue #247).
+`/dev/null` to write, in every mode, before any other use of it. Where the reach test runs, the shell also requires its
+own write-access test of the path to agree; where the reach test is skipped, the open alone decides, since a
+write-access test there could refuse a host whose container runtime denies the access system call, and it guards
+nothing in that mode. If the check fails, the shell ends at once with the one refusal `dev-null-write`, which no opt-out
+clears: every later step sends its errors to `/dev/null`, so with one that does not open none of those commands runs and
+their results cannot be trusted (decided 2026-12-04, issue #247; open to the maintainer's ruling).
 It makes the reach test (section 4), sets `ulimit -d`, `-t` 300, `-c` 0, `-s` 8192, in a preset the task limit (section
 5) and, if slice 8 passes it, `-f` 0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node
 through `/usr/bin/env -i`, so no variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
@@ -119,7 +122,8 @@ The limit shell makes every attempt, in every child, just before it becomes Node
 namespaces and mounts, and without Node's permission flags, which hide reach. With no wrapper the child's JavaScript got
 `ERR_ACCESS_DENIED` for the host's `environ` and for a package file, and the shell opened both (measured). JavaScript
 reports its own state alone: versions, descriptors, limits, environment. The first attempt is a check, in both modes:
-`/dev/null` has to open to write (`dev-null-write`, no opt-out). The attempts keep four rules:
+`/dev/null` has to open to write, and where the reach test runs the shell's write-access test of it has to agree
+(`dev-null-write`, no opt-out). The attempts keep four rules:
 
 1. Controls have to succeed, among them signal 0 to itself and reading `mountinfo` and each package file, so a blocked
    call or a wrong `/proc` or path fails the start.

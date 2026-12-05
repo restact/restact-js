@@ -373,7 +373,8 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
   that restact-js ignores the key changes to name the option and the `504` rule.
 - ADR 0022 section 5 gains a second bookkeeping exemption (section 4).
 - ADR 0032 adds the `webhook` kind's rules on the same seam; a host that sets both options can pass one ledger, and
-  each kind is counted against its own option's caps.
+  each kind is counted against its own option's caps. The webhook default `totalCount` is 65,536 (ADR 0032, ruling of
+  2026-12-05).
 
 ## Open questions
 

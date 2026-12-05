@@ -1523,7 +1523,7 @@ Options:
 - `maxBytes`: an integer from 1 to 12 MiB (the default) for the content a delivery may carry.
 - `deliveriesPerDay`: a safe integer of at least 1 (default 65536), the owner's account of deliveries per UTC day.
 - `caps`: the caps of a delivery's ledger claim, checked like `idempotency.caps` (a plain object; members `ownerCount`,
-  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 1048576 and
+  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 65536 and
   256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
   and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
   refuse one.

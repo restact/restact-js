@@ -8,6 +8,10 @@ import type { Refusal } from "./refusals.ts";
 import { parseShellReport, type ShellInput, shellRefusals } from "./shell.ts";
 import type { CodecBreach } from "./wire.ts";
 
+// The bytes of a child's stderr the host keeps (src/node/process/spawn.ts reads exactly this many).
+const STDERR_HEAD_BYTES = 4096;
+const encoder = new TextEncoder();
+
 // "probe" is the kind of the probe outstanding when a breach or a timeout happened, and "none" before the first.
 export type StartOutcome =
   | { k: "ready"; pid: number }
@@ -58,7 +62,19 @@ export function classifyStart(
         report !== undefined &&
         (report.usage !== undefined || report.refused.length > 0 || report.unknown > 0)
       ) {
-        return shellRefusals(report, c.shell);
+        const out = shellRefusals(report, c.shell);
+        // The shell ends its report with an end line, so a head that holds the bound and has no end line was cut. A head
+        // that ends inside a multi-byte character decodes to at least the bound too. The last partial line is not parsed.
+        if (!report.complete && encoder.encode(o.stderrHead).length >= STDERR_HEAD_BYTES) {
+          return [
+            ...out,
+            {
+              code: "shell-report-cut",
+              values: { listed: out.length, bytes: STDERR_HEAD_BYTES },
+            },
+          ];
+        }
+        return out;
       }
       const raw = o.stderrHead === "" ? {} : { raw: o.stderrHead };
       const st = status(o.code, o.signal);

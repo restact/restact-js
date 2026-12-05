@@ -118,6 +118,9 @@ const checkBytes = (bytes: number): void => {
 };
 
 export function createAdmission(limits: AdmissionLimits): Admission {
+  // A NaN or negative grace would hold expired trees forever or release live ones early.
+  if (!Number.isSafeInteger(limits.graceMs) || limits.graceMs < 0)
+    throw new RangeError("admission: graceMs must be a non-negative safe integer");
   const entries = new Map<CallerKey, Entry>();
   const live = expiryHeap();
   let total = 0;
@@ -146,6 +149,9 @@ export function createAdmission(limits: AdmissionLimits): Admission {
 
   return {
     tree(key, deadlineAt) {
+      // A NaN deadline would sort to the heap's root and never expire, stalling every later sweep.
+      if (!Number.isFinite(deadlineAt))
+        throw new RangeError("admission: deadlineAt must be a finite number");
       const rec: TreeRec = { deadlineAt, frames: new Set(), entry: undefined, slot: -1 };
       return {
         enter(bytes) {

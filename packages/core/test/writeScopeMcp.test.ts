@@ -168,9 +168,10 @@ describe("a refused credential and calls that stay separate (ADR 0035 section 7)
       {},
       null,
     );
-    await toolError(res, 401, "unauthorized");
+    // A refused credential is an HTTP 401 before the body is read, not a tool error.
+    assert.equal(res.status, 401);
+    assert.equal(((await res.json()) as Problem).restact_code, "unauthorized");
     assert.equal(principal.calls, 1, "the provider was consulted (the intercept fired)");
-    assert.equal(res.headers.get(HDR), IN);
     assert.equal(runner.calls.length, 0);
   });
 

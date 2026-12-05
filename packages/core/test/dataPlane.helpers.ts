@@ -151,6 +151,8 @@ export function rig(
     origins?: string[];
     // ADR 0033: the per-owner caps. Passed through a cast so the rig typechecks before CoreOptions names it.
     ownerQuota?: unknown;
+    // ADR 0036: the admission option; unknown so a test can pass a malformed or a not-yet-typed one.
+    admission?: unknown;
     // ADR 0031 section 6: the objects one query call may examine; passed through a cast so the rig typechecks before CoreOptions names it.
     queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
@@ -221,6 +223,9 @@ export function rig(
     ...((over.ownerQuota === undefined
       ? {}
       : { ownerQuota: over.ownerQuota }) as Partial<CoreOptions>),
+    ...((over.admission === undefined
+      ? {}
+      : { admission: over.admission }) as Partial<CoreOptions>),
     ...((over.queryExaminedLimit === undefined
       ? {}
       : { queryExaminedLimit: over.queryExaminedLimit }) as Partial<CoreOptions>),

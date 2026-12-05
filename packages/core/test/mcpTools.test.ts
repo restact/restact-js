@@ -273,7 +273,7 @@ describe("mcp tools: route refusals", () => {
 });
 
 describe("mcp tools: authentication", () => {
-  it("a provider refusal is a tool error carrying the 401 problem, with HTTP 200", async () => {
+  it("a provider refusal is an HTTP 401 problem before the body is read, not a tool error", async () => {
     const r = mk();
     await put(r, "a:v");
     r.provider.authenticate = () => Promise.resolve({ refuse: "unauthorized" as const });
@@ -291,10 +291,9 @@ describe("mcp tools: authentication", () => {
       {},
       null,
     );
-    assert.equal(res.status, 200);
-    const out = (await res.json()) as Rpc;
-    assert.equal(out.error, undefined, `answered ${JSON.stringify(out.error)}`);
-    const body = problemOf(out.result as ToolResult);
+    assert.equal(res.status, 401);
+    assert.ok(res.headers.get("www-authenticate"), "a challenge");
+    const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.status, 401);
     assert.equal(body.restact_code, "unauthorized");
     assert.equal(r.stub.calls.length, 0);
@@ -313,8 +312,25 @@ describe("mcp tools: authentication", () => {
     const first = await tool(r, "invoke_verb", { route: "a:v" }, null);
     assert.notEqual(first.isError, true);
     revoked = true;
-    const second = await tool(r, "invoke_verb", { route: "a:v" }, null);
-    assert.equal(problemOf(second).restact_code, "unauthorized");
+    const secondRes = await r.core.fetch(
+      new Request(`http://localhost${MCP}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "invoke_verb", arguments: { route: "a:v" } },
+        }),
+      }),
+      {},
+      null,
+    );
+    assert.equal(secondRes.status, 401);
+    assert.equal(
+      ((await secondRes.json()) as { restact_code?: string }).restact_code,
+      "unauthorized",
+    );
     assert.equal(r.provider.calls - before, 2, "the provider answered each call");
   });
 });

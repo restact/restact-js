@@ -124,6 +124,110 @@ describe("at most 1024 entries", () => {
   });
 });
 
+describe("the refresh window holds under concurrency and failure", () => {
+  const park = (r: DRig) => {
+    let open!: () => void;
+    r.flags.hold = new Promise<void>((res) => {
+      open = res;
+    });
+    return () => {
+      r.flags.hold = undefined;
+      open();
+    };
+  };
+  const forge = (r: DRig, n: number, o: Parameters<typeof deliver>[1] = {}) =>
+    Promise.all(Array.from({ length: n }, () => deliver(r, { key: WRONG_KEY, ...o })));
+
+  it("50 concurrent forgeries on a warm key make at most one backend read", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    await ok(r);
+    r.clock.t += 11_000;
+    const release = park(r);
+    const all = forge(r, 50);
+    await new Promise((res) => setTimeout(res, 20));
+    release();
+    for (const { out } of await all) assert.ok(isRefusal(out));
+    assert.equal(refreshes(r), 2, "one load to warm the key and one refresh");
+    const rs = r.audits.map((a) => a.reason);
+    assert.equal(rs.filter((x) => x === "mismatch").length, 1);
+    assert.equal(rs.filter((x) => x === "rate-limited").length, 49);
+  });
+
+  it("50 concurrent forgeries on a cold key make one backend read", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    const release = park(r);
+    const all = forge(r, 50);
+    await new Promise((res) => setTimeout(res, 20));
+    release();
+    for (const { out } of await all) assert.ok(isRefusal(out));
+    assert.equal(refreshes(r), 1);
+  });
+
+  it("10 sequential forgeries in one window with the backend failing make one read", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    await ok(r);
+    r.clock.t += 11_000;
+    r.flags.failResolve = true;
+    for (let i = 0; i < 10; i++) {
+      const { out } = await deliver(r, { key: WRONG_KEY });
+      assert.ok(isRefusal(out));
+    }
+    assert.equal(refreshes(r), 2, "the warm load and one failed refresh");
+  });
+
+  it("a mismatch on a key just read starts the window", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    await deliver(r, { key: WRONG_KEY });
+    r.clock.t += 1000;
+    await deliver(r, { key: WRONG_KEY });
+    assert.equal(refreshes(r), 1, "the cold read, and no refresh inside its window");
+    assert.deepEqual(
+      r.audits.map((a) => a.reason),
+      ["mismatch", "rate-limited"],
+    );
+  });
+});
+
+describe("the cache id includes the scheme", () => {
+  it("one reference for a github route and a standard-webhooks route verifies both, whatever the order", async () => {
+    const r = await dRig();
+    const sw = KEYS["standard-webhooks"];
+    await bindRef(r, {
+      key: sw,
+      verifiers: listing({ route: ROUTE, owner: "alice" }, { route: "a/c:v", owner: "alice" }),
+    });
+    const gh = (d = {}) => deliver(r, { key: sw, ...d });
+    const web = (d = {}) =>
+      deliver(r, { scheme: "standard-webhooks", path: "a/c", record: { pattern: "a/c" }, ...d });
+    for (const send of [gh, web, gh, web, gh]) {
+      r.clock.t += 1000;
+      const { out } = await send();
+      assert.ok(!isRefusal(out), isRefusal(out) ? await out.clone().text() : "");
+    }
+  });
+
+  it("a forgery on one route never makes the other refuse a genuine delivery", async () => {
+    const r = await dRig();
+    const sw = KEYS["standard-webhooks"];
+    await bindRef(r, {
+      key: sw,
+      verifiers: listing({ route: ROUTE, owner: "alice" }, { route: "a/c:v", owner: "alice" }),
+    });
+    const web = (d = {}) =>
+      deliver(r, { scheme: "standard-webhooks", path: "a/c", record: { pattern: "a/c" }, ...d });
+    assert.ok(!isRefusal((await web()).out));
+    r.clock.t += 11_000;
+    assert.ok(isRefusal((await deliver(r, { key: WRONG_KEY })).out));
+    assert.ok(isRefusal((await deliver(r, { key: WRONG_KEY })).out));
+    assert.ok(!isRefusal((await web()).out));
+    assert.ok(!isRefusal((await deliver(r, { key: sw })).out));
+  });
+});
+
 describe("after a mismatch the key is refreshed at most once per 10 s", () => {
   it("a flood of forgeries on a warm key makes at most one backend read and audits the rest rate-limited", async () => {
     const r = await dRig();
@@ -136,7 +240,7 @@ describe("after a mismatch the key is refreshed at most once per 10 s", () => {
       assert.ok(isRefusal(out));
       answers.push(await snapshotOf(out));
     }
-    assert.ok(refreshes(r) <= 2, `resolves: ${refreshes(r)}`);
+    assert.equal(refreshes(r), 2, "one load to warm the key and exactly one refresh");
     assert.deepEqual(
       r.audits.map((a) => a.reason),
       ["mismatch", ...Array(19).fill("rate-limited")],
@@ -167,8 +271,9 @@ describe("after a mismatch the key is refreshed at most once per 10 s", () => {
     r.clock.t += 11_000;
     await deliver(r, { key: WRONG_KEY });
     assert.equal(r.audits.at(-1)?.reason, "mismatch");
-    assert.ok(refreshes(r) <= before + 1);
+    assert.equal(refreshes(r), before + 1, "the refresh happened");
     await deliver(r, { key: WRONG_KEY });
+    assert.equal(refreshes(r), before + 1, "the window closed after it");
     assert.equal(r.audits.at(-1)?.reason, "rate-limited");
   });
 
@@ -179,7 +284,7 @@ describe("after a mismatch the key is refreshed at most once per 10 s", () => {
     for (let i = 0; i < 3; i++) {
       const { out } = await deliver(r, { key: WRONG_KEY });
       assert.ok(isRefusal(out));
-      assert.match(String((await out.json()).detail), /does not match/);
+      assert.equal((await out.json()).detail, "does not match");
     }
   });
 });

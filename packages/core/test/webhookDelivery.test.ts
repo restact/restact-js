@@ -282,6 +282,24 @@ describe("step 5: the key", () => {
       {},
     ],
     ["key-too-short", "the key is 15 bytes", async (r) => bindRef(r, { key: "x".repeat(15) }), {}],
+    [
+      "secret-unavailable",
+      "the reference's version is not a string",
+      async (r) =>
+        bindRef(r, {
+          members: {
+            version: 7 as unknown as string,
+            verifiers: listing({ route: ROUTE, owner: "alice" }),
+          },
+        }),
+      {},
+    ],
+    [
+      "secret-unavailable",
+      "the reference's policy does not parse",
+      async (r) => bindRef(r, { policy: { read: ["owner"], deny: ["public"] } }),
+      {},
+    ],
   ];
 
   const answers: Awaited<ReturnType<typeof snapshotOf>>[] = [];
@@ -331,7 +349,7 @@ describe("step 5: the key", () => {
     }
   });
 
-  it("group, scope and claim grants never reach the owner, and a role next to owner is harmless", async () => {
+  it("group, scope and claim grants never reach the owner", async () => {
     for (const read of [["group:g"], ["scope:s"], ["claim:k=v"], ["readers:x"]]) {
       const r = await dRig();
       await bindRef(r, { policy: { read } });
@@ -356,14 +374,38 @@ describe("step 5: the key", () => {
   });
 });
 
+describe("a gated record whose verify member cannot be read", () => {
+  it("is 503 with the one detail, audited not-bound, before any body work", async () => {
+    const r = await ready();
+    const unreadable = {
+      get httpVerb(): never {
+        throw new Error("unreadable");
+      },
+    };
+    for (const declarations of [
+      {},
+      { httpVerb: {} },
+      { httpVerb: { verify: "x" } },
+      null,
+      unreadable,
+    ]) {
+      r.audits.length = 0;
+      const { out } = await deliver(r, { record: { declarations } });
+      assert.ok(isRefusal(out));
+      const b = await assertProblem(out, 503, "unavailable");
+      assert.equal(b.detail, DETAIL_503);
+      assert.deepEqual(reasons(r), ["not-bound"]);
+    }
+  });
+});
+
 describe("step 6: the signature", () => {
   for (const scheme of SCHEMES) {
     it(`${scheme}: a MAC under another key is 403 signature-invalid "does not match", audit mismatch`, async () => {
       const r = await ready({ scheme });
       const { out } = await deliver(r, { key: WRONG_KEY });
       const b = await refusal(out, 403, "signature-invalid");
-      assert.match(String(b.detail), /^this route accepts only signed deliveries/);
-      assert.ok(String(b.detail).includes("does not match"), String(b.detail));
+      assert.equal(b.detail, "does not match");
       assert.deepEqual(r.audits, [{ route: ROUTE, scheme, reason: "mismatch" }]);
     });
   }

@@ -45,21 +45,40 @@ describe("the audit sink", () => {
 });
 
 describe("with no sink the core prints restact: lines, coalesced per route and reason per second", () => {
-  it("100 forged deliveries in one second print one line, then the next second's line counts the dropped", async () => {
+  it("close() prints the held line and leaves no timer", async () => {
     const warn = quiet();
     try {
       const r = await dRig({ sink: false });
       await bindRef(r);
-      for (let i = 0; i < 100; i++) await deliver(r, { headers: {} });
-      assert.equal(warn.mock.callCount(), 1, lines(warn).join("\n"));
-      const first = lines(warn)[0] ?? "";
-      assert.match(first, /^restact:/);
-      assert.ok(first.includes(ROUTE) && first.includes("missing-header"), first);
-      r.clock.t += 1001;
-      await deliver(r, { headers: {} });
+      for (let i = 0; i < 3; i++) await deliver(r, { headers: {} });
+      assert.equal(warn.mock.callCount(), 1);
+      r.verifier.close();
       assert.equal(warn.mock.callCount(), 2);
-      assert.match(lines(warn)[1] ?? "", /\b99\b/, "the dropped count");
+      assert.match(lines(warn)[1] ?? "", / dropped=1$/);
+      r.advance(5000);
+      assert.equal(warn.mock.callCount(), 2);
     } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("a console that throws, or a sink that rejects into one, touches no delivery and leaves no unhandled rejection", async () => {
+    const warn = mock.method(console, "warn", () => {
+      throw new Error("console down");
+    });
+    const unhandled: unknown[] = [];
+    const on = (e: unknown) => void unhandled.push(e);
+    process.on("unhandledRejection", on);
+    try {
+      const r = await dRig({ sink: false });
+      await bindRef(r);
+      const { out } = await deliver(r, { headers: {} });
+      assert.ok(isRefusal(out));
+      assert.equal(warn.mock.callCount(), 1);
+      await new Promise((res) => setTimeout(res, 10));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", on);
       warn.mock.restore();
     }
   });

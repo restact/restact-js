@@ -1,8 +1,9 @@
 // Rig for the delivery verification steps (ADR 0032 section 5, steps 1 to 6), driven through
 // createDeliveryVerifier in src/webhookDelivery.ts, which is not wired to run verbs:
 //
-//   createDeliveryVerifier({ store, secrets, webhooks, now }) -> { verify(input) }
-//   verify({ request, record, path, dl }) -> Promise<Response | { body: Uint8Array }>
+//   createDeliveryVerifier({ store, secrets, webhooks, now, setTimeout, clearTimeout }) -> { preflight, authenticate, close }
+//   preflight({ request, record, path, dl }) -> Promise<Response | { body: Uint8Array }>   (steps 1 and 2)
+//   authenticate({ request, record, path, dl, body }) -> the same                          (steps 4 to 6)
 //
 // `record` is the gated verb's {owner, pattern, name, declarations}; `path` is the decoded object path the request
 // named, in pattern form (no leading slash); `now` is the clock in milliseconds. A Response is a refusal, and the
@@ -102,12 +103,14 @@ export async function dRig(o: RigOpts = {}) {
   const scheme = o.scheme ?? "github";
   const store: ObjectStore = memoryStore().objects;
   const b = backendOf();
-  const flags = { failResolve: false };
+  // hold: while set, a resolve waits on it, so a test can park loads and issue deliveries meanwhile.
+  const flags: { failResolve: boolean; hold?: Promise<void> } = { failResolve: false };
   const resolves: { path: string; version: string }[] = [];
   const backend = {
     ...b,
     resolve: async (ref: { path: string; version: string }) => {
       resolves.push({ ...ref });
+      if (flags.hold) await flags.hold;
       if (flags.failResolve) throw new Error(`${LEAK} resolve failed`);
       return b.resolve(ref);
     },
@@ -115,6 +118,15 @@ export async function dRig(o: RigOpts = {}) {
   const secrets = checkSecrets({ mounts: MOUNTS, backend }, 1024);
   const audits: WebhookAudit[] = [];
   const clock = { t: T0 };
+  // Timers on the injected clock: advance() moves it and runs what has come due.
+  const timers: { at: number; fn: () => void }[] = [];
+  const advance = (ms: number) => {
+    clock.t += ms;
+    for (const x of timers.filter((x) => x.at <= clock.t)) {
+      timers.splice(timers.indexOf(x), 1);
+      x.fn();
+    }
+  };
   const webhooks = checkWebhooks(
     {
       ledger: durableLedger(),
@@ -124,8 +136,19 @@ export async function dRig(o: RigOpts = {}) {
     { httpVerbs: true, secrets: true },
     12 * 1024 * 1024,
   );
-  const verifier = createDeliveryVerifier({ store, secrets, webhooks, now: () => clock.t });
-  return { scheme, store, b, flags, resolves, audits, clock, verifier };
+  const verifier = createDeliveryVerifier({
+    store,
+    secrets,
+    webhooks,
+    now: () => clock.t,
+    setTimeout: (fn, ms) => {
+      const x = { at: clock.t + ms, fn };
+      timers.push(x);
+      return x;
+    },
+    clearTimeout: (x) => void timers.splice(timers.indexOf(x as (typeof timers)[number]), 1),
+  });
+  return { scheme, store, b, flags, resolves, audits, clock, advance, verifier };
 }
 export type DRig = Awaited<ReturnType<typeof dRig>>;
 
@@ -171,20 +194,24 @@ export const record = (
     secret: string;
     scheme: Scheme;
     pattern: string;
+    declarations: unknown;
   }> = {},
 ) => ({
   owner: o.owner === undefined ? "alice" : o.owner,
   pattern: o.pattern ?? PATTERN,
   name: NAME,
-  declarations: {
-    httpVerb: {
-      verify: {
-        scheme: o.scheme ?? r.scheme,
-        secret: o.secret ?? REF,
-        acceptedBy: o.acceptedBy ?? "alice",
-      },
-    },
-  },
+  declarations:
+    "declarations" in o
+      ? o.declarations
+      : {
+          httpVerb: {
+            verify: {
+              scheme: o.scheme ?? r.scheme,
+              secret: o.secret ?? REF,
+              acceptedBy: o.acceptedBy ?? "alice",
+            },
+          },
+        },
 });
 
 export const BODY = new Uint8Array([
@@ -236,12 +263,14 @@ export async function deliver(r: DRig, d: Delivery = {}) {
   } as RequestInit);
   const dl = startDeadline(30_000);
   try {
-    const out = await r.verifier.verify({
+    const input = {
       request,
       record: record(r, { scheme, ...d.record }),
       path: d.path ?? PATTERN,
       dl: dl.dl,
-    });
+    };
+    const pre = await r.verifier.preflight(input);
+    const out = pre instanceof Response ? pre : await r.verifier.authenticate({ ...input, ...pre });
     return { out, pulls: () => pulls };
   } finally {
     dl.done();

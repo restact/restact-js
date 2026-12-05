@@ -1,6 +1,7 @@
 // Webhook delivery verification (ADR 0032 section 5, steps 1, 2 and 4 to 6): the size bound, the route, the scheme's
 // fields, the key and the signature. It runs no verb and claims no replay record. The key lives only in this module
-// and never reaches an answer, an audit record or the console.
+// and never reaches an answer, an audit record or the console. `preflight` is steps 1 and 2 and `authenticate`
+// steps 4 to 6, so the caller can make step 3 (the execute check) between them.
 
 import type { Deadline } from "./deadline.ts";
 import { requestTimeout } from "./deadline.ts";
@@ -37,7 +38,14 @@ export type DeliveryInput = {
   dl: Deadline;
 };
 export type DeliveryVerifier = {
-  verify(input: DeliveryInput): Promise<Response | { body: Uint8Array }>;
+  // Steps 1 and 2: the bounded body, or the refusal.
+  preflight(input: DeliveryInput): Promise<Response | { body: Uint8Array }>;
+  // Steps 4 to 6 over the body preflight read: the verified body, or the refusal.
+  authenticate(
+    input: DeliveryInput & { body: Uint8Array },
+  ): Promise<Response | { body: Uint8Array }>;
+  // Prints the console lines still held and stops the timers.
+  close(): void;
 };
 
 const KEY_TTL_MS = 60_000;
@@ -53,6 +61,12 @@ const cannotVerify = () =>
   problem(503, "unavailable", {}, { detail: "this route cannot verify deliveries now" });
 const invalid = (why: string) =>
   problem(403, "signature-invalid", {}, { detail: `${SIGNED_ONLY}: ${why}` });
+const mismatch = () => problem(403, "signature-invalid", {}, { detail: "does not match" });
+
+type Verified = Response | { body: Uint8Array };
+type Line = { route: string; scheme: string; reason: string };
+type Window = { start: number; held?: Line; count: number; timer?: unknown };
+const LINE_ENTRIES = 256;
 
 type Entry = { key: CryptoKey; at: number; refreshedAt?: number };
 type Loaded = CryptoKey | "key-too-short" | "secret-unavailable" | "timeout";
@@ -62,29 +76,82 @@ export function createDeliveryVerifier(o: {
   secrets: Secrets;
   webhooks: WebhooksCtx;
   now: () => number;
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (t: unknown) => void;
 }): DeliveryVerifier {
   const { store, secrets, webhooks, now } = o;
+  const setTimer =
+    o.setTimeout ??
+    ((fn: () => void, ms: number) => {
+      const t = setTimeout(fn, ms);
+      // A held line must not keep a process alive.
+      (t as { unref?: () => void }).unref?.();
+      return t;
+    });
+  const clearTimer = o.clearTimeout ?? ((t: unknown) => clearTimeout(t as number));
   // CryptoKeys only: the bytes are wiped at import. Insertion order is the eviction order.
   const keys = new Map<string, Entry>();
-  const lines = new Map<string, { since: number; dropped: number }>();
+  // Pending loads, one per cache id, so concurrent deliveries share one backend read.
+  const pending = new Map<string, Promise<Loaded>>();
+  const lines = new Map<string, Window>();
+
+  // ADR 0023's coalescing: the first line of a route and reason goes out at once; the rest of its second are held,
+  // the newest replacing the held one, and it goes out when the second ends carrying dropped=<held - 1>.
+  function emit(held: Line, dropped: number) {
+    const tail = dropped > 0 ? ` dropped=${dropped}` : "";
+    try {
+      console.warn(
+        `restact: webhook delivery refused: route=${held.route} scheme=${held.scheme} reason=${held.reason}${tail}`,
+      );
+    } catch {
+      // a console that throws must not touch a delivery
+    }
+  }
+
+  function release(k: string, w: Window) {
+    w.timer = undefined;
+    const held = w.held;
+    if (!held) return;
+    const dropped = w.count - 1;
+    w.held = undefined;
+    w.count = 0;
+    w.start = now();
+    lines.set(k, w);
+    emit(held, dropped);
+  }
+
+  function prune(t: number) {
+    for (const [k, w] of lines) {
+      if (w.timer === undefined && t - w.start >= AUDIT_WINDOW_MS) lines.delete(k);
+    }
+  }
 
   function print(route: string, scheme: string, reason: string) {
     const k = `${route}\0${reason}`;
     const t = now();
+    const line = { route, scheme, reason };
     const w = lines.get(k);
-    if (w && t - w.since < AUDIT_WINDOW_MS) {
-      w.dropped++;
-      return;
+    if (!w || (w.timer === undefined && t - w.start >= AUDIT_WINDOW_MS)) {
+      if (lines.size >= LINE_ENTRIES) prune(t);
+      const fresh: Window = { start: t, count: 0 };
+      lines.set(k, fresh);
+      return emit(line, 0);
     }
-    lines.set(k, { since: t, dropped: 0 });
-    const more = w && w.dropped > 0 ? ` (${w.dropped} more in the last second)` : "";
-    console.warn(
-      `restact: webhook delivery refused: route=${route} scheme=${scheme} reason=${reason}${more}`,
-    );
+    w.held = line;
+    w.count++;
+    w.timer ??= setTimer(() => release(k, w), Math.max(0, w.start + AUDIT_WINDOW_MS - t));
   }
 
-  // The sink is the host's code: its throw or rejection never reaches the delivery's answer.
-  // Open: an open question on #76 (Q9).
+  function close() {
+    for (const [k, w] of lines) {
+      if (w.timer !== undefined) clearTimer(w.timer);
+      release(k, w);
+    }
+    lines.clear();
+  }
+
+  // The sink is the host's code: its throw or rejection never reaches the delivery's answer; the console line
+  // stands in for it.
   function audit(route: string, scheme: string, reason: AuditReason) {
     const sink = webhooks.audit;
     if (!sink) return print(route, scheme, reason);
@@ -117,23 +184,58 @@ export function createDeliveryVerifier(o: {
       bytes?.fill(0);
       return "key-too-short";
     }
-    return importKey(bytes);
+    try {
+      return await importKey(bytes);
+    } catch {
+      return "secret-unavailable";
+    }
   }
 
-  function keep(id: string, key: CryptoKey, at: number, refreshedAt?: number) {
+  // One load per cache id at a time: a delivery that finds one pending waits on it under its own deadline. The
+  // leader's deadline is not a waiter's, so its timeout reads as an unavailable secret to the others.
+  async function shared(
+    id: string,
+    path: string,
+    version: string,
+    scheme: Scheme,
+    dl: Deadline,
+  ): Promise<Loaded> {
+    let p = pending.get(id);
+    if (!p) {
+      p = load(path, version, scheme, dl).finally(() => pending.delete(id));
+      pending.set(id, p);
+    }
+    try {
+      const k = await dl.gate(() => p);
+      return k === "timeout" && !dl.expired() ? "secret-unavailable" : k;
+    } catch {
+      return "timeout";
+    }
+  }
+
+  function keep(id: string, key: CryptoKey, at: number, refreshedAt?: number): Entry {
+    const entry: Entry = { key, at, ...(refreshedAt === undefined ? {} : { refreshedAt }) };
     keys.delete(id);
-    keys.set(id, { key, at, ...(refreshedAt === undefined ? {} : { refreshedAt }) });
+    keys.set(id, entry);
     if (keys.size > KEY_ENTRIES) keys.delete(keys.keys().next().value as string);
+    return entry;
   }
 
-  async function verify({ request, record, path, dl }: DeliveryInput) {
+  // The verify member of a gated record; an unreadable one cannot be checked, so it refuses like a lost key.
+  function verifyOf(record: DeliveryRecord) {
     const route = `${record.pattern}:${record.name}`;
     const v = storedVerify(record.declarations);
-    // A gated record whose verify member is unreadable cannot be checked: refuse like a lost key.
     if (typeof v !== "object") {
       audit(route, "unknown", "not-bound");
-      return cannotVerify();
+      return { route, refusal: cannotVerify() } as const;
     }
+    return { route, v } as const;
+  }
+
+  async function preflight({ request, record, path, dl }: DeliveryInput): Promise<Verified> {
+    const of = verifyOf(record);
+    if (of.refusal) return of.refusal;
+    const { route, v } = of;
     const { scheme } = v;
     const refuse = (reason: AuditReason, res: Response) => {
       audit(route, scheme, reason);
@@ -152,11 +254,27 @@ export function createDeliveryVerifier(o: {
     const read = await readBytes(request, webhooks.maxBytes, dl);
     if (read instanceof Response) return read;
     if (read === null) return refuse("too-large", problem(413, "payload-too-large"));
-    const body = read;
 
     // Step 2.
     if (path !== record.pattern)
       return refuse("wrong-route", problem(403, "forbidden", {}, { detail: WRONG_ROUTE }));
+    return { body: read };
+  }
+
+  async function authenticate({
+    request,
+    record,
+    dl,
+    body,
+  }: DeliveryInput & { body: Uint8Array }): Promise<Verified> {
+    const of = verifyOf(record);
+    if (of.refusal) return of.refusal;
+    const { route, v } = of;
+    const { scheme } = v;
+    const refuse = (reason: AuditReason, res: Response) => {
+      audit(route, scheme, reason);
+      return res;
+    };
 
     // Step 4.
     const t = now();
@@ -172,19 +290,21 @@ export function createDeliveryVerifier(o: {
     const got = await guard(() => dl.gate((g) => store.getObject(v.secret, g)));
     if (got === FAIL)
       return dl.expired() ? requestTimeout() : refuse("secret-unavailable", cannotVerify());
-    // An absent reference and a stored policy that does not parse answer as a read that is denied.
-    // Open: an open question on #76 (Q6).
-    const rules = got === undefined ? undefined : parseStored(got.policy);
-    if (!got || !rules || !admitsSubjectOnly(rules.read, record.owner, got.owner)) {
+    // An absent reference answers as a read that is denied; a policy that does not parse leaves the key unresolved.
+    if (!got) return refuse("secret-denied", cannotVerify());
+    const rules = parseStored(got.policy);
+    if (!rules) return refuse("secret-unavailable", cannotVerify());
+    if (!admitsSubjectOnly(rules.read, record.owner, got.owner)) {
       return refuse("secret-denied", cannotVerify());
     }
     if (verifiersOf(got.members.verifiers, route, record.owner) === undefined) {
       return refuse("not-bound", cannotVerify());
     }
     const version = got.members.version;
-    if (typeof version !== "string") return refuse("key-too-short", cannotVerify());
+    if (typeof version !== "string") return refuse("secret-unavailable", cannotVerify());
 
-    const id = JSON.stringify([v.secret, version]);
+    // The scheme is part of the id: one reference can serve routes of two schemes, which decode the key differently.
+    const id = JSON.stringify([scheme, v.secret, version]);
     let entry = keys.get(id);
     if (entry && t - entry.at >= KEY_TTL_MS) {
       keys.delete(id);
@@ -192,12 +312,12 @@ export function createDeliveryVerifier(o: {
     }
     let fresh = false;
     if (!entry) {
-      const k = await load(v.secret, version, scheme, dl);
+      const k = await shared(id, v.secret, version, scheme, dl);
       if (typeof k === "string") {
         return k === "timeout" ? requestTimeout() : refuse(k, cannotVerify());
       }
-      keep(id, k, t);
-      entry = keys.get(id) as Entry;
+      // A delivery that waited on the same load finds the entry its leader kept.
+      entry = keys.get(id) ?? keep(id, k, t);
       fresh = true;
     }
 
@@ -205,22 +325,24 @@ export function createDeliveryVerifier(o: {
     const content = signedContent(parsed, body);
     if (matches(parsed.candidates, await mac(entry.key, content))) return { body };
     if (fresh) {
-      // The key was just read, so there is nothing newer to fetch.
-      keep(id, entry.key, entry.at, t);
-      return refuse("mismatch", invalid("the signature does not match"));
+      // The key was just read, so there is nothing newer to fetch; the window starts here.
+      if (entry.refreshedAt === undefined) entry.refreshedAt = t;
+      return refuse("mismatch", mismatch());
     }
     // A rotated key under the same version is picked up by one refresh per window, so forgeries cannot drive reads.
+    // The window is claimed before the read and kept when it fails, so a down backend is read once per window too.
     if (entry.refreshedAt !== undefined && t - entry.refreshedAt < REFRESH_MS) {
-      return refuse("rate-limited", invalid("the signature does not match"));
+      return refuse("rate-limited", mismatch());
     }
-    const k = await load(v.secret, version, scheme, dl);
+    entry.refreshedAt = t;
+    const k = await shared(id, v.secret, version, scheme, dl);
     if (typeof k === "string") {
       return k === "timeout" ? requestTimeout() : refuse(k, cannotVerify());
     }
     keep(id, k, t, t);
     if (matches(parsed.candidates, await mac(k, content))) return { body };
-    return refuse("mismatch", invalid("the signature does not match"));
+    return refuse("mismatch", mismatch());
   }
 
-  return { verify };
+  return { preflight, authenticate, close };
 }

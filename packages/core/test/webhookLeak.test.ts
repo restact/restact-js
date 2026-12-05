@@ -10,6 +10,7 @@ import {
   KEYS,
   LEAK,
   macOf,
+  REF,
   SCHEMES,
   signed,
   WRONG_KEY,
@@ -70,6 +71,17 @@ describe("nothing secret reaches a response, an audit record or the console", ()
               ] as string,
             ]) {
               assert.ok(!seen.includes(secret), `${name} leaked ${secret.slice(0, 12)}`);
+            }
+            assert.ok(!seen.includes(REF), `${name} named the reference path`);
+            const key = d?.key ?? KEYS[scheme];
+            const decoded = Buffer.from(key.replace(/^whsec_/, ""), "base64").length;
+            for (const n of new Set([
+              KEYS[scheme].length,
+              key.length,
+              decoded,
+              Buffer.byteLength(key),
+            ])) {
+              assert.ok(!new RegExp(`\\b${n}\\b`).test(seen), `${name} carried a key length, ${n}`);
             }
           } finally {
             warn.mock.restore();

@@ -178,6 +178,64 @@ describe("the refresh window holds under concurrency and failure", () => {
     assert.equal(refreshes(r), 2, "the warm load and one failed refresh");
   });
 
+  it("10 sequential forgeries on a cold key with the backend failing make one read", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    r.flags.failResolve = true;
+    for (let i = 0; i < 10; i++) {
+      const { out } = await deliver(r, { key: WRONG_KEY });
+      assert.ok(isRefusal(out));
+      assert.equal(out.status, 503);
+    }
+    assert.equal(refreshes(r), 1);
+    assert.deepEqual(
+      r.audits.map((a) => a.reason),
+      Array(10).fill("secret-unavailable"),
+    );
+  });
+
+  it("a short key is remembered too", async () => {
+    const r = await dRig();
+    await bindRef(r, { key: "x".repeat(15) });
+    for (let i = 0; i < 3; i++) await deliver(r);
+    assert.equal(refreshes(r), 1);
+    assert.deepEqual(
+      r.audits.map((a) => a.reason),
+      Array(3).fill("key-too-short"),
+    );
+  });
+
+  it("after the window the backend is read again, and a genuine delivery verifies once it recovers", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    r.flags.failResolve = true;
+    await deliver(r);
+    r.clock.t += 9_000;
+    await deliver(r);
+    assert.equal(refreshes(r), 1, "still inside the window");
+    r.flags.failResolve = false;
+    r.clock.t += 2_000;
+    await ok(r);
+    assert.equal(refreshes(r), 2);
+  });
+
+  it("a deadline timeout is not remembered", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    // The backend never answers inside the deadline: parked on a promise that stays closed until released.
+    let open!: () => void;
+    r.flags.hold = new Promise<void>((res) => {
+      open = res;
+    });
+    const first = await deliver(r, { deadlineMs: 20 });
+    assert.ok(isRefusal(first.out));
+    assert.equal(first.out.status, 504);
+    r.flags.hold = undefined;
+    open();
+    await ok(r);
+    assert.equal(refreshes(r), 2, "the second delivery read the backend");
+  });
+
   it("a mismatch on a key just read starts the window", async () => {
     const r = await dRig();
     await bindRef(r);

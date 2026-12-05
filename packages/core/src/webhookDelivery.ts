@@ -46,6 +46,8 @@ export type DeliveryVerifier = {
   ): Promise<Response | { body: Uint8Array }>;
   // Prints the console lines still held and stops the timers.
   close(): void;
+  // How many route-and-reason audit windows are tracked, which the pruning bounds.
+  heldWindows(): number;
 };
 
 const KEY_TTL_MS = 60_000;
@@ -69,7 +71,10 @@ type Window = { start: number; held?: Line; count: number; timer?: unknown };
 const LINE_ENTRIES = 256;
 
 type Entry = { key: CryptoKey; at: number; refreshedAt?: number };
-type Loaded = CryptoKey | "key-too-short" | "secret-unavailable" | "timeout";
+type Failure = "key-too-short" | "secret-unavailable";
+type Loaded = CryptoKey | Failure | "timeout";
+// A failed load as shared() reports it: "leader-timeout" is the leader's deadline, which says nothing about the backend.
+type Shared = CryptoKey | Failure | "timeout" | "leader-timeout";
 
 export function createDeliveryVerifier(o: {
   store: ObjectStore;
@@ -93,6 +98,9 @@ export function createDeliveryVerifier(o: {
   const keys = new Map<string, Entry>();
   // Pending loads, one per cache id, so concurrent deliveries share one backend read.
   const pending = new Map<string, Promise<Loaded>>();
+  // A failed, empty or short load per cache id, kept for one refresh window so forgeries on a cold key cannot
+  // drive backend reads. Insertion order is the eviction order.
+  const failed = new Map<string, { at: number; reason: Failure }>();
   const lines = new Map<string, Window>();
 
   // ADR 0023's coalescing: the first line of a route and reason goes out at once; the rest of its second are held,
@@ -199,7 +207,7 @@ export function createDeliveryVerifier(o: {
     version: string,
     scheme: Scheme,
     dl: Deadline,
-  ): Promise<Loaded> {
+  ): Promise<Shared> {
     let p = pending.get(id);
     if (!p) {
       p = load(path, version, scheme, dl).finally(() => pending.delete(id));
@@ -207,13 +215,20 @@ export function createDeliveryVerifier(o: {
     }
     try {
       const k = await dl.gate(() => p);
-      return k === "timeout" && !dl.expired() ? "secret-unavailable" : k;
+      return k === "timeout" && !dl.expired() ? "leader-timeout" : k;
     } catch {
       return "timeout";
     }
   }
 
+  function forget(id: string, reason: Failure, at: number) {
+    failed.delete(id);
+    failed.set(id, { at, reason });
+    if (failed.size > KEY_ENTRIES) failed.delete(failed.keys().next().value as string);
+  }
+
   function keep(id: string, key: CryptoKey, at: number, refreshedAt?: number): Entry {
+    failed.delete(id);
     const entry: Entry = { key, at, ...(refreshedAt === undefined ? {} : { refreshedAt }) };
     keys.delete(id);
     keys.set(id, entry);
@@ -312,9 +327,14 @@ export function createDeliveryVerifier(o: {
     }
     let fresh = false;
     if (!entry) {
+      const f = failed.get(id);
+      if (f && t - f.at < REFRESH_MS) return refuse(f.reason, cannotVerify());
       const k = await shared(id, v.secret, version, scheme, dl);
       if (typeof k === "string") {
-        return k === "timeout" ? requestTimeout() : refuse(k, cannotVerify());
+        if (k === "timeout") return requestTimeout();
+        if (k === "leader-timeout") return refuse("secret-unavailable", cannotVerify());
+        forget(id, k, t);
+        return refuse(k, cannotVerify());
       }
       // A delivery that waited on the same load finds the entry its leader kept.
       entry = keys.get(id) ?? keep(id, k, t);
@@ -337,12 +357,13 @@ export function createDeliveryVerifier(o: {
     entry.refreshedAt = t;
     const k = await shared(id, v.secret, version, scheme, dl);
     if (typeof k === "string") {
-      return k === "timeout" ? requestTimeout() : refuse(k, cannotVerify());
+      if (k === "timeout") return requestTimeout();
+      return refuse(k === "leader-timeout" ? "secret-unavailable" : k, cannotVerify());
     }
     keep(id, k, t, t);
     if (matches(parsed.candidates, await mac(k, content))) return { body };
     return refuse("mismatch", mismatch());
   }
 
-  return { preflight, authenticate, close };
+  return { preflight, authenticate, close, heldWindows: () => lines.size };
 }

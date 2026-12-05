@@ -97,6 +97,8 @@ export type RigOpts = {
   maxBytes?: number;
   // false leaves the sink off, so the core prints.
   sink?: boolean;
+  // Replaces the recording sink, e.g. one that throws or rejects.
+  audit?: (r: WebhookAudit) => unknown;
 };
 
 export async function dRig(o: RigOpts = {}) {
@@ -131,7 +133,7 @@ export async function dRig(o: RigOpts = {}) {
     {
       ledger: durableLedger(),
       maxBytes: o.maxBytes ?? MAX,
-      ...(o.sink === false ? {} : { audit: (r: WebhookAudit) => void audits.push(r) }),
+      ...(o.sink === false ? {} : { audit: o.audit ?? ((r: WebhookAudit) => void audits.push(r)) }),
     },
     { httpVerbs: true, secrets: true },
     12 * 1024 * 1024,
@@ -231,6 +233,7 @@ export type Delivery = {
   record?: Parameters<typeof record>[1];
   chunk?: number;
   scheme?: Scheme;
+  deadlineMs?: number;
 };
 
 export async function deliver(r: DRig, d: Delivery = {}) {
@@ -261,7 +264,7 @@ export async function deliver(r: DRig, d: Delivery = {}) {
     body: stream,
     duplex: "half",
   } as RequestInit);
-  const dl = startDeadline(30_000);
+  const dl = startDeadline(d.deadlineMs ?? 30_000);
   try {
     const input = {
       request,

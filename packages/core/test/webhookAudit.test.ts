@@ -62,7 +62,7 @@ describe("with no sink the core prints restact: lines, coalesced per route and r
     }
   });
 
-  it("a console that throws, or a sink that rejects into one, touches no delivery and leaves no unhandled rejection", async () => {
+  it("a console that throws touches no delivery and leaves no unhandled rejection", async () => {
     const warn = mock.method(console, "warn", () => {
       throw new Error("console down");
     });
@@ -76,6 +76,92 @@ describe("with no sink the core prints restact: lines, coalesced per route and r
       assert.ok(isRefusal(out));
       assert.equal(warn.mock.callCount(), 1);
       await new Promise((res) => setTimeout(res, 10));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", on);
+      warn.mock.restore();
+    }
+  });
+
+  // ADR 0023's emitter: the first line goes at once, the other 99 are held, and the window's end prints the newest
+  // with dropped = held count - 1 = 98.
+  it("100 forgeries in one second: one line at once, then one line with dropped=98 when the second ends", async () => {
+    const warn = quiet();
+    try {
+      const r = await dRig({ sink: false });
+      await bindRef(r);
+      for (let i = 0; i < 100; i++) await deliver(r, { headers: {} });
+      assert.equal(warn.mock.callCount(), 1);
+      assert.doesNotMatch(lines(warn)[0] ?? "", /dropped=/);
+      r.advance(999);
+      assert.equal(warn.mock.callCount(), 1, "nothing before the window ends");
+      r.advance(1);
+      assert.equal(warn.mock.callCount(), 2);
+      assert.match(lines(warn)[1] ?? "", / dropped=98$/);
+      r.advance(5000);
+      assert.equal(warn.mock.callCount(), 2, "the window's timer leaves nothing behind");
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("the audit-line map stays bounded across many routes and windows", async () => {
+    const warn = quiet();
+    try {
+      const r = await dRig({ sink: false });
+      await bindRef(r);
+      const burst = async (tag: string) => {
+        for (let i = 0; i < 300; i++) {
+          const pattern = `a/${tag}${i}`;
+          await deliver(r, { headers: {}, path: pattern, record: { pattern } });
+        }
+      };
+      await burst("x");
+      r.advance(1100);
+      await burst("y");
+      r.advance(1100);
+      await burst("z");
+      assert.ok(r.verifier.heldWindows() <= 300, `${r.verifier.heldWindows()} windows held`);
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("a sink that throws falls back to the console line and touches no delivery", async () => {
+    const warn = quiet();
+    try {
+      const r = await dRig({
+        audit: () => {
+          throw new Error("sink down");
+        },
+      });
+      await bindRef(r);
+      const { out } = await deliver(r, { headers: {} });
+      assert.ok(isRefusal(out));
+      assert.equal(warn.mock.callCount(), 1);
+      assert.match(lines(warn)[0] ?? "", /route=a\/b:v scheme=github reason=missing-header/);
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("a sink that rejects falls back to the console line, with no unhandled rejection", async () => {
+    const warn = quiet();
+    const unhandled: unknown[] = [];
+    const on = (e: unknown) => void unhandled.push(e);
+    process.on("unhandledRejection", on);
+    try {
+      const r = await dRig({
+        audit: async () => {
+          throw new Error("sink down");
+        },
+      });
+      await bindRef(r);
+      const { out } = await deliver(r, { headers: {} });
+      assert.ok(isRefusal(out));
+      await new Promise((res) => setTimeout(res, 10));
+      assert.equal(warn.mock.callCount(), 1);
+      assert.match(lines(warn)[0] ?? "", /reason=missing-header/);
       assert.deepEqual(unhandled, []);
     } finally {
       process.off("unhandledRejection", on);

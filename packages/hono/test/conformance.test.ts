@@ -136,10 +136,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-REPLACE-403")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
-    // The core honors Idempotency-Key but does not advertise the feature the binary gates the check on
-    // (stackumi/restact-js#527), so the check skips until it does.
-    assert.equal(by.get("REC/IDEM-01")?.outcome, "SKIP");
-    assert.match(by.get("REC/IDEM-01")?.reason ?? "", /idempotency-key/);
+    // The core advertises idempotency-key and honors Idempotency-Key, so the check runs.
+    assert.equal(by.get("REC/IDEM-01")?.outcome, "PASS");
     // ADR 0028 slice 5: the core runs with identity configured, so the pairwise checks run. The two invoker checks
     // skip on identity-invoker, which this core does not advertise.
     for (const id of [
@@ -156,7 +154,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 125, failed: 4, warned: 1, skipped: 69 });
+    assert.deepEqual(p.summary, { passed: 126, failed: 4, warned: 1, skipped: 68 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -219,7 +217,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /124 checks passed, expected 125/,
+      /125 checks passed, expected 126/,
     );
   });
 
@@ -239,7 +237,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /68 checks skipped, expected 69/,
+      /67 checks skipped, expected 68/,
     );
   });
 
@@ -392,12 +390,12 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
   });
 
-  test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
+  test("the second pass has no FAIL lines, with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
+      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
       [],
     );
-    assert.equal(HTTPV_PASSES, 21);
+    assert.equal(HTTPV_PASSES, 26);
     assert.equal(HTTPV_SKIPS, 2);
   });
 
@@ -415,16 +413,15 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       "\n",
     );
     assert.match(out, /OPT\/HTTPV-DISCOVERY-SERVICE is expected FAIL but came out PASS/);
-    assert.match(out, /21 checks passed, expected 20/);
+    assert.match(out, new RegExp(`${HTTPV_PASSES} checks passed, expected ${HTTPV_PASSES - 1}`));
   });
 
-  test("the second list holds the webhook checks, each naming an issue, once", () => {
-    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
-    for (const e of HTTPV_EXPECTED) {
-      assert.ok(e.id.startsWith("OPT/WEBHOOK-"), e.id);
-      assert.equal(e.issue, "stackumi/restact-js#526", e.id);
+  test("the second pass expects no reds and selects the webhook checks", () => {
+    assert.deepEqual(HTTPV_EXPECTED, []);
+    const by = new Map(parseOutput(pinnedHttp).results.map((r) => [r.id, r.outcome]));
+    for (const c of ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"]) {
+      assert.equal(by.get(`OPT/WEBHOOK-${c}`), "PASS", c);
     }
-    assert.equal(HTTPV_EXPECTED.length, 5);
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"]);
   });
 
@@ -1119,10 +1116,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         body: "{}",
       });
       assert.equal(bobWrite.status, 403, "bob's write to /conf");
-      assert.equal(
-        ((await bobWrite.json()) as { restact_code?: string }).restact_code,
-        "forbidden",
-      );
+      assert.equal(problemCode(await bobWrite.text()), "forbidden");
       // Controls: the owner overwrites the anchor, and bob may create a path of his own.
       const put = (path: string, token: string) =>
         fetch(`${s.baseUrl}/v1${path}`, {

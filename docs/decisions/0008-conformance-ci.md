@@ -267,12 +267,15 @@ The run, in order:
    starve it, as `restact-conformance --profile core`; it is killed after 5 minutes, so a hung check fails the run
    before the job's timeout. Its environment is built from scratch: `PATH`,
    `RESTACT_BASE_URL=http://127.0.0.1:<port>/restact`, `RESTACT_CONFORMANCE_NO_SETUP=1`,
-   `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the seven fixture variables, and
+   `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the six fixture variables (the second pass adds
+   `RESTACT_FIX_HTTP`), and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
-   `memoryStore()`: twenty in all: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
-   `data-properties`, `mcp-facet`, `object-cas`, `object-data-access`, `object-data-read`, `object-policy`,
-   `object-remove`, `object-self-path`, `property-inheritance`, `put-null-removes`, `query-input`,
-   `source-languages`, `typed-values`, `verb-object-query` and `verb-reference-deployment` (`REQUIRED_FEATURES` in
+   `memoryStore()`: twenty-nine in all: `ancestor-creation-guard`, `atomic-conditional`, `caller-groups`,
+   `caller-identity`, `code-management`, `composition`, `conditional-requests`, `data-plane`, `data-properties`,
+   `idempotency-key`, `identity-subject-kind`, `invocation-write-scope`, `mcp-facet`, `object-binding`, `object-cas`,
+   `object-data-access`, `object-data-read`, `object-policy`, `object-remove`, `object-self-path`, `object-set-subject`,
+   `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values`, `verb-object-query`,
+   `verb-owned-by-caller` and `verb-reference-deployment` (`REQUIRED_FEATURES` in
    `packages/hono/test/conformance/expected.ts`; list updated 2026-11-29). A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
@@ -287,10 +290,10 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (125 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (126 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (69 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (68 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -513,20 +516,23 @@ left the list.
 Amendment line, 2026-11-25 (#288): the core passes a script's `mem_mb` to the runner as its heap cap (ADR 0009 section
 4), so `CORE/LIM-05` passes. The first pass is 91 PASS, 0 FAIL, 1 WARN and 68 SKIP; `EXPECTED_PASSES` is 91.
 
-Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029). `REC/IDEM-01` still skips,
-because the binary gates it on the `idempotency-key` feature, which the core does not advertise until
-stackumi/restact-js#527 lands; `expected.ts` carries the counts.
+Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029). `REC/IDEM-01` is gated on
+the `idempotency-key` feature, which the core advertises since stackumi/restact-js#527, so it passes; `expected.ts` carries
+the counts.
 
-Amendment line, 2026-12-05 (#463, #312): the core runs `objectBinding: "strict"`, the default under authentication (ADR 0027).
-`deployPorts` creates the objects the ports hang from, as the deploying principal, and the deploying principal is alice, as in
-restactd's own run; alice and bob carry `identity:disclose`, the consent `OPT/WSCOPE-SETSUBJECT` needs. `REQUIRED_FEATURES`
-gains `object-binding` and `ancestor-creation-guard`. The binary also gets `RESTACT_FIX_OBJPROBE`, the base-op write-scope probe
-(`obj_probe_wscope_sdk.wasm`, restactd#1953), and `RESTACT_FIX_BYTES`, so the `OPT/WSCOPE-` checks run. The asset's
-`obj_probe_sdk.wasm` (`RESTACT_FIX_OBJPROBE_EVENT`) is for `OPT/WSCOPE-PUBLISH`, which the core skips, so it is not passed. The second pass selects `OPT/WEBHOOK-` as well and its core has `webhooks` and a `secrets` mount
-(`ws/{id}/secrets/{id}`), with the key path and its owner given to the binary; it requires `webhook-verification`. Which cells are
-red, and why, is in `expected.ts`. The second pass also selects `OBJ/READ-TIER-GET`, so a change in its answer is judged; it skips today, because the core
-serves no `/props` for a verb (restact-js#186, which tracks it). The first pass's
-skips go from 60 to 69: `REC/IDEM-01` (the core does not advertise `idempotency-key`, stackumi/restact-js#527);
-`AUTHZ/REDEPLOY-GRANTEE`, `AUTHZ/REDEPLOY-MANAGE-403` and `OPT/VERB-OWNED-04`, which the runner runs only in implicit
-binding (stackumi/restactd#1954); and `OPT/VERB-OWNED-03`, `OPT/WSCOPE-PUBLISH` and the three `OPT/WSCOPE-RUNS-AS-` checks, whose
-features the core does not advertise.
+Amendment line, 2026-12-05 (#463, #312): the core runs `objectBinding: "strict"`, the default under authentication (ADR
+0027). `deployPorts` creates the objects the ports hang from, as the deploying principal, and the deploying principal is
+alice, as in restactd's own run; alice and bob carry `identity:disclose`, the consent `OPT/WSCOPE-SETSUBJECT` needs.
+`REQUIRED_FEATURES` gains `object-binding` and `ancestor-creation-guard`. The binary also gets `RESTACT_FIX_OBJPROBE`,
+the base-op write-scope probe (`obj_probe_wscope_sdk.wasm`, restactd#1953), and `RESTACT_FIX_BYTES`, so the
+`OPT/WSCOPE-` checks run. The asset's `obj_probe_sdk.wasm` (`RESTACT_FIX_OBJPROBE_EVENT`) is for `OPT/WSCOPE-PUBLISH`,
+which the core skips, so it is not passed. The second pass selects `OPT/WEBHOOK-` as well; its core has `webhooks` and a
+`secrets` mount (`ws/{id}/secrets/{id}`), with the key path and its owner given to the binary, and it requires
+`webhook-verification`. The five `OPT/WEBHOOK-` checks pass, so the second pass has no expected reds: 26 PASS and 2
+SKIP, `HTTPV_PASSES` 26. The second pass also selects `OBJ/READ-TIER-GET`, so a change in its answer is judged; it skips
+today, because the core serves no `/props` for a verb (restact-js#186, which tracks it). The core advertises
+`idempotency-key` (#527), so `REC/IDEM-01` passes. The first pass is 126 PASS, 4 FAIL, 1 WARN and 68 SKIP;
+`EXPECTED_PASSES` is 126 and `EXPECTED_SKIPS` is 68, 8 more than the 60 before this amendment: `AUTHZ/REDEPLOY-GRANTEE`,
+`AUTHZ/REDEPLOY-MANAGE-403` and `OPT/VERB-OWNED-04`, which the runner runs only in implicit binding
+(stackumi/restactd#1954); and `OPT/VERB-OWNED-03`, `OPT/WSCOPE-PUBLISH` and the three `OPT/WSCOPE-RUNS-AS-` checks,
+whose features the core does not advertise.

@@ -345,8 +345,7 @@ export const startServer = async (
     // Strict, the default under authentication (ADR 0027): the checks that deploy create their own anchors. The
     // root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
     objectBinding: "strict",
-    // ADR 0029 section 8: the core honors Idempotency-Key. REC/IDEM-01 still skips, because the binary gates it on the
-    // `idempotency-key` feature, which the core does not advertise yet.
+    // ADR 0029 section 8: the core honors Idempotency-Key and advertises `idempotency-key`, so REC/IDEM-01 runs.
     idempotency: { ledger: memoryLedger() },
     // ADR 0028: pairwise subjects, so the IDENT/* checks run instead of skipping on a missing feature. The key is fresh
     // per run; nothing in the run compares identifiers across runs.

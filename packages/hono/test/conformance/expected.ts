@@ -17,12 +17,12 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 125;
+export const EXPECTED_PASSES = 126;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 69;
+export const EXPECTED_SKIPS = 68;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -62,19 +62,11 @@ export const REQUIRED_FEATURES: string[] = [
 // core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
 
-// The core refuses a verify_secret without a leading slash (webhookDeploy.ts), and the checks send the mount's path as the
-// harness gives it, which cannot start with one: the checks write the key to /v1/<path>/<name>. Until restact-js#526
-// lands (the core accepts a slashless verify_secret) the five fail.
-export const HTTPV_EXPECTED: Expected[] = ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map(
-  (c): Expected => ({
-    id: `OPT/WEBHOOK-${c}`,
-    outcome: "FAIL",
-    issue: "stackumi/restact-js#526",
-  }),
-);
+// No expected reds: every check of the second pass passes.
+export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass: the `OPT/HTTPV-` checks.
-export const HTTPV_PASSES = 21;
+export const HTTPV_PASSES = 26;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`, and
 // OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the core does not serve (restact-js#186).

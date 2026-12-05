@@ -1,0 +1,83 @@
+// The real Node pool under admission (restact-js #301, ADR 0036 sections 3 and 14): with the default option, anonymous
+// callers cannot hold every executor, and an identified caller still gets one. The stub tests prove the counting; this
+// one proves it is enough to protect the pool's own limit.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { verb } from "../../runner/test/invoke-helpers.ts";
+import { makePool } from "../../runner/test/pool-helpers.ts";
+import { adm } from "./admission.helpers.ts";
+import { rig } from "./deploy.helpers.ts";
+import { put, verbProblem } from "./invoke.helpers.ts";
+
+describe("admission on the real pool", () => {
+  it("twelve concurrent anonymous spinning calls on a pool sized for them: eight run, four are 429 quota, and an identified caller still gets an executor (#301)", async () => {
+    // Flat calls run `size` at a time (the default is 2); `maxWorkers` only lets a composing tree's blocked parents
+    // go beyond it. Eight admitted calls plus the identified caller's one need nine running at once.
+    const pool = await makePool({ size: 9 });
+    try {
+      const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
+      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=4000" });
+      await put(r, "up:v", { src: verb("return 'up'") });
+      const spins = Array.from({ length: 12 }, () => r.call("POST", "/spin:v", { body: "x" }));
+      // The refused four answer at once; the admitted eight spin until their wall.
+      await new Promise((f) => setTimeout(f, 1500));
+      const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
+      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      assert.equal(await alice.text(), "up");
+      const answers = await Promise.all(spins);
+      const refused = answers.filter((x) => x.status === 429);
+      assert.equal(refused.length, 4, answers.map((x) => x.status).join(","));
+      for (const x of refused) await verbProblem(x, 429, "quota");
+      assert.equal(
+        answers.filter((x) => x.status === 503).length,
+        0,
+        "the pool's own limit was never reached",
+      );
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", {
+    todo: "open: the default size of 2 lets two calls hold the pool, and admission's shares do not bound them; closing it needs fair queueing per caller in the scheduler or a larger default size",
+  }, async () => {
+    const pool = await makePool();
+    try {
+      const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
+      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
+      await put(r, "up:v", { src: verb("return 'up'") });
+      const spins = [0, 1].map(() => r.call("POST", "/spin:v", { as: "mallory", body: "x" }));
+      await new Promise((f) => setTimeout(f, 500));
+      const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
+      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      await Promise.all(spins);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("calls: 2 on a real pool: a third concurrent call from one caller is 429 while a second caller is served", async () => {
+    // Two of alice's calls and bob's one are three flat calls at once.
+    const pool = await makePool({ size: 3 });
+    try {
+      const r = rig({
+        runner: pool as never,
+        requestTimeoutMs: 120_000,
+        admission: adm({ calls: 2 }),
+      } as never);
+      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
+      await put(r, "up:v", { src: verb("return 'up'") });
+      const spins = [0, 1, 2].map(() => r.call("POST", "/spin:v", { as: "alice", body: "x" }));
+      await new Promise((f) => setTimeout(f, 1000));
+      assert.equal((await r.call("POST", "/up:v", { as: "bob", body: "x" })).status, 200);
+      const answers = await Promise.all(spins);
+      assert.equal(
+        answers.filter((x) => x.status === 429).length,
+        1,
+        answers.map((x) => x.status).join(","),
+      );
+    } finally {
+      await pool.close();
+    }
+  });
+});

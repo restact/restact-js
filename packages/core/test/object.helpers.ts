@@ -57,6 +57,8 @@ export function objectRig(
     webhooks?: unknown;
     idempotency?: unknown;
     mcp?: true;
+    admission?: unknown;
+    requestTimeoutMs?: number;
   } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };

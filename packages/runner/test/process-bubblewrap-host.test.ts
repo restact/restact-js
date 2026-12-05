@@ -9,8 +9,8 @@
 // 15 s for the test. They are skipped unless RESTACT_BWRAP=1; with it set they FAIL, not skip, when /usr/bin/bwrap is
 // absent.
 //
-// Who may run them: only the maintainer's approved command line, run by the orchestrator, never by a test-engineer or
-// an implementer agent. The scope line (design note section 5), from packages/runner:
+// They run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, each after the one
+// before passed. The scope line (design note section 5), from packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=60 timeout -k 10 30 node --test --test-name-pattern='^6b\.H0[67] ' test/process-bubblewrap-host.test.ts
 //

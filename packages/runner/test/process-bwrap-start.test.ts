@@ -23,9 +23,8 @@
 //    sandboxes (6b.C06 makes 1 and its inner bubblewrap makes none), at most 4 processes each (outer, init, shell,
 //    one readlink), each under 16 MiB; timeout 10 s.
 //
-// Who may run the W tests: only the maintainer's approved command lines, run by the orchestrator, never by a test-engineer
-// or an implementer agent. They run one at a time, in this order, each after the one before passed. The scope lines of the
-// design note's section 5 for this file, from packages/runner:
+// The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope lines below, one at a
+// time, each after the one before passed. The scope lines of the design note's section 5 for this file, from packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=60 timeout -k 10 30 node --test --test-name-pattern='^6b\.C08 ' test/process-bwrap-start.test.ts
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=60 timeout -k 10 30 node --test --test-name-pattern='^6b\.C03 ' test/process-bwrap-start.test.ts
@@ -40,7 +39,7 @@
 //    time is read again, and the test fails.
 //  - What a leftover sandbox is bounded by: the scope line's RuntimeMaxSec ends the scope and every process in its cgroup,
 //    and MemoryMax with no swap bounds the memory (the canaries stay near 100 MiB each; RLIMIT_DATA is 896 MiB).
-//  - The W1 runs use a process group of their own, a kill of that group at 8 s and the same finally.
+//  - The W1 runs use a process group of their own; each ends with runArgv's group kill at 8 s and a wait for the close.
 //  - Files only in a directory this file makes with mkdtemp under the OS temp directory, removed in after().
 //
 // Choices where the note is silent (an implementer follows them, or changes the test with a reason):
@@ -61,7 +60,7 @@
 // descriptors and environment matching /proc" by 6b.C04. The uid preset's half of 6a.C04 is slice 6c's.
 //
 // launchers.ts, spawn.ts, start.ts and proof.ts are loaded inside each test, so a missing export fails that test and not
-// the file. The new surfaces are typed here by local shapes (the note's illustrative block), not by the source's types.
+// the file.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -78,6 +77,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { HostFacts } from "../src/node/process/host.ts";
+import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned, SpawnSpec, Started } from "../src/node/process/spawn.ts";
 import {
   BWRAP,
@@ -100,33 +100,20 @@ import { CANARY_DATA } from "./process-canary-limit.ts";
 import { holders, hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
 import { shellLines } from "./process-reach-helpers.ts";
 
-// ---- the note's illustrative shapes, as this file uses them -----------------------------------------------------
+// ---- loaders and helpers ------------------------------------------------------------------------------------------
 
-type Launcher = Readonly<{
-  prefix: readonly string[];
-  node: string;
-  root: string;
-  preset?: Readonly<{ k: "bubblewrap"; statusFd: 4; layout: SystemLayout }>;
-}>;
-type SpawnedX = Spawned & { status(): Promise<BwrapStatus>; statusNow(): BwrapStatus };
-type SpecX = Omit<SpawnSpec, "launcher"> & { launcher: Launcher };
 type Exited = Extract<StartOutcome, { k: "exited" }>;
 type PresetInput = { status: BwrapStatus; host: HostUserns };
 
-const loadLaunchers = async () =>
-  (await import("../src/node/process/launchers.ts")) as unknown as {
-    launcherFor(o: CheckedProcessOptions, host: HostFacts, layout: SystemLayout): Launcher;
-  };
+const loadLaunchers = () => import("../src/node/process/launchers.ts");
 const loadSpawn = () => import("../src/node/process/spawn.ts");
 const loadBwrapHost = () => import("../src/node/process/bubblewrap.ts");
 const loadProof = () => import("../src/node/process/proof.ts");
-const spawnX = async (spec: SpecX): Promise<SpawnedX> =>
-  (await loadSpawn()).spawnChild(spec as unknown as SpawnSpec) as SpawnedX;
+const spawnX = async (spec: SpawnSpec): Promise<Spawned> => (await loadSpawn()).spawnChild(spec);
 const classifyWith = async (
   o: StartOutcome,
   c: { shell: ShellInput; userNamespace: boolean; preset?: PresetInput },
-): Promise<readonly Refusal[]> =>
-  (await import("../src/process/start.ts")).classifyStart(o, c as never);
+): Promise<readonly Refusal[]> => (await import("../src/process/start.ts")).classifyStart(o, c);
 
 const W = process.env.RESTACT_BWRAP === "1";
 const WSKIP =
@@ -220,7 +207,7 @@ test(
     // The prefix is edited, the preset kept: the stand-in writes everything after itself, NUL-separated, and exits.
     const launcher: Launcher = { ...real, prefix: [...STAND_IN_DUMP, out] };
     assert.ok(launcher.preset, "the launcher under test is a preset launcher");
-    const spec: SpecX = {
+    const spec: SpawnSpec = {
       launcher,
       host: FAKE_HOST,
       mode: "test",
@@ -240,7 +227,7 @@ test(
       packageFiles: inside,
     };
     const { shellInputOf } = await loadSpawn();
-    assert.deepEqual(plain(shellInputOf(spec as unknown as SpawnSpec)), plain(input));
+    assert.deepEqual(plain(shellInputOf(spec)), plain(input));
 
     const sp = await spawnX(spec);
     await Promise.race([sp.exited, sleep(5_000)]);
@@ -319,6 +306,70 @@ for (const [label, payload, want] of STREAM_CASES) {
     },
   );
 }
+
+test(
+  "6b.C01 B1: a preset spawn with extraDescriptor gives the canary descriptor 3 as /dev/null",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    const real = launcherFor(checkProcessOptions({}), FAKE_HOST, LAYOUT);
+    const out = join(scratch, "fd3-link");
+    const launcher: Launcher = {
+      ...real,
+      prefix: ["/bin/sh", "-c", 'readlink /proc/self/fd/3 >"$0"', out],
+    };
+    assert.ok(launcher.preset);
+    const sp = await spawnX({
+      launcher,
+      host: FAKE_HOST,
+      mode: "test",
+      dataBytes: CANARY_DATA,
+      taskLimit: 32,
+      extraDescriptor: true,
+    });
+    try {
+      await Promise.race([sp.exited, sleep(5_000)]);
+      assert.equal(readFileSync(out, "utf8").trim(), "/dev/null");
+    } finally {
+      sp.killGroup();
+      await Promise.race([sp.exited.catch(() => undefined), sleep(1_000)]);
+    }
+  },
+);
+
+test(
+  "6b.C01 B1: a status stream of about 400 KiB is malformed, answered within 5 s, and does not hold the outer",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    const real = launcherFor(checkProcessOptions({}), FAKE_HOST, LAYOUT);
+    // A fixed 2,000 lines of 200 bytes, past the socket buffer: a reader that stops reading blocks the writer here.
+    const launcher: Launcher = {
+      ...real,
+      prefix: [
+        "/bin/sh",
+        "-c",
+        'i=0; while [ "$i" -lt 2000 ]; do printf "%0199d\\n" 0 >&4; i=$((i+1)); done',
+      ],
+    };
+    assert.ok(launcher.preset);
+    const sp = await spawnX({
+      launcher,
+      host: FAKE_HOST,
+      mode: "test",
+      dataBytes: CANARY_DATA,
+      taskLimit: 32,
+      extraDescriptor: false,
+    });
+    try {
+      const got = await Promise.race([sp.status(), sleep(5_000).then(() => "no answer in 5 s")]);
+      assert.deepEqual(plain(got), { k: "malformed" });
+    } finally {
+      sp.killGroup();
+      await Promise.race([sp.exited.catch(() => undefined), sleep(1_000)]);
+    }
+  },
+);
 
 // ---- 6b.C02: classifyStart with a status ---------------------------------------------------------------------------
 
@@ -636,10 +687,10 @@ test("6b.C10 pure: the ci job installs bubblewrap, prints its version and the Ap
 // ---- the W tests ----------------------------------------------------------------------------------------------------
 
 type Live = {
-  spawned: SpawnedX;
+  spawned: Spawned;
   started: Started;
   host: HostFacts;
-  spec: SpecX;
+  spec: SpawnSpec;
   taken: number; // the report events already handed out
 };
 
@@ -665,7 +716,7 @@ async function startOne(
   const { launcherFor } = await loadLaunchers();
   const launcher = launcherFor(checked, host, await layoutOf());
   assert.ok(launcher.preset, "launcherFor gives the default options a preset launcher");
-  const spec: SpecX = {
+  const spec: SpawnSpec = {
     launcher,
     host,
     mode: o.mode ?? "test",
@@ -822,12 +873,14 @@ test(
   },
 );
 
-// Every descriptor of a process as [number, link], read with readlink. At most 64 entries are read (a canary holds a few
-// dozen at most); an entry that vanishes between readdir and readlink is skipped, any other error propagates.
+// Every descriptor of a process as [number, link], read with readlink. A canary holds a few dozen at most, and more than 64
+// fails the test; an entry that vanishes between readdir and readlink is skipped, any other error propagates.
 function fdLinks(pid: number): [number, string][] {
   const dir = "/proc/" + String(pid) + "/fd";
   const out: [number, string][] = [];
-  for (const name of readdirSync(dir).slice(0, 64)) {
+  const names = readdirSync(dir);
+  assert.ok(names.length <= 64, dir + " holds " + String(names.length) + " entries");
+  for (const name of names) {
     try {
       out.push([Number(name), readlinkSync(dir + "/" + name)]);
     } catch (e) {
@@ -869,6 +922,18 @@ test(
           who + " (pid " + String(pid) + ") holds the status stream " + streamLink,
         );
       }
+      // The preset gives the canary the proof's descriptor 3, and the status stream (4) is not among the listed ones.
+      const cmd = readFileSync(p + "/cmdline", "latin1")
+        .split("\0")
+        .filter((a) => a !== "");
+      const listed = cmd.at(-1) ?? "";
+      assert.ok(
+        listed.startsWith("--restact-fds="),
+        "the last argument lists the descriptors: " + listed,
+      );
+      const fds = listed.slice("--restact-fds=".length).split(",");
+      assert.ok(fds.includes("3"), "descriptor 3 is listed: " + listed);
+      assert.ok(!fds.includes("4"), "descriptor 4 is not listed: " + listed);
       assert.throws(
         () => readlinkSync(p + "/fd/3"),
         { code: "ENOENT" },
@@ -1027,12 +1092,10 @@ test(
     const hostUserns = readHostUserns();
     const first = parseStatusStream(r.status);
     const innerStatus = parseStatusStream(r.stdout);
-    if (hostUserns.apparmorRestrict !== 1) {
-      assert.ok(
-        first.k === "ok" && first.childPid !== undefined,
-        "the first sandbox was made: " + r.status + r.stderr,
-      );
-    }
+    assert.ok(
+      first.k === "ok" && first.childPid !== undefined,
+      "the first sandbox was made: " + r.status + r.stderr,
+    );
     assert.ok(
       innerStatus.k === "ok" && innerStatus.childPid === undefined,
       "the inner bubblewrap made no namespace, so no child-pid: " + JSON.stringify(r.stdout),
@@ -1078,7 +1141,7 @@ test(
       const { shellInputOf } = await loadSpawn();
       const { readHostUserns } = await loadBwrapHost();
       const rs = await classifyWith(o, {
-        shell: shellInputOf(c.spec as unknown as SpawnSpec),
+        shell: shellInputOf(c.spec),
         userNamespace: c.host.userNamespace,
         preset: { status, host: readHostUserns() },
       });

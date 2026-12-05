@@ -79,7 +79,7 @@ jobs:
           tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/shellcheck" --strip-components=1
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
       # The limit shell's tests run the script under busybox too, and the bubblewrap preset's tests start /usr/bin/bwrap;
-      # the runner image carries neither (ADR 0024 section 6).
+      # the runner image has no bubblewrap and not always busybox (runner-images README, read 2026-12-04).
       - name: Install busybox and bubblewrap for the process executor's tests
         run: |
           sudo apt-get update

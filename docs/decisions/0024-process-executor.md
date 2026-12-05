@@ -282,7 +282,7 @@ goes into the error, and the README lists the versions CI ran. An absent file, a
 left, all measured, reject at startup with their own line, the first with how to install it. No user namespace because
 of AppArmor has its own line, chosen by `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` and the failure at the
 user-namespace step, never by bwrap's text. A setting that cannot be read is reported as unreadable and treated as
-the restricted case (1). It tells Ubuntu 24.04 from 26.04, where by reading a shipped profile makes
+the restricted case (1). The line tells Ubuntu 24.04 from 26.04, where by reading a shipped profile makes
 the sysctl moot, and names the per-binary `bwrap-userns-restrict` profile only if slice 8 shows the preset starts under
 it, never an unconfined profile or the machine-wide sysctl. Where by reading the preset cannot start, with a bubblewrap
 before 0.8.0 (Ubuntu 22.04, Debian 11, RHEL 9) or in default Docker, the line names the uid preset (with `--init`) or a
@@ -296,7 +296,7 @@ bound writable, and could `chmod` `/dev/null` and `/dev/urandom` closed to the m
 could also write `kernel/modprobe`, whose program the kernel runs as root (source). Such a host takes a uid of its own,
 the uid preset (not measured there) or an opt-out.
 
-What was measured in the preset, without `--unshare-cgroup` and `--disable-userns`, which are not run, and in its
+What was measured in the preset, without `--unshare-cgroup` and `--disable-userns`, which are not run then, and in its
 reference form is in #247.
 
 In the uid preset a child runs as the uid of its slot, on the host's own paths, with an empty environment:
@@ -489,6 +489,8 @@ its limit free. The stack limit's figures are from 2026-12-04, a GitHub-hosted r
 the same machine at 8 MiB: five thread stacks at 16 MiB count 40 MiB more than at 8 MiB (computed from libuv's and
 Node's sources), and 37 to 40 MiB more were measured on Node 24 and 35 to 42 on Node 22.
 
+The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/stackumi/restact-js/issues/506).
+
 ## What slice 8 checks
 
 | Assumption                                                                                                                                                                                     | If it fails                                                                                     |
@@ -610,12 +612,12 @@ cost.
 
 Proposed here and not ruled. Questions 2 and 4 carry this record's own recommendations.
 
-| Proposal                                                                                | Where            |
-| --------------------------------------------------------------------------------------- | ---------------- |
-| `uidBase`, `containment`: names; `taskLimit` from 16 to 1024                            | sections 1, 4, 5 |
-| `"uid"` by name, no fallback between presets                                            | section 4        |
-| refusal `code`s and catalogue                                                           | section 4        |
-| `-f` 0 in the limit shell, if slice 8 passes it                                         | sections 2, 5    |
-| the uid range and the helper's details (ruling 15)                                      | sections 7, 8    |
-| `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names                                | slice 8          |
-| `RESTACT_BWRAP=1`: the gate of the bubblewrap tests; CI installs bubblewrap and sets it | slice 6b         |
+| Proposal                                                     | Where            |
+| ------------------------------------------------------------ | ---------------- |
+| `uidBase`, `containment`: names; `taskLimit` from 16 to 1024 | sections 1, 4, 5 |
+| `"uid"` by name, no fallback between presets                 | section 4        |
+| refusal `code`s and catalogue                                | section 4        |
+| `-f` 0 in the limit shell, if slice 8 passes it              | sections 2, 5    |
+| the uid range and the helper's details (ruling 15)           | sections 7, 8    |
+| `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |
+| `RESTACT_BWRAP`: name                                        | slice 6b         |

@@ -5,7 +5,12 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
-import { type BwrapStatus, insidePath, parseStatusStream } from "../../process/bubblewrap.ts";
+import {
+  type BwrapStatus,
+  insidePath,
+  parseStatusStream,
+  STATUS_FD,
+} from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
 import type { StartOutcome } from "../../process/start.ts";
@@ -57,7 +62,7 @@ export const HELLO_MS = 10_000;
 // After the exit, how long the host waits for the pipes to close so the last stderr bytes arrive; a descendant that
 // keeps a pipe open cannot hold the caller.
 const DRAIN_MS = 200;
-// What the outer writes is a few small objects; the host keeps one byte more than this to tell a longer stream.
+// What the outer writes is a few small objects; the host keeps this many bytes of the stream and counts the rest.
 const STATUS_MAX_BYTES = 4096;
 
 let limitShell: string | undefined;
@@ -107,11 +112,13 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   const preset = s.launcher.preset !== undefined;
   // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
   const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
-  // A preset's status stream is descriptor 4, so descriptor 3 is filled (with /dev/null) whether or not the proof's is
-  // wanted. The limit shell lists every descriptor it inherits and the child closes them before its first byte.
+  // A preset's status stream is descriptor 4. Descriptor 3 is the proof's /dev/null when it is wanted and is left closed
+  // otherwise ("ignore"); the limit shell lists every descriptor it inherits and the child closes them before its first byte.
   const stdio: (number | "pipe" | "ignore")[] = ["pipe", "pipe", "pipe"];
-  if (preset) stdio.push(extra ?? "ignore", "pipe");
-  else if (extra !== undefined) stdio.push(extra);
+  if (preset) {
+    stdio[3] = extra ?? "ignore";
+    stdio[STATUS_FD] = "pipe";
+  } else if (extra !== undefined) stdio.push(extra);
   let proc: ReturnType<typeof spawn>;
   try {
     // An argv array and no shell: no value is ever interpolated into a command line.
@@ -138,7 +145,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
 
   // The status stream is read as it arrives and never blocks the host or the outer: bytes past the bound are counted and
   // dropped, so a stream cannot hold the outer on a full pipe.
-  const statusStream = preset ? (proc.stdio[4] as Readable | null | undefined) : undefined;
+  const statusStream = preset ? (proc.stdio[STATUS_FD] as Readable | null | undefined) : undefined;
   if (preset && !statusStream) {
     try {
       process.kill(-pid, "SIGKILL");
@@ -154,7 +161,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     statusStream.on("error", noop);
     statusStream.on("data", (chunk: Buffer) => {
       statusSeen += chunk.length;
-      const room = STATUS_MAX_BYTES + 1 - statusKept;
+      const room = STATUS_MAX_BYTES - statusKept;
       if (room <= 0) return;
       const part = chunk.length <= room ? chunk : chunk.subarray(0, room);
       statusHead.push(Buffer.from(part));
@@ -213,8 +220,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     exited,
     status: () =>
       exited.then(() => {
-        // Closed on every path: the exit has waited for the stream to end or for the drain window, and a descendant that
-        // kept the descriptor open cannot hold the host.
+        // Closed here once the exit is known; on a path that never asks, the outer's exit ends it.
         statusStream?.destroy();
         return statusNow();
       }),
@@ -253,7 +259,7 @@ export function awaitStart(
   const events: FromCanary[] = [];
   let settle: (r: StartOutcome) => void = noop;
   let settled = false;
-  // After a breach the channel is not read again: a flood from a hostile child adds no second breach and costs nothing.
+  // After a breach the channel is not read again: a flood from a hostile child adds no second breach and costs no memory.
   let breached = false;
   const outcome = new Promise<StartOutcome>((resolve) => {
     settle = (r) => {

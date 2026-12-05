@@ -185,6 +185,21 @@ const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redire
 // Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
 const formDecode = (raw: string) => new URLSearchParams(`x=${raw}`).get("x") as string;
 
+// URLSearchParams replaces bytes that are not UTF-8 with U+FFFD, which would deploy a route (or store text) the
+// deployer never sent; the path grammar refuses a definition pattern that is not well-formed text. A malformed
+// escape such as %zz is not bytes and stays literal, as form decoding leaves it.
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+function isUtf8Param(raw: string): boolean {
+  try {
+    for (const run of raw.replace(/\+/g, " ").match(/(?:%[0-9a-fA-F]{2})+/g) ?? []) {
+      utf8Strict.decode(Uint8Array.from(run.slice(1).split("%"), (h) => Number.parseInt(h, 16)));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // A parameter's value still percent-encoded; the caller has refused a repeated name already.
 function rawParam(url: string, name: string): string | undefined {
   for (const pair of new URL(url).search.slice(1).split("&")) {
@@ -980,6 +995,15 @@ async function modules(
   const anon = refuseAnon(ctx, p);
   if (anon) return anon;
 
+  for (const pair of new URL(req.url).search.slice(1).split("&")) {
+    const eq = pair.indexOf("=");
+    const key = eq < 0 ? pair : pair.slice(0, eq);
+    if (!isUtf8Param(key)) return bad("name", "a parameter name is not valid UTF-8");
+    if (eq >= 0 && !isUtf8Param(pair.slice(eq + 1))) {
+      const k = formDecode(key);
+      return bad(k, `parameter ${k} is not valid UTF-8`);
+    }
+  }
   const q = new URL(req.url).searchParams;
   const seen = new Set<string>();
   for (const k of q.keys()) {

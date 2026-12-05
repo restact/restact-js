@@ -635,7 +635,6 @@ function webhookParams(
       : bad("verify_secret", "parameter verify_secret needs verify");
   }
   if (v === "none") {
-    // Open: an open question on #76 (Q5): none on an ungated verb is a no-op, with a secret a 400, and it drops http with the gate.
     return s === null
       ? { mode: "none" }
       : bad("verify_secret", "parameter verify_secret is not used with verify=none");
@@ -688,7 +687,6 @@ const withoutVerify = (h: unknown): Record<string, Json> | undefined => {
 };
 
 // Items 1 (the part that reads the stored policy) and 4 over the verify a record is about to hold or keep.
-// Open: an open question on #76 (Q2): these run after VALIDATE, which ADR 0015 puts before any store call.
 async function keepChecks(
   ctx: VerbsCtx,
   p: Principal,
@@ -713,20 +711,24 @@ async function gateOf(
   a: { kind: string; http: HttpDecl | Response; httpParam: boolean },
   cur: VerbRecord | undefined,
   policy: ObjectPolicy | undefined,
-): Promise<Response | { httpVerb: Record<string, Json> | undefined; listed: number }> {
+): Promise<
+  Response | { httpVerb: Record<string, Json> | undefined; listed: number; kept?: string[] }
+> {
   const http = (a.http instanceof Response ? undefined : a.http) as
     | Record<string, Json>
     | undefined;
   let scheme: Scheme;
   let secret: string;
   let base: Record<string, Json> | undefined;
+  let keptNames: string[] | undefined;
   if (hook.mode === "set") {
     ({ scheme, secret } = hook);
     base = http;
   } else if (hook.mode === "absent" && typeof cv === "object") {
     // A replacement that omits verify keeps the scheme, the reference and the HTTP declaration (ADR 0032 section 4).
-    // Open: an open question on #76 (Q8): the response does not name what was kept.
     ({ scheme, secret } = cv);
+    // ADR 0032: the answer names what was kept; http is named only when the replacement left it out.
+    keptNames = a.httpParam ? ["verify", "verify_secret"] : ["http", "verify", "verify_secret"];
     if (a.httpParam && !http) return bad("http", "a webhook verb must be deployed with http=true");
     base = a.httpParam
       ? http
@@ -748,7 +750,11 @@ async function gateOf(
   const ok = await keepChecks(ctx, p, routeKey(route), owner, policy, { scheme, secret });
   if (ok instanceof Response) return ok;
   const verify: StoredVerify = { scheme, secret, acceptedBy: p.sub as string };
-  return { httpVerb: { ...base, verify } as Record<string, Json>, listed: ok.listed };
+  return {
+    httpVerb: { ...base, verify } as Record<string, Json>,
+    listed: ok.listed,
+    ...(keptNames ? { kept: keptNames } : {}),
+  };
 }
 
 type Component = {
@@ -1213,6 +1219,7 @@ async function modules(
         : undefined;
     if (held) return held;
     let warnings: string[] | undefined;
+    let keptNames: string[] | undefined;
     if (ctx.webhooks) {
       const gate = await gateOf(
         ctx,
@@ -1227,6 +1234,7 @@ async function modules(
       if (gate instanceof Response) return gate;
       decl.httpVerb = gate.httpVerb;
       if (gate.listed > 1) warnings = [SHARED_SECRET_WARNING];
+      keptNames = gate.kept;
       if (gate.httpVerb === undefined) delete decl.httpVerb;
     }
     const refusedGraph = await resolveGraph();
@@ -1246,7 +1254,14 @@ async function modules(
     return {
       write: rec,
       status: cur ? 200 : 201,
-      body: warnings ? { ...metaOf(rec, ctx), warnings } : metaOf(rec, ctx),
+      body:
+        warnings || keptNames
+          ? {
+              ...metaOf(rec, ctx),
+              ...(warnings ? { warnings } : {}),
+              ...(keptNames ? { kept: keptNames } : {}),
+            }
+          : metaOf(rec, ctx),
       ...(built ? { afterWrite: built.put } : {}),
       ...(bound.anchor ? { anchor: bound.anchor } : {}),
     };
@@ -1354,6 +1369,7 @@ async function verbPath(
       }
       // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
       const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
+      let keptOnPut: string[] | undefined;
       if (cv === "unreadable") return unavailable(ctx.dl);
       const held = cur && (!ctx.webhooks || cv === "malformed") ? verifyHeld(cur, ctx) : undefined;
       if (held) return held;
@@ -1363,8 +1379,9 @@ async function verbPath(
         if (p.sub !== cur.owner) return forbidden(ctx);
         const broken = keptRecordInvariants(cur);
         if (broken) return broken;
-        const kept = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
-        if (kept instanceof Response) return kept;
+        const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
+        if (checked instanceof Response) return checked;
+        keptOnPut = ["http", "verify", "verify_secret"];
       }
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
@@ -1424,7 +1441,9 @@ async function verbPath(
       return {
         write: kept(rec, cv, p),
         status: cur ? 200 : 201,
-        body: metaOf(kept(rec, cv, p), ctx),
+        body: keptOnPut
+          ? { ...metaOf(kept(rec, cv, p), ctx), kept: keptOnPut }
+          : metaOf(kept(rec, cv, p), ctx),
         ...(built ? { afterWrite: built.put } : {}),
         ...(bound.anchor ? { anchor: bound.anchor } : {}),
       };

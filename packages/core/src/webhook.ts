@@ -49,6 +49,10 @@ const HEX_MAC = /^[0-9a-f]{64}$/;
 const B64_MAC = /^[A-Za-z0-9+/]{43}=$/;
 const B64_PADDED = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
+// ADR 0032: a byte outside visible ASCII, space and tab in a stripe or standard-webhooks field is malformed, ignored
+// elements included; the scheme registry and restactd use the same byte set.
+const FIELD_BYTES = /^[\t\x20-\x7e]*$/;
+
 const bad = (reason: FieldReason): FieldResult => ({ ok: false, reason });
 
 // Headers.get joins repeated lines with ", ", and no scheme's value holds that sequence, so a field sent twice
@@ -108,7 +112,7 @@ export function parseFields(scheme: Scheme, headers: Headers, nowSecs: bigint): 
     case "stripe": {
       const value = field(headers, "Stripe-Signature");
       if (value === null) return bad("missing-header");
-      if (value === undefined) return bad("malformed-header");
+      if (value === undefined || !FIELD_BYTES.test(value)) return bad("malformed-header");
       let ts: string | undefined;
       let v1 = 0;
       const candidates: Uint8Array[] = [];
@@ -137,8 +141,7 @@ export function parseFields(scheme: Scheme, headers: Headers, nowSecs: bigint): 
       const sig = field(headers, "webhook-signature");
       if (id === null || ts === null || sig === null) return bad("missing-header");
       if (id === undefined || ts === undefined || sig === undefined) return bad("malformed-header");
-      // The id is signed as the bytes the sender wrote; a runtime hands them over one char per byte.
-      if (id === "" || !TIMESTAMP.test(ts) || [...id].some((c) => c.charCodeAt(0) > 0xff)) {
+      if (id === "" || !TIMESTAMP.test(ts) || !FIELD_BYTES.test(id) || !FIELD_BYTES.test(sig)) {
         return bad("malformed-header");
       }
       let v1 = 0;
@@ -158,10 +161,6 @@ export function parseFields(scheme: Scheme, headers: Headers, nowSecs: bigint): 
       return { ok: true, parsed: { scheme, timestampText: ts, timestamp: t, id, candidates } };
     }
   }
-}
-
-function latin1(s: string): Uint8Array {
-  return Uint8Array.from(s, (c) => c.charCodeAt(0));
 }
 
 function concat(...parts: Uint8Array[]): Uint8Array {
@@ -184,7 +183,7 @@ export function signedContent(parsed: Parsed, body: Uint8Array): Uint8Array {
     case "slack":
       return concat(enc.encode("v0:"), t, enc.encode(":"), body);
     case "standard-webhooks":
-      return concat(latin1(parsed.id ?? ""), enc.encode("."), t, enc.encode("."), body);
+      return concat(enc.encode(parsed.id ?? ""), enc.encode("."), t, enc.encode("."), body);
   }
 }
 

@@ -11,9 +11,16 @@ const CODES = [
   "mem-available",
   "host-pid-namespace",
   "host-file-unreadable",
+  "host-pid-one",
   "path-chars",
   "cgroup-pids",
   "cgroup-oom-group",
+  "bwrap-absent",
+  "bwrap-options",
+  "bwrap-layout",
+  "bwrap-userns",
+  "bwrap-apparmor",
+  "bwrap-setup",
   "reach-self-signal",
   "reach-self-environ",
   "reach-dev-null-write",
@@ -42,6 +49,7 @@ const CODES = [
   "shell-limits",
   "shell-cd",
   "shell-usage",
+  "shell-report-cut",
   "canary-start",
   "task-limit",
   "canary-hello",
@@ -53,7 +61,9 @@ const CODES = [
   "proof-memory-unlimited",
   "proof-canary-lost",
   "proof-identity",
+  "bwrap-init",
   "proof-end",
+  "proof-reap",
   "proof-descriptors",
   "proof-environment",
   "proof-limits",
@@ -82,6 +92,7 @@ type ValuesByCode = {
   "host-file-unreadable":
     | { path: Scalar; reason: Exclude<HostFileReason, "permission" | "io-error"> }
     | { path: Scalar; reason: "permission" | "io-error"; errno: Scalar };
+  "host-pid-one": { hostPid: Scalar };
   "path-chars": { path: Scalar };
   "cgroup-pids": {
     cgroup: Scalar;
@@ -105,6 +116,12 @@ type ValuesByCode = {
     fitMaxProcesses?: Scalar;
     fitMemoryLimitBytes?: Scalar;
   };
+  "bwrap-absent": { path: Scalar; found: Scalar };
+  "bwrap-options": { status: Scalar; version: Scalar };
+  "bwrap-layout": { path: Scalar; found: Scalar };
+  "bwrap-userns": { status: Scalar; maxUserNamespaces: Scalar };
+  "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
+  "bwrap-setup": { status: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
   "reach-dev-null-write": { control: Scalar; path: Scalar };
@@ -133,6 +150,7 @@ type ValuesByCode = {
   "shell-limits": { limit: Scalar; want: Scalar; soft: Scalar; hard: Scalar };
   "shell-cd": Record<string, never>;
   "shell-usage": { reason: Scalar };
+  "shell-report-cut": { listed: Scalar; bytes: Scalar };
   "canary-start": { status: Scalar; step: Scalar };
   "task-limit": { taskLimit: Scalar; status: Scalar; ownUserNamespace: YesNo };
   "canary-hello": { reason: Scalar };
@@ -144,7 +162,9 @@ type ValuesByCode = {
   "proof-memory-unlimited": { reached: Scalar; stop: Scalar; limit: Scalar };
   "proof-canary-lost": { canary: Scalar; status: Scalar };
   "proof-identity": { id: Scalar; matches: Scalar; nspid: Scalar };
+  "bwrap-init": { childPid: Scalar; check: Scalar };
   "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
+  "proof-reap": { pid: Scalar; waitMs: Scalar };
   "proof-descriptors": { descriptor: Scalar };
   "proof-environment": { count: Scalar; names: Scalar };
   "proof-limits": { limit: Scalar; wanted: Scalar; soft: Scalar; hard: Scalar };
@@ -270,6 +290,9 @@ function hostFileReason(v: object): HostFileReason {
   return r as HostFileReason;
 }
 
+const INIT_FIX =
+  "start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`";
+
 const hasErrno = (r: HostFileReason): boolean => r === "permission" || r === "io-error";
 
 const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
@@ -311,6 +334,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       (hasErrno(hostFileReason(v)) ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
     fix: (v) => HOST_FILE_FIX[hostFileReason(v)],
     optOut: "none",
+  },
+  "host-pid-one": {
+    cause: (v) =>
+      "the host's own pid in its pid namespace is " +
+      val(v, "hostPid") +
+      ", and a child's end needs a pid 1 other than the host",
+    fix: () => INIT_FIX + ", so that the host is not pid 1",
+    optOut: "launcher",
   },
   "path-chars": {
     cause: (v) => val(v, "path") + " holds white space or a backslash",
@@ -363,6 +394,64 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " or memoryLimitBytes" +
       fit(v, "fitMemoryLimitBytes", "at most", true),
     optOut: "none",
+  },
+  "bwrap-absent": {
+    cause: (v) =>
+      "the bubblewrap preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
+    fix: () =>
+      "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset",
+    optOut: "launcher",
+  },
+  "bwrap-options": {
+    cause: (v) =>
+      "bubblewrap refused the preset's options with " +
+      val(v, "status") +
+      ", and its version reads " +
+      val(v, "version"),
+    fix: () =>
+      "install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead",
+    optOut: "launcher",
+  },
+  "bwrap-layout": {
+    cause: (v) =>
+      "the system path " +
+      val(v, "path") +
+      " is " +
+      val(v, "found") +
+      "; /bin, /lib and /lib64 must be links into /usr, and /usr/bin, /usr/lib and /usr/lib64 must be a directory or a link; any of the six may be absent",
+    fix: () =>
+      "make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there",
+    optOut: "launcher",
+  },
+  "bwrap-userns": {
+    cause: (v) =>
+      "bubblewrap made no user namespace (" +
+      val(v, "status") +
+      "), and the host's limit of user namespaces is " +
+      val(v, "maxUserNamespaces"),
+    fix: () =>
+      "run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace)",
+    optOut: "launcher",
+  },
+  "bwrap-apparmor": {
+    cause: (v) =>
+      "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is " +
+      val(v, "sysctl") +
+      (scalar(v, "release") === "other" ? "" : " on " + val(v, "release")),
+    // Ubuntu 26.04 is named only where the release is 24.04; no profile is advised.
+    fix: (v) =>
+      "use the uid preset with an init (`--init`, `initProcessEnabled`)" +
+      (scalar(v, "release") === "ubuntu 24.04" ? ", or Ubuntu 26.04" : ""),
+    optOut: "launcher",
+  },
+  "bwrap-setup": {
+    cause: (v) =>
+      "bubblewrap made its namespaces and its command did not run to an exit (" +
+      val(v, "status") +
+      ")",
+    fix: () =>
+      "read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset",
+    optOut: "launcher",
   },
   "reach-self-signal": {
     cause: (v) => control(v, "signal 0 to the shell's own pid did not succeed"),
@@ -545,6 +634,17 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: undefined,
     optOut: "none",
   },
+  "shell-report-cut": {
+    cause: (v) =>
+      "the limit shell's report was cut: the host kept " +
+      val(v, "bytes") +
+      " bytes, which list " +
+      val(v, "listed") +
+      " refusals, and the shell reported more",
+    fix: () =>
+      "resolve the refusals listed in this error and start again; the shell reported more of them than the host kept",
+    optOut: "none",
+  },
   "canary-start": {
     cause: (v) =>
       "the first child ended before its hello: " + val(v, "status") + " at step " + val(v, "step"),
@@ -554,15 +654,15 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "task-limit": {
     cause: (v) =>
-      "Node did not run under a taskLimit of " +
-      val(v, "taskLimit") +
-      ": the child ended with " +
+      "the child ended before its hello with " +
       val(v, "status") +
-      ", and the host has " +
+      " under a taskLimit of " +
+      val(v, "taskLimit") +
+      ", and one possible cause is a limit too low for Node's threads; the host has " +
       (yes(v, "ownUserNamespace") ? "a" : "no") +
       " user namespace of its own",
     fix: () =>
-      "raise taskLimit, up to 1024; without a user namespace of its own, another container on this kernel may use the same uids and share the count",
+      "raise taskLimit, up to 1024, if the limit is the cause; without a user namespace of its own, another container on this kernel may use the same uids and share the count",
     optOut: "launcher",
   },
   "canary-hello": {
@@ -661,6 +761,17 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "run the children in the host's pid namespace or one below it, under a /proc the host reads",
     optOut: "none",
   },
+  "bwrap-init": {
+    cause: (v) =>
+      "the process " +
+      val(v, "childPid") +
+      ", which bubblewrap's status names as the sandbox's init, failed the host's check " +
+      val(v, "check") +
+      " in its own /proc",
+    fix: () =>
+      "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
+    optOut: "launcher",
+  },
   "proof-end": {
     cause: (v) =>
       "the process " +
@@ -673,6 +784,18 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: () =>
       "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
     optOut: "none",
+  },
+  "proof-reap": {
+    cause: (v) =>
+      "the process " +
+      val(v, "pid") +
+      " was still in the host's /proc " +
+      val(v, "waitMs") +
+      " ms after the idle canary's init was killed",
+    fix: () =>
+      INIT_FIX +
+      "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes",
+    optOut: "launcher",
   },
   "proof-descriptors": {
     cause: (v) =>
@@ -717,7 +840,19 @@ const OPT_OUT_KIND: Record<Exclude<OptOut, "none">, string> = {
   privilege: "`uncontained: true` with no `launcher` or a preset",
 };
 const ROOT_HOST: readonly RefusalCode[] = ["reach-core-pattern", "reach-dev-null-owner"];
-const NO_WRAPPER: readonly RefusalCode[] = ["cgroup-pids", "task-limit"];
+const NO_WRAPPER: readonly RefusalCode[] = [
+  "cgroup-pids",
+  "task-limit",
+  "host-pid-one",
+  "bwrap-absent",
+  "bwrap-options",
+  "bwrap-layout",
+  "bwrap-userns",
+  "bwrap-apparmor",
+  "bwrap-setup",
+  "bwrap-init",
+  "proof-reap",
+];
 function optOutLine(code: RefusalCode, o: OptOut): string {
   if (o === "none") return "Opt-out: none clears this.";
   return (

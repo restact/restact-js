@@ -403,6 +403,16 @@ this section says what holds now and where the code is.
   to a prefix of at most 4,096 UTF-8 bytes on a code point boundary and is not escaped, so a shorter message passes
   unchanged. `given` and `minted` are decided on the whole message first. In
   process a verb's own message is passed whole. The cut is `cutMessage` in `packages/runner/src/dispatch.ts`.
+- Sections 3 and 5, a breach before ready ([#352](https://github.com/stackumi/restact-js/issues/352)): section 3 ends an
+  executor that breaks the protocol and fails its call `host-error`, and the section 5 table says the same. An executor
+  that breaks the protocol before it has reported ready is a failed start instead. `onMessage` in
+  `packages/runner/src/scheduler.ts` sends a breach verdict on a slot whose ready has not resolved to `breachAtStart`:
+  the backoff is entered first, then `protocol-breach`, `start-failed` (classification `protocol-breach`) and
+  `backoff-entered` go out, no replacement starts at once, and the call is `unavailable` with nothing run and
+  `retryAfterMs`. A call whose executor made a bridge request first is `host-error`, since the request may have
+  written. The ladder resets only when ready resolves, not on the first message of any kind, and the thread executor
+  (`packages/runner/src/node/thread.ts`) resolves ready only for a first message that is `{ t: "ready" }`. A breach after
+  ready is as section 3 says.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
 

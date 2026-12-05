@@ -83,6 +83,9 @@ so the example runs from a checkout of this repository.
   ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
   ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
 
+[`examples/two-principal-node`](examples/two-principal-node) runs a core on the Node pool with two callers, one verb
+and the data each caller's policies admit (a public note reaches both, but only its owner may bind a verb under it).
+
 ## Status
 
 Private and pre-release. Nothing is published on npm, and the packages have no stable public API yet.

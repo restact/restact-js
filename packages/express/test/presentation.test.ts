@@ -1,38 +1,27 @@
-// Black-box check of the presentation extension (restact-js#531) through the Express adapter; the core tests own the rules.
+// Express passes the core's verb-output headers through unchanged for a view's produces (restact-js#531). The rules
+// themselves are owned and tested in packages/core/test/presentation.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { anchored, BASE, listen, MAJORS, rig } from "./harness.ts";
 
 const UI = "application/vnd.restact.ui+json";
-const q = (kind: string) =>
-  `verb=${encodeURIComponent("library:homeView")}&kind=${kind}&produces=${encodeURIComponent(UI)}`;
 
 for (const [name, ex] of MAJORS) {
-  describe(`${name}: presentation verbs over HTTP`, () => {
-    it("refuses kind=action and accepts kind=function, then tags, serves and hardens the view", async () => {
+  describe(`${name}: view response headers`, () => {
+    it("passes Content-Type, nosniff and the CSP through, with no attachment", async () => {
       const r = rig(ex);
       const s = await listen(r.app);
       try {
         await anchored(s.origin, "library:homeView");
-        const deploy = (kind: string) =>
-          fetch(`${s.origin}${BASE}/v1/modules?${q(kind)}`, {
+        const dep = await fetch(
+          `${s.origin}${BASE}/v1/modules?verb=${encodeURIComponent("library:homeView")}&kind=function&produces=${encodeURIComponent(UI)}`,
+          {
             method: "POST",
             headers: { "content-type": "text/javascript" },
             body: "export default () => 1",
-          });
-        assert.equal((await deploy("action")).status, 400);
-        assert.equal((await deploy("function")).status, 201);
-
-        const doc = (await (await fetch(`${s.origin}${BASE}/.well-known/restact`)).json()) as {
-          service: { features: string[] };
-          verbs: { route: string; verb: { role?: string } }[];
-        };
-        assert.ok(doc.service.features.includes("presentation-verbs"));
-        assert.equal(
-          doc.verbs.find((v) => v.route.endsWith("library:homeView"))?.verb.role,
-          "view",
+          },
         );
-
+        assert.equal(dep.status, 201, await dep.clone().text());
         const res = await fetch(`${s.origin}${BASE}/v1/library:homeView`);
         assert.equal(res.status, 200);
         assert.equal(res.headers.get("content-type"), UI);

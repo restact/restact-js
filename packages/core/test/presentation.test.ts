@@ -86,6 +86,15 @@ describe("a verb descriptor's role (draft §Discovery)", () => {
   }
 });
 
+// The role follows the MUST: only a kind=function verb is a view, so a stored action is not one.
+describe("a stored kind=action record producing the UI type", () => {
+  it('is not tagged "view"', async () => {
+    const r = rig();
+    await putRaw(r, "library:homeView", { declarations: { kind: "action", produces: UI } });
+    assert.notEqual(await roleOf(r, "library:homeView"), "view");
+  });
+});
+
 describe("a deploy producing the UI type must be kind=function (draft §Conformance requirements)", () => {
   const refused = async (res: Response, r: ReturnType<typeof rig>) => {
     const body = await assertProblem(res, 400, "invalid-input");

@@ -44,8 +44,8 @@ What the draft requires of a server that honors `Idempotency-Key`:
   `invocation-write-scope` (ADR 0035, 2026-12-04): the ledger stores the response with the field applied, a replay sets
   it from the record, and a repeat with another scope replays.
 
-No feature token says that a server honors the header (SQ6 below). The conformance check `REC/IDEM-01` skips on
-restact-js today with "the repeat re-executed" (ADR 0008).
+Before this decision no feature token said that a server honors the header, and the conformance check `REC/IDEM-01`
+skipped on restact-js with "the repeat re-executed" (ADR 0008). SQ6 below records the token since registered.
 
 What main does: `answer` in `invoke.ts` never reads `Idempotency-Key` (ADR 0009 section 6). No store keeps a
 record of a request. The core README tells a verb to make itself safe to retry, and #243 settled that as the release
@@ -308,7 +308,8 @@ single-statement driver is enough.
 
 ### 8. Discovery and conformance
 
-Nothing is advertised: no token exists (SQ6). The conformance harness (ADR 0008) configures `idempotency` with the
+With `idempotency` set, discovery advertises `idempotency-key` (SQ6); without it the token is absent, since the core
+then ignores the header. The conformance harness (ADR 0008) configures `idempotency` with the
 store it already uses, and `REC/IDEM-01` moves from the skip list to the expected passes.
 
 ### 9. Options
@@ -376,10 +377,9 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
 
 ## Open questions
 
-- SQ6 (plan section 6, optional), filed as stackumi/restact#235: no
-  feature token tells a client that a server honors `Idempotency-Key`. Proposed: register `idempotency-key`
-  (provisional) for "the server honors Idempotency-Key as the taxonomy section requires". restact-js does not wait for
-  it, and advertises `idempotency-key` once the token is registered.
+- SQ6 (plan section 6, optional), stackumi/restact#235: the token `idempotency-key` (provisional) tells a client that
+  a server honors `Idempotency-Key` as the taxonomy section requires. The core advertises it with `idempotency`
+  (section 8).
 - Accepted (Nathan, 2026-11-29), no spec change: the limits of section 5 (1024 entries and 16 MiB per caller, 65536
   entries and 256 MiB in total, `maxResultBytes` 1 MiB with eviction above it), the `400` for a malformed key
   (section 2) and the bounded overshoot on Postgres (section 7).

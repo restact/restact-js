@@ -28,6 +28,12 @@
     },
     "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/self/status\": \"permission\" (\"EACCES\").\nFix: let the host's uid read that file.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
   },
+  "host-pid-one": {
+    "values": {
+      "hostPid": 1
+    },
+    "text": "restact: the process pool did not start (host-pid-one).\nCause: the host's own pid in its pid namespace is 1, and a child's end needs a pid 1 other than the host.\nFix: start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`, so that the host is not pid 1.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#host-pid-one"
+  },
   "path-chars": {
     "values": {
       "path": "/opt/my app/node"
@@ -61,6 +67,48 @@
       "fitMemoryLimitBytes": 1005700096
     },
     "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses 9 times memoryLimitBytes 1073741824 bytes (1024 MiB) plus 64 MiB each, plus maxQueuedBytes 8388608 bytes (8 MiB), is 10276044800 bytes (9800 MiB), more than the smaller of MemAvailable, 11123456789 bytes (10608.2 MiB), and the room that memory.max leaves, 9663676416 bytes (9216 MiB).\nFix: use a host cgroup with memory.oom.group 0 (the kubelet's `singleProcessOOMKill: true`); failing that, lower maxProcesses (at most 8 fits) or memoryLimitBytes (at most 1005700096 bytes (959.1 MiB) fits).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
+  },
+  "bwrap-absent": {
+    "values": {
+      "path": "/usr/bin/bwrap",
+      "found": "absent"
+    },
+    "text": "restact: the process pool did not start (bwrap-absent).\nCause: the bubblewrap preset needs the file \"/usr/bin/bwrap\", which is \"absent\".\nFix: install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-absent"
+  },
+  "bwrap-options": {
+    "values": {
+      "status": "exit 1",
+      "version": "bubblewrap 0.6.1"
+    },
+    "text": "restact: the process pool did not start (bwrap-options).\nCause: bubblewrap refused the preset's options with \"exit 1\", and its version reads \"bubblewrap 0.6.1\".\nFix: install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-options"
+  },
+  "bwrap-layout": {
+    "values": {
+      "path": "/lib64",
+      "found": "link to /opt/lib"
+    },
+    "text": "restact: the process pool did not start (bwrap-layout).\nCause: the system path \"/lib64\" is \"link to /opt/lib\"; /bin, /lib and /lib64 must be links into /usr, and /usr/bin, /usr/lib and /usr/lib64 must be a directory or a link; any of the six may be absent.\nFix: make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-layout"
+  },
+  "bwrap-userns": {
+    "values": {
+      "status": "no child-pid",
+      "maxUserNamespaces": 0
+    },
+    "text": "restact: the process pool did not start (bwrap-userns).\nCause: bubblewrap made no user namespace (\"no child-pid\"), and the host's limit of user namespaces is 0.\nFix: run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace).\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-userns"
+  },
+  "bwrap-apparmor": {
+    "values": {
+      "sysctl": 1,
+      "release": "ubuntu 24.04"
+    },
+    "text": "restact: the process pool did not start (bwrap-apparmor).\nCause: bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is 1 on \"ubuntu 24.04\".\nFix: use the uid preset with an init (`--init`, `initProcessEnabled`), or Ubuntu 26.04.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-apparmor"
+  },
+  "bwrap-setup": {
+    "values": {
+      "status": "no exit-code"
+    },
+    "raw": "bwrap: Can't mount proc on /newroot/proc: Operation not permitted",
+    "text": "restact: the process pool did not start (bwrap-setup).\nCause: bubblewrap made its namespaces and its command did not run to an exit (\"no exit-code\").\nFix: read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-setup\nRaw: \"bwrap: Can't mount proc on /newroot/proc: Operation not permitted\""
   },
   "reach-self-signal": {
     "values": {
@@ -245,7 +293,7 @@
       "value": 393216
     },
     "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
-    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
   },
   "shell-limits": {
     "values": {
@@ -255,7 +303,7 @@
       "hard": 120
     },
     "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
-    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
+    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
   },
   "shell-cd": {
     "values": {},
@@ -268,6 +316,14 @@
     },
     "raw": "restact-limit/1 usage missing argument",
     "text": "restact: the process pool did not start (shell-usage).\nCause: the limit shell refused its own arguments (\"missing argument\"), which is an internal fault: report it with this text.\nFix: none known that keeps containment.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-usage\nRaw: \"restact-limit/1 usage missing argument\""
+  },
+  "shell-report-cut": {
+    "values": {
+      "listed": 89,
+      "bytes": 4096
+    },
+    "raw": "restact-limit/1 refuse package-read file=3",
+    "text": "restact: the process pool did not start (shell-report-cut).\nCause: the limit shell's report was cut: the host kept 4096 bytes, which list 89 refusals, and the shell reported more.\nFix: resolve the refusals listed in this error and start again; the shell reported more of them than the host kept.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-report-cut\nRaw: \"restact-limit/1 refuse package-read file=3\""
   },
   "canary-start": {
     "values": {
@@ -283,7 +339,8 @@
       "status": "signal SIGKILL",
       "ownUserNamespace": "no"
     },
-    "text": "restact: the process pool did not start (task-limit).\nCause: Node did not run under a taskLimit of 32: the child ended with \"signal SIGKILL\", and the host has no user namespace of its own.\nFix: raise taskLimit, up to 1024; without a user namespace of its own, another container on this kernel may use the same uids and share the count.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#task-limit"
+    "raw": "node: pthread_create: Resource temporarily unavailable",
+    "text": "restact: the process pool did not start (task-limit).\nCause: the child ended before its hello with \"signal SIGKILL\" under a taskLimit of 32, and one possible cause is a limit too low for Node's threads; the host has no user namespace of its own.\nFix: raise taskLimit, up to 1024, if the limit is the cause; without a user namespace of its own, another container on this kernel may use the same uids and share the count.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#task-limit\nRaw: \"node: pthread_create: Resource temporarily unavailable\""
   },
   "canary-hello": {
     "values": {
@@ -308,27 +365,36 @@
   },
   "proof-control": {
     "values": {
-      "reached": 402653184,
-      "controlBytes": 671088640,
+      "reached": 805306368,
+      "controlBytes": 1342177280,
       "died": "no"
     },
-    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 402653184 bytes (384 MiB) where it had to reach 1.25 times the limit, 671088640 bytes (640 MiB); it did not die.\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
+    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 805306368 bytes (768 MiB) where it had to reach 1.25 times the limit, 1342177280 bytes (1280 MiB); it did not die.\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
+  },
+  "proof-memory-start": {
+    "values": {
+      "start": 704643072,
+      "stop": 184549376,
+      "bandLow": 201326592,
+      "bandHigh": 939524096
+    },
+    "text": "restact: the process pool did not start (proof-memory-start).\nCause: a canary counts 704643072 bytes (672 MiB) of its data limit once its threads are up, which leaves 184549376 bytes (176 MiB) to grow, below the band of 0.5 times (the limit minus 512 MiB) to the limit, 201326592 bytes (192 MiB) to 939524096 bytes (896 MiB).\nFix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-start"
   },
   "proof-memory-low": {
     "values": {
       "reached": 100663296,
-      "bandLow": 201326592,
-      "bandHigh": 402653184
+      "bandLow": 268435456,
+      "bandHigh": 1073741824
     },
-    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band of 0.5 to 1 times the limit, 201326592 bytes (192 MiB) to 402653184 bytes (384 MiB).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
+    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band of 0.5 times (the limit minus 512 MiB) to the limit, 268435456 bytes (256 MiB) to 1073741824 bytes (1024 MiB).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
   },
   "proof-memory-unlimited": {
     "values": {
-      "reached": 1090519040,
-      "stop": 1073741824,
-      "limit": 536870912
+      "reached": 872415232,
+      "stop": 805306368,
+      "limit": 1073741824
     },
-    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
+    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 872415232 bytes (832 MiB), more than its stop of 805306368 bytes (768 MiB) or the limit of 1073741824 bytes (1024 MiB) allows, so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
   },
   "proof-canary-lost": {
     "values": {
@@ -345,6 +411,13 @@
     },
     "text": "restact: the process pool did not start (proof-identity).\nCause: the host found 0 processes for the child \"canary-2\" in its own /proc, where one is needed, and the child's NSpid line reads \"7731 1\".\nFix: run the children in the host's pid namespace or one below it, under a /proc the host reads.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-identity"
   },
+  "bwrap-init": {
+    "values": {
+      "childPid": 4243,
+      "check": "ppid"
+    },
+    "text": "restact: the process pool did not start (bwrap-init).\nCause: the process 4243, which bubblewrap's status names as the sandbox's init, failed the host's check \"ppid\" in its own /proc.\nFix: run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-init"
+  },
   "proof-end": {
     "values": {
       "pid": 7733,
@@ -352,6 +425,13 @@
       "waitMs": 1000
     },
     "text": "restact: the process pool did not start (proof-end).\nCause: the process 7733 was not ended within 1000 ms: the check \"gone\" failed.\nFix: use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-end"
+  },
+  "proof-reap": {
+    "values": {
+      "pid": 7735,
+      "waitMs": 1000
+    },
+    "text": "restact: the process pool did not start (proof-reap).\nCause: the process 7735 was still in the host's /proc 1000 ms after the idle canary's init was killed.\nFix: start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#proof-reap"
   },
   "proof-descriptors": {
     "values": {
@@ -373,6 +453,6 @@
       "soft": 1048576,
       "hard": 2097152
     },
-    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
+    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
   }
 }

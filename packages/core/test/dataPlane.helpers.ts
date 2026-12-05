@@ -157,6 +157,10 @@ export function rig(
     noAnchors?: boolean;
     // ADR 0030: the mediated secrets mount; unknown so the rig typechecks before CoreOptions names it.
     secrets?: unknown;
+    // ADR 0032: the webhook verification option; unknown so a test can pass a malformed one.
+    webhooks?: unknown;
+    // ADR 0029: the idempotency option; unknown so a test can pass a malformed one.
+    idempotency?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -214,6 +218,10 @@ export function rig(
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
     ...((over.secrets === undefined ? {} : { secrets: over.secrets }) as Partial<CoreOptions>),
+    ...((over.webhooks === undefined ? {} : { webhooks: over.webhooks }) as Partial<CoreOptions>),
+    ...((over.idempotency === undefined
+      ? {}
+      : { idempotency: over.idempotency }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),

@@ -267,6 +267,7 @@ a Web Worker driver on the same scheduler.
   request may land on another one, so it is advisory there. The tenant bound is held by the executors: a slot is named
   for the root principal, S per tenant (2, and 4 for the anonymous bucket), one tree per slot, and a Durable Object name
   is a global singleton, so the bound holds across isolates and locations. #301 gains a Workers half (#316).
+- Admission, the core half of #248 with #301, is [ADR 0036](0036-admission.md), accepted 2026-12-04.
 
 ### 9. Approaches
 
@@ -403,6 +404,16 @@ this section says what holds now and where the code is.
   to a prefix of at most 4,096 UTF-8 bytes on a code point boundary and is not escaped, so a shorter message passes
   unchanged. `given` and `minted` are decided on the whole message first. In
   process a verb's own message is passed whole. The cut is `cutMessage` in `packages/runner/src/dispatch.ts`.
+- Sections 3 and 5, a breach before ready ([#352](https://github.com/stackumi/restact-js/issues/352)): section 3 ends an
+  executor that breaks the protocol and fails its call `host-error`, and the section 5 table says the same. An executor
+  that breaks the protocol before it has reported ready is a failed start instead. `onMessage` in
+  `packages/runner/src/scheduler.ts` sends a breach verdict on a slot whose ready has not resolved to `breachAtStart`:
+  the backoff is entered first, then `protocol-breach`, `start-failed` (classification `protocol-breach`) and
+  `backoff-entered` go out, no replacement starts at once, and the call is `unavailable` with nothing run and
+  `retryAfterMs`. A call whose executor made a bridge request first is `host-error`, since the request may have
+  written. The ladder resets only when ready resolves, not on the first message of any kind, and the thread executor
+  (`packages/runner/src/node/thread.ts`) resolves ready only for a first message that is `{ t: "ready" }`. A breach after
+  ready is as section 3 says.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
 
@@ -433,8 +444,8 @@ Slices 5 to 9 are in ADR 0024.
 11. The Dynamic Workers driver over `runner.ts`'s `Call`, built in the slices W1 to W9 of ADR 0026 (tracking #314),
     reporting `preempts: false` until its hosted contract job passes and spec question S2 is accepted (rulings 25 and
     28; ruling 19 is replaced), its refusal without `externallyContained` or `uncontained`, the second `gen/` build's
-    integrity entry, and the `./workerd` export, with no module-level `cloudflare:` import, since the smoke imports every
-    entry on Node. CHANGELOG.
+    integrity entry, and the `./workerd` export (built in W5e, 2026-12-04, with `./workerd/executor` and the three child
+    subpaths), with no module-level `cloudflare:` import, since the smoke imports every entry on Node. CHANGELOG.
 12. Deno and Bun: the suite in each smoke, composition included, the least Deno permissions, `createCore` without
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
     server) before the docs list composition there, or this record says that composition is advertised there without a

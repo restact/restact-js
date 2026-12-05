@@ -83,9 +83,20 @@ import {
   MIN_HEAP,
   type Rec,
   replaced,
+  sameJson,
   WASM,
   withoutImports,
 } from "./verbRecord.ts";
+import { SCHEMES, type Scheme } from "./webhook.ts";
+import {
+  ANONYMOUS,
+  checkReference,
+  SHARED_SECRET_WARNING,
+  type StoredVerify,
+  shownVerify,
+  storedVerify,
+  type WebhooksCtx,
+} from "./webhookDeploy.ts";
 
 export type VerbsCtx = ObjectsCtx & {
   // The correlation ids given to driver calls (ADR 0023 section 5).
@@ -109,6 +120,8 @@ export type VerbsCtx = ObjectsCtx & {
   wasm?: { driver: WasmVerbDriver; artifacts: ArtifactStore; builds: Map<string, Flight> };
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;
+  // Present when the host configured `webhooks` (ADR 0032): `verify` and `verify_secret` are recognized.
+  webhooks?: WebhooksCtx;
   log?: VerbLog;
   // One invocation tree's log budget (ADR 0007).
   maxTreeLogLines: number;
@@ -248,7 +261,14 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
       ...req,
       // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.
       ...(eff.httpVerb && ctx.features.includes("verb-http-handler")
-        ? { httpVerb: eff.httpVerb }
+        ? {
+            httpVerb: {
+              ...eff.httpVerb,
+              ...(ctx.webhooks && shownVerify(h.declarations)
+                ? { verify: shownVerify(h.declarations) }
+                : {}),
+            },
+          }
         : {}),
       capabilities: { ...limits, interfaces: [...eff.interfaces] },
     },
@@ -573,6 +593,168 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   return { requestHeaders: [...names].sort(), produces: types, redirects };
 }
 
+// The record a code replacement writes: a verify it keeps is accepted by the subject who kept it (ADR 0032 section 4).
+function kept(rec: Rec, cv: ReturnType<typeof storedVerify>, p: Principal): Rec {
+  if (typeof cv !== "object" || cv.acceptedBy === p.sub) return rec;
+  const d = rec.declarations as Record<string, Json>;
+  const h = d.httpVerb as Record<string, Json>;
+  return {
+    ...rec,
+    declarations: { ...d, httpVerb: { ...h, verify: { ...cv, acceptedBy: p.sub } } },
+  };
+}
+
+type HookParams =
+  | { mode: "absent" }
+  | { mode: "none" }
+  | { mode: "set"; scheme: Scheme; secret: string };
+type HttpDecl = Exclude<ReturnType<typeof httpDeclaration>, Response>;
+const EXEC_DETAIL =
+  "a webhook sender calls anonymously; deploy with exec=public (the signature check is its authentication)";
+
+// ADR 0032 section 4, item 1, the invariants that read only the request: each is 400 naming the rule.
+function webhookParams(
+  q: URLSearchParams,
+  a: {
+    kind: string;
+    pattern: string;
+    p: Principal;
+    http: HttpDecl | Response;
+    exec: string | null;
+  },
+): HookParams | Response {
+  const v = q.get("verify");
+  const s = q.get("verify_secret");
+  // A server never ignores a parameter (core draft, "Unrecognized parameters"), and leaving out verify keeps the stored
+  // reference, so a lone verify_secret could only be ignored.
+  if (v === null) {
+    return s === null
+      ? { mode: "absent" }
+      : bad("verify_secret", "parameter verify_secret needs verify");
+  }
+  if (v === "none") {
+    return s === null
+      ? { mode: "none" }
+      : bad("verify_secret", "parameter verify_secret is not used with verify=none");
+  }
+  if (!(SCHEMES as readonly string[]).includes(v)) {
+    return bad("verify", `parameter verify must be none or one of ${SCHEMES.join(", ")}`);
+  }
+  if (!s) return bad("verify_secret", "parameter verify needs verify_secret");
+  const h = a.http instanceof Response ? undefined : a.http;
+  if (!h) return bad("http", "a webhook verb must be deployed with http=true");
+  if (a.kind !== "action") return bad("kind", "a webhook verb must be an action");
+  if (a.pattern.split("/").includes("{id}")) {
+    return bad("verb", "a webhook verb needs a concrete route, with no pattern segment");
+  }
+  if (h.redirects !== "none") return bad("redirects", "a webhook verb must have redirects=none");
+  if (a.exec !== null && a.exec !== "public") return bad("exec", EXEC_DETAIL);
+  if (a.p.sub === null) {
+    return bad(
+      "verb",
+      "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
+    );
+  }
+  return { mode: "set", scheme: v as Scheme, secret: s };
+}
+
+// Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
+function keptRecordInvariants(cur: VerbRecord): Response | undefined {
+  if (cur.pattern.split("/").includes("{id}")) {
+    return bad("verb", "a webhook verb needs a concrete route, with no pattern segment");
+  }
+  const d = cur.declarations as Record<string, unknown> | null;
+  if (d?.kind !== "action") return bad("kind", "a webhook verb must be an action");
+  const hv = d.httpVerb as Record<string, unknown> | undefined;
+  if ((hv?.redirects ?? "none") !== "none") {
+    return bad("redirects", "a webhook verb must have redirects=none");
+  }
+  if (cur.owner === null) {
+    return bad(
+      "verb",
+      "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
+    );
+  }
+  return undefined;
+}
+
+const withoutVerify = (h: unknown): Record<string, Json> | undefined => {
+  if (typeof h !== "object" || h === null || Array.isArray(h)) return undefined;
+  const { verify: _v, ...rest } = h as Record<string, Json>;
+  return rest;
+};
+
+// Items 1 (the part that reads the stored policy) and 4 over the verify a record is about to hold or keep.
+async function keepChecks(
+  ctx: VerbsCtx,
+  p: Principal,
+  route: string,
+  owner: string | null,
+  policy: ObjectPolicy | undefined,
+  v: { scheme: Scheme; secret: string },
+) {
+  const rules = parseVerbStored(policy);
+  if (!rules) return unavailable(ctx.dl);
+  if (!admits(rules.execute, ANONYMOUS, owner)) return bad("exec", EXEC_DETAIL);
+  return checkReference(ctx, p, route, v.secret, v.scheme);
+}
+
+// What a deployment of a verify-gated verb stores: the declaration to write and how many routes the reference lists.
+async function gateOf(
+  ctx: VerbsCtx,
+  p: Principal,
+  route: { pattern: string; name: string },
+  hook: HookParams,
+  cv: ReturnType<typeof storedVerify>,
+  a: { kind: string; http: HttpDecl | Response; httpParam: boolean },
+  cur: VerbRecord | undefined,
+  policy: ObjectPolicy | undefined,
+): Promise<
+  Response | { httpVerb: Record<string, Json> | undefined; listed: number; kept?: string[] }
+> {
+  const http = (a.http instanceof Response ? undefined : a.http) as
+    | Record<string, Json>
+    | undefined;
+  let scheme: Scheme;
+  let secret: string;
+  let base: Record<string, Json> | undefined;
+  let keptNames: string[] | undefined;
+  if (hook.mode === "set") {
+    ({ scheme, secret } = hook);
+    base = http;
+  } else if (hook.mode === "absent" && typeof cv === "object") {
+    // A replacement that omits verify keeps the scheme, the reference and the HTTP declaration (ADR 0032 section 4).
+    ({ scheme, secret } = cv);
+    // ADR 0032: the answer names what was kept; http is named only when the replacement left it out.
+    keptNames = a.httpParam ? ["verify", "verify_secret"] : ["http", "verify", "verify_secret"];
+    if (a.httpParam && !http) return bad("http", "a webhook verb must be deployed with http=true");
+    base = a.httpParam
+      ? http
+      : withoutVerify((cur?.declarations as Record<string, unknown> | undefined)?.httpVerb);
+    if (a.kind !== "action") return bad("kind", "a webhook verb must be an action");
+    if ((base?.redirects ?? "none") !== "none") {
+      return bad("redirects", "a webhook verb must have redirects=none");
+    }
+    if (p.sub === null) {
+      return bad(
+        "verb",
+        "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
+      );
+    }
+  } else {
+    return { httpVerb: http, listed: 0 };
+  }
+  const owner = cur ? cur.owner : p.sub;
+  const ok = await keepChecks(ctx, p, routeKey(route), owner, policy, { scheme, secret });
+  if (ok instanceof Response) return ok;
+  const verify: StoredVerify = { scheme, secret, acceptedBy: p.sub as string };
+  return {
+    httpVerb: { ...base, verify } as Record<string, Json>,
+    listed: ok.listed,
+    ...(keptNames ? { kept: keptNames } : {}),
+  };
+}
+
 type Component = {
   http?: string; // the first request/response import, as declared; set only when the declaration is unknown
   imports: string[];
@@ -787,7 +969,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       PARAMS.has(k) ||
       k === "fuel" ||
       (k === "calls" && ctx.features.includes("composition")) ||
-      (ctx.http !== undefined && HTTP_PARAMS.has(k));
+      (ctx.http !== undefined && HTTP_PARAMS.has(k)) ||
+      (ctx.webhooks !== undefined && (k === "verify" || k === "verify_secret"));
     if (!known) return bad(k, `unrecognized parameter ${k}`);
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
@@ -854,6 +1037,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   const http = httpDeclaration(ctx, q, produces);
   if (http instanceof Response) return http;
   if (http) decl.httpVerb = http;
+  const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
+  if (hook instanceof Response) return hook;
   const description = q.get("description");
   if (description && description.length > MAX_DESCRIPTION) {
     return bad("description", `parameter description is over ${MAX_DESCRIPTION} characters`);
@@ -984,12 +1169,19 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     const bound = await bindingDecision(ctx, p, route.pattern);
     if (!bound.ok) return bound.response;
     let policy: ObjectPolicy | undefined;
+    const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
     if (!cur) {
       if (exec) policy = { execute: exec };
     } else {
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable(ctx.dl);
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
+      if (cv === "unreadable") return unavailable(ctx.dl);
+      // Only the owner sets, keeps or clears `verify` (ADR 0032 section 4, item 3); a malformed one is judged below.
+      const keeps = hook.mode === "absent" && typeof cv === "object";
+      if (hook.mode === "set" || hook.mode === "none" || keeps) {
+        if (p.sub !== cur.owner) return forbidden(ctx);
+      }
       // Only the owner may change the policy, so a write-grantee's `exec` is refused (§deployment, §security).
       if (exec && p.sub !== cur.owner)
         return bad("exec", "parameter exec is changed by the verb's owner alone");
@@ -998,8 +1190,30 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
         return problem(413, "payload-too-large");
     }
     // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
-    const held = cur && verifyHeld(cur, ctx);
+    const held =
+      cur && (!ctx.webhooks || (hook.mode === "absent" && cv === "malformed"))
+        ? verifyHeld(cur, ctx)
+        : undefined;
     if (held) return held;
+    let warnings: string[] | undefined;
+    let keptNames: string[] | undefined;
+    if (ctx.webhooks) {
+      const gate = await gateOf(
+        ctx,
+        p,
+        route,
+        hook,
+        cv,
+        { kind, http, httpParam: q.has("http") },
+        cur,
+        policy,
+      );
+      if (gate instanceof Response) return gate;
+      decl.httpVerb = gate.httpVerb;
+      if (gate.listed > 1) warnings = [SHARED_SECRET_WARNING];
+      keptNames = gate.kept;
+      if (gate.httpVerb === undefined) delete decl.httpVerb;
+    }
     const refusedGraph = await resolveGraph();
     if (refusedGraph) return refusedGraph;
     if (code === null) return problem(413, "payload-too-large");
@@ -1017,7 +1231,14 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return {
       write: rec,
       status: cur ? 200 : 201,
-      body: metaOf(rec, ctx),
+      body:
+        warnings || keptNames
+          ? {
+              ...metaOf(rec, ctx),
+              ...(warnings ? { warnings } : {}),
+              ...(keptNames ? { kept: keptNames } : {}),
+            }
+          : metaOf(rec, ctx),
       ...(built ? { afterWrite: built.put } : {}),
       ...(bound.anchor ? { anchor: bound.anchor } : {}),
     };
@@ -1107,8 +1328,21 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
-      const held = cur && verifyHeld(cur, ctx);
+      const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
+      let keptOnPut: string[] | undefined;
+      if (cv === "unreadable") return unavailable(ctx.dl);
+      const held = cur && (!ctx.webhooks || cv === "malformed") ? verifyHeld(cur, ctx) : undefined;
       if (held) return held;
+      if (cur && typeof cv === "object") {
+        // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
+        // the reference is checked again.
+        if (p.sub !== cur.owner) return forbidden(ctx);
+        const broken = keptRecordInvariants(cur);
+        if (broken) return broken;
+        const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
+        if (checked instanceof Response) return checked;
+        keptOnPut = ["http", "verify", "verify_secret"];
+      }
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
       // A malformed record declares no HTTP verb, so a repair over it is refused the same 400.
@@ -1146,28 +1380,42 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
           );
       }
       const wasmOver: Partial<Rec> = built ? { artifactHashes: [built.artifactHash] } : {};
-      const rec: Rec = cur
-        ? replaced(cur, {
-            lang,
-            code,
-            ...(p.sub === null ? {} : { codeBy: p.sub }),
-            ...wasmOver,
-            ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
-          })
-        : {
-            pattern: r.pattern,
-            name: r.name,
-            declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
-            owner: p.sub,
-            ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
-            lang,
-            code,
-            ...wasmOver,
-          };
+      let rec: Rec;
+      if (cur) {
+        rec = replaced(cur, {
+          lang,
+          code,
+          ...(p.sub === null ? {} : { codeBy: p.sub }),
+          ...wasmOver,
+          ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
+        });
+        // ADR 0034: a code write that changes a derived declaration keeps declBy only when it names the writer;
+        // otherwise it names no principal until a full deploy.
+        if (
+          !sameJson(cur.declarations, rec.declarations) &&
+          !(p.sub !== null && cur.declBy === p.sub)
+        ) {
+          const { declBy: _dropped, ...rest } = rec;
+          rec = rest;
+        }
+      } else {
+        rec = {
+          pattern: r.pattern,
+          name: r.name,
+          declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
+          owner: p.sub,
+          ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
+          lang,
+          code,
+          ...wasmOver,
+        };
+      }
       return {
-        write: rec,
+        write: kept(rec, cv, p),
         status: cur ? 200 : 201,
-        body: metaOf(rec, ctx),
+        body: keptOnPut
+          ? { ...metaOf(kept(rec, cv, p), ctx), kept: keptOnPut }
+          : metaOf(kept(rec, cv, p), ctx),
         ...(built ? { afterWrite: built.put } : {}),
         ...(bound.anchor ? { anchor: bound.anchor } : {}),
       };
@@ -1205,6 +1453,15 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     // Three rules merge from separate requests, so the stored policy is measured, not the patch.
     const merged = { ...cur.policy, ...patch };
     if (policyBytes(merged) > ctx.maxBytes) return problem(413, "payload-too-large");
+    if (ctx.webhooks) {
+      const cv = storedVerify(cur.declarations);
+      if (cv === "unreadable") return unavailable(ctx.dl);
+      if (typeof cv === "object") {
+        const rules = parseVerbStored(merged);
+        if (!rules) return unavailable(ctx.dl);
+        if (!admits(rules.execute, ANONYMOUS, cur.owner)) return bad("execute", EXEC_DETAIL);
+      }
+    }
     let rec: Rec;
     try {
       rec = replaced(cur, { policy: merged });

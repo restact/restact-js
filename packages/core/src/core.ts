@@ -22,8 +22,11 @@ import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { checkSecrets } from "./secrets.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
-import { HEAP } from "./verbRecord.ts";
+import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import { SCHEMES } from "./webhook.ts";
+import { createDeliveryVerifier } from "./webhookDelivery.ts";
+import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
 import {
   applyScope,
   readWriteScope,
@@ -380,6 +383,29 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
 
+  const webhookConfig =
+    opts.webhooks === undefined
+      ? undefined
+      : checkWebhooks(
+          opts.webhooks,
+          { httpVerbs: http !== undefined, secrets: secrets !== undefined },
+          MAX_INPUT,
+        );
+  // No frame of a delivery runs past the lease, as for a keyed request (ADR 0029 section 5).
+  const webhooks: WebhooksCtx | undefined =
+    webhookConfig && secrets
+      ? {
+          ...webhookConfig,
+          leaseMs: requestTimeoutMs + MAX_WALL_MS + 60_000,
+          verifier: createDeliveryVerifier({
+            store: opts.objects,
+            secrets,
+            webhooks: webhookConfig,
+            now: Date.now,
+          }),
+        }
+      : undefined;
+
   const m: unknown = opts.mcp;
   if (
     m !== undefined &&
@@ -441,6 +467,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...identityTokens(identity),
     ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
     ...(secrets ? ["secrets-management"] : []),
+    ...(webhooks ? ["webhook-verification"] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl" | "writeScope"> = {
@@ -466,6 +493,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     ...(http ? { http } : {}),
+    ...(webhooks ? { webhooks } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
     maxTreeLogBytes,
@@ -474,7 +502,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const service = {
     version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
     features: verbsCtx.features,
-    ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
+    ...(http
+      ? {
+          httpVerbs: {
+            requestHeaders: http.ceiling,
+            ...(webhooks ? { webhookSchemes: [...SCHEMES].sort() } : {}),
+          },
+        }
+      : {}),
     consistency: opts.objects.consistency,
     ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable

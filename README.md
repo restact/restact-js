@@ -83,6 +83,9 @@ so the example runs from a checkout of this repository.
   ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
   ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
 
+[`examples/two-principal-node`](examples/two-principal-node) runs a core on the Node pool with two callers, one verb
+and the data each caller's policies admit (a public note reaches both, but only its owner may bind a verb under it).
+
 ## Status
 
 Private and pre-release. Nothing is published on npm, and the packages have no stable public API yet.
@@ -99,10 +102,12 @@ While verbs are writable, each discovery entry carries `ownedByCaller` (token `v
 [core README](packages/core/README.md#ownedbycaller) and [ADR 0034](docs/decisions/0034-owned-by-caller-writers.md).
 
 Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
-a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`, for
-a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. A Dynamic Workers driver that
-preempts on hosted Cloudflare is planned ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md), tracked in
-[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. See
+a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`,
+for a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. The Dynamic Workers driver for
+hosted Cloudflare ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md),
+[#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
+`preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`
+([runner README](packages/runner/README.md#hosted-cloudflare)). See
 [ADR 0019](docs/decisions/0019-trusted-verbs.md).
 
 What is not there yet:

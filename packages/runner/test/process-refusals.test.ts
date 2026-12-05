@@ -21,9 +21,16 @@ const CATALOGUE: readonly string[] = [
   "mem-available",
   "host-pid-namespace",
   "host-file-unreadable",
+  "host-pid-one",
   "path-chars",
   "cgroup-pids",
   "cgroup-oom-group",
+  "bwrap-absent",
+  "bwrap-options",
+  "bwrap-layout",
+  "bwrap-userns",
+  "bwrap-apparmor",
+  "bwrap-setup",
   "reach-self-signal",
   "reach-self-environ",
   "reach-dev-null-write",
@@ -52,17 +59,21 @@ const CATALOGUE: readonly string[] = [
   "shell-limits",
   "shell-cd",
   "shell-usage",
+  "shell-report-cut",
   "canary-start",
   "task-limit",
   "canary-hello",
   "canary-breach",
   "canary-timeout",
   "proof-control",
+  "proof-memory-start",
   "proof-memory-low",
   "proof-memory-unlimited",
   "proof-canary-lost",
   "proof-identity",
+  "bwrap-init",
   "proof-end",
+  "proof-reap",
   "proof-descriptors",
   "proof-environment",
   "proof-limits",
@@ -85,8 +96,16 @@ const textOf = (code: string) => refusalText(refusalOf(code));
 // A value as the Cause line shows it: a string through escapeAndCut (quotes or not), a number as decimal digits.
 const shown = (v: string | number | bigint) =>
   typeof v === "string" ? escapeAndCut(v).line.slice(1, -1) : String(v);
+// Nine codes offer the launcher opt-out: host-pid-one, the seven bwrap codes and proof-reap.
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
-  (c) => c.startsWith("reach-") || c === "path-chars" || c === "cgroup-pids" || c === "task-limit",
+  (c) =>
+    c.startsWith("reach-") ||
+    c.startsWith("bwrap-") ||
+    c === "host-pid-one" ||
+    c === "proof-reap" ||
+    c === "path-chars" ||
+    c === "cgroup-pids" ||
+    c === "task-limit",
 );
 // The four codes whose opt-out keeps the privilege floor under an operator's argv (ADR 0024 section 4, ruling 16).
 const PRIVILEGE = [
@@ -96,7 +115,20 @@ const PRIVILEGE = [
   "reach-dev-null-owner",
 ];
 const ROOT_HOST = ["reach-core-pattern", "reach-dev-null-owner"];
-const NO_WRAPPER = ["cgroup-pids", "task-limit"];
+// Each is cleared by dropping the launcher, and the preset is a launcher:
+// `{ launcher: "bubblewrap", uncontained: true }` keeps the preset and each of these still fires there.
+const SLICE_6B_LAUNCHER = [
+  "host-pid-one",
+  "bwrap-absent",
+  "bwrap-options",
+  "bwrap-layout",
+  "bwrap-userns",
+  "bwrap-apparmor",
+  "bwrap-setup",
+  "bwrap-init",
+  "proof-reap",
+];
+const NO_WRAPPER = ["cgroup-pids", "task-limit", ...SLICE_6B_LAUNCHER];
 // One base cost, plus one sentence on the codes below.
 const COST_BASE =
   "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
@@ -142,15 +174,34 @@ const FIX: Record<string, string[]> = {
   "reach-limit-shell": ["dash", "bash", "apk add dash-binsh"],
   "reach-owned-mount": ["read-only"],
   "reach-secret-readable": ["bubblewrap", "/run"],
-  "shell-ulimit": ["ulimit", "`LimitDATA=`", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
-  "shell-limits": ["ulimit", "KiB", "seconds"],
+  "shell-ulimit": [
+    "ulimit",
+    "-s",
+    "`LimitDATA=`",
+    "`LimitCPU=`",
+    "`LimitNPROC=`",
+    "`LimitSTACK=`",
+    "`--ulimit`",
+  ],
+  "shell-limits": ["ulimit", "KiB", "seconds", "-s"],
   "shell-cd": ["/"],
   "canary-start": ["/bin/sh", "readlink"],
   "task-limit": ["taskLimit", "1024"],
+  "host-pid-one": ["init"],
+  "bwrap-absent": ["bubblewrap", "0.8.0", "uid preset"],
+  "bwrap-options": ["0.8.0", "uid preset", "Ubuntu 22.04", "Debian 11", "RHEL 9"],
+  "bwrap-layout": ["/usr"],
+  "bwrap-userns": ["uid preset", "--init", "Docker"],
+  "bwrap-apparmor": ["uid preset", "init", "Ubuntu 26.04"],
+  "bwrap-setup": ["Raw"],
+  "bwrap-init": ["/proc"],
+  "proof-reap": ["tini", "--init", "initProcessEnabled", "shareProcessNamespace"],
+  "shell-report-cut": ["refusals"],
   "canary-hello": ["reinstall"],
   "canary-breach": ["reinstall"],
   "canary-timeout": ["CPU"],
   "proof-control": ["memory.max", "memoryLimitBytes"],
+  "proof-memory-start": ["memoryLimitBytes", "preloaded"],
   "proof-memory-low": ["launcher"],
   "proof-memory-unlimited": ["launcher"],
   "proof-canary-lost": ["memory.max", "memoryLimitBytes"],
@@ -158,7 +209,7 @@ const FIX: Record<string, string[]> = {
   "proof-end": ["SIGKILL", "`end`"],
   "proof-descriptors": ["descriptor"],
   "proof-environment": ["env -i"],
-  "proof-limits": ["launcher", "limits"],
+  "proof-limits": ["launcher", "limits", "stack"],
 };
 const assertFrozenRefusals = (rs: readonly Refusal[]) => {
   for (const r of rs) {
@@ -183,7 +234,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 49);
+  assert.equal(CATALOGUE.length, 60);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -310,8 +361,8 @@ describe("6a.O13 the opt-outs", () => {
     textOf(code)
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
-  test("the codes that offer uncontained are the reach codes, path-chars, cgroup-pids and task-limit", () => {
-    assert.equal(OFFERS_UNCONTAINED.length, 27);
+  test("the codes that offer uncontained are the reach codes, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
+    assert.equal(OFFERS_UNCONTAINED.length, 36);
   });
   // Exact text, so a softened or reworded cost fails: the base on every code, the root-host sentence on two,
   // the no-wrapper sentence on two, and nothing else.
@@ -331,7 +382,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 49 - 27);
+    assert.equal(rest.length, 24); // 60 codes less the 36 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -450,9 +501,11 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     "reach-secret-readable":
       "Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.",
     "shell-limits":
-      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.",
+      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.",
     "proof-limits":
-      "Fix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back.",
+      "Fix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.",
+    "proof-memory-start":
+      "Fix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it.",
     "proof-descriptors":
       "Fix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.",
   };
@@ -534,10 +587,11 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     const fix = fixOf("shell-ulimit") as string;
     assert.ok(
       fix.includes(
-        "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)",
+        "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`)",
       ),
       fix,
     );
+    assert.ok(fix.includes("sets -d, -t, -c, -s, and -u or -p"), fix);
     assert.ok(!fix.includes("is raised where"), fix);
   });
   // The shell's and the proof's limits are not about the host's hard limit, so neither Fix says so.
@@ -626,13 +680,35 @@ describe("6a.O19 the fixture's values are told apart and its raw lines are the s
   const pairs: [string, string, string, string][] = [
     ["shell-limits", "soft", "hard", "at soft 60 and hard 120"],
     ["proof-limits", "soft", "hard", "at soft 1048576 and hard 2097152"],
+    // A granted final request puts reached at the stop plus 64 MiB (832 MiB of a 768 MiB stop): reached, stop and limit
+    // all differ, and a swap of any two shows.
     [
       "proof-memory-unlimited",
       "reached",
       "stop",
-      "reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB)",
+      "a canary reached 872415232 bytes (832 MiB), more than its stop of 805306368 bytes (768 MiB)",
+    ],
+    [
+      "proof-memory-unlimited",
+      "stop",
+      "limit",
+      "its stop of 805306368 bytes (768 MiB) or the limit of 1073741824 bytes (1024 MiB) allows",
     ],
     ["cgroup-pids", "pidsMax", "pidsCurrent", "allows 256 pids and holds 7"],
+    // The start is above the limit's band-edge plan: start, stop and both band edges differ,
+    // so a swap of any two shows.
+    [
+      "proof-memory-start",
+      "start",
+      "stop",
+      "a canary counts 704643072 bytes (672 MiB) of its data limit once its threads are up, which leaves 184549376 bytes (176 MiB) to grow",
+    ],
+    [
+      "proof-memory-start",
+      "bandLow",
+      "bandHigh",
+      "the limit, 201326592 bytes (192 MiB) to 939524096 bytes (896 MiB)",
+    ],
   ];
   for (const [code, a, b, phrase] of pairs) {
     test(`${code}: ${a} and ${b} differ and the Cause pins each`, () => {
@@ -782,7 +858,7 @@ describe("6a.O21 a value cannot forge a line, and a code outside the catalogue i
     }
   }
   // A bare TypeError from an engine (reading a property of undefined) would pass a plain TypeError check.
-  test("a code that is not one of the 49 throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
+  test("a code that is not in the catalogue throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
     for (const code of ["nope", "", "constructor", "__proto__", "toString", "NOT-LINUX"]) {
       const bad = { code, values: {} } as unknown as Refusal;
       assert.throws(() => refusalText(bad), restactTypeError, code);
@@ -827,5 +903,232 @@ describe("6a.O25 the overflow line and the wording of the catalogue", () => {
       assert.ok(!(golden[code] as Golden).text.includes("a codec reason"), code);
     }
     assert.ok(textOf("canary-hello").includes("a codec fault"));
+  });
+});
+
+describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden sample each", () => {
+  // Each code follows the one named; a code another branch adds between them moves this table, not the codes.
+  const PLACE: [string, string][] = [
+    ["host-pid-one", "host-file-unreadable"],
+    ["bwrap-absent", "cgroup-oom-group"],
+    ["bwrap-options", "bwrap-absent"],
+    ["bwrap-layout", "bwrap-options"],
+    ["bwrap-userns", "bwrap-layout"],
+    ["bwrap-apparmor", "bwrap-userns"],
+    ["bwrap-setup", "bwrap-apparmor"],
+    ["bwrap-init", "proof-identity"],
+    ["proof-reap", "proof-end"],
+    ["shell-report-cut", "shell-usage"],
+  ];
+  for (const [code, after] of PLACE) {
+    test(`${code} follows ${after}`, () => {
+      const at = REFUSAL_CODES.indexOf(code as RefusalCode);
+      assert.ok(at > 0, `${code} is in the catalogue`);
+      assert.equal(REFUSAL_CODES[at - 1], after);
+    });
+  }
+  test("the first-start codes come before the first reach code", () => {
+    const first = REFUSAL_CODES.indexOf("reach-self-signal");
+    for (const c of ["bwrap-userns", "bwrap-apparmor", "bwrap-setup"]) {
+      assert.ok(REFUSAL_CODES.indexOf(c as RefusalCode) < first, c);
+    }
+    assert.equal(REFUSAL_CODES[first - 1], "bwrap-setup");
+  });
+  // The keys are what the classifier and the judges put in values; a rename shows here.
+  const KEYS: Record<string, string[]> = {
+    "host-pid-one": ["hostPid"],
+    "bwrap-absent": ["found", "path"],
+    "bwrap-options": ["status", "version"],
+    "bwrap-layout": ["found", "path"],
+    "bwrap-userns": ["maxUserNamespaces", "status"],
+    "bwrap-apparmor": ["release", "sysctl"],
+    "bwrap-setup": ["status"],
+    "bwrap-init": ["check", "childPid"],
+    "proof-reap": ["pid", "waitMs"],
+    "shell-report-cut": ["bytes", "listed"],
+  };
+  for (const [code, keys] of Object.entries(KEYS)) {
+    test(`${code} has the values ${keys.join(", ")}`, () => {
+      assert.deepEqual(Object.keys((golden[code] as Golden).values).sort(), keys);
+    });
+  }
+  test("bwrap-apparmor names the uid preset with an init, and Ubuntu 26.04 only for ubuntu 24.04", () => {
+    const fixOf = (release: string) =>
+      refusalText(
+        refusalOf("bwrap-apparmor", {
+          values: { sysctl: 1, release },
+        } as unknown as Partial<Refusal>),
+      )
+        .split("\n")
+        .find((l) => l.startsWith("Fix: "));
+    assert.equal(
+      fixOf("ubuntu 24.04"),
+      "Fix: use the uid preset with an init (`--init`, `initProcessEnabled`), or Ubuntu 26.04.",
+    );
+    assert.equal(
+      fixOf("other"),
+      "Fix: use the uid preset with an init (`--init`, `initProcessEnabled`).",
+    );
+  });
+  // Negative: advice that weakens containment or names the machine-wide switch must not appear in any new text.
+  test("no new text names unconfined, AppArmor's sysctl or a profile", () => {
+    const NEW = PLACE.map(([c]) => c);
+    for (const code of NEW) {
+      for (const text of [textOf(code), (golden[code] as Golden).text]) {
+        assert.doesNotMatch(
+          text,
+          /unconfined|apparmor_restrict_unprivileged_userns|profile/i,
+          code,
+        );
+      }
+    }
+    for (const release of ["ubuntu 24.04", "other"]) {
+      const t = refusalText(
+        refusalOf("bwrap-apparmor", {
+          values: { sysctl: 1, release },
+        } as unknown as Partial<Refusal>),
+      );
+      assert.doesNotMatch(t, /unconfined|apparmor_restrict_unprivileged_userns|profile/i, release);
+    }
+  });
+  test("bwrap-userns shows a max_user_namespaces value of absent as well as a number", () => {
+    for (const maxUserNamespaces of ["absent", 0, 15000]) {
+      const t = refusalText(
+        refusalOf("bwrap-userns", {
+          values: { status: "no child-pid", maxUserNamespaces },
+        } as unknown as Partial<Refusal>),
+      );
+      assert.ok(
+        (t.split("\n")[1] as string).includes(shown(maxUserNamespaces)),
+        String(maxUserNamespaces),
+      );
+    }
+  });
+  test("bwrap-apparmor's Cause is true for a start with a child-pid too, and names the release only when it is known", () => {
+    const causeOf = (release: string) =>
+      refusalText(
+        refusalOf("bwrap-apparmor", {
+          values: { sysctl: 1, release },
+        } as unknown as Partial<Refusal>),
+      ).split("\n")[1];
+    assert.equal(
+      causeOf("ubuntu 24.04"),
+      'Cause: bubblewrap exited before its command ran, and the host\'s AppArmor restriction on unprivileged user namespaces is 1 on "ubuntu 24.04".',
+    );
+    assert.equal(
+      causeOf("other"),
+      "Cause: bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is 1.",
+    );
+    assert.ok(!(causeOf("ubuntu 24.04") as string).includes("made no user namespace"));
+  });
+  test("bwrap-layout's Cause names both rules, for a /usr path as for a root link", () => {
+    for (const [path, found] of [
+      ["/usr/lib", "other"],
+      ["/lib64", "link to /opt/lib"],
+    ]) {
+      const cause = refusalText(
+        refusalOf("bwrap-layout", { values: { path, found } } as unknown as Partial<Refusal>),
+      ).split("\n")[1] as string;
+      assert.ok(cause.includes("/bin, /lib and /lib64 must be links into /usr"), cause);
+      assert.ok(
+        cause.includes("/usr/bin, /usr/lib and /usr/lib64 must be a directory or a link"),
+        cause,
+      );
+      assert.ok(cause.includes("any of the six may be absent"), cause);
+    }
+  });
+  test("bwrap-setup's Fix holds for a start where bubblewrap wrote nothing: the Raw line is conditional", () => {
+    const bare = refusalText({
+      code: "bwrap-setup",
+      values: { status: "no exit-code" },
+    } as unknown as Refusal);
+    assert.ok(!bare.includes("Raw:"));
+    const fix = bare.split("\n").find((l) => l.startsWith("Fix: "));
+    assert.equal(
+      fix,
+      "Fix: read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset.",
+    );
+    assert.equal(
+      textOf("bwrap-setup")
+        .split("\n")
+        .find((l) => l.startsWith("Fix: ")),
+      fix,
+    );
+  });
+  // Both Fix lines tell the operator the same thing about an init, so one sentence serves them.
+  test("host-pid-one and proof-reap share one init sentence in their Fix", () => {
+    const INIT =
+      "start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`";
+    const fixOf = (c: string) =>
+      textOf(c)
+        .split("\n")
+        .find((l) => l.startsWith("Fix: "));
+    assert.equal(fixOf("host-pid-one"), "Fix: " + INIT + ", so that the host is not pid 1.");
+    assert.equal(
+      fixOf("proof-reap"),
+      "Fix: " +
+        INIT +
+        "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes.",
+    );
+  });
+  test("the opt-outs: nine name the launcher form, and none for shell-report-cut", () => {
+    const optOut = (c: string) =>
+      textOf(c)
+        .split("\n")
+        .filter((l) => l.startsWith("Opt-out: "));
+    for (const c of PLACE.map(([code]) => code).filter((code) => code !== "shell-report-cut")) {
+      assert.deepEqual(optOut(c), [expectedOptOut(c)], c);
+      // Negative: the general form would send an operator to a setting under which the code fires again.
+      assert.ok(
+        (optOut(c)[0] as string).startsWith(
+          "Opt-out: `uncontained: true` with no `launcher`. Its cost: ",
+        ),
+        c,
+      );
+    }
+    assert.deepEqual(
+      [...SLICE_6B_LAUNCHER].sort(),
+      PLACE.map(([code]) => code)
+        .filter((code) => code !== "shell-report-cut")
+        .sort(),
+    );
+    assert.deepEqual(optOut("shell-report-cut"), ["Opt-out: none clears this."]);
+  });
+  test("bwrap-setup carries bubblewrap's line last, and bwrap-userns and bwrap-apparmor carry none", () => {
+    assert.ok(textOf("bwrap-setup").split("\n").at(-1)?.startsWith("Raw: "));
+    for (const c of ["bwrap-userns", "bwrap-apparmor"]) {
+      assert.equal((golden[c] as Golden).raw, undefined, c);
+      assert.ok(!textOf(c).includes("Raw:"), c);
+    }
+  });
+});
+
+describe("6b.O02 task-limit names a limit too low for Node's threads as one possible cause (#426)", () => {
+  test("the Cause names the limit, the status and the possible cause, and the raw line is last", () => {
+    const lines = textOf("task-limit").split("\n");
+    const cause = lines[1] as string;
+    assert.ok(cause.includes("a taskLimit of 32"), cause);
+    assert.ok(cause.includes('"signal SIGKILL"'), cause);
+    assert.ok(cause.includes("one possible cause is a limit too low for Node's threads"), cause);
+    assert.ok(
+      !cause.startsWith("Cause: Node did not run under"),
+      "the cause is not stated as fact",
+    );
+    assert.equal(lines.at(-1), 'Raw: "node: pthread_create: Resource temporarily unavailable"');
+  });
+  test("the Fix raises the limit only as a conditional, up to 1024", () => {
+    const fix = textOf("task-limit")
+      .split("\n")
+      .find((l) => l.startsWith("Fix: "));
+    assert.equal(
+      fix,
+      "Fix: raise taskLimit, up to 1024, if the limit is the cause; without a user namespace of its own, another container on this kernel may use the same uids and share the count.",
+    );
+  });
+  test("a refusal without a raw line gives the same Cause and no Raw line", () => {
+    const g = golden["task-limit"] as Golden;
+    const t = refusalText({ code: "task-limit", values: g.values } as unknown as Refusal);
+    assert.equal(t.split("\n")[1], textOf("task-limit").split("\n")[1]);
+    assert.ok(!t.includes("Raw:"));
   });
 });

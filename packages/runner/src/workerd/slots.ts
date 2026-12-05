@@ -31,9 +31,13 @@ export function checkSlots(v: unknown): SlotCounts {
   };
 }
 
-/** The anonymous bucket is always L1: callers who cannot be told apart never share an isolate's state. */
-export const levelFor = (tenant: string, freshIsolatePerCall: boolean): Level =>
-  tenant === ANON || freshIsolatePerCall ? "L1" : "L2";
+/** The anonymous bucket is L1 only on a frozen clock: L1's retire ends a local workerd, and only trusted verbs run at L2.
+ * Identified tenants follow freshIsolatePerCall on either clock (ADR 0026 section 7). */
+export const levelFor = (
+  tenant: string,
+  freshIsolatePerCall: boolean,
+  clockIsFrozen: boolean,
+): Level => ((tenant === ANON ? clockIsFrozen : freshIsolatePerCall) ? "L1" : "L2");
 
 /** The level is in the name, so changing freshIsolatePerCall moves a tenant to other objects instead of changing the
  * level of one whose isolates hold state. */

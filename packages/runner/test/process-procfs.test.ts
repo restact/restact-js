@@ -783,6 +783,7 @@ test("6a.P18 keys named like Object.prototype members in the text change nothing
     "data",
     "fileSize",
     "processes",
+    "stack",
   ]);
   assert.equal(JSON.stringify(Object.getOwnPropertyNames(Object.prototype).sort()), before);
   assert.equal(({} as Record<string, unknown>).inactiveFile, undefined);
@@ -842,7 +843,7 @@ for (const dir of CAPTURES) {
     }
   });
 
-  test(`6a.P06 parseLimits fails when any of its five rows is absent (${dir})`, () => {
+  test(`6a.P06 parseLimits fails when any of its six rows is absent (${dir})`, () => {
     const text = rec(dir, "self-limits");
     assert.notEqual(parseLimits(text), undefined, "the limits parse whole");
     for (const row of [
@@ -851,6 +852,7 @@ for (const dir of CAPTURES) {
       "Max data size",
       "Max core file size",
       "Max processes",
+      "Max stack size",
     ]) {
       assert.equal(parseLimits(dropLine(text, `${row} `)), undefined, `without ${row}`);
     }

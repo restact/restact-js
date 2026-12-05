@@ -188,9 +188,9 @@ included, since the runner knows no trees. In-flight calls finish or reach their
 delays shutdown; then the workers are terminated.
 
 Amended by ADR 0023 (2026-11-29, slice 2): a worker that cannot start (`new Worker` throws, it exits before it is
-ready, or it is not ready in 10 s; a worker is ready once its spare instance is built) is a failed start, and the call
+ready, it breaks the bridge protocol before it is ready, or it is not ready in 10 s; a worker is ready once its spare instance is built) is a failed start, and the call
 that needed it is `unavailable` with nothing run, where it was `host-error`. The pool then starts no worker for 1 s,
-doubling per failed start to 30 s, starts none while idle, and resets after a worker comes up. A call that finds a
+doubling per failed start to 30 s, starts none while idle, and resets when a worker reports ready. A call that finds a
 spare worker is not affected, and one that needs a new worker during the backoff is `unavailable` at once. A crash of
 a worker that was up is still `host-error`; its slot is free once the exit is observed, and a worker starts there when
 a call needs one. `close()` refuses later calls and queued calls with `unavailable`, lets in-flight calls end

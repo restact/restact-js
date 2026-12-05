@@ -90,6 +90,17 @@ export function checkAdmission(
   };
 }
 
+// A verified delivery's run is charged to the verb owner's key, not its request's (ADR 0036 section 17).
+export function openOwnerCell(
+  a: AdmissionCtx | undefined,
+  owner: string,
+  deadlineAt: number,
+): Cell | undefined {
+  if (!a) return undefined;
+  const key = callerKey({ sub: owner }, a.configured);
+  return { tree: a.ledger.tree(key, deadlineAt), cap: a.ledger.capacity(key) };
+}
+
 // One invocation tree's admission: the ledger's tree, and the most one frame of it can ever hold.
 export type Cell = { tree: Tree; cap: number };
 

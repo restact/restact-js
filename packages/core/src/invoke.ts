@@ -4,6 +4,7 @@ import {
   chargedRefusals,
   enter,
   openCell,
+  openOwnerCell,
   refusalResponse,
   type Slot,
 } from "./admit.ts";
@@ -516,15 +517,39 @@ async function frameBody(
   // request is judged by size and route alone (ADR 0032 section 5). Without the option a gated verb stays held below.
   const wh = ctx.webhooks;
   const gated = wh !== undefined && verifyGated(rec);
+  const root = o.at === undefined;
+  let cell = o.at?.cell ?? o.cell;
+  let slot = o.slot;
   let pre: Uint8Array | undefined;
   if (wh && gated && o.hook) {
+    // A delivery's read is admitted after step 1's declared-length check and before its first byte, and charged
+    // to the sender's key as the request's body is (ADR 0036 section 17).
+    let charge: ((chunk: Uint8Array) => Response | undefined) | undefined;
+    const readCell = cell;
+    const admitRead =
+      o.hook.req && readCell
+        ? () => {
+            const s = enter(readCell, o.declared ?? 0);
+            if (typeof s === "string") {
+              st.done = true;
+              return refusalResponse(s, true);
+            }
+            slot = hold.slot = s;
+            charge = chargedRead(s);
+            return undefined;
+          }
+        : undefined;
     const r = await wh.verifier.preflight({
       request: o.hook.req ?? new Request("http://localhost/", { method: "POST" }),
       record: rec,
       path: route.pattern,
       dl: ctx.dl,
+      ...(admitRead ? { admit: admitRead, refuse: (c: Uint8Array) => charge?.(c) } : {}),
     });
-    if (r instanceof Response) return r;
+    if (r instanceof Response) {
+      if (chargedRefusals.has(r)) st.done = true;
+      return r;
+    }
     pre = r.body;
   }
   const rules = parseVerbStored(rec.policy);
@@ -627,11 +652,8 @@ async function frameBody(
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
-  const root = o.at === undefined;
   // After every refusal that runs nothing and before the body is read (ADR 0036 R8).
   if (o.declared !== undefined && o.declared > MAX_INPUT) return problem(413, "payload-too-large");
-  const cell = o.at?.cell ?? o.cell;
-  let slot = o.slot;
   if (!slot && cell) {
     const s = enter(cell, o.declared ?? 0);
     if (typeof s === "string") {
@@ -653,8 +675,20 @@ async function frameBody(
     });
     if (v instanceof Response) return v;
     if (!o.hook.req) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
-    // Admission (ADR 0036 R11) slots in here: the body read is charged to the sender before step 1, and the run to
-    // the verb owner now, after step 6 and before step 7's claim.
+    // The run is charged to the verb owner now, after step 6 and before step 7's claim, in a tree of its own that
+    // the verified bytes enter; the read's tree is released once the run's is held (ADR 0036 section 17).
+    if (rec.owner === null) return problem(503, "unavailable");
+    const ownerCell = openOwnerCell(ctx.admission, rec.owner, ctx.dl.at);
+    if (ownerCell) {
+      const s = enter(ownerCell, v.body.length);
+      if (typeof s === "string") {
+        st.done = true;
+        return refusalResponse(s, true);
+      }
+      hold.slot?.release();
+      slot = hold.slot = s;
+      cell = ownerCell;
+    }
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     p = ANONYMOUS;
@@ -997,6 +1031,7 @@ export async function facetInvoke(
   p: Principal,
   slot?: Slot,
 ): Promise<Response | Ran> {
+  // The facet's call carries no request, so a verify-gated verb meets steps 1 to 4 and no more (ADR 0032 section 8).
   const d = await runVerb(ctx, route, p, { input, hook: {}, ...(slot ? { slot } : {}) });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }

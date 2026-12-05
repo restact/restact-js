@@ -365,7 +365,11 @@ Cost: it is an exception to ruling C's "charged to the verified caller's subject
 request, whose key comes from the stored record's owner. A delivery passes admission twice. The owner's own calls and
 its verbs' deliveries share one share, so a burst of signed deliveries can refuse the owner's own calls `429`, bounded
 by the MAC and by `deliveriesPerDay`. The read shares the anonymous bucket, so anonymous callers who fill it refuse a
-delivery's read `429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived.
+delivery's read `429`, and a delivery later refused `403` has held a slot of the bucket while its body arrived. A
+component's artifact is known only when the driver is called, after step 7's claim and step 8's charge, so a component
+whose input and artifact together exceed the owner's share gets R12's `413` there: its claim is released, but its account
+charge stays spent. Since `webhooks.maxBytes` is at most 12 MiB and a share at least 16 MiB, only the artifact can cause
+it, and such a verb answers `413` to every delivery, so its owner sees it at the first one.
 
 Why B: only a sender with a valid MAC reaches an owner's share, the owner that chose to receive deliveries pays for
 their runs as it pays their account, and one owner's deliveries no longer refuse another's.

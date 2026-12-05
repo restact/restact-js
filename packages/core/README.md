@@ -146,6 +146,15 @@ there are no callers to tell apart, so only `maxBytes` counts. A call holds one 
 it settles. It also holds its input, and a component its artifact too. Outputs, object values and log lines are not
 counted, and object reads and writes are not admitted.
 
+A signed webhook delivery is charged twice. Its body read is charged to the sender, which is the anonymous bucket since
+providers send no credential, and the read is admitted before its first byte, after the `Content-Length` bound of step 1.
+Once the signature verifies, its run is charged to the verb's owner in a tree of its own, which the verified bytes enter
+before the replay claim, and the read's slot is then released. A delivery refused before that holds a slot of the bucket
+only until its answer and spends nothing of the owner's. A refusal at the owner's limit is `429` `quota`, or `503` when the
+server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a resend later runs. The
+delivery's composed calls charge the owner as any tree's do, and the run keeps the anonymous principal's authority. The
+owner's own calls and its deliveries' runs count against the same limits.
+
 A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
 is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component
 is charged to the call that leads it, for the component's size while the build runs, and to no call that waits on it.
@@ -1549,7 +1558,8 @@ while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
 ### Deliveries
 
 A `POST` to a gated verb's own route passes these steps in order, after the method checks, and a refusal at one step
-reaches none after it:
+reaches none after it. Under [admission](#admission) the body read is charged to the sender's bucket from after
+step 1's length check, and the run to the verb owner from after step 6:
 
 1. Size: a `Content-Length` over `maxBytes`, or a body that passes it while read, is `413`.
 2. Route: a path other than the record's own pattern is `403` `forbidden`, "this verb accepts only signed deliveries at
@@ -1563,6 +1573,7 @@ reaches none after it:
 7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
    the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
    `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+   Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim taken.
 8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
 9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes.
    `Idempotency-Key` is never read.

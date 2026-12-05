@@ -47,7 +47,7 @@ const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
-// The exit of a run with no FAIL line, which both pinned runs now are.
+// The exit of a run with no FAIL line, as both pinned runs are.
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
@@ -433,8 +433,8 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     const s = judge(parseOutput(skipped), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
       "\n",
     );
-    assert.match(s, /3 checks skipped, expected 2/);
-    assert.match(s, /25 checks passed, expected 26/);
+    assert.match(s, /\b3 checks skipped, expected 2\b/);
+    assert.match(s, /\b25 checks passed, expected 26\b/);
   });
 
   test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {

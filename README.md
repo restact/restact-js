@@ -104,4 +104,47 @@ for a writable and a read-only verb store alike. Run untrusted verbs on the Node
 hosted Cloudflare ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md),
 [#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
 `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`
-([runner README](packages/runner/README.md#hosted-cloudflare)).
+([runner README](packages/runner/README.md#hosted-cloudflare)). See
+[ADR 0019](docs/decisions/0019-trusted-verbs.md).
+
+What is not there yet:
+
+- Composition in process. A verb composes only on a driver that ends a tree at its deadline: the pool on Node, Deno and
+  Bun, the process executor, and Dynamic Workers on hosted Cloudflare (ADR 0023). The Node pool ships today; the
+  others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
+  runtime or store, and a deploy there that declares `calls` is refused: see
+  [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
+- The object imports `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md).
+  `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
+  ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
+  `forbidden`. In process, where the engine has JSPI (Node 24 and later, Deno, Bun, workerd), a verb reads and writes over any ObjectStore; on
+  the synchronous build (Node 22, or `asyncImports: false`) it reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,
+  `remove`, `removeAt`),
+  `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
+  the full tier: a writable store with `children` and, on the synchronous build, a `sync` VerbStore. Without it a verb has the read
+  tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
+  [ADR 0025](docs/decisions/0025-effective-grants.md).
+
+Design records are in [docs/decisions](docs/decisions/README.md).
+
+## Develop
+
+The toolchain is pinned in `mise.toml` (Node 22.23.4, pnpm 12.15.0). From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm build
+pnpm test
+```
+
+`pnpm conformance` runs restactd's conformance binary against the core; see
+[packages/hono/README.md](packages/hono/README.md).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) to report a
+vulnerability.
+
+## Licence
+
+[Apache-2.0](LICENSE).

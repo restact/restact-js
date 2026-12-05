@@ -363,7 +363,7 @@ hello, world
 ```
 
 Node `http` printed the same, except that its `capabilities` also list `rest-act:plugin/compose`. The core advertises
-composition, and so lists `compose`, only for a runner that preempts, which the worker pool does and the in-process
+composition, and so lists `compose`, only for a runner that preempts, which the Node worker pool does and the in-process
 runner does not (see [Composition](../packages/core/README.md#composition)). Stop each server with Ctrl-C.
 
 ## Where next

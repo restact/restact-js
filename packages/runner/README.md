@@ -599,7 +599,7 @@ overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `Type
 tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
-pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
+Node pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
 requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver keeps promise 2 once the hosted
 contract job passes; it is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in
 process the overrun is a native builtin call per frame (ADR 0003).

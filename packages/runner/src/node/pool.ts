@@ -106,7 +106,7 @@ const badCorrelation = (id: unknown) =>
     : failed("host-error", "correlationId must be 1 to 128 printable ASCII characters");
 
 // On Deno and Bun terminate() does not stop a wasm loop or a JS verb kept from QuickJS's interrupt check (#487), so the
-// pool cannot promise to end a verb at its deadline there. Read per call so a test can fake the runtime.
+// pool cannot promise to end a verb at its deadline there. Read per createPool call so a test can fake the runtime.
 function lacksPreemption(): boolean {
   const g = globalThis as { Deno?: unknown; Bun?: unknown };
   return g.Deno !== undefined || g.Bun !== undefined || process.versions.bun !== undefined;

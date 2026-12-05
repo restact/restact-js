@@ -232,8 +232,8 @@ that comment.
 ### 7. Deno and Bun
 
 The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
-needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts: false`
-there, so `createCore` needs `trustedVerbs: true`; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
+is the only planned driver on Deno and Bun (ruling 6). It reports `preempts: false` there, so `createCore` needs
+`trustedVerbs: true`, and a runner that does not preempt does not compose (`grants.ts`). If load shows a
 `terminate()` that does not stop the thread, the fallback is a Web Worker driver on the same scheduler.
 
 On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always
@@ -318,7 +318,7 @@ fallback reuses them; the seam is not exported.
 | Driver                                                   | Runtimes              | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
 | -------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | In process                                               | all                   | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
-| Pool                                                     | Node, Deno, Bun       | yes                                                                                                                      | no                                                                                                | no                                                                                                                                                                  |
+| Pool                                                     | Node, Deno, Bun       | yes on Node, no on Deno and Bun (#487)                                                                                   | no                                                                                                | no                                                                                                                                                                  |
 | Process executor, bubblewrap preset                      | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
 | Process executor, uid preset                             | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
 | Process executor, an operator's argv (`trustedLauncher`) | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
@@ -329,7 +329,7 @@ fallback reuses them; the seam is not exported.
 The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
 contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
 `networkAccess: "none"` is the grant to a verb in its engine; the last column is what an escape reaches. All but the
-first compose, workerd on hosted Cloudflare under ruling 25. The in-process driver stays as it is, for trusted verbs and for runtimes without
+first compose, except the pool on Deno and Bun, and workerd on hosted Cloudflare under ruling 25. The in-process driver stays as it is, for trusted verbs and for runtimes without
 worker threads. Browsers are not a shipped host (#155).
 
 ## Evidence
@@ -434,6 +434,13 @@ this section says what holds now and where the code is.
   ready is as section 3 says.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
+
+## Amendment, 2026-12-05
+
+On Deno and Bun the pool reports `preempts: false` until a preempting driver lands (#263), because `terminate()` leaves
+the spins of #487 running. A trusted Deno or Bun host therefore sets `trustedVerbs: true` and does not compose. This
+amends ruling 6 ("no opt-out ... on Deno and Bun") and slice 12's "`createCore` without `trustedVerbs`" for those
+runtimes. Pending the maintainers' approval (#524).
 
 ## Slices
 

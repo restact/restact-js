@@ -94,6 +94,29 @@ import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import { type Refusal, refusalText } from "../src/process/refusals.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
+import {
+  ask,
+  childPidOf,
+  endAll,
+  guarded,
+  judge,
+  type Live,
+  layoutOf,
+  loadBwrapHost,
+  loadLaunchers,
+  loadProof,
+  loadSpawn,
+  needBwrap,
+  readyPid,
+  scan,
+  spawnX,
+  startOf,
+  startOne,
+  until,
+  W1,
+  W2,
+  WSKIP,
+} from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { holders, hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
 import { shellLines } from "./process-reach-helpers.ts";
@@ -103,25 +126,11 @@ import { shellLines } from "./process-reach-helpers.ts";
 type Exited = Extract<StartOutcome, { k: "exited" }>;
 type PresetInput = { status: BwrapStatus; host: HostUserns };
 
-const loadLaunchers = () => import("../src/node/process/launchers.ts");
-const loadSpawn = () => import("../src/node/process/spawn.ts");
-const loadBwrapHost = () => import("../src/node/process/bubblewrap.ts");
-const loadProof = () => import("../src/node/process/proof.ts");
-const spawnX = async (spec: SpawnSpec): Promise<Spawned> => (await loadSpawn()).spawnChild(spec);
 const classifyWith = async (
   o: StartOutcome,
   c: { shell: ShellInput; userNamespace: boolean; preset?: PresetInput },
 ): Promise<readonly Refusal[]> => (await import("../src/process/start.ts")).classifyStart(o, c);
 
-const W = process.env.RESTACT_BWRAP === "1";
-const WSKIP =
-  process.platform !== "linux"
-    ? LINUX
-    : W
-      ? false
-      : "set RESTACT_BWRAP=1: this test starts the real bubblewrap; it runs in CI's ci job and, on a development machine, only by the scope lines in this file's header";
-const W2 = { skip: WSKIP, timeout: 30_000 };
-const W1 = { skip: WSKIP, timeout: 10_000 };
 const UNGATED = { skip: LINUX };
 
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), "restact-bwrap-start-"));
@@ -693,170 +702,6 @@ test("6b.C10 pure: the ci job installs bubblewrap, prints its version and the Ap
 });
 
 // ---- the W tests ----------------------------------------------------------------------------------------------------
-
-type Live = {
-  spawned: Spawned;
-  started: Started;
-  host: HostFacts;
-  spec: SpawnSpec;
-  taken: number; // the report events already handed out
-};
-
-const needBwrap = (): void =>
-  assert.ok(
-    existsSync(BWRAP),
-    "RESTACT_BWRAP=1 needs " + BWRAP + " (a missing binary fails here, not skips)",
-  );
-
-async function layoutOf(): Promise<SystemLayout> {
-  return (await loadBwrapHost()).readSystemLayout();
-}
-
-// One canary under the preset: the real launcherFor, spawnChild and awaitStart, the pair the proof itself uses.
-// helloMs shortens the hello wait (awaitStart's windowMs; its default is 10 s) for a test that expects the timeout.
-async function startOne(
-  o: { taskLimit?: number; mode?: "test" | "skip"; helloMs?: number } = {},
-): Promise<Live> {
-  needBwrap();
-  const host = await hostFacts();
-  const checked = checkProcessOptions({});
-  assert.equal(checked.reach, "test");
-  const { launcherFor } = await loadLaunchers();
-  const launcher = launcherFor(checked, host, await layoutOf());
-  assert.ok(launcher.preset, "launcherFor gives the default options a preset launcher");
-  const spec: SpawnSpec = {
-    launcher,
-    host,
-    mode: o.mode ?? "test",
-    dataBytes: CANARY_DATA,
-    taskLimit: o.taskLimit ?? (checked.taskLimit as number),
-    extraDescriptor: true,
-  };
-  const spawned = await spawnX(spec);
-  const { awaitStart } = await loadSpawn();
-  const started = awaitStart(spawned, host, o.helloMs === undefined ? {} : { windowMs: o.helloMs });
-  return { spawned, started, host, spec, taken: 0 };
-}
-
-async function until<T>(f: () => T | undefined, ms: number, what: string): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const v = f();
-    if (v !== undefined) return v;
-    if (Date.now() > deadline) assert.fail(what + " did not happen within " + String(ms) + " ms");
-    await sleep(10);
-  }
-}
-
-// The hello's pid, or a failure that carries what the host saw, so a refused user namespace names itself.
-async function readyPid(c: Live): Promise<number> {
-  const o = await c.started.outcome;
-  if (o.k !== "ready") {
-    assert.fail(
-      "the canary did not reach ready under the preset: " +
-        show(o) +
-        "; status " +
-        show(c.spawned.statusNow()) +
-        "; stderr " +
-        JSON.stringify(c.spawned.stderrHead()),
-    );
-  }
-  return o.pid;
-}
-
-async function childPidOf(c: Live): Promise<number> {
-  return until(
-    () => {
-      const s = c.spawned.statusNow();
-      return s.k === "ok" ? s.childPid : undefined;
-    },
-    2_000,
-    "a child-pid in the status stream",
-  );
-}
-
-async function ask(c: Live, p: Probe, ms = 10_000): Promise<Report> {
-  const e = c.started.channel.probe(p);
-  assert.ok(e.ok, "the probe encodes and is not outstanding");
-  c.spawned.write(e.bytes);
-  return until(
-    () => {
-      const bad = c.started.events.find((x) => x.k === "breach" || x.k === "not-started");
-      assert.equal(bad, undefined, "no breach while a probe is out");
-      const reports = c.started.events.filter((x) => x.k === "report");
-      const r = reports[c.taken];
-      if (r?.k !== "report") return undefined;
-      c.taken += 1;
-      return r.r;
-    },
-    ms,
-    "an answer to the probe " + p.k,
-  );
-}
-
-const startOf = (pid: number): bigint | undefined => {
-  try {
-    return parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime;
-  } catch {
-    return undefined;
-  }
-};
-
-// The test's own end, with none of the code under test: the snapshot, the group SIGKILL, the wait by start time.
-async function endAll(list: readonly { spawned: Spawned }[]): Promise<string[]> {
-  const seen: { pid: number; start: bigint }[] = [];
-  for (const c of list) {
-    for (const pid of holders(c.spawned.id)) {
-      const start = startOf(pid);
-      if (start !== undefined) seen.push({ pid, start });
-    }
-  }
-  for (const c of list) c.spawned.killGroup();
-  const alive = (p: { pid: number; start: bigint }) => startOf(p.pid) === p.start;
-  const deadline = Date.now() + 1_000;
-  let left = seen.filter(alive);
-  while (left.length > 0 && Date.now() < deadline) {
-    await sleep(20);
-    left = left.filter(alive);
-  }
-  for (const p of left) {
-    if (alive(p)) {
-      try {
-        process.kill(p.pid, "SIGKILL");
-      } catch {
-        // Gone between the check and the signal.
-      }
-    }
-  }
-  return left.map((p) => String(p.pid));
-}
-
-async function guarded(live: Live[], body: () => Promise<void>): Promise<void> {
-  let ok = false;
-  try {
-    await body();
-    ok = true;
-  } finally {
-    const left = await endAll(live);
-    if (ok) assert.deepEqual(left, [], "processes outlived the group SIGKILL by more than 1 s");
-    else if (left.length > 0) console.error("left after the kill, signalled by pid:", left);
-  }
-}
-
-async function scan(hello: readonly number[]) {
-  return (await loadProof()).readProcEntries(hello);
-}
-
-async function judge(c: Live, hello: number, entries: Awaited<ReturnType<typeof scan>>) {
-  const { findChild } = await import("../src/process/proof.ts");
-  const { judgeInit } = await import("../src/process/bubblewrap.ts");
-  const node = findChild(entries, c.spawned.argv, hello);
-  assert.equal(node.k, "one", "the canary is found once: " + show(node));
-  if (node.k !== "one") throw new Error("unreachable");
-  const childPid = await childPidOf(c);
-  const init = judgeInit(entries, c.spawned.pid, childPid, node.pid);
-  return { node, childPid, init };
-}
 
 test(
   "6b.C03 W2, 1 canary under launcherFor(checkProcessOptions({}), readHostFacts(), readSystemLayout()): ready, a child-pid, judgeInit passing",

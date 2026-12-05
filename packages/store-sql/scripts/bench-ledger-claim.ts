@@ -3,7 +3,7 @@
 //   node scripts/bench-ledger-claim.ts <sqlite|postgres|d1> <owners> [claims=50]
 // postgres reads RESTACT_PG_URL. Each run fills a fresh table to 65,536 live rows and times claims, tops the table up to
 // 1,048,576 (the default totalCount) and times them again. A claim with reserveBytes 0 is the statement without the byte
-// subqueries; reserveBytes 1 runs both SUM(bytes) subqueries as the statement did before. Prints one JSON line per cell.
+// subqueries; reserveBytes 1 (r1) is the statement with both SUM(bytes) subqueries. Prints one JSON line per cell.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,8 +82,11 @@ async function open(prefix: string): Promise<Cell> {
     const url = process.env.RESTACT_PG_URL;
     if (!url) throw new Error("RESTACT_PG_URL is not set");
     const pool = new pg.Pool({ connectionString: url, max: 2 });
-    // A killed run leaves its tables behind; a unique prefix keeps the next run's fill clean.
-    await pool.query(dropSql(prefix, t));
+    // A killed run leaves its tables behind; drop them (lb<base36>_ prefixes) before the fresh prefix is used.
+    const old = await pool.query(
+      `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename ~ '^lb[0-9a-z]+_(meta|objects|verbs|artifacts|artifact_chunks|ledger|ledger_charge)$'`,
+    );
+    for (const row of old.rows) await pool.query(`DROP TABLE IF EXISTS "${row.tablename}"`);
     for (const s of postgresSchema({ prefix })) await pool.query(s);
     const store = postgresStore((sql, p) => pool.query(sql, p), {
       prefix,

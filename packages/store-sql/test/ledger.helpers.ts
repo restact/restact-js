@@ -207,7 +207,7 @@ export function sqlLedgerSuite(env: Env): void {
 
     it("a reserve past ownerBytes is refused, and one that fits is not", async () => {
       const l = await make();
-      const caps = { ...C.caps, ownerBytes: 1000, totalBytes: 1000 };
+      const caps = { ...C.caps, ownerBytes: 1000 };
       assert.equal(await state(l, { scope: sc(1), reserveBytes: 1001, caps }), "full");
       assert.equal(await state(l, { scope: sc(2), reserveBytes: 600, caps }), "claimed");
       assert.equal(await state(l, { scope: sc(3), reserveBytes: 600, caps }), "full");

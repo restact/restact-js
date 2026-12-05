@@ -663,7 +663,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       });
 
       // A stored result can outgrow its reservation, leaving the owner or the total past a cap a later claim is judged by.
-      // A claim that reserves no bytes asks for none, so only the counts decide it (ADR 0029 section 5).
+      // A claim that reserves no bytes asks for none, so only the counts decide it (ADR 0029 section 1).
       it("decides a claim that reserves no bytes by the counts alone when the owner is past ownerBytes", async () => {
         const l = await make();
         assert.equal(await state(l, { scope: sc(1), reserveBytes: 100 }), "claimed");

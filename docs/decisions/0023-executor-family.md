@@ -267,6 +267,7 @@ a Web Worker driver on the same scheduler.
   request may land on another one, so it is advisory there. The tenant bound is held by the executors: a slot is named
   for the root principal, S per tenant (2, and 4 for the anonymous bucket), one tree per slot, and a Durable Object name
   is a global singleton, so the bound holds across isolates and locations. #301 gains a Workers half (#316).
+- Admission, the core half of #248 with #301, is [ADR 0036](0036-admission.md), accepted 2026-12-04.
 
 ### 9. Approaches
 

@@ -1,7 +1,7 @@
 // Rig for the delivery verification steps (ADR 0032 section 5, steps 1 to 6), driven through
-// createDeliveryVerifier in src/webhookDelivery.ts, which is not wired to run verbs:
+// createDeliveryVerifier in src/webhookDelivery.ts:
 //
-//   createDeliveryVerifier({ store, secrets, webhooks, now, setTimeout, clearTimeout }) -> { preflight, authenticate, close }
+//   createDeliveryVerifier({ store, secrets, webhooks, now, setTimeout, clearTimeout }) -> { preflight, authenticate, close, heldWindows }
 //   preflight({ request, record, path, dl }) -> Promise<Response | { body: Uint8Array }>   (steps 1 and 2)
 //   authenticate({ request, record, path, dl, body }) -> the same                          (steps 4 to 6)
 //

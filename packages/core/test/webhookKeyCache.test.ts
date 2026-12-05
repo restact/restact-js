@@ -346,3 +346,61 @@ describe("after a mismatch the key is refreshed at most once per 10 s", () => {
     }
   });
 });
+
+// restactd answers a forgery against a cached key whose refresh fails as a mismatch: the sender was wrong against the
+// key the server holds, and a backend outage must not turn that into a signal about the key's availability.
+describe("a failed refresh after a cached-key mismatch", () => {
+  it("is 403 'does not match' audited mismatch, not 503", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    await ok(r);
+    r.clock.t += 11_000;
+    r.flags.failResolve = true;
+    const { out } = await deliver(r, { key: WRONG_KEY });
+    assert.ok(isRefusal(out));
+    assert.equal(out.status, 403);
+    const b = (await out.clone().json()) as { restact_code?: string; detail?: string };
+    assert.equal(b.restact_code, "signature-invalid");
+    assert.match(String(b.detail), /does not match/);
+    assert.equal(r.audits[0]?.reason, "mismatch");
+    assert.equal(refreshes(r), 2, "the refresh was tried (the intercept fired)");
+  });
+
+  it("a cold key whose first read fails is still 503 secret-unavailable", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    r.flags.failResolve = true;
+    const { out } = await deliver(r, { key: WRONG_KEY });
+    assert.ok(isRefusal(out));
+    assert.equal(out.status, 503);
+    assert.equal(r.audits[0]?.reason, "secret-unavailable");
+  });
+});
+
+// A waiter on a shared read sees the leader's deadline as an unavailable secret, not as its own timeout, and does not
+// remember it: the next genuine delivery reads the backend again.
+describe("a waiter that saw the leader's deadline", () => {
+  it("is refused once and the next genuine delivery reads the backend again", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    let open!: () => void;
+    r.flags.hold = new Promise<void>((res) => {
+      open = res;
+    });
+    const [a, b] = await Promise.all([deliver(r, { deadlineMs: 20 }), deliver(r)]);
+    assert.ok(isRefusal(a.out));
+    assert.equal(a.out.status, 504);
+    assert.ok(isRefusal(b.out));
+    assert.equal(
+      b.out.status,
+      503,
+      "the waiter sees the leader's timeout as an unavailable secret",
+    );
+    assert.equal(r.resolves.length, 1, "one shared read");
+    r.flags.hold = undefined;
+    open();
+    const c = await deliver(r);
+    assert.ok(!isRefusal(c.out), "the timeout was not remembered");
+    assert.equal(r.resolves.length, 2);
+  });
+});

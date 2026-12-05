@@ -21,6 +21,8 @@ export function recordingLedger(
     sweep?: (now: number, limit: number, opts?: { signal?: AbortSignal }) => Maybe<number>;
     // true leaves the optional `sweep` method off the ledger.
     noSweep?: boolean;
+    // A webhook ledger must be durable (the core refuses one that is not).
+    durable?: boolean;
   } = {},
 ) {
   const inner = o.inner ?? memoryLedger();
@@ -28,12 +30,13 @@ export function recordingLedger(
   const accepts: Settle[] = [];
   const releases: Settle[] = [];
   const sweeps: { now: number; limit: number }[] = [];
+  const charges: { owner: string; window: number; bound: number }[] = [];
   const waiters: (() => void)[] = [];
   const wake = () => {
     for (const w of waiters.splice(0)) w();
   };
   const ledger: RequestLedger = {
-    durable: false,
+    durable: o.durable ?? false,
     claim: (c, opts) => {
       claims.push(c);
       return o.claim ? o.claim(c, inner) : inner.claim(c, opts);
@@ -60,7 +63,10 @@ export function recordingLedger(
       wake();
       return inner.release(kind, scope, holder, now, opts);
     },
-    charge: (owner, window, bound, opts) => inner.charge(owner, window, bound, opts),
+    charge: (owner, window, bound, opts) => {
+      charges.push({ owner, window, bound });
+      return inner.charge(owner, window, bound, opts);
+    },
     ...(o.noSweep
       ? {}
       : {
@@ -85,5 +91,5 @@ export function recordingLedger(
       };
       waiters.push(check);
     });
-  return { ledger, claims, accepts, releases, sweeps, until };
+  return { ledger, claims, accepts, releases, sweeps, charges, until };
 }

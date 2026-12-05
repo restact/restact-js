@@ -50,6 +50,11 @@ export function objectRig(
     objectBinding?: "implicit" | "strict"; // ADR 0027; these suites assert paths with no object, so they default to implicit
     ownerQuota?: unknown; // ADR 0033, passed through to rig
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
+    // Passed through to rig, for the webhook suites.
+    secrets?: unknown;
+    webhooks?: unknown;
+    idempotency?: unknown;
+    mcp?: true;
   } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };

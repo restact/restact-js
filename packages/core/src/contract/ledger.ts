@@ -586,6 +586,66 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       });
     });
 
+    // ADR 0029 section 1 as amended: a claim counts only live entries of its own kind against its own caps, so
+    // one kind filling its caps never refuses the other.
+    describe("caps per kind", () => {
+      const KINDS = ["idempotency", "webhook"] as const;
+      const other = (k: (typeof KINDS)[number]) =>
+        k === "idempotency" ? "webhook" : "idempotency";
+      for (const kind of KINDS) {
+        const rest = other(kind);
+        it(`a full ${kind} ownerCount does not refuse the owner's ${rest} claims`, async () => {
+          const l = await make();
+          const caps = { ...BIG, ownerCount: 1 };
+          assert.equal(await state(l, { kind, scope: sc(1), caps }), "claimed");
+          assert.equal(
+            await state(l, { kind, scope: sc(2), caps }),
+            "full",
+            "the same-kind control",
+          );
+          assert.equal(await state(l, { kind: rest, scope: sc(3), caps }), "claimed");
+          assert.equal(
+            await state(l, { kind: rest, scope: sc(4), caps }),
+            "full",
+            "and it fills its own",
+          );
+        });
+
+        it(`a full ${kind} totalCount does not refuse another owner's ${rest} claims`, async () => {
+          const l = await make();
+          const caps = { ...BIG, totalCount: 2 };
+          assert.equal(await state(l, { kind, scope: sc(1), owner: "o1", caps }), "claimed");
+          assert.equal(await state(l, { kind, scope: sc(2), owner: "o2", caps }), "claimed");
+          assert.equal(await state(l, { kind, scope: sc(3), owner: "o3", caps }), "full");
+          assert.equal(await state(l, { kind: rest, scope: sc(4), owner: "o4", caps }), "claimed");
+        });
+
+        it(`${kind} entries' bytes do not count against ${rest} byte caps`, async () => {
+          const l = await make();
+          const caps = { ...BIG, ownerBytes: 100, totalBytes: 100 };
+          assert.equal(await state(l, { kind, scope: sc(1), reserveBytes: 100, caps }), "claimed");
+          assert.equal(
+            await state(l, { kind, scope: sc(2), reserveBytes: 1, caps }),
+            "full",
+            "control",
+          );
+          assert.equal(
+            await state(l, { kind: rest, scope: sc(3), reserveBytes: 100, caps }),
+            "claimed",
+          );
+        });
+
+        it(`an accepted ${kind} entry still counts only against ${kind}`, async () => {
+          const l = await make();
+          const caps = { ...BIG, ownerCount: 1 };
+          await l.claim(claimOf({ kind, scope: sc(1), caps }));
+          assert.equal(await l.accept(kind, sc(1), "holder-a", N, N + DAY, replay()), true);
+          assert.equal(await state(l, { kind, scope: sc(2), caps }), "full");
+          assert.equal(await state(l, { kind: rest, scope: sc(3), caps }), "claimed");
+        });
+      }
+    });
+
     describe("charge", () => {
       it("counts one per true until the bound, then answers false and counts nothing", async () => {
         const l = await make();

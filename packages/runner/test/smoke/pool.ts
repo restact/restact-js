@@ -24,6 +24,7 @@
 import { readFile } from "node:fs/promises";
 import { runContract } from "../../src/contract/index.ts";
 import { createPool } from "../../src/node/index.ts";
+import { preemptsSmoke } from "./pool-preempts.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -68,6 +69,8 @@ export async function poolSmoke(only?: string): Promise<string[]> {
         : `xfail pool ${name} (#${issue})`,
     );
   };
+  // The preempts report and the core's refusal are properties of the whole run, not of one spinning case.
+  if (only === undefined) log.push(...(await preemptsSmoke()));
   const opts = { size: 2, maxWorkers: 4 };
   // The four cold signal checks need a pool whose loads wait for the gate.
   const gated = (gate: Promise<void>) =>
@@ -188,7 +191,13 @@ export async function poolSmoke(only?: string): Promise<string[]> {
 
   // 3. The contract suite.
   if (want("contract")) {
-    const report = await runContract(() => make(opts), { makeGated: gated });
+    // The contract's promises apply to a driver with preempts: true, which this pool is not here; it is run as one
+    // so the pool's calls are still held to them (the loops that escape terminate() are the xfail cases below).
+    const asPreempting = (p: Pool): Pool =>
+      new Proxy(p, { get: (t, k) => (k === "preempts" ? true : Reflect.get(t, k)) });
+    const report = await runContract(() => asPreempting(make(opts)), {
+      makeGated: (g) => asPreempting(gated(g)),
+    });
     for (const r of report.results)
       if (r.status !== "pass") log.push(`FAIL pool contract ${r.message}`);
     check(

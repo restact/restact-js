@@ -149,9 +149,9 @@ export async function poolSmoke(only?: string): Promise<string[]> {
     await p.close();
   }
 
-  // 2. A hung import: the worker is blocked in Atomics.wait. Bun and Node end it cleanly; Deno leaves the thread and
-  // its memory behind (restact-js #494). A blocked thread uses no CPU, so it runs before the contract, where memory
-  // the contract freed would hide the growth.
+  // 2. A hung import: the worker is blocked in Atomics.wait. Deno's terminate() alone does not end such a worker, so
+  // the pool wakes it first, and every runtime must end it with no thread or memory left. A blocked thread uses no
+  // CPU, so it runs before the contract, where memory the contract freed would hide the growth.
   if (want("hung")) {
     const hp = make(opts);
     await warm(hp);
@@ -178,7 +178,7 @@ export async function poolSmoke(only?: string): Promise<string[]> {
     // Deno never counts the blocked worker lost, so that is not claimed there.
     const lostOk = deno || hp.executors.lost === 0;
     await leaks(
-      deno,
+      false,
       494,
       "after a hung import: no executor is lost and memory does not grow",
       hp,

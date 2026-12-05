@@ -50,9 +50,11 @@ A discovery entry for a verb the caller wholly owns, with the token advertised:
 
 `ownedByCaller` is `true` when the caller owns the verb, the owner made the latest code write, and the owner made the
 latest declarations write. A code or declarations write by another principal, or an anonymous write, makes it `false`.
-A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only. A policy write
-does not count, and the anonymous caller always reads `false`. The writers are recorded on create and deploy, and a
-code-only PUT records the code writer alone; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
+A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only, and a code
+PUT by anyone else that changes a derived declaration (a component's imports, a script's dropped memory limit) leaves
+the declarations writer unset. A policy write does not count, and the anonymous caller always reads `false`. The
+writers are recorded on create and deploy, and a code-only PUT records the code writer and keeps the declarations writer
+unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
 With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry carries the member beside `route` and
 `verb`. Without it, the member is absent.
 
@@ -1435,8 +1437,9 @@ const core = createCore({
 ```
 
 `webhooks` turns on the deploy parameters `verify` and `verify_secret`, which declare a verb as a signed-delivery receiver.
-Gated verbs answer `501` and stay out of discovery until the delivery pipeline is advertised; this section covers the
-option and the deploy checks.
+The core then advertises `webhook-verification` and `service.httpVerbs.webhookSchemes` (the four schemes, sorted), lists
+a gated verb in discovery and `list_verbs` with `verify: { scheme }`, and serves deliveries. Without the option a gated
+verb answers `501` and is not listed.
 
 Options:
 
@@ -1444,7 +1447,14 @@ Options:
   replay record a restart forgets would run a captured delivery again.
 - `maxBytes`: an integer from 1 to 12 MiB (the default) for the content a delivery may carry.
 - `deliveriesPerDay`: a safe integer of at least 1 (default 65536), the owner's account of deliveries per UTC day.
-- `audit`: a function that receives `{ route, scheme, reason }`.
+- `caps`: the caps of a delivery's ledger claim, checked like `idempotency.caps` (a plain object; members `ownerCount`,
+  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 1048576 and
+  256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
+  and keyed requests never fill these. A delivery reserves no bytes, so the byte members never refuse one.
+- A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
+
+A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
+read of a key stays `503`.
 
 `createCore` throws a `TypeError` naming the cause when `webhooks` is not an object, `httpVerbs` or `secrets` is absent,
 the ledger is missing or not durable, or a member is out of range.
@@ -1462,14 +1472,51 @@ A deployment that sets `verify` is checked in this order, and nothing is written
 4. `403` with the first that applies: `secret-not-mount` (the reference is not under a mount), `secret-denied` (the
    deployer may not read it, or it does not exist), `secret-not-bound` (the reference's `verifiers` member does not list
    this route and the deployer) or `secret-too-short` (the key is under 16 bytes, or a `standard-webhooks` key that does
-   not decode). A secrets backend that fails is `503` and nothing deploys.
+   not decode). A secrets backend that fails is `503` and nothing deploys, and so does a reference whose stored `$policy`
+   does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration and checks items 1 and 4 again,
 so an owner who removes the route from `verifiers` stops the next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
+The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
+declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.
+A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside visible ASCII, space and tab
+(`0x20` to `0x7e` and `0x09`) is `malformed-header`, wherever it appears, ignored elements included.
 `meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
-while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`. The design is in
-[ADR 0032](../../docs/decisions/0032-webhook-verification.md).
+while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
+
+### Deliveries
+
+A `POST` to a gated verb's own route passes these steps in order, after the method checks, and a refusal at one step
+reaches none after it:
+
+1. Size: a `Content-Length` over `maxBytes`, or a body that passes it while read, is `413`.
+2. Route: a path other than the record's own pattern is `403` `forbidden`, "this verb accepts only signed deliveries at
+   its own route".
+3. The execute policy and the checks that follow authority on any verb (`500`, `501`). A scheme field the verb declares in
+   `request_headers` is judged by name here but its value at step 4, so a bad byte is `malformed-header`, not `400`.
+4. The scheme's fields: `403` `signature-invalid` with `missing-header`, `malformed-header`, `stale-timestamp` or
+   `future-timestamp`.
+5. The key: one `503` `unavailable` for every cause on the receiver's side.
+6. The signature: `403` `signature-invalid`, "does not match".
+7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
+   the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
+   `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
+9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes.
+   `Idempotency-Key` is never read.
+
+The claim is accepted when the verb answered below `400` and its writes committed, and released when no write can have
+landed (an error return, a status of `400` or more, a trap, a limit, or a commit refused before its first store write), so
+the sender's retry runs again. Where a write may have landed and the commit did not complete, it is accepted, and a
+redelivery is answered as a replay. A verified delivery runs as the anonymous caller and relaxes nothing, so on a host
+with authentication configured its verb may not write objects: the write is refused `401` `unauthorized`, as an
+anonymous caller's is, and the claim is released. Where no authentication is configured, the object's `$policy` decides
+what the anonymous principal may write.
+
+A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
+`invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
+an earlier step refuses first.
 
 ## Verbs: resolution and invocation
 

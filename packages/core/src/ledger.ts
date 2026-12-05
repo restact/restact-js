@@ -7,6 +7,7 @@ import type {
 } from "./types.ts";
 
 type Entry = {
+  kind: LedgerKind;
   owner: string;
   holder: string;
   done: boolean;
@@ -39,7 +40,8 @@ export function memoryLedger(): RequestLedger {
   const charges = new Map<string, Map<number, number>>();
   const at = (kind: LedgerKind, scope: string) => `${kind}\0${scope}`;
 
-  const totals = (now: number, owner: string) => {
+  // Counted per kind, so one kind's entries never fill another's caps (ADR 0029 section 1).
+  const totals = (now: number, kind: LedgerKind, owner: string) => {
     const t = { oc: 0, ob: 0, tc: 0, tb: 0 };
     // A dead entry is dropped on first sight, so stored entries stay bounded by the live set (ADR 0029 section 1).
     for (const [k, e] of entries) {
@@ -47,6 +49,7 @@ export function memoryLedger(): RequestLedger {
         entries.delete(k);
         continue;
       }
+      if (e.kind !== kind) continue;
       t.tc++;
       t.tb += e.bytes;
       if (e.owner === owner) {
@@ -86,7 +89,7 @@ export function memoryLedger(): RequestLedger {
           ? { state: "done" }
           : { state: "done", result: copy(e.result) };
       }
-      const t = totals(c.now, c.owner);
+      const t = totals(c.now, c.kind, c.owner);
       const { caps } = c;
       if (
         t.oc + 1 > caps.ownerCount ||
@@ -98,6 +101,7 @@ export function memoryLedger(): RequestLedger {
       }
       // A lapsed or expired entry under this key is replaced; a refused claim above leaves it alone.
       entries.set(k, {
+        kind: c.kind,
         owner: c.owner,
         holder: c.holder,
         done: false,

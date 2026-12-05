@@ -34,6 +34,7 @@ import {
   judgeHeld,
   judgeHold,
   judgeLoopEnd,
+  mergePpid,
   type ProcEntry,
   type ProofPlan,
   pidsToIdentify,
@@ -92,8 +93,8 @@ function statusOf(x: Exit): string {
 
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
 
-// One process's entry (NSpid and start time), or undefined when both files are gone. A file that is there but cannot be
-// read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
+// One process's entry (NSpid, start time and parent pid), or undefined when both files are gone. A file that is there
+// but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
 // the pids that can match.
 function readEntry(pid: number): ProcEntry | undefined {
   const base = "/proc/" + String(pid) + "/";
@@ -106,13 +107,18 @@ function readEntry(pid: number): ProcEntry | undefined {
       return undefined;
     }
   };
-  const nspid = attempt(() => parseStatus(readFileSync(base + "status", "utf8"))?.nspid);
-  const startTime = attempt(() => parseStat(readFileSync(base + "stat", "utf8"))?.startTime);
+  const status = attempt(() => parseStatus(readFileSync(base + "status", "utf8")));
+  const stat = attempt(() => parseStat(readFileSync(base + "stat", "utf8")));
   if (gone === 2) return undefined;
+  const nspid = status?.nspid;
+  const startTime = stat?.startTime;
+  // Both files carry the parent's pid; the same two reads give it, so no file is opened for it.
+  const ppid = mergePpid(status?.ppid, stat?.ppid);
   return {
     pid,
     ...(nspid === undefined ? {} : { nspid }),
     ...(startTime === undefined ? {} : { startTime }),
+    ...(ppid === undefined ? {} : { ppid }),
   };
 }
 

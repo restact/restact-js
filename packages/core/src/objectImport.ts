@@ -503,10 +503,7 @@ export function objectImport(
               if (dims.length > 0) throw refuseQuota(dims);
               return after(
                 guard(
-                  () =>
-                    ctx.dl.gate((o) =>
-                      ctx.store.putObject?.(key, body, acc ? acc.version : null, o),
-                    ) ?? false,
+                  () => ctx.dl.gate((o) => put(key, body, acc ? acc.version : null, o)) ?? false,
                 ),
                 (v) => {
                   if (v === FAIL) throw down();
@@ -548,6 +545,7 @@ export function objectImport(
       // An invalid path, and any path of an unbound verb's own, is no object to write.
       if (at === undefined) throw refuse("unsupported-feature");
     }
+    // A verified delivery runs as the anonymous caller, so it may not write here (#503 tracks runs-as-owner).
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
@@ -666,6 +664,25 @@ export function objectImport(
     return write(at0, name0, { tag: "text", val: p.sub ?? "" }, undefined, anon);
   };
 
+  // Store writes issued and not answered with a version conflict. A write counts once its call starts, so one whose
+  // answer was lost still counts; a conflict and a refusal decided before the first call do not (ADR 0032 Q4 (b)).
+  let writes = 0;
+  const put = (
+    key: string,
+    body: Parameters<NonNullable<ObjectStore["putObject"]>>[1],
+    version: string | null,
+    signal: Parameters<NonNullable<ObjectStore["putObject"]>>[3],
+  ): MaybePromise<string | false> | undefined => {
+    writes++;
+    const r = ctx.store.putObject?.(key, body, version, signal);
+    return r === undefined
+      ? r
+      : after(r, (v) => {
+          if (v === false) writes--;
+          return v;
+        });
+  };
+
   // The shared records at their first-seen versions, then the bound path's buffer and the other held paths, each decided
   // again on a fresh read; a refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
@@ -677,9 +694,8 @@ export function objectImport(
         if (!o && Object.keys(next).length === 0) continue;
         const v = await guard(
           () =>
-            ctx.dl.gate((s) =>
-              ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null, s),
-            ) ?? false,
+            ctx.dl.gate((s) => put(key, { owner: null, members: next }, o ? o.version : null, s)) ??
+            false,
         );
         if (v === FAIL) throw down();
         if (v === false) throw refuse("conflict");
@@ -955,6 +971,8 @@ export function objectImport(
   return {
     imports,
     commit,
+    // Whether a write this frame issued may have landed: true once one was started and not answered as a conflict.
+    mayHaveLanded: () => writes > 0,
     lostAnswer,
     stop,
     pending: () => buffer.size > 0 || held.size > 0 || sbuf.size > 0,

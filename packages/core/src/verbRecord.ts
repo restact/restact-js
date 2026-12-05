@@ -42,6 +42,30 @@ function asScript(d: Rec["declarations"]): Rec["declarations"] {
   };
 }
 
+// Equal by value whatever the key order, for declarations that came back from a store.
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((x, i) => sameJson(x, b[i]))
+    );
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  return (
+    ka.length === kb.length &&
+    ka.every(
+      (k) =>
+        Object.hasOwn(b, k) &&
+        sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
+    )
+  );
+}
+
 // The record a replacement writes: the existing owner, policy and declarations, unless overridden.
 export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   pattern: cur.pattern,

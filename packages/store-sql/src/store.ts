@@ -1038,8 +1038,9 @@ export function sqlStore(
           int(caps.totalBytes, "totalBytes"),
         ];
         const fp = c.fingerprint ?? null;
-        const mine = `ns = ? AND owner = ? AND ${alive("")}`;
-        const all_ = `ns = ? AND ${alive("")}`;
+        // Each kind counts only its own rows (ADR 0029 section 1).
+        const mine = `ns = ? AND kind = ? AND owner = ? AND ${alive("")}`;
+        const all_ = `ns = ? AND kind = ? AND ${alive("")}`;
         // One statement: the insert is skipped when a cap refuses it, and a conflicting row is replaced only when it
         // is absent in the sense of the contract. SQLite and D1 serialise writers; on Postgres a race for the last
         // place can overshoot a cap by the number of racers, which the contract allows.
@@ -1059,10 +1060,10 @@ export function sqlStore(
             [
               ...[ns, c.kind, c.scope, c.owner, c.holder, fp],
               ...[lease, retain, reserve],
-              ...[ns, c.owner, now, now, oc],
-              ...[ns, c.owner, now, now, reserve, ob],
-              ...[ns, now, now, tc],
-              ...[ns, now, now, reserve, tb],
+              ...[ns, c.kind, c.owner, now, now, oc],
+              ...[ns, c.kind, c.owner, now, now, reserve, ob],
+              ...[ns, c.kind, now, now, tc],
+              ...[ns, c.kind, now, now, reserve, tb],
               ...[now, now],
             ],
           ),

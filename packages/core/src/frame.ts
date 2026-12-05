@@ -31,22 +31,25 @@ export type HttpOutcome = {
 };
 
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb
-// without verb-http-handler (H§http-features) and a verify-gated one, since webhook-verification is never advertised
+// without verb-http-handler (H§http-features) and a verify-gated one where webhook-verification is not advertised
 // (ADR 0025 section 7).
 export const listedTo = (h: VerbHeader, p: Principal, features: readonly string[]) => {
   if (isHttpVerb(h) && !features.includes("verb-http-handler")) return false;
-  if (verifyGated(h)) return false;
+  if (verifyGated(h) && !features.includes("webhook-verification")) return false;
   const r = parseVerbStored(h.policy);
   return !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner));
 };
 
 // Section 5, run once at the root's entry: a declared name the server no longer allows is 501, and a value that is not
-// visible ASCII is 400, so the verb never reads "absent" for a field the caller did send.
+// visible ASCII is 400, so the verb never reads "absent" for a field the caller did send. `skip` names fields whose
+// values are judged elsewhere: a verify-gated verb's scheme fields are step 4's, and a bad byte there is
+// malformed-header (ADR 0032 section 5). They are still declared names, so the ceiling judges them above.
 export function entryView(
   ctx: VerbsCtx,
   decl: EffectiveGrants["httpVerb"],
   method: string,
   headers: Headers,
+  skip: readonly string[] = [],
 ): Response | View {
   const names = decl?.requestHeaders ?? [];
   const fields = new Map<string, string>();
@@ -70,7 +73,7 @@ export function entryView(
     const v = headers.get(n);
     if (v === null) continue;
     // A repeated field arrives combined with `, `; the verb reads the combined value.
-    if (!VALUE.test(v)) {
+    if (!skip.includes(n) && !VALUE.test(v)) {
       return problem(
         400,
         "invalid-input",

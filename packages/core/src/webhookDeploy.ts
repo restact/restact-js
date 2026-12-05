@@ -2,35 +2,51 @@
 // the reference checks a deployer passes. The key is read here only to measure it and never leaves this module.
 
 import type { Deadline } from "./deadline.ts";
+import { checkCaps } from "./idempotency.ts";
 import { decide, FAIL, guard, unavailable } from "./objects.ts";
 import { problem } from "./problem.ts";
 import type { Secrets } from "./secrets.ts";
 import type {
   CoreOptions,
   Json,
+  LedgerCaps,
   ObjectStore,
   Principal,
   RequestLedger,
   WebhookAudit,
 } from "./types.ts";
 import { KEY_FLOOR, keyBytes, SCHEMES, type Scheme } from "./webhook.ts";
+import type { DeliveryVerifier } from "./webhookDelivery.ts";
 
-export type WebhooksCtx = {
+export type WebhooksConfig = {
   ledger: RequestLedger;
   maxBytes: number;
   deliveriesPerDay: number;
+  // The caps of every delivery's ledger claim, counted among deliveries only (ADR 0032 section 1).
+  caps: LedgerCaps;
+  // When the ledger's sweep last started; the sweepOnce function is idempotency's, the state is this option's own.
+  sweep: { last: number };
   audit?: (r: WebhookAudit) => void;
 };
+// What createCore adds: the claim's lease and the verifier of steps 1 to 6.
+export type WebhooksCtx = WebhooksConfig & { leaseMs: number; verifier: DeliveryVerifier };
 export type StoredVerify = { scheme: Scheme; secret: string; acceptedBy: string };
 
 const DEFAULT_DELIVERIES_PER_DAY = 65536;
+// Sized to the retention windows (section 1).
+const DEFAULT_CAPS: LedgerCaps = {
+  ownerCount: 262_144,
+  ownerBytes: 16 * 1024 * 1024,
+  totalCount: 1_048_576,
+  totalBytes: 256 * 1024 * 1024,
+};
 
 // Validated whole, so the feature is never half on and the token never silently absent.
 export function checkWebhooks(
   raw: NonNullable<CoreOptions["webhooks"]> | unknown,
   has: { httpVerbs: boolean; secrets: boolean },
   maxInput: number,
-): WebhooksCtx {
+): WebhooksConfig {
   const bad = (why: string): never => {
     throw new TypeError(`createCore: webhooks ${why}`);
   };
@@ -38,7 +54,7 @@ export function checkWebhooks(
     return bad("must be an object");
   if (!has.httpVerbs) return bad("needs the httpVerbs option");
   if (!has.secrets) return bad("needs the secrets option");
-  const { ledger, maxBytes, deliveriesPerDay, audit } = raw as Record<string, unknown>;
+  const { ledger, maxBytes, deliveriesPerDay, audit, caps } = raw as Record<string, unknown>;
   const l = ledger as Partial<RequestLedger> | null | undefined;
   if (typeof l !== "object" || l === null) return bad("needs a ledger");
   // A replay record that a restart forgets would run a captured delivery again.
@@ -56,7 +72,10 @@ export function checkWebhooks(
     return bad("deliveriesPerDay must be a safe integer of at least 1");
   }
   if (audit !== undefined && typeof audit !== "function") return bad("audit must be a function");
+  const checked = checkCaps(caps, DEFAULT_CAPS, "webhooks.caps");
   return {
+    caps: checked,
+    sweep: { last: -Infinity },
     ledger: l as RequestLedger,
     maxBytes: (maxBytes as number | undefined) ?? maxInput,
     deliveriesPerDay: (deliveriesPerDay as number | undefined) ?? DEFAULT_DELIVERIES_PER_DAY,
@@ -127,10 +146,11 @@ export async function checkReference(
   if (!secret.startsWith("/") || !secrets.isMount(secret)) return refuse("secret-not-mount");
   const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
   if (got === FAIL) return unavailable(ctx.dl);
-  // An absent reference, an unreadable one and a stored policy that does not parse answer alike.
-  // Open: an open question on #76 (Q6).
-  const d = got === undefined ? undefined : decide(got, p);
-  if (!got || !d?.canRead) return refuse("secret-denied");
+  // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (ADR 0032).
+  if (!got) return refuse("secret-denied");
+  const d = decide(got, p);
+  if (!d) return unavailable(ctx.dl);
+  if (!d.canRead) return refuse("secret-denied");
   const listed = verifiersOf(got.members.verifiers, route, p.sub);
   if (listed === undefined) return refuse("secret-not-bound");
   const version = got.members.version;
@@ -152,7 +172,7 @@ export async function checkReference(
 
 // The routes a `verifiers` member lists for this owner, or undefined when it does not list this route. A member that
 // does not parse lists nothing.
-function verifiersOf(
+export function verifiersOf(
   member: Json | undefined,
   route: string,
   owner: string | null,

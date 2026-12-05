@@ -6,6 +6,8 @@ the webhook replay guard of #76 on the seam this record defines.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line under "Context" that restact-js does not advertise the write scope is replaced, as marked there.
 
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in that record's ruling of the same date; this record's sections are unchanged.
+
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
@@ -373,8 +375,7 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
   that restact-js ignores the key changes to name the option and the `504` rule.
 - ADR 0022 section 5 gains a second bookkeeping exemption (section 4).
 - ADR 0032 adds the `webhook` kind's rules on the same seam; a host that sets both options can pass one ledger, and
-  each kind is counted against its own option's caps. The webhook default `totalCount` is 65,536 (ADR 0032, ruling of
-  2026-12-05).
+  each kind is counted against its own option's caps.
 
 ## Open questions
 

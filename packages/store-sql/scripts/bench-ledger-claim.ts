@@ -2,8 +2,8 @@
 // of pnpm test. Run one engine at a time, from packages/store-sql:
 //   node scripts/bench-ledger-claim.ts <sqlite|postgres|d1> <owners> [claims=50]
 // postgres reads RESTACT_PG_URL. Each run fills a fresh table to 65,536 live rows and times claims, tops the table up to
-// 1,048,576 and times them again (the default totalCount is 65,536). A claim with reserveBytes 0 is the statement without the byte
-// subqueries; reserveBytes 1 (r1) is the statement with both SUM(bytes) subqueries. Prints one JSON line per cell.
+// 1,048,576 and times them again (the default totalCount is 65,536). A claim with reserveBytes 0 is the statement
+// without the byte subqueries; reserveBytes 1 (r1) is the statement with both SUM(bytes) subqueries. Prints one JSON line per cell.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";

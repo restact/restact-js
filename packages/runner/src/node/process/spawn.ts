@@ -38,7 +38,9 @@ export type Spawned = Readonly<{
   stderrHead(): string; // the first 4,096 bytes, raw
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
-  killGroup(): void; // SIGKILL to the process group
+  // SIGKILL to the process group; true only when a signal was sent (false once the host has seen the outer exit).
+  killGroup(): boolean;
+  reaped(): boolean; // true once the host has seen the outer's 'exit'
   // A preset launcher's status stream (descriptor 4); with no preset it is empty, so { k: "ok" }.
   status(): Promise<BwrapStatus>; // once the outer has exited and the stream is read
   statusNow(): BwrapStatus; // the parse of what has been read so far
@@ -228,13 +230,16 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     killGroup() {
       // A negative pid signals a group: only the pid of the child spawned here, above 1, and only while the host has not
       // seen it exit, since a pid can be reused once the child is reaped.
-      if (gone || !Number.isInteger(pid) || pid <= 1) return;
+      if (gone || !Number.isInteger(pid) || pid <= 1) return false;
       try {
         process.kill(-pid, "SIGKILL");
+        return true;
       } catch {
         // The group is already gone.
+        return false;
       }
     },
+    reaped: () => gone,
   };
 }
 
@@ -249,7 +254,8 @@ export type Started = Readonly<{
 // exit, or the window. A refused start has had its group killed; a child that has already exited is not signalled, and
 // a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
-  sp: Omit<Spawned, "status" | "statusNow">,
+  // Only the exit and the group kill matter here, and the kill's result is not read.
+  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup"> & { killGroup(): unknown },
   host: Pick<HostFacts, "pin" | "integrity">,
   o: { windowMs?: number; clock?: Clock } = {},
 ): Started {

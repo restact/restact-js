@@ -8,6 +8,13 @@ test("the conformance server replays a keyed repeat instead of running the verb 
   const s = await startServer();
   try {
     const auth = { authorization: `Bearer ${s.tokens.RESTACT_TOKEN_ALICE}` };
+    // Strict binding: the verb hangs from an object that exists.
+    const anchor = await fetch(`${s.baseUrl}/v1/idem`, {
+      method: "PUT",
+      headers: { ...auth, "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(anchor.status, 201, await anchor.text());
     const dep = await fetch(
       `${s.baseUrl}/v1/modules?verb=${encodeURIComponent("idem:probe")}&kind=action&produces=text/plain`,
       {

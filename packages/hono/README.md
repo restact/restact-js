@@ -130,14 +130,14 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 ## Conformance run
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
-`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` checks
-(HTTP Verbs and the MCP facet) against a core with `httpVerbs` on. It exits 0 only when both runs match their
+`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` and `OPT/WEBHOOK-`
+checks (HTTP Verbs, the MCP facet and webhook verification) against a core with `httpVerbs` and `webhooks` on. It exits 0 only when both runs match their
 expected-red lists in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass
 count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `EXPECTED_SKIPS` or `HTTPV_SKIPS`, or a
 harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
-The harness runs the core with `objectBinding: "implicit"`: restactd's runner does not create anchor objects before its deploying checks (restactd#1837), so a strict run would fail on setup. The root-scope gate applies in both modes. A strict run is tracked by [#312](https://github.com/stackumi/restact-js/issues/312).
+The harness runs the core with `objectBinding: "strict"`, the default under authentication. The runner creates the objects its deploying checks hang from, and the harness creates the ones its own port deploys need.
 
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and

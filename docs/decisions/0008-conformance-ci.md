@@ -169,7 +169,7 @@ does not change this run (#191).
 Amendment line, 2026-11-21 (#191): `pnpm conformance` runs the binary twice, each against its own server. The first pass
 is `--profile core`. The second runs the binary's default (full) profile with `RESTACT_CONFORMANCE_ONLY` set
 to `OPT/HTTPV-`, which keeps the HTTP Verbs document's checks, the MCP facet's `OPT/HTTPV-MCP-RESPONSE` and
-`OPT/HTTPV-MCP-BINARY` among them; the webhook checks (`OPT/WEBHOOK-`) are not selected. The core for that pass is
+`OPT/HTTPV-MCP-BINARY` among them (the webhook checks, `OPT/WEBHOOK-`, join the selection in the amendment of 2026-12-05). The core for that pass is
 created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the binary gets `RESTACT_FIX_HTTP`
 (`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
 data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
@@ -515,3 +515,11 @@ Amendment line, 2026-11-25 (#288): the core passes a script's `mem_mb` to the ru
 
 Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029), so `REC/IDEM-01` is an
 expected pass and leaves the skip list; `expected.ts` carries the counts.
+
+Amendment line, 2026-12-05 (#463, #312): the core runs `objectBinding: "strict"`, the default under authentication (ADR 0027).
+`deployPorts` creates the objects the ports hang from, as the deploying principal, and the deploying principal is alice, as in
+restactd's own run; alice and bob carry `identity:disclose`, the consent `OPT/WSCOPE-SETSUBJECT` needs. `REQUIRED_FEATURES`
+gains `object-binding` and `ancestor-creation-guard`. The binary also gets `RESTACT_FIX_OBJPROBE` and `RESTACT_FIX_BYTES`, so the
+`OPT/WSCOPE-` checks run. The second pass selects `OPT/WEBHOOK-` as well and its core has `webhooks` and a `secrets` mount
+(`ws/{id}/secrets/{id}`), with the key path and its owner given to the binary; it requires `webhook-verification`. Which cells are
+red, and why, is in `expected.ts`.

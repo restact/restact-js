@@ -51,6 +51,7 @@ const ok = { code: 1, signal: null } as const;
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
+  "ancestor-creation-guard",
   "atomic-conditional",
   "caller-groups",
   "caller-identity",
@@ -62,6 +63,7 @@ const FEATURES = [
   "identity-subject-kind",
   "invocation-write-scope",
   "mcp-facet",
+  "object-binding",
   "object-cas",
   "object-data-access",
   "object-data-read",
@@ -121,13 +123,13 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 162);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 162);
+    assert.equal(p.results.length, 199);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 199);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-01")?.outcome, "PASS");
-    // Passes under implicit binding; strict binding made the runner's deploy answer 409.
+    // Passes under strict binding too: the harness creates the anchors its port deploys hang from.
     assert.equal(by.get("CORE/LIM-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-02")?.outcome, "WARN");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
@@ -149,13 +151,13 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 101, failed: 0, warned: 1, skipped: 60 });
+    assert.deepEqual(p.summary, { passed: 110, failed: 19, warned: 1, skipped: 69 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -211,8 +213,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A pass that turned into a SKIP in the pinned run.
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
-      judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /100 checks passed, expected 101/,
+      judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
+      /109 checks passed, expected 110/,
     );
   });
 
@@ -231,8 +233,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A SKIP that turned into a PASS in the pinned run.
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
-      judge(parseOutput(passed), pass, EXPECTED).join("\n"),
-      /59 checks skipped, expected 60/,
+      judge(parseOutput(passed), ok, EXPECTED).join("\n"),
+      /68 checks skipped, expected 69/,
     );
   });
 
@@ -338,18 +340,25 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under implicit binding.
-  test("8: expected.ts holds 0 FAIL and 1 WARN entry, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
+  test("8: expected.ts holds 19 FAIL and 1 WARN entry, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 20);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 19);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 20);
     for (const e of EXPECTED) {
-      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
+      // An issue not yet filed says so, and is replaced by its number when it is.
+      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+|.+ \(unfiled\))$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
+    }
+    // The four cells the issue names, each mapped to the restactd change that gates it.
+    const by = new Map(EXPECTED.map((e) => [e.id, e.issue]));
+    assert.equal(by.get("OPT/WSCOPE-PATCH"), "stackumi/restactd#1941");
+    for (const id of ["SETBYTES", "SETBYTESAT", "SHARED"]) {
+      assert.equal(by.get(`OPT/WSCOPE-${id}`), "stackumi/restactd#1943", id);
     }
   });
 
-  test("8: the required features are the 25 the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the 28 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
@@ -358,7 +367,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   test("the pinned second run parses to its OPT/HTTPV- results", () => {
     const p = parseOutput(pinnedHttp);
     assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
-    assert.ok(p.results.every((r) => r.id.startsWith("OPT/HTTPV-")));
+    assert.ok(p.results.every((r) => /^OPT\/(HTTPV|WEBHOOK)-/.test(r.id)));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
       failed: HTTPV_EXPECTED.length,
@@ -368,14 +377,14 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     const by = new Map(p.results.map((r) => [r.id, r.outcome]));
     assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
-    // The MCP facet's checks are inside the prefix and deploy a verb; they pass under implicit binding.
+    // The MCP facet's checks are inside the prefix and deploy a verb; they pass under strict binding.
     assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
   });
 
-  test("the second list is exactly the pinned second run's FAIL lines (none), with its own counts", () => {
+  test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
+      judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
       [],
     );
     assert.equal(HTTPV_PASSES, 21);
@@ -399,21 +408,20 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.match(out, /21 checks passed, expected 20/);
   });
 
-  test("the second list is empty, and any entry would name the check's prefix and an issue, once", () => {
+  test("the second list holds the webhook checks, each naming an issue, once", () => {
     assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
     for (const e of HTTPV_EXPECTED) {
-      assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
-      assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
+      assert.ok(e.id.startsWith("OPT/WEBHOOK-"), e.id);
+      assert.match(e.issue, /^(.+ \(unfiled\)|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }
-    // All 22 lines of the pass hold under implicit binding; a strict run is #312.
-    assert.equal(HTTPV_EXPECTED.length, 0);
-    assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
+    assert.equal(HTTPV_EXPECTED.length, 5);
+    assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-"]);
   });
 
-  test("the second pass requires the first's features and verb-http-handler", () => {
+  test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
-      [...FEATURES, "verb-http-handler"].sort(),
+      [...FEATURES, "verb-http-handler", "webhook-verification"].sort(),
     );
   });
 });
@@ -437,9 +445,17 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
       assert.ok("principal" in r, `refused: ${JSON.stringify(r)}`);
       return r.principal;
     };
-    assert.equal((await who(tokens.RESTACT_CONFORMANCE_TOKEN)).sub, "conformance");
+    // The deploying principal is alice, as in restactd's own run (a strict core needs the setup's anchors to be hers).
+    assert.equal((await who(tokens.RESTACT_CONFORMANCE_TOKEN)).sub, "alice");
     assert.equal((await who(tokens.RESTACT_TOKEN_ALICE)).sub, "alice");
     assert.equal((await who(tokens.RESTACT_TOKEN_BOB)).sub, "bob");
+    // Consent for set-subject on a verb the caller does not own, under the core's pairwise identity.
+    for (const t of [tokens.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_BOB]) {
+      assert.ok((await who(t)).scopes.includes("identity:disclose"));
+    }
+    // Nobody else holds it: the groups and operator tokens must not be able to disclose.
+    assert.deepEqual((await who(tokens.RESTACT_TOKEN_GROUPS)).scopes, []);
+    assert.deepEqual((await who(tokens.RESTACT_TOKEN_OPERATOR)).scopes, []);
     const gina = await who(tokens.RESTACT_TOKEN_GROUPS);
     assert.equal(gina.sub, "gina");
     assert.ok(gina.groups.includes("builders"));
@@ -499,6 +515,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     net: "/f/net.wasm",
     counter: "/r/counter.js",
     http: "/f/http_probe.wasm",
+    objprobe: "/f/obj_probe_sdk.wasm",
+    bytes: "/f/bytes_sdk.wasm",
   };
 
   test("12: the environment holds exactly the listed variables, whatever the parent has", async () => {
@@ -523,9 +541,11 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
       "RESTACT_CONFORMANCE_TIMING",
       "RESTACT_CONFORMANCE_TOKEN",
+      "RESTACT_FIX_BYTES",
       "RESTACT_FIX_COUNTER",
       "RESTACT_FIX_DEMO",
       "RESTACT_FIX_NET",
+      "RESTACT_FIX_OBJPROBE",
       "RESTACT_FIX_WC",
       "RESTACT_TOKEN_ALICE",
       "RESTACT_TOKEN_BOB",
@@ -540,11 +560,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_CONFORMANCE_TIMING, "1");
     assert.equal(env.RESTACT_FIX_DEMO, "/f/demo.wasm");
     assert.equal(env.RESTACT_FIX_COUNTER, "/r/counter.js");
+    assert.equal(env.RESTACT_FIX_OBJPROBE, "/f/obj_probe_sdk.wasm");
+    assert.equal(env.RESTACT_FIX_BYTES, "/f/bytes_sdk.wasm");
     assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
   });
 
-  test("12b: the second pass adds the check selection, its features and the probe fixture, and nothing else", async () => {
+  test("12b: the second pass adds the check selection, its features, the probe fixture and the webhook mount, and nothing else", async () => {
     const tokens = await mintTokens(newSecret());
     const base = { parent: { PATH: "/usr/bin" }, baseUrl: "http://127.0.0.1:1/restact", tokens };
     const core = binaryEnv({ ...base, fixtures });
@@ -553,14 +575,22 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       fixtures,
       only: HTTPV_ONLY,
       requireFeatures: HTTPV_REQUIRED_FEATURES,
+      webhook: { secretPath: "ws/1/secrets", owner: "alice" },
     });
     assert.deepEqual(
       Object.keys(http)
         .filter((k) => !(k in core))
         .sort(),
-      ["RESTACT_CONFORMANCE_ONLY", "RESTACT_FIX_HTTP"],
+      [
+        "RESTACT_CONFORMANCE_ONLY",
+        "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
+        "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
+        "RESTACT_FIX_HTTP",
+      ],
     );
-    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-");
+    assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH, "ws/1/secrets");
+    assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_OWNER, "alice");
+    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-,OPT/WEBHOOK-");
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
     assert.equal(http.RESTACT_CONFORMANCE_REQUIRE_FEATURES, HTTPV_REQUIRED_FEATURES.join(","));
     assert.equal(core.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
@@ -612,7 +642,15 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     for (const f of files) writeFileSync(join(d, "fixtures", f), "");
     return d;
   };
-  const all = ["counter.js", "demo.wasm", "http_probe.wasm", "netizen.wasm", "word_count.wasm"];
+  const all = [
+    "bytes_sdk.wasm",
+    "counter.js",
+    "demo.wasm",
+    "http_probe.wasm",
+    "netizen.wasm",
+    "obj_probe_sdk.wasm",
+    "word_count.wasm",
+  ];
 
   test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
     const d = fakeAsset(true, all);
@@ -627,10 +665,12 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(d, "fixtures/netizen.wasm"),
       counter: join(d, "fixtures/counter.js"),
       http: join(d, "fixtures/http_probe.wasm"),
+      objprobe: join(d, "fixtures/obj_probe_sdk.wasm"),
+      bytes: join(d, "fixtures/bytes_sdk.wasm"),
     });
   });
 
-  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all five real fixtures", () => {
+  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all seven real fixtures", () => {
     const d = fakeCheckout(true);
     const a = fakeAsset(false, all);
     const r = resolveInputs({
@@ -644,6 +684,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(a, "fixtures/netizen.wasm"),
       counter: join(a, "fixtures/counter.js"),
       http: join(a, "fixtures/http_probe.wasm"),
+      objprobe: join(a, "fixtures/obj_probe_sdk.wasm"),
+      bytes: join(a, "fixtures/bytes_sdk.wasm"),
     });
   });
 
@@ -755,6 +797,11 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_WC=${join(d, "fixtures/word_count.wasm")}`));
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_NET=${join(d, "fixtures/netizen.wasm")}`));
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_COUNTER=${join(d, "fixtures/counter.js")}`));
+    assert.match(
+      r.stdout,
+      new RegExp(`RESTACT_FIX_OBJPROBE=${join(d, "fixtures/obj_probe_sdk.wasm")}`),
+    );
+    assert.match(r.stdout, new RegExp(`RESTACT_FIX_BYTES=${join(d, "fixtures/bytes_sdk.wasm")}`));
   });
 
   test("25: main.ts with no mode exits 2 naming both modes", () => {
@@ -821,14 +868,17 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stderr, /CORE\/LIM-01/);
   });
 
-  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV-", () => {
+  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV- and OPT/WEBHOOK-", () => {
     const r = runMain(
-      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP]"; exit 0',
+      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH,$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
     );
     const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
     assert.equal(runs.length, 2);
-    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\]$/);
-    assert.match(runs[1] ?? "", /^ARGS=\[\] ONLY=\[OPT\/HTTPV-\] HTTP=\[\/.*\/http_probe\.wasm\]$/);
+    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
+    assert.match(
+      runs[1] ?? "",
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/WEBHOOK-\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+    );
   });
 
   test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {
@@ -887,7 +937,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       // outside coverage it is not ignored, so a real leak of it still fails.
       .filter((k): k is string => !!k && !ignored.includes(k))
       .sort();
-    // Both passes print the table: the union of their environments, the second pass's two extras included.
+    // Both passes print the table: the union of their environments, the second pass's extras included.
     assert.deepEqual(
       [...new Set(keys)],
       [
@@ -897,10 +947,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_CONFORMANCE_ONLY",
         "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
         "RESTACT_CONFORMANCE_TIMING",
+        "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
+        "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
+        "RESTACT_FIX_BYTES",
         "RESTACT_FIX_COUNTER",
         "RESTACT_FIX_DEMO",
         "RESTACT_FIX_HTTP",
         "RESTACT_FIX_NET",
+        "RESTACT_FIX_OBJPROBE",
         "RESTACT_FIX_WC",
         "RESTACT_TOKEN_ALICE",
         "RESTACT_TOKEN_BOB",
@@ -1002,6 +1056,71 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     } finally {
       await s.close();
     }
+  });
+
+  // Negative: a harness that silently fell back to implicit binding would hide the checks strict binding is for.
+  test("16d: the core runs strict binding: a deploy onto an absent object is refused and creates no object", async () => {
+    const s = await startServer();
+    try {
+      const auth = { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` };
+      const doc = (await (
+        await fetch(`${s.baseUrl}/.well-known/restact`, { headers: auth })
+      ).json()) as {
+        service: { objectBinding?: string };
+      };
+      assert.equal(doc.service.objectBinding, "strict");
+      const res = await fetch(`${s.baseUrl}/v1/modules?verb=absent-anchor:v&kind=function`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "text/javascript" },
+        body: "function invoke() { return 'x'; }",
+      });
+      const body = await res.text();
+      assert.equal(res.status, 409, body);
+      assert.equal(problemCode(body), "object-binding");
+      assert.equal((await fetch(`${s.baseUrl}/v1/absent-anchor`, { headers: auth })).status, 404);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16e: deployPorts creates only the anchors the ports hang from, as the deploying principal", async () => {
+    const s = await startServer();
+    try {
+      await deployPorts(
+        s.baseUrl,
+        s.tokens.RESTACT_CONFORMANCE_TOKEN,
+        s.tokens.RESTACT_TOKEN_OPERATOR,
+      );
+      const get = (path: string, token: string) =>
+        fetch(`${s.baseUrl}/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
+      for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
+        assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
+      }
+      // Nothing beyond the ports' own anchors: the checks create their own objects.
+      for (const path of ["/idem", "/wssubj", "/ws"]) {
+        assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 404, path);
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16f: the webhook option adds the secrets mount and the token, and without it neither exists", async () => {
+    const features = async (webhooks: boolean) => {
+      const s = await startServer({ httpVerbs: {}, webhooks });
+      try {
+        const res = await fetch(`${s.baseUrl}/.well-known/restact`, {
+          headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
+        });
+        return ((await res.json()) as { service: { features: string[] } }).service.features;
+      } finally {
+        await s.close();
+      }
+    };
+    const on = await features(true);
+    for (const f of ["webhook-verification", "secrets-management"]) assert.ok(on.includes(f), f);
+    const off = await features(false);
+    for (const f of ["webhook-verification", "secrets-management"]) assert.ok(!off.includes(f), f);
   });
 
   test("16c: the anchor of each port is its literal prefix, and the root port has none", () => {

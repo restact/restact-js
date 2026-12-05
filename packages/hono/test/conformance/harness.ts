@@ -8,6 +8,7 @@ import {
   type CoreOptions,
   createCore,
   memoryLedger,
+  memorySecrets,
   memoryStore,
 } from "../../../core/src/index.ts";
 import { createPool } from "../../../runner/src/node/index.ts";
@@ -28,6 +29,8 @@ const DELEGATED = "restact-delegated";
 // else in the run holds it.
 export const OPERATOR_SUBJECT = "restact-operator";
 const BASE = "/restact";
+export const WEBHOOK_MOUNT = "ws/{id}/secrets/{id}";
+export const WEBHOOK_SECRET_PATH = "ws/1/secrets";
 
 export type Outcome = "PASS" | "FAIL" | "SKIP" | "WARN";
 export type Line = { id: string; outcome: Outcome; reason: string };
@@ -51,6 +54,8 @@ export type Fixtures = {
   net: string;
   counter: string;
   http: string;
+  objprobe: string;
+  bytes: string;
 };
 export type Port = { q: string; source: "demo" | "wc" };
 
@@ -208,9 +213,13 @@ export const mintTokens = async (secret: Uint8Array): Promise<Tokens> => {
   const mint = (sub: string, extra: Record<string, unknown> = {}) =>
     sign({ iss: ISSUER, sub, aud: AUDIENCE, iat: now, exp: now + 3600, ...extra }, secret);
   return {
-    RESTACT_CONFORMANCE_TOKEN: await mint("conformance"),
-    RESTACT_TOKEN_ALICE: await mint("alice"),
-    RESTACT_TOKEN_BOB: await mint("bob"),
+    // The deploying principal is alice, as in restactd's own run: AUTHZ/OWNER-01 deploys at conf as alice, and under
+    // strict binding that needs the object the setup's deploys created to be hers.
+    RESTACT_CONFORMANCE_TOKEN: await mint("alice", { scope: "identity:disclose" }),
+    // identity:disclose is the consent a signed-in caller needs for set-subject on a verb it does not own, under the
+    // pairwise identity this core runs (OPT/WSCOPE-SETSUBJECT calls the verb as alice, deployed by the other principal).
+    RESTACT_TOKEN_ALICE: await mint("alice", { scope: "identity:disclose" }),
+    RESTACT_TOKEN_BOB: await mint("bob", { scope: "identity:disclose" }),
     RESTACT_TOKEN_GROUPS: await mint("gina", { groups: ["builders"] }),
     RESTACT_TOKEN_OPERATOR: await mint(OPERATOR_SUBJECT),
     // The reserved audience, which the core never accepts (OPT/JS-COMPOSE-DENY's delegated-token check).
@@ -227,6 +236,8 @@ export const binaryEnv = (a: {
   // The second pass's selection (ADR 0008, "The second pass"); the core pass sets neither.
   only?: readonly string[];
   requireFeatures?: readonly string[];
+  // The secrets mount path the webhook checks write their keys under, and the subject that owns them.
+  webhook?: { secretPath: string; owner: string };
 }): Record<string, string> => ({
   PATH: a.parent.PATH ?? "",
   RESTACT_BASE_URL: a.baseUrl,
@@ -240,7 +251,15 @@ export const binaryEnv = (a: {
   RESTACT_FIX_WC: a.fixtures.wc,
   RESTACT_FIX_NET: a.fixtures.net,
   RESTACT_FIX_COUNTER: a.fixtures.counter,
+  RESTACT_FIX_OBJPROBE: a.fixtures.objprobe,
+  RESTACT_FIX_BYTES: a.fixtures.bytes,
   ...(a.only ? { RESTACT_FIX_HTTP: a.fixtures.http } : {}),
+  ...(a.webhook
+    ? {
+        RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH: a.webhook.secretPath,
+        RESTACT_CONFORMANCE_WEBHOOK_OWNER: a.webhook.owner,
+      }
+    : {}),
 });
 
 // Throws with a message on a relative dir or a missing binary.
@@ -283,6 +302,8 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
     net: f("netizen.wasm"),
     counter: f("counter.js"),
     http: f("http_probe.wasm"),
+    objprobe: f("obj_probe_sdk.wasm"),
+    bytes: f("bytes_sdk.wasm"),
   };
   for (const p of [bin, ...Object.values(fixtures)]) {
     if (!existsSync(p)) throw new Error(`${p} does not exist`);
@@ -292,7 +313,7 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
 
 // Pool, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
 export const startServer = async (
-  opts: { httpVerbs?: NonNullable<CoreOptions["httpVerbs"]> } = {},
+  opts: { httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>; webhooks?: boolean } = {},
 ): Promise<Server> => {
   const secret = newSecret();
   const pool = createPool();
@@ -304,12 +325,21 @@ export const startServer = async (
     // The MCP checks run only with verb-http-handler (ADR 0017), so the second pass turns `httpVerbs` on.
     mcp: true,
     ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
+    // ADR 0032: the webhook checks need a secrets mount and a durable ledger. The mount's shape is what
+    // WEBHOOK_SECRET_PATH names. The ledger is in memory and one run is one process, so the durability the core asks
+    // for (a restart keeps it) is claimed, not kept.
+    ...(opts.webhooks
+      ? {
+          secrets: { mounts: [WEBHOOK_MOUNT], backend: memorySecrets() },
+          webhooks: { ledger: { ...memoryLedger(), durable: true } },
+        }
+      : {}),
     objects,
     verbs,
     artifacts,
-    // Implicit: restactd's runner creates no anchor objects before its deploying checks (restactd#1837); a strict run
-    // is #312. The root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
-    objectBinding: "implicit",
+    // Strict, the default under authentication (ADR 0027): the checks that deploy create their own anchors. The
+    // root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
+    objectBinding: "strict",
     // ADR 0029 section 8: REC/IDEM-01 passes only against a core that honors Idempotency-Key.
     idempotency: { ledger: memoryLedger() },
     // ADR 0028: pairwise subjects, so the IDENT/* checks run instead of skipping on a missing feature. The key is fresh
@@ -356,6 +386,21 @@ export const deployPorts = async (
   token: string,
   operatorToken: string,
 ): Promise<void> => {
+  // Strict binding (ADR 0027): a verb binds to an object that exists, so each port's anchor and its ancestors are
+  // created first, by the deploying principal, and nothing else is.
+  const anchors = new Set(PORTS.map(({ q }) => anchorOfPort(q)).filter(Boolean));
+  for (const path of [...anchors].sort((x, y) => x.length - y.length || x.localeCompare(y))) {
+    const res = await fetch(`${baseUrl}/v1${path}`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "if-none-match": "*",
+      },
+      body: "{}",
+    });
+    if (!res.ok) throw new Error(`anchor ${path} answered ${res.status}: ${await res.text()}`);
+  }
   for (const { q, source } of PORTS) {
     const by = anchorOfPort(q) === "" ? operatorToken : token;
     const res = await fetch(`${baseUrl}/v1/modules?verb=${q}`, {

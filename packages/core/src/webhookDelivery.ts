@@ -18,10 +18,12 @@ import {
   mac,
   matches,
   parseFields,
+  replayScope,
+  retainUntilMs,
   type Scheme,
   signedContent,
 } from "./webhook.ts";
-import { storedVerify, verifiersOf, type WebhooksCtx } from "./webhookDeploy.ts";
+import { storedVerify, verifiersOf, type WebhooksConfig } from "./webhookDeploy.ts";
 
 export type DeliveryRecord = {
   owner: string | null;
@@ -37,13 +39,16 @@ export type DeliveryInput = {
   path: string;
   dl: Deadline;
 };
+// What steps 4 to 6 hand to step 7: the verified bytes, the replay scope (a digest, never the MAC) and how long the
+// claim is kept (ADR 0032 section 6).
+export type Verified = { body: Uint8Array; scope: string; retainUntil: number };
 export type DeliveryVerifier = {
   // Steps 1 and 2: the bounded body, or the refusal.
   preflight(input: DeliveryInput): Promise<Response | { body: Uint8Array }>;
-  // Steps 4 to 6 over the body preflight read: the verified body, or the refusal.
-  authenticate(
-    input: DeliveryInput & { body: Uint8Array },
-  ): Promise<Response | { body: Uint8Array }>;
+  // Steps 4 to 6 over the body preflight read: the verified delivery, or the refusal.
+  authenticate(input: DeliveryInput & { body: Uint8Array }): Promise<Response | Verified>;
+  // Audits a refusal the caller decides after step 6 (replay, in-flight, guard-full, quota).
+  refused(record: DeliveryRecord, reason: AuditReason): void;
   // Prints the console lines still held and stops the timers.
   close(): void;
   // How many route-and-reason audit windows are tracked, which the pruning bounds.
@@ -56,7 +61,7 @@ const REFRESH_MS = 10_000;
 const AUDIT_WINDOW_MS = 1000;
 
 const SIGNED_ONLY = "this route accepts only signed deliveries";
-const WRONG_ROUTE = "this verb accepts only signed deliveries at its own route";
+export const WRONG_ROUTE = "this verb accepts only signed deliveries at its own route";
 
 // One answer for every step 5 cause, so a sender cannot tell which condition failed.
 const cannotVerify = () =>
@@ -65,7 +70,7 @@ const invalid = (why: string) =>
   problem(403, "signature-invalid", {}, { detail: `${SIGNED_ONLY}: ${why}` });
 const mismatch = () => problem(403, "signature-invalid", {}, { detail: "does not match" });
 
-type Verified = Response | { body: Uint8Array };
+type Outcome = Response | { body: Uint8Array };
 type Line = { route: string; scheme: string; reason: string };
 type Window = { start: number; held?: Line; count: number; timer?: unknown };
 const LINE_ENTRIES = 256;
@@ -79,7 +84,7 @@ type Shared = CryptoKey | Failure | "timeout" | "leader-timeout";
 export function createDeliveryVerifier(o: {
   store: ObjectStore;
   secrets: Secrets;
-  webhooks: WebhooksCtx;
+  webhooks: WebhooksConfig;
   now: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (t: unknown) => void;
@@ -247,7 +252,7 @@ export function createDeliveryVerifier(o: {
     return { route, v } as const;
   }
 
-  async function preflight({ request, record, path, dl }: DeliveryInput): Promise<Verified> {
+  async function preflight({ request, record, path, dl }: DeliveryInput): Promise<Outcome> {
     const of = verifyOf(record);
     if (of.refusal) return of.refusal;
     const { route, v } = of;
@@ -281,7 +286,7 @@ export function createDeliveryVerifier(o: {
     record,
     dl,
     body,
-  }: DeliveryInput & { body: Uint8Array }): Promise<Verified> {
+  }: DeliveryInput & { body: Uint8Array }): Promise<Response | Verified> {
     const of = verifyOf(record);
     if (of.refusal) return of.refusal;
     const { route, v } = of;
@@ -341,9 +346,17 @@ export function createDeliveryVerifier(o: {
       fresh = true;
     }
 
+    // The scope is a digest of the MAC the delivery matched, so a replay of any candidate it carried is one delivery.
+    const accepted = async (computed: Uint8Array): Promise<Verified> => ({
+      body,
+      scope: await replayScope(route, v.secret, computed),
+      retainUntil: retainUntilMs(parsed, t),
+    });
+
     // Step 6.
     const content = signedContent(parsed, body);
-    if (matches(parsed.candidates, await mac(entry.key, content))) return { body };
+    const first = await mac(entry.key, content);
+    if (matches(parsed.candidates, first)) return await accepted(first);
     if (fresh) {
       // The key was just read, so there is nothing newer to fetch; the window starts here.
       if (entry.refreshedAt === undefined) entry.refreshedAt = t;
@@ -362,9 +375,15 @@ export function createDeliveryVerifier(o: {
       return refuse("mismatch", mismatch());
     }
     keep(id, k, t, t);
-    if (matches(parsed.candidates, await mac(k, content))) return { body };
+    const second = await mac(k, content);
+    if (matches(parsed.candidates, second)) return await accepted(second);
     return refuse("mismatch", mismatch());
   }
 
-  return { preflight, authenticate, close, heldWindows: () => lines.size };
+  function refused(record: DeliveryRecord, reason: AuditReason) {
+    const v = storedVerify(record.declarations);
+    audit(`${record.pattern}:${record.name}`, typeof v === "object" ? v.scheme : "unknown", reason);
+  }
+
+  return { preflight, authenticate, refused, close, heldWindows: () => lines.size };
 }

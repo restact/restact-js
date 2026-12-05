@@ -16,8 +16,9 @@ import type {
   WebhookAudit,
 } from "./types.ts";
 import { KEY_FLOOR, keyBytes, SCHEMES, type Scheme } from "./webhook.ts";
+import type { DeliveryVerifier } from "./webhookDelivery.ts";
 
-export type WebhooksCtx = {
+export type WebhooksConfig = {
   ledger: RequestLedger;
   maxBytes: number;
   deliveriesPerDay: number;
@@ -27,6 +28,8 @@ export type WebhooksCtx = {
   sweep: { last: number };
   audit?: (r: WebhookAudit) => void;
 };
+// What createCore adds: the claim's lease and the verifier of steps 1 to 6.
+export type WebhooksCtx = WebhooksConfig & { leaseMs: number; verifier: DeliveryVerifier };
 export type StoredVerify = { scheme: Scheme; secret: string; acceptedBy: string };
 
 const DEFAULT_DELIVERIES_PER_DAY = 65536;
@@ -43,7 +46,7 @@ export function checkWebhooks(
   raw: NonNullable<CoreOptions["webhooks"]> | unknown,
   has: { httpVerbs: boolean; secrets: boolean },
   maxInput: number,
-): WebhooksCtx {
+): WebhooksConfig {
   const bad = (why: string): never => {
     throw new TypeError(`createCore: webhooks ${why}`);
   };

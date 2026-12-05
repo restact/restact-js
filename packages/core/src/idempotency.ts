@@ -1,7 +1,13 @@
 import { type Deadline, RequestTimeout } from "./deadline.ts";
 import { framed, sha256Hex } from "./json.ts";
 import { problem } from "./problem.ts";
-import type { IdempotencyOptions, LedgerCaps, LedgerReplay, RequestLedger } from "./types.ts";
+import type {
+  IdempotencyOptions,
+  LedgerCaps,
+  LedgerKind,
+  LedgerReplay,
+  RequestLedger,
+} from "./types.ts";
 import { MAX_WALL_MS } from "./verbRecord.ts";
 
 // ADR 0029: Idempotency-Key over HTTP. The ledger is the host's; the core owns the clock, the scope and the order.
@@ -120,7 +126,7 @@ export function checkIdempotency(
 }
 
 const KEY = /^[\x20-\x7e]{1,256}$/;
-const hex128 = () =>
+export const hex128 = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
@@ -293,9 +299,25 @@ export function commitClaim(
   );
 }
 
-export function releaseClaim(c: IdemCtx, h: Held, after?: unknown): Promise<void> {
+// A webhook delivery's claim keeps no result (ADR 0032 section 6).
+export function acceptClaim(
+  c: { ledger: RequestLedger },
+  h: Held,
+  kind: LedgerKind,
+): Promise<void> {
+  return bounded((signal) =>
+    c.ledger.accept(kind, h.scope, h.holder, Date.now(), h.retainUntil, undefined, { signal }),
+  );
+}
+
+export function releaseClaim(
+  c: { ledger: RequestLedger },
+  h: Held,
+  after?: unknown,
+  kind: LedgerKind = "idempotency",
+): Promise<void> {
   return bounded(async (signal) => {
-    const rel = () => c.ledger.release("idempotency", h.scope, h.holder, Date.now(), { signal });
+    const rel = () => c.ledger.release(kind, h.scope, h.holder, Date.now(), { signal });
     const done = await rel();
     if (after === undefined || done === true) return;
     await Promise.resolve(after).catch(() => {});

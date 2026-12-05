@@ -1435,8 +1435,9 @@ const core = createCore({
 ```
 
 `webhooks` turns on the deploy parameters `verify` and `verify_secret`, which declare a verb as a signed-delivery receiver.
-Gated verbs answer `501` and stay out of discovery until the delivery pipeline is advertised; this section covers the
-option and the deploy checks.
+The core then advertises `webhook-verification` and `service.httpVerbs.webhookSchemes` (the four schemes, sorted), lists
+a gated verb in discovery and `list_verbs` with `verify: { scheme }`, and serves deliveries. Without the option a gated
+verb answers `501` and is not listed.
 
 Options:
 
@@ -1482,6 +1483,37 @@ A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside
 `meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
 while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`. The design is in
 [ADR 0032](../../docs/decisions/0032-webhook-verification.md).
+
+### Deliveries
+
+A `POST` to a gated verb's own route passes these steps in order, after the method checks, and a refusal at one step
+reaches none after it:
+
+1. Size: a `Content-Length` over `maxBytes`, or a body that passes it while read, is `413`.
+2. Route: a path other than the record's own pattern is `403` `forbidden`, "this verb accepts only signed deliveries at
+   its own route".
+3. The execute policy and the checks that follow authority on any verb (`500`, `501`). A scheme field the verb declares in
+   `request_headers` is judged by name here but its value at step 4, so a bad byte is `malformed-header`, not `400`.
+4. The scheme's fields: `403` `signature-invalid` with `missing-header`, `malformed-header`, `stale-timestamp` or
+   `future-timestamp`.
+5. The key: one `503` `unavailable` for every cause on the receiver's side.
+6. The signature: `403` `signature-invalid`, "does not match".
+7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
+   the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
+   `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
+9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes.
+   `Idempotency-Key` is never read.
+
+The claim is accepted when the verb answered below `400` and its writes committed, and released when no write can have
+landed (an error return, a status of `400` or more, a trap, a limit, or a commit refused before its first store write), so
+the sender's retry runs again. Where a write may have landed and the commit did not complete, it is accepted, and a
+redelivery is answered as a replay. A verified delivery's writes are not refused for want of a credential; the object's
+`$policy` decides what the anonymous principal may write.
+
+A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
+`invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
+an earlier step refuses first.
 
 ## Verbs: resolution and invocation
 

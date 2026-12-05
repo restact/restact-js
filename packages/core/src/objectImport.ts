@@ -142,6 +142,9 @@ export function objectImport(
   until: () => number,
   // Every verb from the root to this frame is owned by the caller (ADR 0028 section 8).
   ownChain: boolean,
+  // A verified webhook delivery: its signature is its authentication, so the anonymous principal's writes are not
+  // refused for want of a credential; the object's policy still decides (ADR 0032 section 5, step 9).
+  delivery = false,
 ) {
   const refuse = (code: Code, detail?: string) => {
     const [status, message0] = SAY[code];
@@ -545,7 +548,7 @@ export function objectImport(
       // An invalid path, and any path of an unbound verb's own, is no object to write.
       if (at === undefined) throw refuse("unsupported-feature");
     }
-    if (refuseAnon(ctx, p)) throw refuse("unauthorized");
+    if (!delivery && refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
     if (ctx.secrets?.isMount(`/${at}`) && (name === "value" || name === "version")) {

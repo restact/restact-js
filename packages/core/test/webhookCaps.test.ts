@@ -68,7 +68,11 @@ describe("what a delivery's claim carries as caps", () => {
     };
     assert.deepEqual(r.rec.claims[0]?.caps, caps);
     await r.rec.until(() => r.rec.accepts.length >= 1, 1500, "the accept");
-    assert.deepEqual(r.rec.accepts[0]?.caps, caps, "the delivery's accept carries the webhook caps");
+    assert.deepEqual(
+      r.rec.accepts[0]?.caps,
+      caps,
+      "the delivery's accept carries the webhook caps",
+    );
   });
 
   it("idempotency.caps does not reach a delivery's claim", async () => {

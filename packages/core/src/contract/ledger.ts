@@ -794,10 +794,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const l = await make();
         const caps = { ...BIG, totalBytes: 1000 };
         assert.equal(await state(l, { scope: sc(1), reserveBytes: 1000, caps }), "claimed");
-        assert.equal(
-          await state(l, { scope: sc(2), reserveBytes: 1001, caps }),
-          "full",
-        );
+        assert.equal(await state(l, { scope: sc(2), reserveBytes: 1001, caps }), "full");
       });
 
       it("stores a result that makes the stored total exactly totalBytes, and refuses one byte more", async () => {

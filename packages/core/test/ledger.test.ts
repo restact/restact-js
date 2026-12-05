@@ -53,15 +53,11 @@ describe("memoryLedger", () => {
     };
     await l.claim({ ...base, holder: "h" });
     const body = new Uint8Array([1, 2, 3]);
-    await l.accept(
-      "idempotency",
-      base.scope,
-      "h",
-      1000,
-      9000,
-      base.caps,
-      { status: 200, headers: [], body },
-    );
+    await l.accept("idempotency", base.scope, "h", 1000, 9000, base.caps, {
+      status: 200,
+      headers: [],
+      body,
+    });
     body.fill(9);
     const a = (await l.claim({ ...base, holder: "g" })) as { result?: { body: Uint8Array } };
     assert.deepEqual([...(a.result?.body ?? [])], [1, 2, 3]);

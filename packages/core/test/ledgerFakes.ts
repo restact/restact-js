@@ -1,7 +1,13 @@
 // A ledger that records every call the core makes and can be made to misbehave (ADR 0029 section 3), so a test sees
 // what the core asked of the store where HTTP cannot show it. The default behaviour is memoryLedger's.
 
-import type { LedgerAnswer, LedgerCaps, LedgerClaim, LedgerReplay, RequestLedger } from "../src/index.ts";
+import type {
+  LedgerAnswer,
+  LedgerCaps,
+  LedgerClaim,
+  LedgerReplay,
+  RequestLedger,
+} from "../src/index.ts";
 import { memoryLedger } from "../src/index.ts";
 
 type Maybe<T> = T | Promise<T>;

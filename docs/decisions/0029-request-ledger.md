@@ -6,7 +6,8 @@ the webhook replay guard of #76 on the seam this record defines.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line under "Context" that restact-js does not advertise the write scope is replaced, as marked there.
 
-Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in that record's ruling of the same date; this record's sections are unchanged.
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in
+that record's ruling of the same date; this record's sections are unchanged.
 
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 

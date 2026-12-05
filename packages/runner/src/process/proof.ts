@@ -205,7 +205,20 @@ export type ProcEntry = Readonly<{
   argv?: readonly string[];
   nspid?: readonly number[];
   startTime?: bigint;
+  // The parent's pid in the pid namespace the host reads: the bubblewrap init's cross-check needs it.
+  ppid?: number;
 }>;
+
+// The parent's pid from the status file and the stat file. Two values that differ are trusted by neither: the reads are
+// not atomic, and a reparent between them gives two parents.
+export function mergePpid(
+  status: number | undefined,
+  stat: number | undefined,
+): number | undefined {
+  return status !== undefined && stat !== undefined && status !== stat
+    ? undefined
+    : (status ?? stat);
+}
 
 // The pids whose command line a scan has to read: only an entry whose innermost NSpid is a pid a hello reported can
 // match, and reading the command line of any other process can block.

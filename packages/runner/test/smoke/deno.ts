@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 import { ASYNC_IMPORTS } from "./expect.ts";
-import { poolSmoke } from "./pool.ts";
+import { closePools, poolSmoke } from "./pool.ts";
 
 const artifacts = JSON.parse(
   readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
@@ -20,6 +20,12 @@ const log = await smoke(
   ASYNC_IMPORTS.deno,
 );
 r.close();
-log.push(...(await poolSmoke()));
+try {
+  log.push(...(await poolSmoke()));
+} catch (e) {
+  log.push(`FAIL pool smoke threw ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+  await closePools();
+}
 console.log(log.join("\n"));
+// Unconditional: a leaked wasm thread keeps some runtimes (Bun) from exiting after close().
 process.exit(log.some((l) => l.startsWith("FAIL")) ? 1 : 0);

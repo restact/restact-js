@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 import { ASYNC_IMPORTS } from "./expect.ts";
-import { poolSmoke } from "./pool.ts";
+import { closePools, poolSmoke } from "./pool.ts";
 
 const artifacts = JSON.parse(
   readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
@@ -21,7 +21,12 @@ const log = await smoke(
   ASYNC_IMPORTS.bun,
 );
 r.close();
-log.push(...(await poolSmoke()));
+try {
+  log.push(...(await poolSmoke()));
+} catch (e) {
+  log.push(`FAIL pool smoke threw ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+  await closePools();
+}
 console.log(log.join("\n"));
 const fails = log.filter((l) => l.startsWith("FAIL"));
 const known =
@@ -30,4 +35,5 @@ const known =
   fails[0].includes('"code":"trap"');
 if (!known)
   console.error("expected exactly one failure: the stack overflow check resolving trap (#80)");
+// Unconditional: a leaked wasm thread keeps Bun from exiting after close().
 process.exit(known ? 0 : 1);

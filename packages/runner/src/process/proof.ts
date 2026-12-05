@@ -283,11 +283,16 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
 
 // Times are differences from the kill, on the host's own clock. An exit before the kill is a canary that ended by
 // itself, unless the process found for it outlives the kill: that one is a survivor, and the end check says so.
+//
+// With initPid (a bubblewrap sandbox) the init must also be gone within END_WAIT_MS of the kill: Node's exit alone
+// does not prove the sandbox's namespace is empty.
 export function judgeEnd(e: {
   killedAtMs: number;
   exitedAtMs?: number;
   goneAtMs?: number;
   pid: number;
+  initPid?: number;
+  initGoneAtMs?: number;
 }): Refusal | undefined {
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
@@ -306,7 +311,23 @@ export function judgeEnd(e: {
   if (!within(e.goneAtMs)) {
     return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
   }
+  if (e.initPid !== undefined && !within(e.initGoneAtMs)) {
+    return {
+      code: "proof-end",
+      values: { pid: e.initPid, waitMs: END_WAIT_MS, check: "init" },
+    };
+  }
   return undefined;
+}
+
+// The sandbox's end starts with the init's SIGKILL, and only for the init that was identified: the outer still running
+// and the init's start time unchanged. Anything else waits and signals nothing, since a reused pid is not ours to kill.
+export function planEnd(e: {
+  outerExited: boolean;
+  initStartNow?: bigint;
+  initStart: bigint;
+}): "kill-init" | "wait" {
+  return !e.outerExited && e.initStartNow === e.initStart ? "kill-init" : "wait";
 }
 
 const CPU_SECONDS = 300n;

@@ -1,11 +1,14 @@
 // The host side of the bubblewrap preset (ADR 0024 sections 7 and 8, slice 6b): the system layout, the user-namespace
 // sysctls, the launcher binary's kind and the option probe. Node-only, so it lives under src/node/ (ADR 0001).
 import { spawn } from "node:child_process";
-import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import type { HostUserns } from "../../process/bubblewrap.ts";
 import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { Reading } from "../../process/preconditions.ts";
+import { parseStat } from "../../process/procfs.ts";
+import { END_WAIT_MS, judgeEnd, planEnd } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
+import type { LiveCanary } from "./proof.ts";
 import { read, realIo, type StaticIo } from "./readings.ts";
 
 const errnoOf = (e: unknown): string => {
@@ -286,4 +289,97 @@ export async function probeBubblewrap(
     code: "bwrap-options",
     values: { status, version: version === "" ? "unknown" : version },
   };
+}
+
+// ---- the end, init first ---------------------------------------------------------------------------------------------
+
+type Found = Readonly<{ pid: number; startTime: bigint }>;
+
+const END_POLL_MS = 10;
+const END_EXIT_GRACE_MS = 250;
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+// A pid's start time, "gone" when its /proc entry is absent, "unknown" for any other failed read: an unreadable entry is
+// not proof of absence.
+function startNow(pid: number): bigint | "gone" | "unknown" {
+  try {
+    const st = parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"));
+    return st === undefined ? "unknown" : st.startTime;
+  } catch (e) {
+    const code = errnoOf(e);
+    return code === "ENOENT" || code === "ESRCH" ? "gone" : "unknown";
+  }
+}
+
+// Resolves with the time the pid was seen gone (absent, or holding another start time), or undefined at the deadline.
+async function goneBy(f: Found, deadline: number): Promise<number | undefined> {
+  for (;;) {
+    const s = startNow(f.pid);
+    if (s === "gone" || (typeof s === "bigint" && s !== f.startTime)) return Date.now();
+    if (Date.now() >= deadline) return undefined;
+    await sleepMs(END_POLL_MS);
+  }
+}
+
+/**
+ * Ends a bubblewrap sandbox by its init: SIGKILL to the init, whose death takes the pid namespace (Node included) with it
+ * and the outer after it. Then the outer's exit, the init gone and Node gone are each needed within END_WAIT_MS, by start
+ * time; past it the group is killed (ruling 7 of ADR 0024) and the end fails proof-end with fallback true. An outer that
+ * exited first gets no signal at all: a pid read earlier may belong to someone else now.
+ *
+ * The init's start time is read and the kill sent with no await between them, so the only gap is the synchronous code
+ * of two calls; the init is the outer's child and its pid is held until the outer reaps it.
+ */
+export async function endBubblewrap(
+  c: LiveCanary,
+  f: Readonly<{ node: Found; init: Found }>,
+): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
+  // A zero-length sleep is a macrotask, so an exit already delivered wins the race and a pending one does not.
+  const outerExited = await Promise.race([
+    c.spawned.exited.then(() => true),
+    sleepMs(0).then(() => false),
+  ]);
+  const now = startNow(f.init.pid);
+  const plan = planEnd({
+    outerExited,
+    initStart: f.init.startTime,
+    ...(typeof now === "bigint" ? { initStartNow: now } : {}),
+  });
+  if (plan === "kill-init") {
+    try {
+      process.kill(f.init.pid, "SIGKILL");
+    } catch {
+      // Gone since the read; the waits below prove it.
+    }
+  }
+  // An outer that exited first is dated before the kill that never happened, so judgeEnd reads it as lost, not as passed.
+  const exitedFirst = outerExited ? await c.spawned.exited : undefined;
+  const killedAtMs =
+    exitedFirst === undefined ? Date.now() : Math.max(Date.now(), exitedFirst.atMs + 1);
+  const deadline = Date.now() + END_WAIT_MS;
+  const [exitedAtMs, goneAtMs, initGoneAtMs] = await Promise.all([
+    Promise.race([
+      c.spawned.exited.then((x) => x.atMs),
+      sleepMs(END_WAIT_MS + END_EXIT_GRACE_MS).then(() => undefined),
+    ]),
+    goneBy(f.node, deadline),
+    goneBy(f.init, deadline),
+  ]);
+  const refusal = judgeEnd({
+    killedAtMs,
+    ...(exitedAtMs === undefined ? {} : { exitedAtMs }),
+    ...(goneAtMs === undefined ? {} : { goneAtMs }),
+    pid: f.node.pid,
+    initPid: f.init.pid,
+    ...(initGoneAtMs === undefined ? {} : { initGoneAtMs }),
+  });
+  const taken = [exitedAtMs, goneAtMs, initGoneAtMs].map((t) =>
+    t === undefined ? END_WAIT_MS : Math.max(0, t - killedAtMs),
+  );
+  const ms = Math.max(0, ...taken);
+  if (refusal === undefined) return { ms, fallback: false };
+  // Only a late end needs the group kill; a canary that ended before the kill is reported as lost, with nothing sent.
+  const late = refusal.code === "proof-end";
+  if (late) c.spawned.killGroup();
+  return { refusal, ms, fallback: late };
 }

@@ -44,6 +44,7 @@ import {
 import { type Refusal, refuse } from "../../process/refusals.ts";
 import { classifyStart } from "../../process/start.ts";
 import type { CodecBreach } from "../../process/wire.ts";
+import { endBubblewrap } from "./bubblewrap.ts";
 import { type HostFacts, readHostFacts } from "./host.ts";
 import type { Launcher } from "./launchers.ts";
 import { readBounded, readStatic } from "./readings.ts";
@@ -267,7 +268,13 @@ export function awaitAnswer(c: LiveCanary, probe: Probe, ms: number): Promise<An
 async function endTimed(
   c: LiveCanary,
   found: { pid: number; startTime: bigint },
+  init?: { pid: number; startTime: bigint },
 ): Promise<{ refusal: Refusal | undefined; ms: number }> {
+  // A preset launcher's canary has an identified init: the end starts there, not with the group.
+  if (init !== undefined) {
+    const e = await endBubblewrap(c, { node: found, init });
+    return { refusal: e.refusal, ms: e.ms };
+  }
   const killedAtMs = Date.now();
   c.spawned.killGroup();
   const deadline = killedAtMs + END_WAIT_MS;

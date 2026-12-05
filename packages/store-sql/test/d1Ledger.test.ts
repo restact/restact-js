@@ -13,6 +13,21 @@ sqlLedgerSuite({
   },
   rows: async (sql) => (await (await dbP).prepare(sql).bind().all()).results,
   openInstalled: async (p) => (await load()).d1Store(await dbP, { prefix: p }),
+  openRecorded: async (p, sql) => {
+    await install(p);
+    const db = await dbP;
+    return (await load()).d1Store(
+      {
+        ...db,
+        prepare: (s: string) => {
+          sql.push(s);
+          return db.prepare(s);
+        },
+        ...(db.batch ? { batch: db.batch.bind(db) } : {}),
+      },
+      { prefix: p },
+    );
+  },
   open: async (p, opts) => {
     await install(p);
     return (await load()).d1Store(await dbP, { prefix: p, ...opts });

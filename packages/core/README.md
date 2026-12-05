@@ -2042,7 +2042,8 @@ replay guard.
   (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, with one difference: a claim reserves
   `reserveBytes` against the owner's byte cap until `accept` replaces it with the result's size, but counts only one
   entry against the total, and `totalBytes` counts stored results at their real size. A claim is refused while the
-  stored total has less than `reserveBytes` free.
+  stored total has less than `reserveBytes` free. A claim with `reserveBytes` 0 is decided by the count caps alone,
+  so a caller that stores a result must reserve for it.
 
 `memoryLedger()` is a ledger in process memory with `durable: false`; it drops dead entries as claims and charges arrive, so
 its size follows the live set. It copies result bytes on the way in and out. The

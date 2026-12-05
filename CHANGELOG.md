@@ -55,6 +55,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Changed
 
+- A ledger claim that reserves no bytes (`reserveBytes` 0, as a webhook delivery's is) is decided by the count caps alone, even when its owner or the kind is over a byte cap, and `@restact/store-sql` skips the byte `SUM` subqueries for it. `requestLedgerContract` has new cases that a custom `RequestLedger` must now pass: a zero-reserve claim is refused only by the counts, and a reserve past `ownerBytes` is refused. See [ADR 0029](docs/decisions/0029-request-ledger.md) ([#76](https://github.com/stackumi/restact-js/issues/76)).
 - A code-only `PUT .../code` over an existing verb that changes a declaration the writer did not set (a component's
   imports, a script's dropped or clamped memory limit) now keeps `declBy` only when it already names the writer, and
   otherwise leaves it unset, so `ownedByCaller` reads `false` for the owner until the owner's full deploy. An unchanged

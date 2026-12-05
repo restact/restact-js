@@ -121,7 +121,7 @@ const WSKIP =
     ? LINUX
     : W
       ? false
-      : "set RESTACT_BWRAP=1: this test starts the real bubblewrap and runs only by the maintainer's approved command lines";
+      : "set RESTACT_BWRAP=1: this test starts the real bubblewrap; it runs in CI's ci job and, on a development machine, only by the scope lines in this file's header";
 const W2 = { skip: WSKIP, timeout: 30_000 };
 const W1 = { skip: WSKIP, timeout: 10_000 };
 const UNGATED = { skip: LINUX };

@@ -118,11 +118,12 @@ jobs:
         timeout-minutes: 5
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
-  # the coverage run instead of after it; it takes about 16 minutes on a hosted runner (#499).
+  # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
   test-node24:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016).
+    # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016). Keep the
+    # image digest in step with the ci job's; Dependabot does not bump service images.
     services:
       postgres:
         image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # postgres:17 index

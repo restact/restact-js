@@ -4,7 +4,7 @@ Status: Accepted, 2026-11-08, approved by Chris.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment at the end.
 
-Amended 2026-12-04 for #499 (Chris): the Node 24 run is a job of its own, beside the coverage run.
+Amended 2026-12-04 for #499 (approved by Chris): the Node 24 run is a job of its own, beside the coverage run.
 
 ## Context
 
@@ -27,6 +27,8 @@ Node:
   deadline depends on them. The Node 22 run (with coverage) is in the `ci` job and the Node 24 run is the
   `test-node24` job, side by side. Each takes about 16 minutes on a hosted runner, so in one job they came close
   to the timeout; as two jobs the rounding to the billed minute and the second setup add about two minutes in all.
+  Work of a minute or less (the runtime and tarball smokes) stays a step of `ci`, since a job of its own would bill a
+  whole minute for it.
 
 Packages, build and tests:
 

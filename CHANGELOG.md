@@ -55,6 +55,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Changed
 
+- `createPool` in `@restact/runner/node` reports `preempts: false` on Deno and Bun, where `terminate()` does not stop a wasm loop or a JS verb kept from the interpreter's interrupt check, so `createCore` refuses it there unless `trustedVerbs: true`. This is breaking for a Deno or Bun host that used the pool for untrusted verbs.
 - A code-only `PUT .../code` over an existing verb that changes a declaration the writer did not set (a component's
   imports, a script's dropped or clamped memory limit) now keeps `declBy` only when it already names the writer, and
   otherwise leaves it unset, so `ownedByCaller` reads `false` for the owner until the owner's full deploy. An unchanged

@@ -238,7 +238,7 @@ export const token = await new SignJWT()
 Deno and Bun run the in-process runner from `@restact/runner`, which has no `node:` imports and cannot preempt a
 verb, so they pass `trustedVerbs: true`: the option asserts that every verb the store can return is the operator's own.
 These servers bind loopback, and only the holder of the printed token can deploy, so that is true of them. Start each
-in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
+in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root. The worker pool is no way round it: `createPool` reports `preempts: false` on Deno and Bun, so `createCore` needs `trustedVerbs: true` there too.
 
 ### Deno
 
@@ -340,7 +340,7 @@ The Node server uses the worker pool, as the example does. On Node 22 `node node
 ### Calling each one
 
 Each prints `TOKEN=...` when it is ready. In process, a long call into a native builtin runs past the deadline,
-so Deno and Bun serve only code you trust; the Node server's pool ends such a call at the deadline. Trust in the code
+so Deno and Bun serve only code you trust (the pool reports `preempts: false` there too); the Node server's pool ends such a call at the deadline. Trust in the code
 does not bound a caller's input: a call sized by the input still blocks every other request in process. Set
 `BASE` to the server's port (8789 for Deno, 8790 for Bun, 8791 for Node) and `TOKEN` to its token, then deploy and
 call the same function as above:

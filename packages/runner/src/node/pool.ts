@@ -73,7 +73,7 @@ export type Pool = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
-  readonly preempts: true; // terminate() ends a running invocation at its deadline
+  readonly preempts: boolean; // terminate() ends a running invocation at its deadline, on Node only
   readonly wasmVerbs: PoolWasmVerbs;
   close(): Promise<void>;
 };
@@ -104,6 +104,13 @@ const badCorrelation = (id: unknown) =>
   id === undefined || (typeof id === "string" && CORRELATION.test(id))
     ? undefined
     : failed("host-error", "correlationId must be 1 to 128 printable ASCII characters");
+
+// On Deno and Bun terminate() does not stop a wasm loop or a JS verb kept from QuickJS's interrupt check (#487), so the
+// pool cannot promise to end a verb at its deadline there. Read per call so a test can fake the runtime.
+function lacksPreemption(): boolean {
+  const g = globalThis as { Deno?: unknown; Bun?: unknown };
+  return g.Deno !== undefined || g.Bun !== undefined || process.versions.bun !== undefined;
+}
 
 export function createPool(opts: PoolOptions = {}): Pool {
   // Read once: a getter must not change between the check and the use.
@@ -415,7 +422,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     httpFrames: true,
     heapCap: true,
     asyncImports: true,
-    preempts: true,
+    preempts: !lacksPreemption(),
     get executors() {
       return sched.executors;
     },

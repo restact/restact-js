@@ -232,8 +232,8 @@ that comment.
 ### 7. Deno and Bun
 
 The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
-needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts`
-there already; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
+needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts: false`
+there, so `createCore` needs `trustedVerbs: true`; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
 `terminate()` that does not stop the thread, the fallback is a Web Worker driver on the same scheduler.
 
 On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always

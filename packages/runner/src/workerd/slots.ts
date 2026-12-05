@@ -31,9 +31,15 @@ export function checkSlots(v: unknown): SlotCounts {
   };
 }
 
-/** The anonymous bucket is always L1: callers who cannot be told apart never share an isolate's state. */
-export const levelFor = (tenant: string, freshIsolatePerCall: boolean): Level =>
-  tenant === ANON || freshIsolatePerCall ? "L1" : "L2";
+/** The anonymous bucket is L1 only on a frozen clock (hosted Cloudflare), where callers who cannot be told apart never
+ * share an isolate's state. L1's retire calls abortIsolate, which ends a local workerd or wrangler dev process, so
+ * where the clock advances the bucket runs at L2; preempts is false there, so only trusted verbs run. Identified
+ * tenants are L2, or L1 under freshIsolatePerCall, on either clock. */
+export const levelFor = (
+  tenant: string,
+  freshIsolatePerCall: boolean,
+  clockIsFrozen: boolean,
+): Level => ((tenant === ANON ? clockIsFrozen : freshIsolatePerCall) ? "L1" : "L2");
 
 /** The level is in the name, so changing freshIsolatePerCall moves a tenant to other objects instead of changing the
  * level of one whose isolates hold state. */

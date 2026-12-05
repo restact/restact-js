@@ -129,7 +129,7 @@ test("all slots busy: tryAdmit on each slot in turn, then one blocking admit at 
     "consecutive slots from the start slot",
   );
   const admit = fake.ops("admit")[0] as Op;
-  assert.equal(admit.slot, "anon:L1:" + tried[0], "admit queues at the start slot");
+  assert.equal(admit.slot, "anon:L2:" + tried[0], "admit queues at the start slot");
   const ticket = argOf(admit).ticket;
   assert.ok(ticket !== undefined, "admit carries a ticket");
   assert.equal(fake.ops("tryAdmit").length + fake.ops("admit").length, 4, "S + 1 requests");
@@ -232,7 +232,7 @@ test("no tree: each invoke is an anonymous root with its own session, released a
   assert.equal((await driver.invoke(SRC, IN, opts())).ok, true);
   assert.equal(fake.sessions.length, 2);
   for (const s of fake.sessions) {
-    assert.ok(s.slot.startsWith("anon:L1:"), s.slot);
+    assert.ok(s.slot.startsWith("anon:L2:"), s.slot);
     assert.equal(s.runs.length, 1);
   }
   await until(

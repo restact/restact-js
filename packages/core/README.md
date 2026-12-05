@@ -174,11 +174,12 @@ limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same 
 
 **Sizing.** The pool runs `size` calls at once (2 by default), and at most `size` - 1 of them for one caller: one
 verified caller, or every anonymous caller together. So at the default a call from a second caller runs beside one
-caller's calls, and a free place goes to the caller whose last call started longest ago. Size `size` for throughput:
+caller's calls, and a free place goes to the caller whose last call started longest ago. A cold component build runs
+outside the share, so a caller's concurrent first calls to cold verbs can hold every place for one compile. Size `size` for throughput:
 a host whose traffic is mostly one caller, or mostly anonymous, runs `size` - 1 calls at once, so it sets `size` one
 above the calls it wants to run. `maxWorkers`, or `maxProcesses` for the process executor, only lets a composing
 tree's waiting parents go beyond `size`; keep it above `calls` so one caller's deepest tree leaves an executor for
-another (the defaults, 9 and 8, do). The share is per caller, not per person: a caller with several identities, or
+another (the defaults, `maxWorkers` 9 against `calls` 8, do). The share is per caller, not per person: a caller with several identities, or
 anonymous callers beside an identified one, holds a place for each, and two such callers fill a default pool until
 one call ends. A host with `admission: false` keeps the share for plain calls, but one caller's composing tree can
 then hold every executor, so it sizes `maxWorkers` at about 8 per concurrent tree. On an open host every caller is

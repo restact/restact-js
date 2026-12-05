@@ -532,6 +532,8 @@ admissible tree leaves an executor for another key.
   `maxWorkers` newcomer starts, plus up to `maxQueue` jobs queued before the eviction. The delay is bounded, not zero.
 - Per key, not per attacker, as for admission: an attacker with several identities, or anonymous callers beside one
   identity, holds a place per key. Two keys fill `size` 2, and a third waits one run.
+- A cold build runs nested, outside the cap, so one key's concurrent first calls to cold components can hold every
+  place for one compile; admission still bounds how many builds a caller leads (`calls`, and the artifact bytes).
 - Not work-conserving: one key alone gets `size` - 1 places. At the default, all anonymous traffic on a host with a
   provider, or a host that serves one caller, runs one call at a time. `size` buys the throughput back;
   `maxRunningPerKey: size` does too on a single-tenant host, and reopens #301 there.

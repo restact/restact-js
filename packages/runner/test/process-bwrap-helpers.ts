@@ -1,5 +1,6 @@
-// Shared by the bubblewrap preset's W tests (process-bwrap-start.test.ts, process-bwrap-end.test.ts): the gate, the loaders
-// of the modules under test, one canary under the real launcherFor, and the test's own reads of /proc and its own end.
+// Shared by the bubblewrap preset's W tests (process-bwrap-start.test.ts, process-bwrap-end.test.ts): the gate, the
+// loaders of the modules under test, one canary under the real launcherFor, and the test's own reads of /proc and its
+// own end.
 // The end (endAll, guarded) uses no code under test, so a broken end cannot hide a leftover process.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -56,7 +57,8 @@ export async function startOne(
     taskLimit?: number;
     mode?: "test" | "skip";
     helloMs?: number;
-    // Arguments appended to the launcher's prefix, after bwrap's "--": a fixture that runs inside the sandbox before the shell.
+    // Arguments appended to the launcher's prefix, after bwrap's "--": a fixture that runs inside the sandbox before
+    // the shell.
     afterDashes?: readonly string[];
   } = {},
 ): Promise<Live> {

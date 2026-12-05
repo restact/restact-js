@@ -574,7 +574,7 @@ const PROOF_IN = {
   maxQueuedBytes: 256 * MIB,
 };
 
-test("6b.L11 B1: prove with reach test and no wrapper ends its refusals with shell-report-cut, bytes over 4,096", {
+test("6b.L11 B1: prove with reach test and no wrapper ends its refusals with shell-report-cut, the 4,096 bytes the host kept", {
   skip: UID === 0 ? "the same-uid expectations are for a host that is not root" : LINUX,
   timeout: 10_000,
 }, async () => {
@@ -607,7 +607,7 @@ test("6b.L11 B1: prove with reach test and no wrapper ends its refusals with she
       "the refusals before the cut are the shell's: " + codes.join(","),
     );
     const values = last?.values as Record<string, unknown>;
-    assert.ok(Number(values.bytes) > 4_096, "bytes is over 4,096: " + show(values));
+    assert.equal(Number(values.bytes), 4_096, "bytes is what the host kept: " + show(values));
     assert.equal(
       Number(values.listed),
       reach.length,

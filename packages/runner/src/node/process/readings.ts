@@ -63,7 +63,7 @@ export function readBounded(path: string): string {
   }
 }
 
-const realIo = (): StaticIo => ({
+export const realIo = (): StaticIo => ({
   platform: process.platform,
   hostPid: process.pid,
   readText: readBounded,

@@ -6,7 +6,7 @@ import type { HostUserns } from "../../process/bubblewrap.ts";
 import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { Reading } from "../../process/preconditions.ts";
 import type { Refusal } from "../../process/refusals.ts";
-import { read, readBounded, type StaticIo } from "./readings.ts";
+import { read, realIo, type StaticIo } from "./readings.ts";
 
 const errnoOf = (e: unknown): string => {
   const c = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
@@ -51,48 +51,74 @@ export function readSystemLayout(io: LayoutIo = REAL_LAYOUT_IO): SystemLayout {
 const APPARMOR = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 const MAX_USERNS = "/proc/sys/user/max_user_namespaces";
 const OS_RELEASE = "/etc/os-release";
+const USR_OS_RELEASE = "/usr/lib/os-release";
 
 // A count the kernel writes: digits and a newline. 15 digits stay inside a safe integer.
 const count = (s: string): number | undefined =>
   /^\d{1,15}\n?$/.test(s) ? Number(s.trim()) : undefined;
 
-/** The two sysctls and the release, each read once. A restriction that cannot be read counts as present (1). */
-export function readHostUserns(io: StaticIo = realStaticIo()): HostUserns {
-  const a = read(io, APPARMOR, count);
-  const m = read(io, MAX_USERNS, count);
-  const o = read(io, OS_RELEASE, (s): string => s);
-  const ubuntu2404 =
-    o.k === "ok" && /^ID=("?)ubuntu\1$/m.test(o.v) && /^VERSION_ID=("?)24\.04\1$/m.test(o.v);
-  return {
-    apparmorRestrict: a.k === "absent" ? "absent" : a.k === "ok" && a.v === 0 ? 0 : 1,
-    maxUserNamespaces: m.k === "ok" ? m.v : "absent",
-    release: ubuntu2404 ? "ubuntu 24.04" : "other",
-  };
+// A value as os-release(5) writes it: bare, or inside one pair of matching quotes. An unclosed quote is no value.
+function osValue(raw: string): string | undefined {
+  const q = raw[0];
+  if (q !== '"' && q !== "'") return raw;
+  return raw.length >= 2 && raw.endsWith(q) ? raw.slice(1, -1) : undefined;
 }
 
-function realStaticIo(): StaticIo {
-  // The default reader is readings.ts's own bounded one.
-  return { platform: process.platform, hostPid: process.pid, readText: readBounded };
+// The release is "ubuntu 24.04" only for ID=ubuntu and VERSION_ID=24.04; the last assignment of a key wins.
+function isUbuntu2404(text: string): boolean {
+  const last = new Map<string, string | undefined>();
+  for (const line of text.split("\n")) {
+    const m = /^(ID|VERSION_ID)=(.*)$/.exec(line);
+    if (m !== null) last.set(m[1] as string, osValue(m[2] as string));
+  }
+  return last.get("ID") === "ubuntu" && last.get("VERSION_ID") === "24.04";
+}
+
+/**
+ * The two sysctls and the release, each read once. A sysctl that cannot be read says so ("unreadable"); the classifier
+ * counts it as a restriction. /usr/lib/os-release is read only when /etc/os-release is absent.
+ */
+export function readHostUserns(io: StaticIo = realIo()): HostUserns {
+  const a = read(io, APPARMOR, count);
+  const m = read(io, MAX_USERNS, count);
+  let o = read(io, OS_RELEASE, (s): string => s);
+  if (o.k === "absent") o = read(io, USR_OS_RELEASE, (s): string => s);
+  return {
+    apparmorRestrict:
+      a.k === "absent" ? "absent" : a.k === "ok" ? (a.v === 0 ? 0 : 1) : "unreadable",
+    maxUserNamespaces: m.k === "absent" ? "absent" : m.k === "ok" ? m.v : "unreadable",
+    release: o.k === "ok" && isUbuntu2404(o.v) ? "ubuntu 24.04" : "other",
+  };
 }
 
 // ---- the launcher binary --------------------------------------------------------------------------------------------
 
+export type BinaryIo = Readonly<{
+  path: string;
+  stat(path: string): { isFile(): boolean };
+  access(path: string, mode: number): void;
+}>;
+const REAL_BINARY_IO: BinaryIo = { path: BWRAP, stat: statSync, access: accessSync };
+
 /** The kind of /usr/bin/bwrap: stat follows a link, and the execute bit is asked of the kernel for this uid. */
-export function readBwrapBinary(): Reading<"executable" | "not-regular" | "not-executable"> {
+export function readBwrapBinary(
+  io: BinaryIo = REAL_BINARY_IO,
+): Reading<"executable" | "not-regular" | "not-executable"> {
+  const path = io.path;
   try {
-    if (!statSync(BWRAP).isFile()) return { k: "ok", v: "not-regular" };
+    if (!io.stat(path).isFile()) return { k: "ok", v: "not-regular" };
   } catch (e) {
     const errno = errnoOf(e);
-    return errno === "ENOENT" ? { k: "absent" } : { k: "unreadable", path: BWRAP, errno };
+    return errno === "ENOENT" ? { k: "absent" } : { k: "unreadable", path, errno };
   }
   try {
-    accessSync(BWRAP, constants.X_OK);
+    io.access(path, constants.X_OK);
     return { k: "ok", v: "executable" };
   } catch (e) {
     const errno = errnoOf(e);
     return errno === "EACCES" || errno === "EPERM"
       ? { k: "ok", v: "not-executable" }
-      : { k: "unreadable", path: BWRAP, errno };
+      : { k: "unreadable", path, errno };
   }
 }
 
@@ -116,72 +142,99 @@ const PROBE_TIMEOUT_MS = 5000;
 const PROBE_MAX_BYTES = 4096;
 const VERSION_MAX = 64;
 
-/** One short run: no shell, stdin closed, the given environment, output kept to maxBytes a stream, killed at the timeout. */
-const realProbeIo: ProbeIo = {
-  run(argv, limits) {
-    return new Promise<ProbeRun>((resolve, reject) => {
-      const file = argv[0];
-      if (file === undefined || !file.startsWith("/")) {
-        reject(new TypeError("restact: the probe's program is an absolute path"));
-        return;
-      }
-      const child = spawn(file, argv.slice(1), {
-        env: limits.env,
-        stdio: ["ignore", "pipe", "pipe"],
-        shell: false,
-      });
-      const out: Buffer[] = [];
-      const err: Buffer[] = [];
-      let timedOut = false;
-      let done = false;
-      let exit: { status: number | null; signal: string | null } | undefined;
-      const keep = (into: Buffer[]) => {
-        let n = 0;
-        return (c: Buffer) => {
-          // The rest is read and dropped so the child never blocks on a full pipe.
-          if (n < limits.maxBytes) {
-            const piece = c.subarray(0, limits.maxBytes - n);
-            into.push(piece);
-            n += piece.length;
-          }
-        };
-      };
-      child.stdout.on("data", keep(out));
-      child.stderr.on("data", keep(err));
-      const finish = (): void => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        child.stdout.destroy();
-        child.stderr.destroy();
-        resolve({
-          status: exit?.status ?? null,
-          signal: exit?.signal ?? null,
-          timedOut,
-          stdout: Buffer.concat(out).toString("utf8"),
-          stderr: Buffer.concat(err).toString("utf8"),
+export type SpawnFn = typeof spawn;
+
+const KILL_GRACE_MS = 1000;
+
+/**
+ * The probe's io over a spawn function. One short run: no shell, stdin /dev/null, the given environment, output kept to
+ * maxBytes a stream, killed at the timeout. The 'error' listener is attached before any stream is touched: under
+ * descriptor exhaustion spawn returns a child with null streams and queues an 'error', which an unlistened event would
+ * turn into the host's crash.
+ */
+export function makeProbeIo(
+  spawnFn: SpawnFn,
+  opts: Readonly<{ killGraceMs?: number }> = {},
+): ProbeIo {
+  const graceMs = opts.killGraceMs ?? KILL_GRACE_MS;
+  return {
+    run(argv, limits) {
+      return new Promise<ProbeRun>((resolve, reject) => {
+        const file = argv[0];
+        if (file === undefined || !file.startsWith("/")) {
+          reject(new TypeError("restact: the probe's program is an absolute path"));
+          return;
+        }
+        const child = spawnFn(file, argv.slice(1), {
+          env: limits.env,
+          stdio: ["ignore", "pipe", "pipe"],
+          shell: false,
         });
-      };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill("SIGKILL");
-      }, limits.timeoutMs);
-      child.on("error", (e) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        child.stdout.destroy();
-        child.stderr.destroy();
-        reject(e);
+        const out: Buffer[] = [];
+        const err: Buffer[] = [];
+        let timedOut = false;
+        let done = false;
+        let exit: { status: number | null; signal: string | null } | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        const stop = (): void => {
+          done = true;
+          clearTimeout(timer);
+          clearTimeout(graceTimer);
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        };
+        child.on("error", (e) => {
+          if (done) return;
+          stop();
+          reject(e);
+        });
+        if (child.stdout === null || child.stderr === null) return;
+        const keep = (into: Buffer[]) => {
+          let n = 0;
+          return (c: Buffer) => {
+            // The rest is read and dropped so the child never blocks on a full pipe.
+            if (n < limits.maxBytes) {
+              const piece = c.subarray(0, limits.maxBytes - n);
+              into.push(piece);
+              n += piece.length;
+            }
+          };
+        };
+        child.stdout.on("data", keep(out));
+        child.stderr.on("data", keep(err));
+        const finish = (): void => {
+          if (done) return;
+          stop();
+          resolve({
+            status: exit?.status ?? null,
+            signal: exit?.signal ?? null,
+            timedOut,
+            stdout: Buffer.concat(out).toString("utf8"),
+            stderr: Buffer.concat(err).toString("utf8"),
+          });
+        };
+        timer = setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGKILL");
+          // A child that does not exit after the kill must not hold this run, or the host's exit, open.
+          graceTimer = setTimeout(() => {
+            child.unref();
+            finish();
+          }, graceMs);
+        }, limits.timeoutMs);
+        // The process is reaped at 'exit'; its pipes may stay open in a grandchild, so the result does not wait for them past it.
+        child.on("exit", (status, signal) => {
+          exit = { status, signal };
+          setImmediate(finish);
+        });
       });
-      // The process is reaped at 'exit'; its pipes may stay open in a grandchild, so the result does not wait for them past it.
-      child.on("exit", (status, signal) => {
-        exit = { status, signal };
-        setImmediate(finish);
-      });
-    });
-  },
-};
+    },
+  };
+}
+
+/** The default io, exported for tests; not part of the package entry. */
+export const realProbeIo: ProbeIo = makeProbeIo(spawn);
 
 // The first line of bubblewrap's output with control characters dropped, so its text cannot add a line to a message.
 function oneLine(text: string): string {
@@ -211,9 +264,13 @@ export async function probeBubblewrap(
   io: ProbeIo = realProbeIo,
 ): Promise<{ ok: true; version: string } | Refusal> {
   const argv = probeArgv(prefix);
+  // A relative program would resolve against the host's working directory; it is a caller's bug, not a probe result.
+  if (!(prefix[0] ?? "").startsWith("/")) {
+    throw new TypeError("restact: the bubblewrap prefix starts with an absolute path");
+  }
   const r = await runOnce(io, argv);
   if ("stdout" in r && !r.timedOut && r.signal === null && r.status === 0) {
-    return { ok: true, version: oneLine(r.stdout) };
+    return { ok: true, version: oneLine(r.stdout) || "unknown" };
   }
   let status: string;
   if ("threw" in r) status = "spawn failed " + r.threw;

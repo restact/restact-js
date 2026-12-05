@@ -662,6 +662,32 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         );
       });
 
+      // A stored result can outgrow its reservation, leaving the owner or the total past a cap a later claim is judged by.
+      // A claim that reserves no bytes asks for none, so only the counts decide it (ADR 0029 section 5).
+      it("decides a claim that reserves no bytes by the counts alone when the owner is past ownerBytes", async () => {
+        const l = await make();
+        assert.equal(await state(l, { scope: sc(1), reserveBytes: 100 }), "claimed");
+        assert.equal(await putBody(l, sc(1), enc("x".repeat(1500)), BIG), true);
+        const caps = { ...BIG, ownerBytes: 1000 };
+        assert.equal(await state(l, { scope: sc(2), reserveBytes: 0, caps }), "claimed");
+        assert.equal(await state(l, { scope: sc(3), reserveBytes: 1, caps }), "full");
+      });
+
+      it("decides a claim that reserves no bytes by the counts alone when the total is past totalBytes", async () => {
+        const l = await make();
+        assert.equal(await state(l, { scope: sc(1), reserveBytes: 100 }), "claimed");
+        assert.equal(await putBody(l, sc(1), enc("x".repeat(1500)), BIG), true);
+        const caps = { ...BIG, totalBytes: 1000 };
+        assert.equal(
+          await state(l, { scope: sc(2), owner: "bob", reserveBytes: 0, caps }),
+          "claimed",
+        );
+        assert.equal(
+          await state(l, { scope: sc(3), owner: "carol", reserveBytes: 1, caps }),
+          "full",
+        );
+      });
+
       it("stores a result that fits the total and charges its real size, not the reservation", async () => {
         const l = await make();
         const caps = { ...BIG, totalBytes: 1000 };

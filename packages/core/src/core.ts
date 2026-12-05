@@ -484,6 +484,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(identity ? { identity } : {}),
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
+    ...(provider.configured === true ? { keyed: true } : {}),
     base,
     publicBase,
     runner: opts.runner,

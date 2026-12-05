@@ -9,6 +9,7 @@ import {
   type Slot,
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
+import { type CallTree, optionOf, rootTree } from "./callTree.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -184,6 +185,8 @@ type Place = {
   own: boolean;
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
+  // The root's caller tree, which every frame's driver call carries (set once the root's call id is minted).
+  tree?: CallTree;
 };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
@@ -285,6 +288,7 @@ function composeImport(
           ids: at.ids,
           own: at.own,
           ...(at.cell ? { cell: at.cell } : {}),
+          ...(at.tree ? { tree: at.tree } : {}),
         },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
@@ -779,16 +783,9 @@ async function frameBody(
         },
       }
     : {};
-  const compose = composeImport(
-    ctx,
-    rec,
-    eff,
-    record,
-    { ...at, own: ownChain },
-    p,
-    sink,
-    objects.stop,
-  );
+  // Its tree is filled in once the root's call id exists; the compose import reads it when a call is made.
+  const place: Place = { ...at, own: ownChain };
+  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
     ...(eff.compose === "none" ? {} : { compose }),
@@ -803,6 +800,10 @@ async function frameBody(
       owner: rec.owner,
       caller: p.sub,
     });
+    // A root's token is its own call id; a webhook run is the verb owner's, the key admission charges it to.
+    if (!place.tree)
+      place.tree = await rootTree(ctx.keyed, verified !== undefined ? rec.owner : p.sub, exec.id);
+    const tree = optionOf(place.tree, at.depth);
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
         { ...ctx, wasm },
@@ -810,6 +811,7 @@ async function frameBody(
         until,
         o.at === undefined,
         slot,
+        tree,
       );
       if (built instanceof Response) {
         if (ranOrNot.has(built)) st.done = true;
@@ -839,6 +841,7 @@ async function frameBody(
           deadlineMs: left,
           signal: ctx.dl.signal,
           correlationId: exec.id,
+          ...tree,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
@@ -859,6 +862,7 @@ async function frameBody(
         deadlineMs,
         signal: ctx.dl.signal,
         correlationId: exec.id,
+        ...tree,
         ...(fr.isHttp ? { http: true } : {}),
         ...(heapBytes === undefined ? {} : { heapBytes }),
         imports,

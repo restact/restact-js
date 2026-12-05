@@ -454,7 +454,8 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
   false` does not change what it passes: the key follows the provider, not admission.
 - A malformed `tree` (a token that breaks the id rule, a tenant that is neither `anon` nor 16 to 64 lowercase hex
   characters, a `nested` that is not a boolean) resolves `host-error` before anything runs, on every driver. One parser,
-  re-exported by `tree.ts` from `workerd/slots.ts`, which stays outside the workerd front's closure, serves them all.
+  re-exported by `tree.ts` from `workerd/slots.ts`, which the workerd front already holds, serves them all, and `tree.ts`
+  stays out of the front's closure.
 - A call with no tree joins one keyless group with no cap. A pool that is never given a tree, by an embedder or by the
   core on an open host, keeps today's first-in, first-out order exactly.
 
@@ -480,8 +481,8 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
   is oldest, and the oldest eligible job within a key. A key whose record went idle keeps its last start in a bounded
   memory (`maxQueue` + `maxWorkers` entries when finite, else 1024; only the hashed tenant and a counter). When the
   memory is full its oldest entry is evicted and a watermark rises to that entry's last start; the watermark never
-  falls. A key with neither a record nor an entry ranks at the watermark, so a held tree's key, whose last start is
-  older, beats any newcomer. Without the watermark, rotating newcomers would starve a held tree's child. Ties go to the
+  falls. A key with neither a record nor an entry ranks at the watermark, so once the watermark passes a held tree's last
+  start, that key beats every newcomer. Without the watermark, rotating newcomers would starve a held tree's child. Ties go to the
   older job. A job of a key at its cap is skipped, so it blocks nothing behind it. The keyless group is one key in this
   order.
 - A key's record (its last start and its held trees) lives while it has a queued, in-transit or assigned job, so there
@@ -526,6 +527,8 @@ admissible tree leaves an executor for another key.
 
 ### Residual risk
 
+- Newcomers can go ahead of a held tree's key until the watermark passes its last start: at most about `maxQueue` +
+  `maxWorkers` newcomer starts, plus up to `maxQueue` jobs queued before the eviction. The delay is bounded, not zero.
 - Per key, not per attacker, as for admission: an attacker with several identities, or anonymous callers beside one
   identity, holds a place per key. Two keys fill `size` 2, and a third waits one run.
 - Not work-conserving: one key alone gets `size` - 1 places. At the default, all anonymous traffic on a host with a

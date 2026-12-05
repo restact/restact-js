@@ -145,7 +145,9 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   against the owner caps, and every entry of that kind against the total caps. For each kind, the owner's count and
   bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against the
   owner's byte cap and counts one entry against the total count; the total byte cap counts stored results only, and a
-  claim needs `reserveBytes` of it free. `accept` replaces the owner's reservation with the stored result's size and
+  claim needs `reserveBytes` of it free. A claim that reserves no bytes (`reserveBytes` 0, as a webhook delivery's is) is
+  decided by the count caps alone, even when the owner or the kind is already over a byte cap, because `accept` may store
+  a result larger than its reserve and because store-sql's byte sums scan every live row of the owner or the kind. `accept` replaces the owner's reservation with the stored result's size and
   stores the result only if it fits the total byte cap, which the caller passes to `accept` as `caps`, else it removes
   the claim and answers `false` (section 5); a result-less `accept` stores nothing and skips that check. A store may
   exceed a cap by at most the number of claims racing for its last free place (section 7 of this record names
@@ -258,7 +260,7 @@ amends ADR 0022 section 5 when accepted.
 - `caps` (amended 2026-12-04, #447): per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all
   overridable. A claim reserves `maxResultBytes` against its owner's byte cap and counts one entry against both count
   caps. The total byte cap counts stored results at their real size, and a claim is refused while less than
-  `maxResultBytes` of it is free. `accept` takes the caps and stores a result only if it fits the total byte cap;
+  `maxResultBytes` of it is free. A claim that reserves no bytes is decided by the counts alone (section 1). `accept` takes the caps and stores a result only if it fits the total byte cap;
   otherwise the claim is released, as for a result over `maxResultBytes`.
 
 A caller that fills its own caps gets `503` for its own keyed requests. Other callers are refused only when the total

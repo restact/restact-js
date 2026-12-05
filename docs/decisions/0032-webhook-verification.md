@@ -441,8 +441,9 @@ The options the rulings of 2026-12-04 did not take:
   statement with four subqueries, the owner's and the total count and the owner's and the total `SUM(bytes)`, and a
   claim reads every row of its namespace and kind, dead ones included until a sweep deletes them (store-sql README,
   #373). So a claim's cost grows with the rows held at any fill, not only when the ledger is full. SQLite and D1
-  serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. The cheaper
-  levers come first: skip the two byte subqueries when `reserveBytes` is 0, as it is for every delivery, and add the
+  serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. A claim that
+  reserves no bytes, as every delivery's does, is decided by the count caps alone, so `memoryLedger` and store-sql's
+  statement carry no byte check or `SUM(bytes)` subquery for it (ADR 0029 section 1). The other lever is the
   index of #373 on `retain_until` (after `kind`, since the counts filter by kind), which removes the dead-row reads.
   Slice V3 measures a claim against a ledger filled to the defaults on SQLite, Postgres and D1; if it is still too slow
   for the request path, `totalCount` comes down first, before release.

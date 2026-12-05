@@ -1,4 +1,4 @@
-// ADR 0032 slice V4: signed webhook deliveries through a real adapter, on the Node pool and a durable SQLite ledger.
+// Signed webhook deliveries (ADR 0032) through a real adapter, on the Node pool and a durable SQLite ledger.
 // Hono and Express each pass their own mount; the scenarios are shared. A verb's run is counted from its log line, so a
 // replay, a forgery and a flood are each proven not to have run it.
 import assert from "node:assert/strict";
@@ -39,14 +39,23 @@ const body = (s: string) => new TextEncoder().encode(s);
 // The verb logs once per run and echoes what it was given, so the verified bytes are visible in the answer.
 const VERB = `function handle(i) { log("webhook-ran"); return { body: "got:" + String(i) }; }`;
 
-// One database file, one secrets backend, one run log and one audit log that outlive a core, as a host's restart keeps them.
+// One database file, one secrets backend, one run log and one audit log that outlive a core, as a host's restart
+// keeps them.
 function durable(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "restact-wh-"));
   const stops: (() => Promise<void>)[] = [];
   // Hooks run in registration order, so one hook stops every core before the directory goes.
   t.after(async () => {
-    for (const stop of stops) await stop();
+    const errors: unknown[] = [];
+    for (const stop of stops) {
+      try {
+        await stop();
+      } catch (e) {
+        errors.push(e);
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
+    if (errors.length > 0) throw errors[0];
   });
   const file = join(dir, "restact.db");
   const backend = memorySecrets();
@@ -65,7 +74,25 @@ async function boot(
   webhooks: Partial<WebhooksOptions> = {},
 ) {
   const { store: s, close: closeStore } = open(d.file);
-  const pool = await makePool({ onLog: (e: { line: string }) => d.lines.push(e.line) });
+  let pool: Awaited<ReturnType<typeof makePool>> | undefined;
+  let srv: Awaited<ReturnType<Mount>> | undefined;
+  let down = false;
+  // Registered before anything below can throw, so the store handle is closed on a failed boot; each part stops even
+  // when an earlier one throws.
+  d.stops.push(async () => {
+    if (down) return;
+    down = true;
+    try {
+      await srv?.close();
+    } finally {
+      try {
+        await pool?.close();
+      } finally {
+        closeStore();
+      }
+    }
+  });
+  pool = await makePool({ onLog: (e: { line: string }) => d.lines.push(e.line) });
   const core = createCore({
     basePath: BASE,
     runner: pool as never,
@@ -83,17 +110,10 @@ async function boot(
       authenticate: (req: Request) => Promise.resolve({ principal: who(req.headers.get("x-as")) }),
     },
   } as unknown as CoreOptions);
-  const srv = await mount(core);
-  let down = false;
-  const stop = async () => {
-    if (down) return;
-    down = true;
-    await srv.close();
-    await pool.close();
-    closeStore();
-  };
-  d.stops.push(stop);
-  const call = (path: string, init: RequestInit = {}) => fetch(`${srv.origin}${BASE}${path}`, init);
+  srv = await mount(core);
+  const stop = d.stops[d.stops.length - 1] as () => Promise<void>;
+  const origin = srv.origin;
+  const call = (path: string, init: RequestInit = {}) => fetch(`${origin}${BASE}${path}`, init);
   const alice = (path: string, init: RequestInit = {}) =>
     call(path, { ...init, headers: { "x-as": "alice", ...init.headers } });
 
@@ -128,7 +148,8 @@ async function boot(
     }
   }
 
-  // A delivery: no credential, the scheme's signature fields over `payload`, signed with `key` unless `headers` is given.
+  // A delivery: no credential, the scheme's signature fields over `payload`, signed with `key` unless `headers` is
+  // given.
   const deliver = (
     s: Scheme,
     payload: string,
@@ -175,7 +196,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
         assert.equal(res.status, 200, await res.clone().text());
         assert.equal(await res.text(), `got:${payload}`);
         assert.deepEqual(d.reasons(), [], "an accepted delivery is not audited");
-        assert.equal(d.runs(), 1, "the verb ran once (the intercept fired)");
+        assert.equal(d.runs(), 1, "the verb ran once");
       });
     }
 

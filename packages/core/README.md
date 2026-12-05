@@ -1597,14 +1597,17 @@ an earlier step refuses first.
 A refusal that carries one of the reasons below produces one record, `{ route, scheme, reason }`: the verb's route as
 stored (`<pattern>:<verb>`), its scheme (`unknown` when the stored `verify` member cannot be read) and one reason:
 
-- `too-large`, `wrong-route`, `missing-header`, `malformed-header`, `stale-timestamp`, `future-timestamp`: steps 1, 2 and 4.
+- `too-large`, `wrong-route`, `missing-header`, `malformed-header`, `stale-timestamp`, `future-timestamp`: steps 1, 2
+  and 4.
 - `owner-changed`, `not-bound`, `secret-denied`, `secret-unavailable`, `key-too-short`: the key at step 5. A `not-bound`
   for a verb whose stored `verify` member cannot be read has scheme `unknown` and comes before step 1.
-- `mismatch`, or `rate-limited` for a mismatch within 10 seconds of the key's last read (the first load too): step 6.
+- `mismatch`, or `rate-limited` for a mismatch within 10 seconds of a key refresh, or of a mismatch under a key just
+  read (a first load whose own delivery verified starts no window): step 6.
 - `replay`, `in-flight`, `guard-full`, `quota`: steps 7 and 8.
 
-An accepted delivery is not audited. Nor are the answers that have no listed reason: an admission refusal, a body that
-could not be read, a request timeout, a ledger or charge store failure, and a verb with no owner. An operator who alerts
+An accepted delivery is not audited. Nor are the answers that have no listed reason, among them an admission refusal, a
+body that could not be read, a request timeout, a ledger or charge store failure, a wrong method, step 3's refusals (the
+execute policy and the `500` and `501` checks) and the `403` of a composed call or `core.invoke`. An operator who alerts
 on the hook has to watch those elsewhere. The record never holds a key, a signature, the key's length or a body, and
 neither does a response or a console line.
 

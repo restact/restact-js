@@ -1,4 +1,4 @@
-// ADR 0032 slice V4 through the Hono adapter; the scenarios are shared with Express.
+// Signed webhook deliveries (ADR 0032) through the Hono adapter; the scenarios are shared with Express.
 import { DatabaseSync } from "node:sqlite";
 import { Hono } from "hono";
 import { BASE, type OpenStore, webhookHttpSuite } from "../../core/test/webhookHttp.suite.ts";

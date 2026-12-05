@@ -308,6 +308,14 @@ test("5.08 wit.ts and process/*.ts import no node: module, stay out of the entri
     [],
     "an entry reaches the process modules",
   );
+  // The workerd entries load on any runtime, so they must not reach the process modules either.
+  const workerdSeen = reachable(["src/workerd/index.ts", "src/workerd/executor-script.ts"]);
+  assert.ok(workerdSeen.has("src/workerd/front.ts"), "fixture: the walk reached front.ts");
+  assert.deepEqual(
+    processFiles.filter((f) => workerdSeen.has(f)),
+    [],
+    "a workerd entry reaches the process modules",
+  );
   for (const e of ["src/index.ts", "src/node/index.ts", "src/contract/index.ts"])
     assert.ok(
       !/process\/|WIT_RESULT_TYPES|WIT_TYPES|WIT_MAX_DEPTH/.test(read(e)),

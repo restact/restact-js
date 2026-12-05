@@ -20,8 +20,8 @@ import { closure, loadScan } from "./workerd-ship-helpers.ts";
 
 // Catches "works from src, not from the package": one tarball is packed and installed into a fresh project, and every
 // case below reads or drives that install by package name. Slow (prepack runs the full build), so it is built once.
-// Safety: only the local-workerd test starts workerd, bounded to 60 s, with one tenant tree and plain verbs; nothing here calls
-// retire, a hosted service or npm publish.
+// Safety: only the local-workerd test starts workerd, bounded to 60 s, with one tenant tree and plain verbs; nothing
+// here calls retire, a hosted service or npm publish.
 const slow = { timeout: 300_000 };
 const NAME = "@restact/runner";
 
@@ -143,7 +143,7 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The front's and the executor's closures as the packed dist/ holds them. The src and dist front closures are the same
-// files; the design's front list is an allow-list, a superset that this exact set is checked against.
+// files; workerd-front-graph.test.ts:76-99 holds the allow-list, a superset that this exact set is checked against.
 const FRONT_SET = [
   ...["index", "front", "probe", "slots", "wireVersion", "bridge", "pollk", "digest"].map(
     (f) => `dist/workerd/${f}.js`,

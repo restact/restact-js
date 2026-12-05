@@ -170,8 +170,7 @@ for (const half of ["wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runn
   });
 }
 
-// A glue .js is checked by hash only: it is not in the per-file maps, and a changed byte still imports. The js_runner.js
-// case is red until the smoke's glue table lists it.
+// A glue .js is checked by hash only: it is not in the per-file maps, and a changed byte still imports.
 for (const glue of ["gen/wasm_runner_jspi/wasm_runner_jspi.js", "gen/js_runner.js"]) {
   test(`a changed byte in ${glue} fails`, slow, async () => {
     const bad = rewrite("@restact/runner", (p) => {

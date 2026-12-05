@@ -61,13 +61,16 @@ class FakeRpc {}
 // Only what the executor touches. A child that is started stays pending until the test ends it.
 function fakeLoader() {
   const gets: string[] = [];
+  const codes: unknown[] = [];
   const children: { done(v: unknown): void }[] = [];
   return {
     gets,
+    codes,
     children,
     loader: {
-      get(id: string, _code: unknown) {
+      get(id: string, code: unknown) {
         gets.push(id);
+        codes.push(code);
         return {
           getEntrypoint() {
             return {
@@ -92,7 +95,7 @@ const settle = async () => {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// E1, E2: what each entry exports
+// What each entry exports
 
 test("executor-script.ts exports defineExecutor and nothing else as a value", async () => {
   assert.ok(existsSync(SCRIPT), "src/workerd/executor-script.ts is missing");
@@ -122,7 +125,7 @@ for (const kind of KINDS) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// E3: refusals, at the executor script's module scope, with fixed texts
+// Refusals, at the executor script's module scope, with fixed texts
 
 const BASES = "defineExecutor: pass DurableObject and RpcTarget from cloudflare:workers";
 const BUNDLES =
@@ -184,7 +187,7 @@ test("defineExecutor refuses a bundles map that is not an object, is empty, has 
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// E4 to E7: the class it builds
+// The class it builds
 
 test("the built class constructs with LOADER alone, refuses any other binding, and admits at L2", async () => {
   const define = await loadDefine();
@@ -302,6 +305,37 @@ test("every id handed to LOADER.get starts with the kind and the child build of 
   }
   session.release();
   assert.equal(fake.gets.length, KINDS.length);
+});
+
+// A host-supplied code option would swap the child's code; the wrapper's own callback must be what LOADER.get receives.
+test("a host-supplied code option never reaches LOADER.get; the wrapper's getCode does", async () => {
+  const define = await loadDefine();
+  const ns = await namespaces();
+  const hostCode = () => Promise.resolve({ hostile: true });
+  const Cls = define({
+    DurableObject: FakeBase,
+    RpcTarget: FakeRpc,
+    bundles: ns,
+    code: hostCode,
+  } as never);
+  const fake = fakeLoader();
+  const exec = new Cls({}, { LOADER: fake.loader });
+  const admitted = await exec.tryAdmit(ADMIT);
+  assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
+  const p = admitted.session.run(new Uint8Array([1]), bridge, 1000, "js", { token: "t1" });
+  await settle();
+  assert.equal(fake.codes.length, 1, "LOADER.get was not called, so the override was not observed");
+  assert.equal(typeof fake.codes[0], "function");
+  assert.notEqual(fake.codes[0], hostCode);
+  const resolved = (await (fake.codes[0] as () => Promise<Record<string, unknown>>)()) as Record<
+    string,
+    unknown
+  >;
+  assert.ok(!("hostile" in resolved), "the host's code callback was used");
+  assert.equal(resolved.mainModule, (ns.js as { mainModule: string }).mainModule);
+  fake.children[0]?.done(new Uint8Array());
+  await p;
+  admitted.session.release();
 });
 
 test("bundles without cc admit, and a cc run answers unavailable with the loader never called", async () => {

@@ -64,7 +64,15 @@
 // the file. The new surfaces are typed here by local shapes (the note's illustrative block), not by the source's types.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -810,8 +818,23 @@ test(
   },
 );
 
+// Every descriptor of a process as [number, link], read with readlink. At most 64 entries are read (a canary holds a few
+// dozen at most); an entry that vanishes between readdir and readlink is skipped, any other error propagates.
+function fdLinks(pid: number): [number, string][] {
+  const dir = "/proc/" + String(pid) + "/fd";
+  const out: [number, string][] = [];
+  for (const name of readdirSync(dir).slice(0, 64)) {
+    try {
+      out.push([Number(name), readlinkSync(dir + "/" + name)]);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+  return out;
+}
+
 test(
-  "6b.C04 W2, 1 canary: descriptors 3 and 4 closed and the environment empty as the host reads them, and limits cpu 300, core 0, processes 32, data 896 MiB",
+  "6b.C04 W2, 1 canary: no process in the sandbox holds the status pipe, descriptor 3 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
   W2,
   async () => {
     const live: Live[] = [];
@@ -819,15 +842,29 @@ test(
       const c = await startOne();
       live.push(c);
       const hello = await readyPid(c);
-      const { node } = await judge(c, hello, await scan([hello]));
+      const { node, init, childPid } = await judge(c, hello, await scan([hello]));
+      assert.ok(!("code" in init), "judgeInit passes: " + show(init));
       const p = "/proc/" + String(node.pid);
-      for (const fd of [3, 4]) {
-        assert.throws(
-          () => readlinkSync(p + "/fd/" + String(fd)),
-          { code: "ENOENT" },
-          "descriptor " + String(fd) + " is closed in the canary",
+      // Node opens its own handles at the lowest free numbers, so a number proves nothing. The status pipe is known by its
+      // identity: the outer bubblewrap holds its descriptor 4 for the sandbox's life, and both ends share one inode.
+      const pipeLink = readlinkSync("/proc/" + String(c.spawned.pid) + "/fd/4");
+      assert.match(pipeLink, /^pipe:\[\d+\]$/, "the outer's descriptor 4 is the status pipe");
+      for (const [who, pid] of [
+        ["the canary", node.pid],
+        ["the sandbox init", childPid],
+      ] as const) {
+        const leaks = fdLinks(pid).filter(([, link]) => link === pipeLink);
+        assert.deepEqual(
+          leaks.map(([fd, link]) => "fd " + String(fd) + " -> " + link),
+          [],
+          who + " (pid " + String(pid) + ") holds the status pipe " + pipeLink,
         );
       }
+      assert.throws(
+        () => readlinkSync(p + "/fd/3"),
+        { code: "ENOENT" },
+        "descriptor 3 is closed in the canary once it is ready",
+      );
       assert.equal(
         readFileSync(p + "/environ", "latin1"),
         "",
@@ -838,6 +875,7 @@ test(
       assert.deepEqual(limits?.cpu, { soft: 300n, hard: 300n });
       assert.deepEqual(limits?.core, { soft: 0n, hard: 0n });
       assert.deepEqual(limits?.processes, { soft: 32n, hard: 32n });
+      assert.deepEqual(limits?.stack, { soft: 8_388_608n, hard: 8_388_608n });
       assert.deepEqual(limits?.data, { soft: BigInt(CANARY_DATA), hard: BigInt(CANARY_DATA) });
       assert.equal(
         startOf(node.pid),
@@ -845,14 +883,11 @@ test(
         "the reads are of the process that was found",
       );
       // The canary's own report says the same, so the proof can compare them.
-      const r = await ask(c, { k: "report", fds: [3, 4] });
+      const r = await ask(c, { k: "report", fds: [3] });
       assert.equal(r.k, "state");
       if (r.k !== "state") return;
       assert.deepEqual(r.env, []);
-      assert.deepEqual(plain(r.fds), [
-        { fd: 3, open: false },
-        { fd: 4, open: false },
-      ]);
+      assert.deepEqual(plain(r.fds), [{ fd: 3, open: false }]);
     });
   },
 );
@@ -1008,15 +1043,17 @@ test(
 );
 
 test(
-  "6b.C07 W2, 1 canary at a task limit of 11 (an internal spec; Node did not start under 11 in bubblewrap): task-limit naming 11",
+  "6b.C07 W2, 1 canary at a task limit of 4 (an internal spec; Node does not start under 4 in bubblewrap): task-limit naming 4",
   W2,
   async () => {
     const live: Live[] = [];
     await guarded(live, async () => {
-      const c = await startOne({ taskLimit: 11, mode: "skip" });
+      // 4 tasks are the init, Node's main thread and two more, so Node's platform threads cannot all start, whatever the lazy
+      // pool does. The count inside the sandbox's user namespace holds only the sandbox's own tasks, so 11 lets Node reach ready.
+      const c = await startOne({ taskLimit: 4, mode: "skip" });
       live.push(c);
       const o = await c.started.outcome;
-      assert.equal(o.k, "exited", "Node does not start under 11 tasks: " + show(o));
+      assert.equal(o.k, "exited", "Node does not start under 4 tasks: " + show(o));
       if (o.k !== "exited") return;
       const status = await c.spawned.status();
       assert.ok(
@@ -1031,7 +1068,14 @@ test(
         preset: { status, host: readHostUserns() },
       });
       assert.deepEqual(codes(rs), ["task-limit"], show(rs));
-      assert.equal(val(rs[0], "taskLimit"), "11");
+      assert.equal(val(rs[0], "taskLimit"), "4");
+      // The catalogue carries the child's stderr as the raw line when it wrote any.
+      const head = o.stderrHead;
+      assert.equal(
+        rs[0]?.raw,
+        head === "" ? undefined : head,
+        "the raw line is the child's stderr",
+      );
     });
   },
 );

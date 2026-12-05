@@ -715,8 +715,8 @@ test("6b.R17 W3, the whole proof under the preset at 896 MiB, size 2, maxProcess
   } finally {
     await guardedInitFirstSpawns(spawns);
   }
-  // The check after the cleanup stays: the finally's own end must have left nothing either. A sandbox's init and outer
-  // carry the canary's id in their command lines, so one scan covers both.
+  // The check after the cleanup stays: the finally's own end must have left nothing either. It sees a live init or
+  // outer by the id in its command line; a zombie has none, so only the check after prove sees one.
   for (const s of spawns) assert.deepEqual(holders(s.id), [], "a process still holds " + s.id);
 });
 

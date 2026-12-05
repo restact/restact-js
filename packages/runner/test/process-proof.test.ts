@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { fdLinks, listedFds } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { SystemLayout } from "../src/process/bubblewrap.ts";
 import { CANARY_FINAL_BYTES, CANARY_STEP_BYTES, encodeProbe } from "../src/process/frames.ts";
@@ -848,24 +849,23 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
 });
 
 // The parent pid is in both /proc/<pid>/status and /proc/<pid>/stat. Two files that disagree are one process caught
-// between reads or a forged file, so the host has no parent pid to trust. Loaded inside the tests so a missing helper
-// fails these tests and not the file.
+// between reads or a forged file, so the host has no parent pid to trust.
 describe("6b.R00 mergePpid takes the parent pid from the two files and trusts neither when they differ", () => {
-  const merge = async (a: number | undefined, b: number | undefined) => mergePpid(a, b);
-  test("equal values give that value", async () => {
-    assert.equal(await merge(4242, 4242), 4242);
+  const merge = (a: number | undefined, b: number | undefined) => mergePpid(a, b);
+  test("equal values give that value", () => {
+    assert.equal(merge(4242, 4242), 4242);
   });
   // Negative: a status file that says 1 must not win over a stat file that says another, or a judge reads init.
-  test("different values give undefined, whichever file is larger", async () => {
-    assert.equal(await merge(4242, 1), undefined);
-    assert.equal(await merge(1, 4242), undefined);
+  test("different values give undefined, whichever file is larger", () => {
+    assert.equal(merge(4242, 1), undefined);
+    assert.equal(merge(1, 4242), undefined);
   });
-  test("one file alone gives its value", async () => {
-    assert.equal(await merge(4242, undefined), 4242);
-    assert.equal(await merge(undefined, 4243), 4243);
+  test("one file alone gives its value", () => {
+    assert.equal(merge(4242, undefined), 4242);
+    assert.equal(merge(undefined, 4243), 4243);
   });
-  test("neither file gives undefined", async () => {
-    assert.equal(await merge(undefined, undefined), undefined);
+  test("neither file gives undefined", () => {
+    assert.equal(merge(undefined, undefined), undefined);
   });
 });
 
@@ -1049,13 +1049,12 @@ describe("6b.R08 the preset's statics and the option probe give one rejection an
 });
 
 describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then who else holds it, then the list", () => {
-  // Seams these tests use (a missing one fails its test with a message):
-  //  - the `listed` input is readonly number[] | { denied: string } | "malformed": a failed read of Node's command
-  //    line carries its own errno, and a missing or ill-formed --restact-fds= argument is "malformed". An absent list
-  //    (undefined, the earlier shape) still refuses.
-  //  - a holder's `links` may also be "too-large": the descriptor directory held more than 4,096 entries.
+  // Inputs:
+  //  - `listed` is readonly number[] | { denied: string } | "malformed": a failed read of Node's command
+  //    line carries its own errno, and a missing or ill-formed --restact-fds= argument is "malformed".
+  //  - a holder's `links` may be "too-large": the descriptor directory held more than 4,096 entries.
   type Links = readonly string[] | { denied: string } | "gone" | "too-large";
-  type Listed = readonly number[] | { denied: string } | "malformed" | undefined;
+  type Listed = readonly number[] | { denied: string } | "malformed";
   type In = {
     outerPid: number;
     nodePid: number;
@@ -1182,11 +1181,6 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
     }
     passes(judge({ listed: [3] }));
     passes(judge({ listed: [] }));
-  });
-  test("an absent list refuses for /proc/<node>/cmdline", () => {
-    const r = judge({ listed: undefined });
-    assert.equal(r?.code, "host-file-unreadable", show(r));
-    assert.equal(valuesOf(r)["path"], "/proc/300/cmdline");
   });
   // A failed read keeps its errno; a missing or ill-formed argument is "malformed" and names none.
   test("a list read that failed refuses with its real errno", () => {
@@ -1323,8 +1317,6 @@ describe("6b.R09 fdLinks reads a process's descriptor links within a cap, and on
     readlink(path: string): string;
     startTime(pid: number): bigint | undefined;
   };
-  type FdLinks = (pid: number, startTime: bigint, io?: Io) => unknown;
-  const load = async (): Promise<FdLinks> => (await loadProof()).fdLinks;
   const dirOf = (n: number): string[] => Array.from({ length: n }, (_, i) => String(i));
   const io = (n: number, calls: string[] = [], startNow: bigint | "absent" = 500n): Io => ({
     readdir: (p) => {
@@ -1342,15 +1334,15 @@ describe("6b.R09 fdLinks reads a process's descriptor links within a cap, and on
   });
   // 4,096 and 4,097 sit on either side of the cap.
   test("a directory of 4,096 entries gives its links", async () => {
-    const links = (await load())(7, 500n, io(4096));
+    const links = fdLinks(7, 500n, io(4096));
     assert.ok(Array.isArray(links), show(links));
     assert.equal((links as string[]).length, 4096);
   });
   test("a directory of 4,097 entries is too-large", async () => {
-    assert.equal((await load())(7, 500n, io(4097)), "too-large");
+    assert.equal(fdLinks(7, 500n, io(4097)), "too-large");
   });
   test("a start time that changed after the reads is gone, and so is none", async () => {
-    const f = await load();
+    const f = fdLinks;
     assert.equal(f(7, 500n, io(3, [], 501n)), "gone");
     assert.equal(f(7, 500n, io(3, [], "absent")), "gone");
     assert.deepEqual(f(7, 500n, io(3, [], 500n)), ["socket:[0]", "socket:[1]", "socket:[2]"]);
@@ -1358,13 +1350,13 @@ describe("6b.R09 fdLinks reads a process's descriptor links within a cap, and on
   // The re-read must come after the reads: a start time read first would not see a pid reused in between.
   test("the start time is read for the pid after the directory and its links", async () => {
     const calls: string[] = [];
-    (await load())(7, 500n, io(2, calls));
+    fdLinks(7, 500n, io(2, calls));
     assert.deepEqual(calls.slice(0, 1), ["readdir /proc/7/fd"]);
     assert.equal(calls.at(-1), "startTime 7");
     assert.equal(calls.filter((c) => c.startsWith("startTime")).length, 1);
   });
   test("a directory that is not there is gone; any other error is denied with its errno", async () => {
-    const f = await load();
+    const f = fdLinks;
     const fail = (code: string): Io => ({
       ...io(0),
       readdir: () => {
@@ -1519,8 +1511,6 @@ test(
 //
 // The seam: src/node/process/proof.ts exports listedFds(pid): readonly number[] | { denied: string } | "malformed",
 // the last argument of the process's command line when it is --restact-fds=<list>. A read that fails keeps its errno.
-type ListedFds = (pid: number) => unknown;
-const loadListedFds = async (): Promise<ListedFds> => (await loadProof()).listedFds;
 
 // Runs `sh -c 'sleep 30; :' sh <arg>` detached: the shell stays the process (the trailing `:` stops an exec of the
 // sleep), so its command line ends with the argument. Counts: 2 processes (the shell, its one sleep), the sleep bounds
@@ -1561,7 +1551,6 @@ test("6b.R09 B2, 1 shell: a last argument of --restact-fds=3,5 gives [3, 5]", {
   skip: LINUX,
   timeout: 10_000,
 }, async () => {
-  const listedFds = await loadListedFds();
   await withListedShell("--restact-fds=3,5", (pid) => {
     assert.deepEqual(listedFds(pid), [3, 5]);
   });
@@ -1571,7 +1560,6 @@ test("6b.R09 B2, 1 shell: a last argument of --restact-fds=3,x is malformed and 
   skip: LINUX,
   timeout: 10_000,
 }, async () => {
-  const listedFds = await loadListedFds();
   await withListedShell("--restact-fds=3,x", (pid) => {
     assert.equal(listedFds(pid), "malformed");
   });
@@ -1581,7 +1569,7 @@ test("6b.R09 B0, no process started: this process's last argument is no list, so
   skip: LINUX,
   timeout: 10_000,
 }, async () => {
-  assert.equal((await loadListedFds())(process.pid), "malformed");
+  assert.equal(listedFds(process.pid), "malformed");
 });
 
 // A pid above the kernel's maximum (2^22) is never in /proc: the read fails with ENOENT, and the errno is kept.
@@ -1589,15 +1577,16 @@ test("6b.R09 B0, no process started: a pid that is gone gives its real errno, no
   skip: LINUX,
   timeout: 10_000,
 }, async () => {
-  assert.deepEqual((await loadListedFds())(4_194_305), { denied: "ENOENT" });
+  assert.deepEqual(listedFds(4_194_305), { denied: "ENOENT" });
 });
 
 // ---- 6b.R10 and 6b.R11 reapCanary's refusal path, on stand-ins: no bubblewrap, no canary ----
 //
 // c is { spawned: { killGroup } } over a detached sleep the test started: the outer. The init is another process the
-// test started, at its real start time. Counts per test: exactly 2 processes (the outer's `sleep 30`; the init's
-// `sleep 30` in R10, `sh -c '(exec sleep 0.3) & echo $!; exec sleep 5'` in R11, whose backgrounded child is the zombie once it exits), a timeout
-// of 10 s, and a finally that kills both by pid after a start-time check. The kill spy lets through the outer's group
+// test started, at its real start time. Counts per test: 2 processes in R10 (the outer's `sleep 30`, the init's
+// `sleep 30`) and 3 in R11 (the outer, the maker `sh -c '(exec sleep 0.3) & echo $!; exec sleep 5'` and its
+// `sleep 0.3`, the zombie once it exits), a timeout of 10 s, and a finally that kills them by pid after a start-time
+// check. The kill spy lets through the outer's group
 // SIGKILL alone, so a stray signal to the init is recorded and not delivered; it is restored in a finally.
 type Held = { pid: number; start: bigint };
 function startHeld(file: string, args: string[], detached: boolean): ChildProcess & { held: Held } {

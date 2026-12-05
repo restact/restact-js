@@ -528,11 +528,19 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     "outside-cgroup-root":
       "Fix: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`).",
   };
-  const hostFileText = (reason: string, errno?: string): string[] =>
+  const hostFileText = (reason: string, errno?: string, path = "/proc/self/mountinfo"): string[] =>
     refusalText({
       code: "host-file-unreadable",
-      values: { path: "/proc/self/mountinfo", reason, ...(errno === undefined ? {} : { errno }) },
+      values: { path, reason, ...(errno === undefined ? {} : { errno }) },
     } as unknown as Refusal).split("\n");
+  // A descriptor directory is not a file the kernel writes, so it does not get the 1 MiB wording.
+  test("host-file-unreadable, a too-large descriptor directory: the Fix fits a directory", () => {
+    const lines = hostFileText("too-large", undefined, "/proc/4242/fd");
+    assert.equal(
+      lines.find((l) => l.startsWith("Fix: ")),
+      "Fix: the process held more than 4,096 descriptors, which neither a canary's Node nor the sandbox's init opens on its own: report this text.",
+    );
+  });
   for (const [reason, fix] of Object.entries(HOST_FILE)) {
     test(`host-file-unreadable, reason ${reason}: the Fix and the Cause are exact`, () => {
       const errno =

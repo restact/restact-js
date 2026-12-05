@@ -336,7 +336,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       const reason = hostFileReason(v);
       // A descriptor directory is not a file the kernel writes, so the 1 MiB wording would mislead.
       if (reason === "too-large" && /^\/proc\/[0-9]+\/fd$/.test(String(v.path))) {
-        return "the directory lists more than 4,096 descriptors, which no process of the sandbox holds: check what holds them";
+        return "the process held more than 4,096 descriptors, which neither a canary's Node nor the sandbox's init opens on its own: report this text";
       }
       return HOST_FILE_FIX[reason];
     },

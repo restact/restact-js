@@ -484,9 +484,9 @@ export function judgeCanaryState(
 
 // Descriptor 4 of a preset's canary is the status stream, which nothing in the sandbox may hold. The host shows it
 // from its own reads: the outer's descriptor 4 names the stream by identity (a descriptor inherited from it links to
-// the same inode), neither Node's
-// nor the init's descriptors link to it, and the descriptor list the limit shell passed Node does not name 4. A number
-// alone proves nothing, since Node opens its own handles at the lowest free numbers.
+// the same inode), neither Node's nor the init's descriptors link to it, and the descriptor list the limit shell
+// passed Node does not name 4. A number alone proves nothing, since Node opens its own handles at the lowest free
+// numbers.
 export function judgeStatusStream(h: {
   outerPid: number;
   nodePid: number;
@@ -495,7 +495,7 @@ export function judgeStatusStream(h: {
     pid: number;
     links: readonly string[] | { denied: string } | "gone" | "too-large";
   }[];
-  listed: readonly number[] | { denied: string } | "malformed" | undefined;
+  listed: readonly number[] | { denied: string } | "malformed";
 }): Refusal | undefined {
   const unreadable = (path: string, errno: string): Refusal => ({
     code: "host-file-unreadable",
@@ -528,7 +528,6 @@ export function judgeStatusStream(h: {
     }
   }
   const listPath = "/proc/" + String(h.nodePid) + "/cmdline";
-  if (h.listed === undefined) return unreadable(listPath, "EIO");
   if (h.listed === "malformed") {
     return { code: "host-file-unreadable", values: { path: listPath, reason: "malformed" } };
   }

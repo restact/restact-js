@@ -2,7 +2,7 @@
 // reader allocates only for bytes that have arrived, never for a length a frame declares, and it copies every pushed byte
 // into memory it owns, keeping no reference to a chunk. Pure: no node: import, and no result is ever thrown.
 // The caller's rule: after each push, call next() until it returns more or a terminal result.
-import { MAX_FRAME_BYTES } from "./frames.ts";
+import { MAX_FRAME_BYTES, checkLimits } from "./frames.ts";
 
 // What the reader hands over: the body is a buffer the reader owns, of exactly its length.
 export type RawFrame = { readonly type: number; readonly id: number; readonly body: Uint8Array };
@@ -41,6 +41,7 @@ const MIN_TAIL = 16;
 const EMPTY = new Uint8Array(0);
 
 export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameReader {
+  checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
   const maxFrame = l.maxFrameBytes ?? MAX_FRAME_BYTES;
   const maxLength = maxFrame - LENGTH_BYTES;
   let hdr = new Uint8Array(HEADER);

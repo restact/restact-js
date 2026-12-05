@@ -17,8 +17,9 @@ listed under "Not a ruling". The caps ruling amends ADR 0029 sections 1, 5 and 7
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R11): section 7's sentence that the webhook
 account is "the only compute account, drawing on nothing of the owner's". Admission charges a delivery's run to the verb
-owner's admission share from after step 6 of section 5 and before step 7's claim, so the run also holds one of the
-owner's admission calls and its bytes; its body read is charged to its sender from before step 1.
+owner's admission webhook-account key, a key and share of its own, from after step 6 of section 5 and before step 7's
+claim, so the run holds one of that account's admission calls and its bytes, none of the owner's own; its body read is
+charged to its sender from before step 1.
 
 References: #76, #339, #265, stackumi/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this

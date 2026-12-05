@@ -231,13 +231,29 @@ that comment.
 
 ### 7. Deno and Bun
 
-The pool is the driver, exported and tested as it is: `createPool` ran unchanged on Deno 2.9.7 and Bun 1.4.4 and ended a
-loop, a builtin and a hung import, with no thread or CPU use left. It needs no opt-out there or on Node, being the only
-planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
-composition on them, once slice 12 passes. Deno's `terminate()` does not end a thread blocked in `Atomics.wait`, so the
-thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
-exits without reading the port. What `terminate()` still does not stop on Deno and Bun is spinning code (JS on Deno, wasm on both), tracked in
-[#487](https://github.com/stackumi/restact-js/issues/487); the fallback for that is a child process or in-wasm fuel.
+The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
+needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts`
+there already; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
+`terminate()` that does not stop the thread, the fallback is a Web Worker driver on the same scheduler.
+
+On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always
+reclaim the worker (#487). Measured through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the
+kill); the slice 12 smokes hold each leak as an expected failure:
+
+| Case | Deno 2.9.7 | Bun 1.4.4 | Node 22 |
+|---|---|---|---|
+| Wasm loop | `timeout`, then the thread spins at about 0.6 of a core | the same, and the executor counts as lost | clean |
+| JS verb that keeps QuickJS from reaching its interrupt check | `timeout`, then the thread spins at 0.6 to 0.7 of a core | `timeout`, then 0.9 of a core spins on, and the executor counts as lost | clean |
+| Hung import | clean: the pool wakes the worker parked in `Atomics.wait` before it ends it (below) | clean | clean |
+| Memory bomb | clean | clean | clean |
+
+On Deno, `terminate()` stops no code that does not yield; on Bun it does not stop a wasm loop
+([oven-sh/bun#44886](https://github.com/oven-sh/bun/issues/44886)), and the JS runner is itself wasm. Outside the pool,
+a Web Worker's `terminate()` does not stop a looping wasm module on either runtime. The options are on #263.
+
+Deno's `terminate()` also does not end a worker blocked in `Atomics.wait`, which is where a hung import parks it. So
+the thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
+exits without reading the port (#494).
 
 ### 8. Where ADR 0022 and #248 attach
 

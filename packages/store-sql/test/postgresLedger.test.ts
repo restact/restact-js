@@ -90,6 +90,55 @@ if (!URL) {
         "a claim after the race sees the cap",
       );
     });
+
+    // Accepts racing for the last room can each read the stored total before another commits, so the total may
+    // pass the cap by one result for each racer beyond the first.
+    it("keeps racing accepts within totalBytes plus the racers minus one results", async () => {
+      const l = await open();
+      const caps = { ...BIG, totalBytes: 1000 };
+      const racers = 8;
+      const result = { status: 200, headers: [] as [string, string][], body: new Uint8Array(400) };
+      for (let i = 0; i < racers; i++) {
+        const c = claim(sc(200 + i), "h" + i, caps, "o" + i);
+        assert.equal((await l.claim(c)).state, "claimed", "every racer holds room in flight");
+      }
+      const accepted = await Promise.all(
+        Array.from({ length: racers }, (_, i) =>
+          Promise.resolve(
+            l.accept("idempotency", sc(200 + i), "h" + i, 1_000_000, 87_400_000, caps, result),
+          ),
+        ),
+      );
+      const stored = accepted.filter(Boolean).length;
+      assert.ok(stored >= 2, "the two results the total holds are stored, got " + stored);
+      // Sequential accepts see the committed total, so a further result cannot fit whatever the race stored.
+      const extra = claim(sc(300), "extra", BIG, "o300");
+      assert.equal((await l.claim(extra)).state, "claimed");
+      assert.equal(
+        await l.accept("idempotency", sc(300), "extra", 1_000_000, 87_400_000, caps, {
+          ...result,
+          body: new Uint8Array(400),
+        }),
+        false,
+        "the race left the stored total at or past the cap",
+      );
+      for (let i = 0; i < racers; i++) {
+        const again = await l.claim(claim(sc(200 + i), "late" + i, BIG, "o" + i));
+        assert.equal(
+          again.state,
+          accepted[i] ? "done" : "claimed",
+          "a refused accept leaves no entry behind, an accepted one is done",
+        );
+        if (again.state === "claimed") {
+          await l.release("idempotency", sc(200 + i), "late" + i, 1_000_000);
+        }
+      }
+      assert.equal(
+        (await l.claim({ ...claim(sc(999), "late", caps, "o999"), reserveBytes: 300 })).state,
+        "full",
+        "stored results leave less than 300 bytes of the total",
+      );
+    });
   });
 
   // A charge that counted its newer windows before one more committed can still insert after a sweep deletes its row, so

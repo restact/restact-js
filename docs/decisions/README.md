@@ -38,3 +38,5 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0034](0034-owned-by-caller-writers.md) ownedByCaller writers (accepted)
 - [0035](0035-write-scope.md) Invocation write scope (accepted)
 - [0036](0036-admission.md) Admission (accepted)
+- [0038](0038-runs-as-owner.md) Runs as owner (proposed)
+- [0039](0039-active-properties.md) Active properties (proposed)

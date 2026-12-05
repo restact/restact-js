@@ -15,6 +15,8 @@ export type Refused = { readonly by: "caller" | "host" };
 export type Frame = {
   /** Counts more bytes against the frame; a refusal keeps what it already held. Throws a RangeError unless bytes is a non-negative safe integer. */
   charge(bytes: number): Refused | undefined;
+  /** Returns bytes this frame charged and no longer holds; false, and nothing changes, for a dead frame or more than it holds. */
+  refund(bytes: number): boolean;
   /** Idempotent: frees the frame's call and bytes once. */
   release(): void;
 };
@@ -196,6 +198,15 @@ export function createAdmission(limits: AdmissionLimits): Admission {
               total += more;
               f.bytes += more;
               return undefined;
+            },
+            refund(back) {
+              checkBytes(back);
+              if (!f.live || back > f.bytes) return false;
+              const en = rec.entry;
+              if (en) en.bytes -= back;
+              total -= back;
+              f.bytes -= back;
+              return true;
             },
             release() {
               release(f);

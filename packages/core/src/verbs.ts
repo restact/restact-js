@@ -1,4 +1,4 @@
-import type { AdmissionCtx } from "./admit.ts";
+import { type AdmissionCtx, chargedRead, enterBody, refusalResponse, type Slot } from "./admit.ts";
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
@@ -951,6 +951,21 @@ async function validated(
 }
 
 export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): Promise<Response> {
+  // A deploy holds its admission slot until its validate or compile, and its write, settle (ADR 0036 R7).
+  const hold: { slot?: Slot } = {};
+  try {
+    return await modules(ctx, req, p, hold);
+  } finally {
+    hold.slot?.release();
+  }
+}
+
+async function modules(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  hold: { slot?: Slot },
+): Promise<Response> {
   const allow = ctx.verbsWritable ? "POST, OPTIONS" : "OPTIONS";
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (req.method !== "POST" || !ctx.verbsWritable)
@@ -1100,12 +1115,18 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
+  const slot = enterBody(ctx.admission, p, ctx.dl.at, req.headers.get("content-length"));
+  if (slot instanceof Response) return slot;
+  hold.slot = slot;
   const code = await readBytes(
     req,
     wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
     ctx.dl,
+    chargedRead(slot),
   );
   if (code instanceof Response) return code;
+  const over = code && slot?.need(code.length);
+  if (over) return refusalResponse(over, true);
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   const frame = deployFrame(route, p);
@@ -1238,10 +1259,21 @@ export async function serveVerb(
   p: Principal,
   r: Route,
 ): Promise<Response> {
-  return tagged(await verbPath(ctx, req, p, r), verbTag(r));
+  const hold: { slot?: Slot } = {};
+  try {
+    return tagged(await verbPath(ctx, req, p, r, hold), verbTag(r));
+  } finally {
+    hold.slot?.release();
+  }
 }
 
-async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Promise<Response> {
+async function verbPath(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  r: Route,
+  hold: { slot?: Slot },
+): Promise<Response> {
   const m = req.method;
   const prop =
     r.prop !== undefined && Object.hasOwn(PROPS, r.prop) ? (r.prop as keyof typeof PROPS) : null;
@@ -1287,12 +1319,18 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
     const wasm = lang === WASM;
+    const slot = enterBody(ctx.admission, p, ctx.dl.at, req.headers.get("content-length"));
+    if (slot instanceof Response) return slot;
+    hold.slot = slot;
     const code = await readBytes(
       req,
       wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
       ctx.dl,
+      chargedRead(slot),
     );
     if (code instanceof Response) return code;
+    const over = code && slot?.need(code.length);
+    if (over) return refusalResponse(over, true);
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     const frame = deployFrame(r, p);
     let built: Component | undefined;

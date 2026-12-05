@@ -10,8 +10,10 @@ import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
 describe("admission on the real pool", () => {
-  it("twelve concurrent anonymous spinning calls on the default pool: eight run, four are 429 quota, and an identified caller still gets an executor (#301)", async () => {
-    const pool = await makePool();
+  it("twelve concurrent anonymous spinning calls on a pool sized for them: eight run, four are 429 quota, and an identified caller still gets an executor (#301)", async () => {
+    // Flat calls run `size` at a time (the default is 2); `maxWorkers` only lets a composing tree's blocked parents
+    // go beyond it. Eight admitted calls plus the identified caller's one need nine running at once.
+    const pool = await makePool({ size: 9 });
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=4000" });
@@ -37,7 +39,8 @@ describe("admission on the real pool", () => {
   });
 
   it("calls: 2 on a real pool: a third concurrent call from one caller is 429 while a second caller is served", async () => {
-    const pool = await makePool();
+    // Two of alice's calls and bob's one are three flat calls at once.
+    const pool = await makePool({ size: 3 });
     try {
       const r = rig({
         runner: pool as never,

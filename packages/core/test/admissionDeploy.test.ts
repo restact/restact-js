@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { adm, MiB, until } from "./admission.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy, putPolicy, ROUTE } from "./deploy.helpers.ts";
-import { stubRunner } from "./helpers.ts";
+import { assertProblem, stubRunner } from "./helpers.ts";
 import { verbProblem } from "./invoke.helpers.ts";
 import { COMPONENT, deployWasm, envelope, fakeWasm, steerStore, wasmRig } from "./wasm.helpers.ts";
 
@@ -31,7 +31,7 @@ describe("a JavaScript deploy holds the deployer's slot while it validates", () 
     const first = deploy(r, ROUTE, { as: "alice" });
     await until(() => validating === 1, "validate held");
     const res = await deploy(r, "animals/dogs/rex:noise", { as: "alice" });
-    await verbProblem(res, 429, "quota");
+    await assertProblem(res, 429, "quota");
     assert.equal(res.headers.get("retry-after"), "1");
     assert.equal(validating, 1, "the refused deploy never reached validate");
     // Another deployer is untouched.
@@ -70,7 +70,7 @@ describe("a component deploy holds the deployer's slot while it compiles", () =>
     setTimeout(open, 3000).unref();
     const first = deployWasm(r, "a:v", { src: COMPONENT });
     await until(() => w.compiles.length === 1, "compile held");
-    await verbProblem(await deployWasm(r, "b:v", { src: COMPONENT }), 429, "quota");
+    await assertProblem(await deployWasm(r, "b:v", { src: COMPONENT }), 429, "quota");
     assert.equal(w.compiles.length, 1);
     open();
     assert.equal((await first).status, 201);

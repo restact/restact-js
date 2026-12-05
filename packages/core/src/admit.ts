@@ -135,6 +135,11 @@ export class Slot {
     return r;
   }
 
+  // Gives back bytes a charge took for a shorter time than the frame lives.
+  give(bytes: number): void {
+    if (this.#frame.refund(bytes)) this.held -= bytes;
+  }
+
   release(): void {
     this.#frame.release();
   }
@@ -144,6 +149,19 @@ export function enter(cell: Cell, declared: number): Slot | Refusal {
   if (declared > cell.cap) return "size";
   const f = cell.tree.enter(declared);
   return "by" in f ? f.by : new Slot(cell, f, declared);
+}
+
+// A deploy's or request's root frame, entered before its body is read; `undefined` when admission is off.
+export function enterBody(
+  a: AdmissionCtx | undefined,
+  p: Principal,
+  deadlineAt: number,
+  length: string | null,
+): Slot | Response | undefined {
+  const cell = openCell(a, p, deadlineAt);
+  if (!cell) return undefined;
+  const s = enter(cell, length !== null && /^\d{1,15}$/.test(length) ? Number(length) : 0);
+  return typeof s === "string" ? refusalResponse(s, true) : s;
 }
 
 // A root's refusal runs nothing: it says so, and a retry-able one carries Retry-After (R5, R12). A child's goes to its

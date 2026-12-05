@@ -712,6 +712,7 @@ async function frameBody(
         rec,
         until,
         o.at === undefined,
+        slot,
       );
       if (built instanceof Response) {
         if (ranOrNot.has(built)) st.done = true;

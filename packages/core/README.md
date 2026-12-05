@@ -144,6 +144,10 @@ there are no callers to tell apart, so only `maxBytes` counts. A call holds one 
 it settles. It also holds its input, and a component its artifact too. Outputs, object values and log lines are not
 counted, and object reads and writes are not admitted.
 
+A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
+is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component
+is charged to the call that leads it, for the component's size while the build runs, and to no call that waits on it.
+
 | Situation                                                      | Answer                                                                    |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | a caller is at its `calls` or `bytes`                          | `429` `quota`, "nothing ran", `Retry-After: 1`                            |
@@ -160,8 +164,10 @@ limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same 
 **Sizing.** Set the runner's `maxWorkers`, or `maxProcesses` for the process executor, to `calls` for each caller that
 may run at once, plus 1, and count the anonymous bucket as a caller on a host with a principal provider. At the defaults
 that is 17 for one identified caller beside anonymous callers and 25 for two. The pool's default of 9 lets one caller
-and the anonymous bucket together hold every executor, so size it up where several callers run deep trees. A host with
-`admission: false` sizes at about 8 per concurrent tree, as before.
+and the anonymous bucket together hold every executor, so size it up where several callers run deep trees. On the thread pool, calls
+that compose nothing run `size` at a time (2 by default) and `maxWorkers` only lets a composing tree's waiting parents
+go beyond that, so raise `size` to the same figure too, or admitted calls queue behind each other and an identified
+caller's call can wait out its deadline. A host with `admission: false` sizes at about 8 per concurrent tree, as before.
 
 The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
 bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core

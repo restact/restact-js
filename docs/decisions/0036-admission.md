@@ -316,8 +316,11 @@ Cost:
   included, which today never call it (ADR 0017 section 2). One whose credential fails is `401` where today it is
   answered, which M l.119-122 allows.
 - A failed credential at `tools/call` is an HTTP `401` problem, not a tool error carrying one inside a `200` (ADR 0017
-  section 5). M l.121-122 allows either, but an MCP client meets it, like admission's `429`, `503` and `413` at step 4,
-  as a transport error rather than as a tool result its model reads.
+  section 5), which M l.121-122 allows. Admission's `429`, `503` and `413` at step 4 are HTTP problem responses too, and
+  the draft allows no such form for them: its Parity text makes a refusal a tool error carrying the problem the HTTP
+  request would get (M l.168-170). This is a stated parity gap, as ADR 0017 section 3 states its `413`: the refusal
+  comes before the body is read, so there is no message to answer in. An MCP client meets these and the `401` as a
+  transport error rather than as a tool result its model reads.
 - The route is in the body, so an `invoke_verb` call's `404` and `403`, which R8 places before admission, come after it,
   and a caller at its limit gets `429` for a call that would have been `404`.
 - A client's handshakes and listings count against its own `calls`: with 8 invocations in flight at the default, even

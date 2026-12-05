@@ -94,8 +94,10 @@ Amended by ADR 0036 (2026-12-04): the branch still answers the cross-origin `403
 `authenticate` once, before its body is read, so `initialize`, `ping`, `tools/list` and notifications reach the
 principal provider too, and a failed credential is an HTTP `401` problem for each of them, where they were answered.
 Admission then enters the request's frame under that principal's key, and the body is read and charged to it (ADR 0036
-section 16). Every message of the request runs as that principal; no decision is carried to another request, and nothing
-is kept between requests.
+section 16). A full caller share is HTTP `429` `quota` and a full `maxBytes` HTTP `503` `unavailable`, each "nothing
+ran" with `Retry-After: 1`, as problem responses before the body is read, not tool errors: a stated parity gap, since no
+message has been read to answer in (ADR 0036 section 16). Every message of the request runs as that principal; no
+decision is carried to another request, and nothing is kept between requests.
 
 ### 3. Versions and the request cap (M3, M4, M5)
 

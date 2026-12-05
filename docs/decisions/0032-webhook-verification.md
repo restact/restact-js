@@ -12,10 +12,10 @@ Amended by ADR 0033 (2026-11-30), for #166: section 7's sentence on per-principa
 Amended 2026-11-30, for #372: section 7's sentence on an instance whose clock lags by a day or more, and its note on a clock two or
 more days ahead. Accepted, approved by Christopher Byrd, 2026-12-01.
 
-Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R11): admission charges a delivery's body
-read to its sender from before step 1 of section 5, and its run to the verb owner's admission share from after step 6
-and before step 7's claim. Section 7's account is therefore no longer the only draw on the owner's: the run also holds
-one of the owner's admission calls and its bytes while it runs.
+Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R11): section 7's sentence that the webhook
+account is "the only compute account, drawing on nothing of the owner's". Admission charges a delivery's run to the verb
+owner's admission share from after step 6 of section 5 and before step 7's claim, so the run also holds one of the
+owner's admission calls and its bytes; its body read is charged to its sender from before step 1.
 
 References: #76, #339, #265, ADR 0011 (sections 8 to 12), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted
 beside this record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).

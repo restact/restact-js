@@ -164,23 +164,6 @@ test("a zero maxFrameBytes refuses every frame on the reader", () => {
   r.push(new Uint8Array([5, 0, 0, 0]));
   assert.equal(r.next().k, "over-cap");
 });
-test("a lowered maxFrameBytes still caps the host channel: a hello over 16 bytes is over-cap", () => {
-  const ch = createHostChannel({ ...id, maxFrameBytes: 16 });
-  ch.push(helloFrame());
-  assert.deepEqual({ ...(ch.next() as object) }, { k: "not-started", why: "over-cap" });
-});
-
-test("a lowered maxFrameBytes still caps the reader: a declared length of 100 is over-cap", () => {
-  const r = createFrameReader({ maxFrameBytes: 16 });
-  r.push(new Uint8Array([100, 0, 0, 0]));
-  assert.equal(r.next().k, "over-cap");
-});
-
-test("a zero maxFrameBytes refuses every frame on the reader", () => {
-  const r = createFrameReader({ maxFrameBytes: 0 });
-  r.push(new Uint8Array([5, 0, 0, 0]));
-  assert.equal(r.next().k, "over-cap");
-});
 
 test("a child channel reads its limits once: later changes to the caller's object do nothing", () => {
   const l: Limits = { maxFrameBytes: 1024, maxItems: 8 };

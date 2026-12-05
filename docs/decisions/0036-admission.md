@@ -1,7 +1,8 @@
 # 0036. Admission
 
 Status: Accepted, 2026-12-04, for #248 and #301, with the twelve rulings of section "Rulings". It adds a pointer line to
-ADR 0023 section 8, amends ADR 0017 sections 2, 3 and 5, and adds an amendment line to ADR 0032 and to ADR 0035.
+ADR 0023 section 8, replaces a Consequences line of ADR 0024, amends ADR 0017 sections 2, 3 and 5, and adds an amendment
+line to ADR 0032 and to ADR 0035.
 
 Sections 1 to 6 record what was decided before the nine choices, each with its source. Sections 7 to 15 are the nine
 choices posted on #248, in the same order, as ruled. Section 16 is the `/mcp` body within choice 6, ruled again, and
@@ -259,11 +260,11 @@ Why A: admission then counts only work that will run, and adds no step to the dr
 
 Choice 9 on #248, ruled A (R9). This record holds the rulings, and ADR 0023 section 8 has a pointer line to it, added
 when it was accepted. ADR 0024's Consequences line "Until #248's tenant limits bound executor slots (ADR 0023 section
-8), one caller can hold the process pool" is revised in that record's next amendment after #457 merges, since #457 has
-that file open; #406 already asks for an amendment there. Cost: until then ADR 0024 states a gap that this record
-closes, and a reader learns so through ADR 0023's pointer.
+8), one caller can hold the process pool" is replaced by this record's bound, with an "Amended by ADR 0036" line there,
+made once #457, which had that file open, had merged. #406's amendment of ADR 0024 is separate. Cost: until #457 merged,
+ADR 0024 stated a gap that this record closes, and a reader learned so only through ADR 0023's pointer.
 
-Why A: ADR 0023 keeps its accepted text with one line added, and ADR 0024 is not edited while #457 holds it.
+Why A: ADR 0023 keeps its accepted text with one line added, and ADR 0024 was not edited while #457 held it.
 
 ### 16. The /mcp body
 
@@ -556,8 +557,8 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   authentication" becomes R10's order. The CHANGELOG notes the limit that is on by default and the `/mcp` `401`.
 - The Hono conformance leg runs at the defaults. A `429` there is a finding on the defaults, not a reason to raise them
   in the leg.
-- ADR 0023 section 8 has its pointer line; ADR 0017 sections 2, 3 and 5 have their notes (R10), and ADR 0032 and ADR
-  0035 an amendment line each (R11, R10); ADR 0024's line waits for #457 (section 15).
+- ADR 0023 section 8 has its pointer line and ADR 0024 its replaced Consequences line (section 15); ADR 0017 sections 2,
+  3 and 5 have their notes (R10), and ADR 0032 and ADR 0035 an amendment line each (R11, R10).
 
 ## Rulings
 
@@ -592,8 +593,8 @@ Each slice writes its failing tests first.
 
 1. The ledger and the caller key (#489; Part of #248 and #301). Not exported, no change in behaviour. Tests AD01 to AD21
    and AD40 to AD44.
-2. This record (Part of #248 and #301). Docs only. It is accepted with the rulings; ADR 0023 has its pointer (section
-   15), ADR 0017 its notes (R10), and ADR 0032 and ADR 0035 their amendment lines.
+2. This record (Part of #248 and #301). Docs only. It is accepted with the rulings; ADR 0023 has its pointer and ADR
+   0024 its replaced line (section 15), ADR 0017 its notes (R10), and ADR 0032 and ADR 0035 their amendment lines.
 3. Invocations over HTTP, `/mcp` and `core.invoke`: the option, the check in `runFrame`, the body charge, the `/mcp`
    order of R10, the ledger's third refusal (R12), the texts, the README and the CHANGELOG, and the Open comments that
    #489 left in `admission.ts` resolved (Part of #248 and #301). Tests: a root over `calls` is `429`, its body unread

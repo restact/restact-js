@@ -2,7 +2,8 @@
 // process-reach-bwrap.test.ts, process-proof-live.test.ts): the gate, the loaders of the modules under test, one canary
 // under the real launcherFor, a plain child_process run of the limit shell with the status descriptor as a pipe, and the
 // test's own reads of /proc and its own end.
-// The end (endAll, endInitFirst, runArgv, guarded) uses no code under test, so a broken end cannot hide a leftover process.
+// The leftover check (the holders snapshot and reapSeen) uses no code under test, so a broken end cannot hide a leftover
+// process.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

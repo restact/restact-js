@@ -94,12 +94,17 @@ export const stripped = (file: string) => stripTypeScriptTypes(readFileSync(file
 
 // Package-relative files reachable from `entries` through relative specifiers, on the stripped text (strip mode turns an
 // all-type import into a side-effect import, so a type-only edge counts), plus every specifier each file holds.
-export function closure(scan: Awaited<ReturnType<typeof loadScan>>, entries: string[]) {
+// `root` defaults to this package; the pack tests pass an installed copy to walk what a consumer receives.
+export function closure(
+  scan: Awaited<ReturnType<typeof loadScan>>,
+  entries: string[],
+  root: string = PKG,
+) {
   const files = new Map<string, { specs: string[]; code: string }>();
   const unresolved: string[] = [];
   const walk = (rel: string) => {
     if (files.has(rel)) return;
-    const abs = join(PKG, rel);
+    const abs = join(root, rel);
     if (!existsSync(abs)) {
       unresolved.push(rel);
       return;
@@ -108,7 +113,7 @@ export function closure(scan: Awaited<ReturnType<typeof loadScan>>, entries: str
     const scanned = scan(text);
     files.set(rel, scanned);
     for (const s of scanned.specs)
-      if (s.startsWith(".")) walk(relative(PKG, resolve(dirname(abs), s)));
+      if (s.startsWith(".")) walk(relative(root, resolve(dirname(abs), s)));
   };
   for (const e of entries) walk(e);
   return { files, unresolved };

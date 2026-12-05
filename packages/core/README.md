@@ -1522,6 +1522,7 @@ Options:
   256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
   and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
   refuse one.
+- `audit`: a function that receives the record of each refused or failed delivery (see [Audit](#audit)).
 - A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
 
 A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
@@ -1590,6 +1591,28 @@ what the anonymous principal may write.
 A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
 `invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
 an earlier step refuses first.
+
+### Audit
+
+Every refused or failed delivery produces one record, `{ route, scheme, reason }`: the verb's route as stored (`<pattern>:<verb>`),
+its scheme (`unknown` when the stored `verify` member cannot be read) and one reason:
+
+- `too-large`, `wrong-route`, `missing-header`, `malformed-header`, `stale-timestamp`, `future-timestamp`: steps 1, 2 and 4.
+- `owner-changed`, `not-bound`, `secret-denied`, `secret-unavailable`, `key-too-short`: the key at step 5.
+- `mismatch`, or `rate-limited` for a mismatch right after a key refresh: step 6.
+- `replay`, `in-flight`, `guard-full`, `quota`: steps 7 and 8.
+
+An accepted delivery is not audited. The record never holds a key, a signature, the key's length or a body, and neither
+does a response or a console line.
+
+With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
+is caught and the record goes to the console as if there were no function; the core does not wait for a returned
+promise, so the function never delays or changes an answer.
+
+Without `audit`, the core prints `restact: webhook delivery refused: route=<route> scheme=<scheme> reason=<reason>` with
+`console.warn`. The first line for a route and reason goes out at once. Later ones in the same second are held, and the
+newest prints when the second ends with ` dropped=<n>`, the number left out, so forged deliveries cannot flood the log.
+A console that throws is ignored. A held line does not keep the process alive.
 
 ## Verbs: resolution and invocation
 

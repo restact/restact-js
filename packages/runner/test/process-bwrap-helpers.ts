@@ -55,6 +55,8 @@ export async function layoutOf(): Promise<SystemLayout> {
 export async function startOne(
   o: {
     taskLimit?: number;
+    // The canary's RLIMIT_DATA; the default is the proof's least limit, 896 MiB.
+    dataBytes?: number | "unlimited";
     mode?: "test" | "skip";
     helloMs?: number;
     // Arguments appended to the launcher's prefix, after bwrap's "--": a fixture that runs inside the sandbox before
@@ -75,7 +77,7 @@ export async function startOne(
     launcher,
     host,
     mode: o.mode ?? "test",
-    dataBytes: CANARY_DATA,
+    dataBytes: o.dataBytes ?? CANARY_DATA,
     taskLimit: o.taskLimit ?? (checked.taskLimit as number),
     extraDescriptor: true,
   };
@@ -187,6 +189,49 @@ export async function guarded(live: Live[], body: () => Promise<void>): Promise<
     const left = await endAll(live);
     if (ok) assert.deepEqual(left, [], "processes outlived the group SIGKILL by more than 1 s");
     else if (left.length > 0) console.error("left after the kill, signalled by pid:", left);
+  }
+}
+
+// The init's pid when the status stream named one and the host's /proc agrees: its parent is the outer and its
+// innermost NSpid is 1. Anything else gives undefined, so the SIGKILL below never reaches a pid that was reused.
+function verifiedInit(c: { spawned: Spawned }): number | undefined {
+  const s = c.spawned.statusNow();
+  if (s.k !== "ok" || s.childPid === undefined) return undefined;
+  try {
+    const text = readFileSync("/proc/" + String(s.childPid) + "/status", "utf8");
+    const ppid = /^PPid:\s+(\d+)$/m.exec(text)?.[1];
+    const nspid = /^NSpid:\s+(.*)$/m.exec(text)?.[1]?.trim().split(/\s+/).at(-1);
+    return ppid === String(c.spawned.pid) && nspid === "1" ? s.childPid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The test's own end of preset canaries, with none of the code under test: the init's SIGKILL (the pid verified
+// against /proc just before the signal), then endAll's group SIGKILL and its wait of at
+// most 1 s by start time.
+export async function endInitFirst(list: readonly { spawned: Spawned }[]): Promise<string[]> {
+  for (const c of list) {
+    const pid = verifiedInit(c);
+    if (pid === undefined) continue;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone since the read.
+    }
+  }
+  return endAll(list);
+}
+
+export async function guardedInitFirst(live: Live[], body: () => Promise<void>): Promise<void> {
+  let ok = false;
+  try {
+    await body();
+    ok = true;
+  } finally {
+    const left = await endInitFirst(live);
+    if (ok) assert.deepEqual(left, [], "processes outlived the end by more than 1 s");
+    else if (left.length > 0) console.error("left after the end, signalled by pid:", left);
   }
 }
 

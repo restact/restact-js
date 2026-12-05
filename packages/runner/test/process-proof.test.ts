@@ -8,9 +8,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type { Spawned } from "../src/node/process/spawn.ts";
+import type { SystemLayout } from "../src/process/bubblewrap.ts";
 import { CANARY_FINAL_BYTES, CANARY_STEP_BYTES, encodeProbe } from "../src/process/frames.ts";
 import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
-import { type ProcLimits, parseLimits, parseStat, parseStatus } from "../src/process/procfs.ts";
+import type { StaticInput, StaticReadings } from "../src/process/preconditions.ts";
+import { evaluateStatic } from "../src/process/preconditions.ts";
+import {
+  type ProcLimits,
+  parseLimits,
+  parseStat,
+  parseStatus,
+  type Status,
+} from "../src/process/procfs.ts";
 import {
   CANARY_HEADROOM_BYTES,
   CANARY_STEP_COST_BYTES,
@@ -24,6 +33,7 @@ import {
   judgeHold,
   judgeState,
   type ProcEntry,
+  type ProofPlan,
   planProof,
   runJudgements,
   startProof,
@@ -855,6 +865,204 @@ describe("6b.R00 mergePpid takes the parent pid from the two files and trusts ne
   });
   test("neither file gives undefined", async () => {
     assert.equal(await merge(undefined, undefined), undefined);
+  });
+});
+
+// Task 6b.5, the pure part. The ids 6b.R01 and 6b.R00 belong to the host-read tests of task 6b.1 in this file, so the
+// design note's 6b.R01, 6b.R02 and 6b.R03 are 6b.R06, 6b.R07 and 6b.R08 here. Seams these tests fix (the implementer
+// follows them):
+//  - planProof's input gains preset?: boolean. With true the plan has reap: CanaryPlan, one idle canary
+//    { role: "reap", dataBytes: L, loops: false } with no stop, outside batches (which are unchanged). CanaryPlan's
+//    role gains "reap". With false or absent the plan has no reap.
+//  - judgeReap(e: { killedAtMs: number; initGoneAtMs?: number; pid: number }): Refusal | undefined, exported by
+//    src/process/proof.ts. The init's gone time is the host's own read by start time, a zombie not counting as gone, so
+//    an absent time is an init still there at the deadline.
+//  - StaticInput.preset gains probe?: { ok: true; version: string } | Refusal, probeBubblewrap's result, which
+//    evaluateStatic adds to its list when it is a refusal.
+// Each is loaded or cast locally, so a missing one fails its tests and not the file.
+type ReapPlan = ProofPlan & { reap?: CanaryPlan };
+const planWith = (o: { size: number; maxProcesses: number; preset?: boolean }): ReapPlan =>
+  (planProof as unknown as (i: typeof o & { memoryLimitBytes: number }) => ReapPlan)({
+    memoryLimitBytes: L,
+    ...o,
+  });
+const allCanaries = (p: ReapPlan): readonly CanaryPlan[] => [
+  p.control,
+  ...p.growers,
+  ...p.batches.flat(),
+  ...(p.reap === undefined ? [] : [p.reap]),
+];
+
+describe("6b.R06 planProof with a preset adds one idle reap canary after the end canaries", () => {
+  const plan = planWith({ size: 2, maxProcesses: 3, preset: true });
+  test("size 2 and maxProcesses 3 plan 1 + 2 + 3 + 1 = 7 canaries, the last one the reap canary", () => {
+    const all = allCanaries(plan);
+    assert.equal(all.length, 7);
+    assert.ok(plan.reap !== undefined, "a preset plan has a reap canary");
+    assert.equal(all.at(-1), plan.reap);
+  });
+  test("the reap canary is idle at the limit: no stop, no loop, no grow", () => {
+    assert.deepEqual(plan.reap, { role: "reap", dataBytes: L, loops: false });
+  });
+  test("the control, the growers and the end batches are those of a plan with no preset", () => {
+    const bare = planWith({ size: 2, maxProcesses: 3 });
+    assert.deepEqual(plan.control, bare.control);
+    assert.deepEqual(plan.growers, bare.growers);
+    assert.deepEqual(plan.batches, bare.batches);
+    assert.deepEqual(
+      plan.batches.map((b: readonly CanaryPlan[]) => b.length),
+      [2, 1],
+    );
+  });
+  test("maxProcesses 4 at size 2 plans 1 + 2 + 4 + 1 = 8 canaries with one reap canary", () => {
+    const four = planWith({ size: 2, maxProcesses: 4, preset: true });
+    assert.equal(allCanaries(four).length, 8);
+    assert.equal(
+      allCanaries(four).filter((c) => c.role === ("reap" as CanaryPlan["role"])).length,
+      1,
+    );
+  });
+  // Negative: a plan with no preset starts no reap canary, since step 5 needs an init.
+  test("preset false and an absent preset plan 1 + 2 + 3 = 6 canaries and no reap canary", () => {
+    for (const preset of [false, undefined]) {
+      const p = planWith({ size: 2, maxProcesses: 3, ...(preset === undefined ? {} : { preset }) });
+      assert.equal(p.reap, undefined);
+      assert.equal(allCanaries(p).length, 6);
+    }
+  });
+});
+
+describe("6b.R07 judgeReap needs the init gone within 1,000 ms of the outer's kill", () => {
+  const K = 70_000; // the kill's own clock reading: the judge works in differences
+  const judge = async (initGoneAtMs: number | undefined) => {
+    const m = (await import("../src/process/proof.ts")) as unknown as {
+      judgeReap?: (e: {
+        killedAtMs: number;
+        initGoneAtMs?: number;
+        pid: number;
+      }) => Refusal | undefined;
+    };
+    if (typeof m.judgeReap !== "function")
+      assert.fail("judgeReap is not exported by src/process/proof.ts");
+    return m.judgeReap({
+      killedAtMs: K,
+      pid: 4242,
+      ...(initGoneAtMs === undefined ? {} : { initGoneAtMs }),
+    });
+  };
+  test("an init gone 300 ms after the kill passes", async () => {
+    passes(await judge(K + 300));
+  });
+  // 1,000 ms passes as in judgeEnd, whose window is at most END_WAIT_MS.
+  test("an init gone exactly 1,000 ms after the kill passes; 1,001 ms is proof-reap", async () => {
+    passes(await judge(K + 1000));
+    assert.equal((await judge(K + 1001))?.code, "proof-reap");
+  });
+  // A zombie init is read as still there, so the host gives no gone time: the same input as an init that never left.
+  test("an init still there at the deadline is proof-reap with its pid and waitMs 1000", async () => {
+    const v = refusesWith(await judge(undefined), "proof-reap");
+    assert.equal(said(v["pid"]), "4242");
+    assert.equal(said(v["waitMs"]), "1000");
+  });
+  test("the refusal's text names the pid and the wait", async () => {
+    const r = await judge(undefined);
+    assert.ok(r !== undefined);
+    assert.match(refusalText(r), /process 4242 was still in the host's \/proc 1000 ms/);
+  });
+});
+
+describe("6b.R08 the preset's statics and the option probe give one rejection and plan no canary", () => {
+  const ok = <T>(v: T) => ({ k: "ok", v }) as const;
+  const ONE: Status = {
+    pid: 1,
+    ppid: 0,
+    threads: 1,
+    uid: [1001, 1001, 1001, 1001],
+    gid: [1001, 1001, 1001, 1001],
+    capPrm: 0n,
+    capEff: 0n,
+    noNewPrivs: 0,
+    nspid: [1],
+  };
+  // Host pid 1 with an NSpid of [1]; no cgroup reading (cgroup v1 alone), so 6a's file checks refuse nothing.
+  const readings = (o: Partial<StaticReadings> = {}): StaticReadings => ({
+    platform: "linux",
+    hostPid: 1,
+    status: ok(ONE),
+    meminfo: ok({ memAvailable: 16 * 1024 * MIB }),
+    cgroup: { k: "absent" },
+    ...o,
+  });
+  const GOOD: SystemLayout = [
+    { path: "/usr/bin", kind: "dir" },
+    { path: "/usr/lib", kind: "dir" },
+    { path: "/usr/lib64", kind: { link: "lib" } },
+    { path: "/bin", kind: { link: "usr/bin" } },
+    { path: "/lib", kind: { link: "usr/lib" } },
+    { path: "/lib64", kind: { link: "usr/lib" } },
+  ];
+  const BAD: SystemLayout = GOOD.map((e) =>
+    e.path === "/bin" ? { path: "/bin", kind: "dir" } : e,
+  );
+  const PROBE_FAILED: Refusal = {
+    code: "bwrap-options",
+    values: { status: "exit 1", version: "bubblewrap 0.13.1" },
+  };
+  const input = (layout: SystemLayout, probe: unknown) =>
+    ({
+      memoryLimitBytes: L,
+      maxProcesses: 3,
+      taskLimit: 32,
+      maxQueuedBytes: 256 * MIB,
+      reach: "test",
+      node: "/usr/bin/node",
+      root: "/opt/restact",
+      preset: { binary: ok("executable"), layout, probe },
+    }) as StaticInput;
+  const refusalsOf = (): readonly Refusal[] => evaluateStatic(readings(), input(BAD, PROBE_FAILED));
+
+  test("host pid 1, a failed probe and a bad layout are listed together in catalogue order", () => {
+    assert.deepEqual(
+      refusalsOf().map((r) => r.code),
+      ["host-pid-one", "bwrap-options", "bwrap-layout"],
+    );
+  });
+  test("each refusal keeps its own values", () => {
+    const rs = refusalsOf();
+    assert.deepEqual(rs.find((r) => r.code === "host-pid-one")?.values, { hostPid: 1 });
+    assert.deepEqual(rs.find((r) => r.code === "bwrap-options")?.values, {
+      status: "exit 1",
+      version: "bubblewrap 0.13.1",
+    });
+    assert.deepEqual(rs.find((r) => r.code === "bwrap-layout")?.values, {
+      path: "/bin",
+      found: "dir",
+    });
+  });
+  test("startProof throws one ProcessPoolRefusedError holding all three, so no plan and no canary", () => {
+    let caught: unknown;
+    try {
+      startProof({ memoryLimitBytes: L, size: 2, maxProcesses: 3, staticRefusals: refusalsOf() });
+    } catch (e) {
+      caught = e;
+    }
+    assert.ok(
+      caught instanceof ProcessPoolRefusedError,
+      "startProof rejected with the refusal error",
+    );
+    assert.deepEqual(
+      caught.refusals.map((r) => r.code),
+      ["host-pid-one", "bwrap-options", "bwrap-layout"],
+    );
+    assert.match(caught.message, /3 preconditions failed/);
+  });
+  // The probe's pass is no refusal: a good host, a good layout and { ok: true } list nothing.
+  test("a probe that passed adds nothing", () => {
+    const good = readings({ hostPid: 4242, status: ok({ ...ONE, pid: 4242, nspid: [4242] }) });
+    assert.deepEqual(
+      evaluateStatic(good, input(GOOD, { ok: true, version: "bubblewrap 0.13.1" })),
+      [],
+    );
   });
 });
 

@@ -1,5 +1,5 @@
-// ADR 0032 section 1: the `webhooks` option and its construction errors, and what stays true while no pipeline exists
-// (the token is not advertised and a gated verb is held 501). Without the option the two deploy parameters are unknown.
+// ADR 0032 section 1: the `webhooks` option and its construction errors. Without the option the two deploy parameters
+// are unknown. What the option turns on (the token, the pipeline) is in webhookToken.test.ts and webhookReplay.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { memoryLedger } from "../src/index.ts";
@@ -90,37 +90,5 @@ describe("without the option, verify and verify_secret are unrecognized paramete
     await putRef(r);
     const b = await refused(r, await dep(r, { over: { verify: undefined } }), 400, "invalid-input");
     assert.ok(named(b, "verify_secret"), JSON.stringify(b));
-  });
-});
-
-describe("with the option, a gated verb is held until the token is advertised", () => {
-  it("deploys 201, is 501 unsupported-feature naming webhook-verification, and is absent from discovery", async () => {
-    const r = whRig();
-    await putRef(r);
-    const res = await dep(r);
-    assert.equal(res.status, 201, await res.clone().text());
-    const hit = await r.call("POST", PATH, { as: null, body: "x" });
-    const b = await assertProblem(hit, 501, "unsupported-feature");
-    assert.match(String(b.detail), /webhook-verification/);
-
-    const target = "/restact/.well-known/restact";
-    const doc = (await (
-      await r.core.fetch(
-        new Request(`http://localhost${target}`, { headers: { "x-as": "alice" } }),
-        {},
-        target,
-      )
-    ).json()) as {
-      service: { features: string[]; httpVerbs?: { webhookSchemes?: unknown } };
-      verbs?: { route: string }[];
-    };
-    assert.ok(!doc.service.features.includes("webhook-verification"));
-    assert.equal(doc.service.httpVerbs?.webhookSchemes, undefined);
-    assert.ok(!(doc.verbs ?? []).some((v) => v.route.replace(/^\//, "") === ROUTE));
-    assert.equal(
-      typeof (await metaOf(r)).httpVerb,
-      "object",
-      "the record is stored and shown by meta",
-    );
   });
 });

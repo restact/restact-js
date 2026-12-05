@@ -176,8 +176,8 @@ reference (H l.775-777). A replacement that omits `verify` keeps the scheme and 
 it states `http` itself. It re-checks items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored
 record, so it follows VALIDATE. Its response names what it kept, and only that, in a member `kept` that holds parameter
 names, never the reference: `["http", "verify", "verify_secret"]`, or `["verify", "verify_secret"]` when the replacement
-states `http=true`, since the `http` declaration is then its own, not kept; that exception awaits Christopher Byrd's
-confirmation (Rulings, Q8). A deployment that states `verify`, and one on a verb with no gate, has no `kept` member. The
+states `http=true`, since the `http` declaration is then its own, not kept; Christopher Byrd confirmed that exception
+(Rulings, Q8). A deployment that states `verify`, and one on a verb with no gate, has no `kept` member. The
 draft asks a server to name what it kept (a SHOULD) and gives no member; restactd sends none. A `PUT …:verb/policy`
 re-checks the `execute` invariant. When `verifiers` lists more than one route, the deploy response carries the draft's
 shared-secret warning in a `warnings` array (H l.883-887). restact-js offers no `runs_as`, `llm` or `webhook`
@@ -469,9 +469,9 @@ Christopher Byrd, 2026-12-04, on #76. Each is written into the section named, wh
   `webhooks.caps`, and a keyed request only keyed entries against `idempotency.caps`, so deliveries never refuse a
   keyed request (section 6). ADR 0029 sections 1, 5 and 7 are amended to match, and both ledgers gain a `kind` term in
   their counts.
-- Q8 (a). `kept: ["http", "verify", "verify_secret"]` (section 4). One exception, awaiting Christopher Byrd's
-  confirmation: a replacement that restates `http=true` names `["verify", "verify_secret"]`, because its `http` was
-  replaced, not kept.
+- Q8 (a). `kept: ["http", "verify", "verify_secret"]` (section 4). One exception, which Christopher Byrd confirmed:
+  a replacement that restates `http=true` names `["verify", "verify_secret"]`, because its `http` was replaced, not
+  kept.
 - Q9 (a). A sink that throws or rejects is caught, and the record goes to the console line (section 9).
 - Q10 (a) and (c). A byte other than visible ASCII, space or tab in any scheme's field is `malformed-header` (section
   2). A registry change that states it for all four schemes is proposed separately.

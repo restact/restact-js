@@ -658,7 +658,7 @@ async function frameBody(
     const s = enter(cell, o.declared ?? 0);
     if (typeof s === "string") {
       if (root) st.done = true;
-      return refusalResponse(s, root);
+      return refusalResponse(s, root, cell);
     }
     slot = hold.slot = s;
   }
@@ -675,15 +675,15 @@ async function frameBody(
     });
     if (v instanceof Response) return v;
     if (!o.hook.req) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
-    // The run is charged to the verb owner's webhook account now, after step 6 and before step 7's claim, in a tree of its own that
-    // the verified bytes enter; the read's tree is released once the run's is held (ADR 0036 section 17).
+    // The run is charged to the verb owner's webhook account now, after step 6 and before step 7's claim, in a tree of
+    // its own that the verified bytes enter; the read's tree is released once the run's is held (ADR 0036 section 17).
     if (rec.owner === null) return problem(503, "unavailable");
     const ownerCell = openOwnerCell(ctx.admission, rec.owner, ctx.dl.at);
     if (ownerCell) {
       const s = enter(ownerCell, v.body.length);
       if (typeof s === "string") {
         st.done = true;
-        return refusalResponse(s, true);
+        return refusalResponse(s, true, ownerCell);
       }
       hold.slot?.release();
       slot = hold.slot = s;
@@ -731,7 +731,7 @@ async function frameBody(
     const r = slot.need(input.length);
     if (r) {
       if (root) st.done = true;
-      return refusalResponse(r, root);
+      return refusalResponse(r, root, slot?.cell);
     }
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
@@ -819,7 +819,7 @@ async function frameBody(
       const over = slot?.charge(built.art.length);
       if (over) {
         if (root) st.done = true;
-        return refusalResponse(over, root);
+        return refusalResponse(over, root, slot?.cell);
       }
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.

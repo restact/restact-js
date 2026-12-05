@@ -22,6 +22,7 @@ export const isOperator = (message: string) => message.startsWith(OPERATOR_PREFI
 
 // Admission's refusals (ADR 0036): fixed causes that name no principal and no figure.
 export const CALLER_FULL = "the caller is holding as many verb calls or bytes as the server allows";
+export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries in flight";
 export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
 export const TOO_LARGE = "the call is larger than the server will hold for one call";
 
@@ -60,7 +61,9 @@ export function clientAnswer(
   // A child's admission refusal that its parent passed up: the root's run had begun.
   if (
     fresh === undefined &&
-    ((s.status === 429 && s.code === "quota" && s.detail === CALLER_FULL) ||
+    ((s.status === 429 &&
+      s.code === "quota" &&
+      (s.detail === CALLER_FULL || s.detail === WEBHOOK_FULL)) ||
       (s.status === 413 && s.code === "payload-too-large" && s.detail === TOO_LARGE))
   ) {
     return { detail: withClause(s.detail, MAY_HAVE_WRITTEN), headers: {} };

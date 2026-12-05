@@ -10,6 +10,7 @@ import {
 import { problem } from "./problem.ts";
 import {
   CALLER_FULL,
+  WEBHOOK_FULL,
   HOST_FULL,
   NOTHING_RAN,
   retryAfterSeconds,
@@ -106,11 +107,12 @@ export function openOwnerCell(
 ): Cell | undefined {
   if (!a) return undefined;
   const key = webhookKey(owner, a.configured);
-  return { tree: a.ledger.tree(key, deadlineAt), cap: a.ledger.capacity(key) };
+  return { tree: a.ledger.tree(key, deadlineAt), cap: a.ledger.capacity(key), webhook: true };
 }
 
-// One invocation tree's admission: the ledger's tree, and the most one frame of it can ever hold.
-export type Cell = { tree: Tree; cap: number };
+// One invocation tree's admission: the ledger's tree, and the most one frame of it can ever hold. `webhook` marks a
+// delivery's account, whose refusal names that account instead of the caller.
+export type Cell = { tree: Tree; cap: number; webhook?: true };
 
 export function openCell(
   a: AdmissionCtx | undefined,
@@ -180,15 +182,15 @@ export function enterBody(
   const cell = openCell(a, p, deadlineAt);
   if (!cell) return undefined;
   const s = enter(cell, length !== null && /^\d{1,15}$/.test(length) ? Number(length) : 0);
-  return typeof s === "string" ? refusalResponse(s, true) : s;
+  return typeof s === "string" ? refusalResponse(s, true, cell) : s;
 }
 
 // A root's refusal runs nothing: it says so, and a retry-able one carries Retry-After (R5, R12). A child's goes to its
 // parent plain; the root labels it if the parent passes it up.
-export function refusalResponse(r: Refusal, root: boolean): Response {
+export function refusalResponse(r: Refusal, root: boolean, cell?: Cell): Response {
   const [status, code, cause] =
     r === "caller"
-      ? ([429, "quota", CALLER_FULL] as const)
+      ? ([429, "quota", cell?.webhook ? WEBHOOK_FULL : CALLER_FULL] as const)
       : r === "host"
         ? ([503, "unavailable", HOST_FULL] as const)
         : ([413, "payload-too-large", TOO_LARGE] as const);
@@ -212,7 +214,7 @@ export function chargedRead(slot: Slot | undefined) {
     read += chunk.byteLength;
     const r = slot.need(read);
     if (!r) return undefined;
-    const res = refusalResponse(r, true);
+    const res = refusalResponse(r, true, slot.cell);
     chargedRefusals.add(res);
     return res;
   };

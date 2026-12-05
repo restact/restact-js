@@ -1158,7 +1158,7 @@ async function modules(
   );
   if (code instanceof Response) return code;
   const over = code && slot?.need(code.length);
-  if (over) return refusalResponse(over, true);
+  if (over) return refusalResponse(over, true, slot?.cell);
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   const frame = deployFrame(route, p);
@@ -1371,7 +1371,7 @@ async function verbPath(
     );
     if (code instanceof Response) return code;
     const over = code && slot?.need(code.length);
-    if (over) return refusalResponse(over, true);
+    if (over) return refusalResponse(over, true, slot?.cell);
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     const frame = deployFrame(r, p);
     let built: Component | undefined;

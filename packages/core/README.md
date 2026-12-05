@@ -148,12 +148,16 @@ counted, and object reads and writes are not admitted.
 
 A signed webhook delivery is charged twice. Its body read is charged to the sender, which is the anonymous bucket since
 providers send no credential, and the read is admitted before its first byte, after the `Content-Length` bound of step 1.
-Once the signature verifies, its run is charged to the verb owner's webhook account, a key apart from the owner's own with a share of a caller's size, in a tree of its own, which the verified bytes enter
-before the replay claim, and the read's slot is then released. A delivery refused before that holds a slot of the bucket
-only until its answer and spends nothing of the owner's. A refusal at the owner's limit is `429` `quota`, or `503` when the
-server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a resend later runs. The
-delivery's composed calls charge the owner as any tree's do, and the run keeps the anonymous principal's authority. The
-owner's own calls and its deliveries' runs count against separate limits, so a burst of deliveries is refused `429` at the webhook share and never refuses the owner's own calls.
+Once the signature verifies, its run is charged to the verb owner's webhook account, a key apart from the owner's own with
+a share of a caller's size, in a tree of its own, which the verified bytes enter before the replay claim, and the read's
+slot is then released. A delivery refused before that holds a slot of the bucket only until its answer and spends nothing
+of the owner's. A refusal at the webhook account's limit is `429` `quota` naming that account, or `503` when the server
+is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a resend later runs. The
+delivery's composed calls charge the webhook account as any tree's charge its key, and the run keeps the anonymous
+principal's authority. The owner's own calls and its deliveries' runs count against separate shares, so a burst of
+deliveries is refused `429` at the webhook share and never refuses the owner's own calls at the owner's share. Both
+still draw on the shared `maxBytes` and the executor queue. The owner writes the signing key, so an identified principal
+that deploys a verify-gated verb can hold both shares at once, twice a caller's calls and bytes.
 
 A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
 is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component

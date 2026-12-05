@@ -519,3 +519,221 @@ describe("the secret-* codes are the server's alone while webhooks is set", () =
     });
   }
 });
+
+// A runner whose validate refuses the source "bad" and records every source it is asked about, so a test can tell a
+// refusal that came from VALIDATE from one that never reached it.
+function validating(r: ReturnType<typeof whRig>) {
+  const seen: string[] = [];
+  const BAD = "bad";
+  Object.assign(r.runner, {
+    validate(src: string) {
+      seen.push(src);
+      return Promise.resolve(
+        src === BAD
+          ? { ok: false, error: { code: "syntax-error", message: "nope", minted: true } }
+          : { ok: true },
+      );
+    },
+  });
+  return { seen, BAD };
+}
+
+describe("order: item 1's request checks, then validate, then the secret checks (items 2 to 4)", () => {
+  const secretFaults: [string, (r: ReturnType<typeof whRig>) => Promise<unknown>, object][] = [
+    ["an unbound reference", (r) => putRef(r, { verifiers: "[]" }), {}],
+    ["an absent reference", async () => undefined, {}],
+    [
+      "a reference outside the mount",
+      async () => undefined,
+      { over: { verify_secret: "/other/db" } },
+    ],
+    ["a key under the floor", (r) => putRef(r, { value: "a".repeat(15) }), {}],
+  ];
+  for (const [name, setup, over] of secretFaults) {
+    it("bad source plus " + name + " is 422 invalid-source, and no key was resolved", async () => {
+      const r = whRig();
+      const v = validating(r);
+      await setup(r);
+      const b = await refused(r, await dep(r, { ...over, src: v.BAD }), 422, "invalid-source");
+      assert.match(String(b.detail), /nope/);
+      assert.deepEqual(v.seen, [v.BAD], "validate was asked, so the refusal is its own");
+      assert.ok(!r.b.ops.some((o) => o.op === "resolve"), "the key was never read");
+    });
+  }
+
+  it("valid source plus an unbound reference is 403 secret-not-bound, after validate ran", async () => {
+    const r = whRig();
+    const v = validating(r);
+    await putRef(r, { verifiers: "[]" });
+    await refused(r, await dep(r), 403, "secret-not-bound");
+    assert.equal(v.seen.length, 1, "validate was asked before the secret refusal");
+  });
+
+  it("a request-only violation plus bad source is item 1's 400, and validate is not asked", async () => {
+    const r = whRig();
+    const v = validating(r);
+    await putRef(r, { verifiers: "[]" });
+    const b = await refused(
+      r,
+      await dep(r, { over: { exec: "owner" }, src: v.BAD }),
+      400,
+      "invalid-input",
+    );
+    assert.match(String(b.detail), /exec=public/);
+    assert.deepEqual(v.seen, [], "item 1 refused before validate");
+  });
+
+  it("a replacement with bad source and a removed verifiers entry is 422, by PUT code and by redeploy", async () => {
+    const r = whRig();
+    const v = validating(r);
+    await putRef(r);
+    assert.equal((await dep(r)).status, 201);
+    await putRef(r, { verifiers: "[]" });
+    const before = await verbRecord(r);
+    const seenBefore = v.seen.length;
+    for (const res of [
+      await putCode(r, PATH, { as: "alice", src: v.BAD }),
+      await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: v.BAD }),
+    ]) {
+      await assertProblem(res, 422, "invalid-source");
+    }
+    assert.equal(v.seen.length, seenBefore + 2, "validate was asked for each");
+    assert.deepEqual(await verbRecord(r), before, "the record is unchanged");
+  });
+});
+
+describe("verify=none (item 3 and the clearing rule)", () => {
+  const none = { verify: "none", verify_secret: undefined };
+
+  it("on a verb with no gate it is a no-op: 200, and the record is what a plain redeploy writes", async () => {
+    const a = whRig();
+    assert.equal((await plain(a)).status, 201);
+    const base = await deploy(a, ROUTE, {
+      as: "alice",
+      kind: "action",
+      query: "http=true&exec=public",
+      src: NEW,
+    });
+    assert.equal(base.status, 200, await base.clone().text());
+    const b = whRig();
+    assert.equal((await plain(b)).status, 201);
+    const res = await dep(b, { over: { ...none }, src: NEW });
+    assert.equal(res.status, 200, await res.clone().text());
+    const [ra, rb] = [await verbRecord(a), await verbRecord(b)];
+    assert.equal(storedVerify(rb), undefined, "no gate was written");
+    assert.deepEqual(rb?.declarations, ra?.declarations);
+    assert.deepEqual(rb?.policy, ra?.policy);
+    assert.equal(rb?.owner, ra?.owner);
+  });
+
+  it("on a first deployment it is a no-op too: 201 with no gate", async () => {
+    const r = whRig();
+    const res = await dep(r, { over: { ...none } });
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(storedVerify(await verbRecord(r)), undefined);
+  });
+
+  for (const [name, gated] of [
+    ["a verb with no gate", false],
+    ["a gated verb", true],
+  ] as const) {
+    it("with verify_secret as well it is 400 naming verify_secret, on " + name, async () => {
+      const r = await ready();
+      assert.equal((gated ? await dep(r) : await plain(r)).status, 201);
+      const before = await verbRecord(r);
+      const res = await dep(r, { over: { verify: "none" } });
+      const b = await assertProblem(res, 400, "invalid-input");
+      assert.ok(errParam(b)?.includes("verify_secret"), JSON.stringify(b));
+      assert.deepEqual(await verbRecord(r), before, "nothing was written");
+    });
+  }
+
+  it("on a gated verb it clears the scheme, the reference and the HTTP declaration together", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    assert.ok(storedVerify(await verbRecord(r)), "the control: the gate is there");
+    const res = await deploy(r, ROUTE, { as: "alice", query: "verify=none&exec=public", src: NEW });
+    assert.equal(res.status, 200, await res.clone().text());
+    const rec = await verbRecord(r);
+    const decl = (rec?.declarations ?? {}) as { httpVerb?: unknown };
+    assert.equal(storedVerify(rec), undefined, "the scheme and the reference are gone");
+    assert.equal(decl.httpVerb, undefined, "http=true went with them");
+    const meta = await metaOf(r);
+    assert.equal(meta.httpVerb, undefined);
+    assert.ok(!JSON.stringify(meta).includes("github"));
+  });
+});
+
+describe("a stored reference policy that does not parse", () => {
+  const rig = () => {
+    const bad = { on: false };
+    const r = whRig({
+      objects: (inner) => ({
+        ...inner,
+        getObject: async (p, o) => {
+          const got = await inner.getObject(p, o);
+          return bad.on && p === REF && got ? { ...got, policy: { read: [42] } } : got;
+        },
+      }),
+    });
+    return { r, bad };
+  };
+
+  it("a deploy is 503 unavailable, a server fault and not a secret refusal, and nothing deploys", async () => {
+    const { r, bad } = rig();
+    await putRef(r);
+    bad.on = true;
+    await refused(r, await dep(r), 503, "unavailable");
+  });
+
+  it("a replacement that keeps the gate is 503 unavailable and keeps the record", async () => {
+    const { r, bad } = rig();
+    await putRef(r);
+    assert.equal((await dep(r)).status, 201);
+    bad.on = true;
+    const before = await verbRecord(r);
+    await assertProblem(await putCode(r, PATH, { as: "alice", src: NEW }), 503, "unavailable");
+    assert.deepEqual(await verbRecord(r), before);
+  });
+});
+
+describe("a replacement that keeps the gate names what it kept", () => {
+  const keptOf = async (res: Response) => ((await res.json()) as { kept?: unknown }).kept;
+
+  it("a redeploy that omits verify, verify_secret and http answers kept: [http, verify, verify_secret]", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const res = await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await keptOf(res), ["http", "verify", "verify_secret"]);
+  });
+
+  it("a PUT of the code answers it too", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const res = await putCode(r, PATH, { as: "alice", src: NEW });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await keptOf(res), ["http", "verify", "verify_secret"]);
+  });
+
+  it("a deployment that sets verify itself, and a plain one, carry no kept member", async () => {
+    const r = await ready();
+    const first = await dep(r);
+    assert.equal(first.status, 201);
+    assert.equal(await keptOf(first), undefined);
+    const again = await dep(r, { src: NEW });
+    assert.equal(again.status, 200);
+    assert.equal(await keptOf(again), undefined);
+    const p = whRig();
+    assert.equal(await keptOf(await plain(p)), undefined);
+  });
+
+  it("the answer names the members and never the reference or the key", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const text = await (
+      await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW })
+    ).text();
+    assert.ok(!text.includes(REF) && !text.includes(KEY) && !text.includes("acceptedBy"));
+  });
+});

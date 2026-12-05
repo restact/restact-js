@@ -730,3 +730,75 @@ describe("webhook schemes: retainUntilMs", () => {
     assert.equal(retainUntilMs(p, now), retainUntilMs(p, now + 5_000));
   });
 });
+
+// Registry vs restactd: a byte outside visible ASCII (space and tab aside) in any field of any scheme is malformed,
+// so one delivery verifies on every server or on none.
+describe("webhook schemes: bytes outside visible ASCII, stripe and standard-webhooks", () => {
+  // NUL, CR and LF cannot be set in a Headers value at all.
+  const outside = ["\x01", "\x1f", "\x7f", "\x80", "\xe9", "\xff"];
+  const swSigned = (id: string) =>
+    hmac(Buffer.from(SW.key.slice(6), "base64"), id + "." + SW.t + "." + SW.body).toString(
+      "base64",
+    );
+
+  it("the control: a signed delivery under a plain id verifies", async () => {
+    assert.equal(await runSw(sw("v1," + swSigned(SW.id))), "verifies");
+  });
+
+  it("webhook-id carrying one such byte is malformed-header, though its signature is valid", async () => {
+    for (const bad of outside) {
+      const id = "msg_" + bad + "x";
+      assert.equal(
+        await runSw(sw("v1," + swSigned(id), id)),
+        "malformed-header",
+        JSON.stringify(bad),
+      );
+    }
+  });
+
+  it("webhook-id at the edges of visible ASCII verifies", async () => {
+    for (const id of ["!", "~", "msg_!~"]) {
+      assert.equal(await runSw(sw("v1," + swSigned(id), id)), "verifies", JSON.stringify(id));
+    }
+  });
+
+  it("webhook-signature carrying one such byte in an entry it would otherwise skip is malformed-header", async () => {
+    for (const bad of outside) {
+      const sig = "v2,ab" + bad + "cd v1," + SW.sig;
+      assert.equal(await runSw(sw(sig)), "malformed-header", JSON.stringify(bad));
+    }
+  });
+
+  it("webhook-timestamp carrying one such byte is malformed-header", async () => {
+    for (const bad of outside) {
+      assert.equal(
+        await runSw(sw("v1," + SW.sig, SW.id, SW.t + bad)),
+        "malformed-header",
+        JSON.stringify(bad),
+      );
+    }
+  });
+
+  it("Stripe-Signature carrying one such byte in an element it would otherwise skip is malformed-header", async () => {
+    for (const bad of outside) {
+      const v = "t=" + ST.t + ",v1=" + ST.hex + ",v0=ab" + bad + "cd";
+      assert.equal(await runSt(st(v)), "malformed-header", JSON.stringify(bad));
+    }
+  });
+
+  it("Stripe-Signature with such a byte in a v1 value is malformed-header, not mismatch", async () => {
+    for (const bad of outside) {
+      const v = "t=" + ST.t + ",v1=" + ST.hex.slice(0, 20) + bad + ST.hex.slice(21);
+      assert.equal(await runSt(st(v)), "malformed-header", JSON.stringify(bad));
+    }
+  });
+
+  it("an empty webhook-id is malformed-header, though a MAC over the empty id is valid", async () => {
+    assert.equal(await runSw(sw("v1," + swSigned(""), "")), "malformed-header");
+  });
+
+  it("an empty webhook-id with the signature missing is still missing-header", async () => {
+    const p = sw("v1," + SW.sig, "").filter(([k]) => k !== "webhook-signature");
+    assert.equal(await runSw(p), "missing-header");
+  });
+});

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { adm, MiB, refusedRoot, until } from "./admission.helpers.ts";
+import { CALLER_FULL, WEBHOOK_FULL } from "./clientTexts.helpers.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -10,6 +11,8 @@ import { dep, putRef } from "./webhook.helpers.ts";
 import { type PRig, pipeRig, ready, send } from "./webhookPipeline.helpers.ts";
 
 const OTHER = "OTHER";
+// Bob's webhook verb runs this source, so a hold on alice's deliveries leaves his runs free.
+const BOB = "BOB";
 const id = (n: number) => `msg_${n}`;
 const msg = (n: number) => new Uint8Array([n, 0x7b, 0x7d]);
 const big = (n: number) => new Uint8Array(9 * MiB).fill(n);
@@ -28,7 +31,7 @@ function hold(r: PRig, held: (source: string) => boolean) {
   });
   return () => open();
 }
-const holdDeliveries = (r: PRig) => hold(r, (s) => s !== OTHER);
+const holdDeliveries = (r: PRig) => hold(r, (s) => s !== OTHER && s !== BOB);
 const holdOwnerCall = (r: PRig) => hold(r, (s) => s === OTHER);
 
 // alice's own verb, not a webhook one: her calls to it are charged to her own key.
@@ -54,6 +57,7 @@ async function bobVerb(r: PRig) {
   const res = await dep(r, {
     as: "bob",
     route: "e/f:v",
+    src: BOB,
     over: { verify: r.scheme, verify_secret: "/vault/bob" },
   });
   assert.equal(res.status, 201, await res.clone().text());
@@ -67,7 +71,12 @@ describe("a verified delivery is admitted under the owner's webhook account, not
     const open = holdDeliveries(r);
     const first = send(r, { id: id(1), body: msg(1) });
     await until(() => r.runs.length === 1, "the first delivery holds the webhook share");
-    await refusedRoot(await send(r, { id: id(2), body: msg(2) }), 429, "quota");
+    const refused = await send(r, { id: id(2), body: msg(2) });
+    const rb = await refusedRoot(refused, 429, "quota");
+    assert.ok(
+      String(rb.detail).includes(WEBHOOK_FULL),
+      "the delivery's 429 names the webhook account",
+    );
     // The owner's key was never charged, so her one call is admitted.
     const own = await ownerCall(r);
     assert.equal(own.status, 200, "the owner's call is not refused by her deliveries");
@@ -83,7 +92,10 @@ describe("a verified delivery is admitted under the owner's webhook account, not
     const own = ownerCall(r);
     await until(() => r.runs.some((x) => x.source === OTHER), "the owner's call holds her share");
     // A second call of hers is refused, which shows her share is full.
-    await assertProblem(await ownerCall(r), 429, "quota");
+    const own2 = await ownerCall(r);
+    const d = String((await assertProblem(own2, 429, "quota")).detail);
+    assert.ok(d.includes(CALLER_FULL), `her own 429 keeps the caller text: ${d}`);
+    assert.ok(!d.includes(WEBHOOK_FULL), d);
     assert.equal((await send(r, { id: id(1), body: msg(1) })).status, 200);
     open();
     assert.equal((await own).status, 200);
@@ -121,7 +133,12 @@ describe("a verified delivery is admitted under the owner's webhook account, not
     const open = holdDeliveries(r);
     const first = send(r, { id: id(1), body: big(1) });
     await until(() => r.runs.length === 1, "the first delivery holds 9 MiB");
-    await refusedRoot(await send(r, { id: id(2), body: big(2) }), 429, "quota");
+    const refused = await send(r, { id: id(2), body: big(2) });
+    const rb = await refusedRoot(refused, 429, "quota");
+    assert.ok(
+      String(rb.detail).includes(WEBHOOK_FULL),
+      "the byte refusal names the webhook account",
+    );
     assert.equal(r.runs.length, 1, "the refused delivery did not run");
     open();
     assert.equal((await first).status, 200);

@@ -2,6 +2,7 @@
 // the worker blocks on. The scheduler sees the Executor seam only. A worker is given no ambient authority here.
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
+import { REPLY, STOP } from "./flag.ts";
 
 const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
@@ -140,7 +141,7 @@ function thread(
         seams.extraNext = false;
         port.postMessage(msg);
       }
-      Atomics.store(flag, 0, 1);
+      Atomics.store(flag, 0, REPLY);
       if (isLate()) {
         clearLate();
         for (const until = performance.now() + 500; performance.now() < until; ) {}
@@ -149,6 +150,10 @@ function thread(
     },
     end: () => {
       ending = true;
+      // A worker blocked in the bridge is woken to exit: terminate() alone leaves its thread on Deno. A stop that
+      // lands on a reply still ends it, and the worker never reads the port after it.
+      Atomics.store(flag, 0, STOP);
+      Atomics.notify(flag, 0);
       try {
         port.close();
       } catch {

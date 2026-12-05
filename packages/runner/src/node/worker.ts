@@ -11,6 +11,7 @@ import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
+import { STOP } from "./flag.ts";
 
 const { modules, memoryCeiling, sab, port, crash, late, maxTicks } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -55,7 +56,10 @@ const bridge =
       for (const until = performance.now() + 200; performance.now() < until; ) {}
     }
     // A wake is not a reply: a notify can arrive after the flag was already consumed, so wait until it is set.
+    // A stop is the pool ending this worker: Deno's terminate() does not end a thread blocked here, so it leaves on its
+    // own, before it reads the port.
     while (Atomics.load(flag, 0) === 0) Atomics.wait(flag, 0, 0);
+    if (Atomics.load(flag, 0) === STOP) process.exit(0);
     Atomics.store(flag, 0, 0);
     const r = receiveMessageOnPort(port)?.message as Reply | undefined;
     if (r?.id !== id) return desynced();

@@ -78,7 +78,7 @@ since it can fail a custom driver that passed before.
 
 ### 3. The import bridge
 
-A thread blocks in `Atomics.wait` (`worker.ts:51`), a process in `readSync` on stdin, and a Dynamic Worker would
+A thread blocks in `Atomics.wait` (`worker.ts:58`), a process in `readSync` on stdin, and a Dynamic Worker would
 suspend by JSPI on one RPC method. ADR 0003's rules hold on each, from one dispatch module without `node:` imports
 (today `pool.ts:328-369`):
 
@@ -234,7 +234,9 @@ that comment.
 The pool is the driver, exported and tested as it is: `createPool` ran unchanged on Deno 2.9.7 and Bun 1.4.4 and ended a
 loop, a builtin and a hung import, with no thread or CPU use left. It needs no opt-out there or on Node, being the only
 planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
-composition on them, once slice 12 passes. If load shows a `terminate()` that does not stop the thread, the fallback is
+composition on them, once slice 12 passes. Deno's `terminate()` does not end a thread blocked in `Atomics.wait`, so the
+thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
+exits without reading the port. If load shows a `terminate()` that does not stop the thread, the fallback is
 a Web Worker driver on the same scheduler.
 
 ### 8. Where ADR 0022 and #248 attach

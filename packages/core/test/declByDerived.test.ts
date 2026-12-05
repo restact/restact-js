@@ -2,6 +2,7 @@
 // memory limit), so declBy must stop naming a principal who did not write the result (ADR 0034).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { sameJson } from "../src/verbRecord.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import {
   deploy,
@@ -118,5 +119,25 @@ describe("declBy after a code-only PUT that changes derived declarations", () =>
     const r = wasmRig();
     ok(await putWasm(r, VERB, { as: "alice", src: COMPONENT }));
     assert.deepEqual(await writers(r), { codeBy: "alice", declBy: "alice" });
+  });
+
+  it("a grantee's script over a component with a limit clears declBy; the owner's component PUT back stays false", async () => {
+    const r = loose();
+    ok(await deployWasm(r, ROUTE, { query: "mem_mb=256" }));
+    ok(await putPolicy(r, VERB, GRANT, "alice"));
+    ok(await putCode(r, VERB, { as: "bob", src: SRC2 }));
+    assert.equal((await writers(r)).declBy, undefined);
+    ok(await putWasm(r, VERB, { as: "alice" }));
+    assert.equal(await owned(r, "alice"), false);
+  });
+});
+
+describe("sameJson", () => {
+  it("ignores key order, tells arrays from objects, and tells an undefined member from an absent one", () => {
+    assert.equal(sameJson({ a: 1, b: { c: [1, 2] } }, { b: { c: [1, 2] }, a: 1 }), true);
+    assert.equal(sameJson([1, 2], [2, 1]), false);
+    assert.equal(sameJson([], {}), false);
+    assert.equal(sameJson({ 0: 1 }, [1]), false);
+    assert.equal(sameJson({ a: undefined }, {}), false);
   });
 });

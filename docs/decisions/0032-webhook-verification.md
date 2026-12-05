@@ -11,8 +11,9 @@ section 12 becomes ADR 0029's `RequestLedger`, and the MCP facet's answer follow
 Amended by ADR 0033 (2026-11-30), for #166: section 7's sentence on per-principal quotas.
 Amended 2026-11-30, for #372: section 7's sentence on an instance whose clock lags by a day or more, and its note on a clock two or
 more days ahead. Accepted, approved by Christopher Byrd, 2026-12-01.
-Amended 2026-12-04, for #76: Christopher Byrd's rulings on the questions this record left open, listed under "Rulings"
-and written into sections 1 to 9, and a clarification of section 3's key cache from review.
+Amended 2026-12-04, for #76: Christopher Byrd's rulings on the questions this record left open and on the ledger caps
+that review of Q7 raised, listed under "Rulings" and written into sections 1 to 9, and clarifications from review,
+listed under "Not a ruling". The caps ruling amends ADR 0029 sections 1, 5 and 7.
 
 References: #76, #339, #265, stackumi/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this
@@ -21,7 +22,7 @@ record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy
 Draft citations: "H l." is draft-byrd-restact-http-verbs-00.md, "P l." draft-byrd-restact-protocol-00.md and "C l."
 draft-byrd-restact-connectors-00.md, all at stackumi/restact a417865, with `registries/webhook-schemes.md` and
 `registries/feature-tokens.md` at the same commit. Code references are to main at 7be66fa; those in text the rulings of
-2026-12-04 changed are to main at 85bec1c.
+2026-12-04 changed are to main at 85bec1c, and restactd's to its main at d1cbe64.
 
 ## Context
 
@@ -70,12 +71,15 @@ silent absence of the token.
 - `deliveriesPerDay`: the webhook account's bound, default 65536 (ADR 0011 section 12, H l.1272-1276); an integer
   from 1.
 - `caps`: the replay guard's bounds on live ledger entries (section 6): the four members of ADR 0029's `LedgerCaps`,
-  with ADR 0029 section 5's defaults. Per owner, `ownerCount` is 1024 and `ownerBytes` 16 MiB; in total, `totalCount`
-  is 65536 and `totalBytes` 256 MiB. It is checked as ADR 0029's amendment of 2026-12-03 checks `idempotency.caps`:
-  a plain object or one with a `null` prototype, each given member a positive safe integer, a member not given at its
-  default, and any other name refused, inherited names included, each by a `TypeError` naming the member. The members,
-  defaults and checks mirror ADR 0029's so that one shape serves both options. The two options stay apart:
-  `idempotency.caps` never bounds a delivery, and `webhooks.caps` never bounds a keyed request.
+  checked as ADR 0029's amendment of 2026-12-03 checks `idempotency.caps`: a plain object or one with a `null`
+  prototype, each given member a positive safe integer, a member not given at its default, and any other name refused,
+  inherited names included, each by a `TypeError` naming the member. The members and checks mirror ADR 0029's so that
+  one shape serves both options. The defaults are sized to the retention windows (Q7 (b)): per owner, `ownerCount`
+  262,144; in total, `totalCount` 1,048,576. These are this record's proposed defaults, from section 6's arithmetic,
+  and slice V3 builds them. `ownerBytes` and `totalBytes` keep ADR 0029's 16 MiB and 256 MiB and bound nothing a
+  delivery holds, since a webhook entry reserves and keeps no bytes; they stay for that one shape.
+  The two options never meet: a delivery counts only webhook entries against `webhooks.caps`, and a keyed request only
+  keyed entries against `idempotency.caps` (ADR 0029 section 1 as amended).
 - `audit`: section 9.
 
 Without `webhooks`, main's behaviour stands: every verify-gated record is `501` and the two parameters are
@@ -115,13 +119,21 @@ and the scheme, for at most 60 seconds and at most 1024 entries, and overwrites 
 The scheme is part of the key because `standard-webhooks` base64-decodes the stored value and the other three schemes
 use its UTF-8 bytes, so one reference listed for routes of two schemes yields two keys; without it, the first route to
 load the reference would serve its key to the other. restactd caches the value and decodes it per scheme, to the same
-effect. Deliveries that miss the cache together share one backend read.
+effect. Deliveries that miss the cache together share one backend read. A first load that fails, finds no key or finds
+one under 16 bytes is remembered for one refresh window (below) and answered as it was, `503` under the same audit
+reason, so forgeries against a reference the backend cannot serve cause at most one backend read per entry per window;
+restactd remembers a failed or empty resolve in the same way. A load cut by a request deadline, the delivery's own or
+that of the delivery whose read it shared, is not remembered, since it says nothing of the backend.
 
 After a `mismatch`, the core refreshes the key of that cache entry at most once per 10 seconds. A refresh claims the
 window before its backend read, and a refresh that fails still uses the window up, so concurrent or failing forgeries
 cause at most one backend read per entry per window. A mismatch under a key just read starts the window, since there
 is nothing newer to fetch. A mismatch inside the window is audited `rate-limited` (H l.1121-1123) and still answered
-"does not match". The key is used only in step 6 of section 5 (H l.948-950).
+"does not match". A refresh whose read fails or finds no key, a shared read cut by another delivery's deadline
+included, answers as the mismatch it follows: `403` `signature-invalid`, "does not match", audited `mismatch`, as
+restactd's `host/src/http_verb/webhook/keys.rs` does. The key resolved at step 5 and the delivery's MAC did not match
+it, which is step 6's answer (H l.939-942). A refreshed key under 16 bytes is still `key-too-short`, and a refresh cut
+by the delivery's own deadline gets the deadline's answer. The key is used only in step 6 of section 5 (H l.948-950).
 
 ### 4. Deployment
 
@@ -141,7 +153,8 @@ then do items 2 to 4 read the store.
 2. The deploy authority of ADR 0027 and the existing owner protections, unchanged.
 3. Owner only (H l.848-852): `403` `forbidden` when the deployment sets `verify` on an existing verb, replaces a
    verify-gated verb keeping `verify` (any deployment interface, `PUT …:verb/code`, a rollback), or sets
-   `verify=none` on a verify-gated verb, unless the deployer is the verb's owner.
+   `verify=none`, on a verify-gated verb or any other, unless the deployer is the verb's owner. The deployer of a
+   first deployment becomes its owner, so it passes.
 4. The secret refusals, first that applies (H l.840-846, C l.281-284), each `403`: `secret-not-mount` (the path
    is not under ADR 0030's mount); `secret-denied` (the deployer may not `read` the reference, or it does not exist,
    answered alike); `secret-not-bound` (the `verifiers` member does not list this route, written as its discovery
@@ -154,23 +167,25 @@ then do items 2 to 4 read the store.
 
 The record keeps `httpVerb.verify` as `{ scheme, secret, acceptedBy }`, where `acceptedBy` is the subject whose
 deployment last set or kept `verify` (H l.855-860). Discovery and `meta` show `verify: { scheme }` only, never the
-reference (H l.775-777). A replacement that omits `verify` keeps the scheme, the reference and `http`, and re-checks
-items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored record, so it follows VALIDATE. Its
-response names what it kept in a member `kept`, the array `["http", "verify", "verify_secret"]`, which holds parameter
-names only, never the reference. A deployment that states `verify`, and one on a verb with no gate, has no `kept`
-member. The draft asks a server to name what it kept (a SHOULD) and gives no member; restactd sends none. A
-`PUT …:verb/policy` re-checks the `execute` invariant. When `verifiers` lists more than one route, the deploy
-response carries the draft's shared-secret warning in a `warnings` array (H l.883-887). restact-js offers no
-`runs_as`, `llm` or `webhook` capability, so the rules of H l.864-880 have nothing to withhold and their parameters
-stay unrecognized.
+reference (H l.775-777). A replacement that omits `verify` keeps the scheme and the reference, and keeps `http` unless
+it states `http` itself. It re-checks items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored
+record, so it follows VALIDATE. Its response names what it kept, and only that, in a member `kept` that holds parameter
+names, never the reference: `["http", "verify", "verify_secret"]`, or `["verify", "verify_secret"]` when the replacement
+states `http=true`, since the `http` declaration is then its own, not kept. A deployment that states `verify`, and one
+on a verb with no gate, has no `kept` member. The draft asks a server to name what it kept (a SHOULD) and gives no
+member; restactd sends none. A `PUT …:verb/policy` re-checks the `execute` invariant. When `verifiers` lists more than
+one route, the deploy response carries the draft's shared-secret warning in a `warnings` array (H l.883-887). restact-js
+offers no `runs_as`, `llm` or `webhook` capability, so the rules of H l.864-880 have nothing to withhold and their
+parameters stay unrecognized.
 
 `verify=none` (H l.848-852, l.860-862):
 
 - On a verify-gated verb it clears the scheme, the reference and the `http` declaration with what that declares
   (`request_headers`, `http_produces`, `redirects`): the three a replacement would keep. Only the owner may send it
   (item 3). What the deployment itself states, `http=true` included, applies as on any deployment.
-- On a verb that is not verify-gated, a first deployment included, it is a no-op: item 3 does not apply, and the
-  record is what the same deployment without it writes.
+- On a verb that is not verify-gated, a first deployment included, it changes nothing: the record is what the same
+  deployment without it writes. Item 3 still applies, since the draft names every deployment with `verify=none`
+  (H l.848-852): on an existing verb, a deployer other than its owner gets `403`.
 - With `verify_secret` it is `400` `invalid-input` naming `verify_secret`, whatever the verb holds. The check reads
   only the request, so it runs with item 1.
 
@@ -232,15 +247,24 @@ Step 7 calls ADR 0029's `claim` with kind `webhook`, owner = the verb's owner, n
 - `retainUntil`: the signed timestamp plus 360 seconds for a scheme with a timestamp, the minimum plus a minute for
   clock difference between nodes (H l.1004-1009, l.1267-1269); for `github`, now plus 72 hours;
 - `leaseUntil`: ADR 0029 section 5's lease;
-- caps: `webhooks.caps` (section 1), per verb owner and in total (H l.1027-1029). The ledger counts every live entry
-  against the caps a claim passes, keyed requests and deliveries alike: ADR 0029 section 1 counts live entries, and
-  `memoryLedger` and store-sql both count them across kinds. The two options are separate bounds on one count: a
-  delivery is refused `full` when the owner's live entries of both kinds reach `webhooks.caps.ownerCount`, and a keyed
-  request when they reach `idempotency.caps.ownerCount`. A webhook entry reserves and keeps no bytes, so the byte
-  members refuse a delivery only when stored keyed results already pass them. A `github` entry lives 72 hours, so at
-  the default `ownerCount` an owner's `github` routes take about 341 deliveries a day before `guard-full`, far below
-  `deliveriesPerDay`; an entry of a scheme with a timestamp lives 360 seconds, so the same cap allows about 245,000 a
-  day. A host that receives `github` deliveries at volume raises `ownerCount`.
+- caps: `webhooks.caps` (section 1), per verb owner and in total (H l.1027-1029). A delivery's claim counts only live
+  `webhook` entries, the owner's against `ownerCount` and all of them against `totalCount` (ADR 0029 section 1 as
+  amended); keyed requests never count against these caps, and deliveries never count against `idempotency.caps`. A
+  webhook entry reserves and keeps no bytes, so the byte members never refuse a delivery.
+
+The defaults follow the retention windows. A `github` entry lives 72 hours. The entries that are live at one moment were
+accepted within the last 72 hours, which touch at most four UTC days, and the account admits `deliveriesPerDay` (65,536)
+per owner per day, so one owner holds at most 4 × 65,536 = 262,144 live entries: an `ownerCount` of 262,144 never
+refuses a delivery the account would admit. An entry of a scheme with a timestamp lives 360 seconds, so an owner holds
+far fewer. ADR 0029's `ownerCount` of 1024 would hold an owner's `github` routes to about 341 deliveries a day (1024
+over three days), the bound Q7 was raised for; for a scheme with a timestamp it allows about 245,760 a day. A
+`totalCount` of 1,048,576 is four owners' worst case. At a steady full account an owner holds about 3 × 65,536 = 196,608
+live `github` entries, so about six owners keep the total full, and sixteen fill it in a day (Threat model).
+
+A core with `webhooks` set starts the ledger's `sweep` from a delivery that reaches step 7, as ADR 0029's amendment of
+2026-12-03 has a keyed request start it: at most once per 60 seconds for that core, not awaited, under a 5 second
+signal, its failure ignored. Without it a core with only this option would never delete an expired entry, and
+store-sql's counts read the expired rows that remain.
 
 By the answer: `claimed` continues; `in-flight` is `409` `conflict` at once (audit `in-flight`); `done` is
 `200` with an empty body and `Restact-Webhook-Replay: 1`, and the verb does not run (audit `replay`); `full` is
@@ -325,13 +349,16 @@ A delivery's authority is the anonymous principal's, never the owner's or the ca
 unauthenticated caller of a `public` verb holds. The owner's `read` is decided on its subject alone, so a role
 another request carried never extends it.
 
-The caps of section 6 bound one count that both ledger kinds share. Anyone who can make a provider send signed
-deliveries to an owner's route can fill that owner's live entries up to `webhooks.caps.ownerCount`, and with `github`
-keep them full for 72 hours. While they are full, the owner's own `Idempotency-Key` requests get `503` whenever the
-count also reaches `idempotency.caps.ownerCount`, which it does at the defaults. Only the owner's keyed requests are
-affected, never another principal's, and no authority is gained. A host that wants the two apart sets
-`idempotency.caps.ownerCount` above `webhooks.caps.ownerCount`, and the totals likewise. Counting each kind apart is an
-open question.
+Deliveries are counted apart from keyed requests (section 6), so no number of deliveries refuses a keyed request.
+Anyone who can make a provider send signed deliveries to an owner's route can fill that owner's live webhook entries up
+to `webhooks.caps.ownerCount`, and with `github` keep them full for 72 hours; the owner's later deliveries then get
+`503`. The webhook total is shared by every owner: at the defaults about six owners at a steady full account keep it
+full, and sixteen fill it in a day, after which every owner's deliveries get `503` for up to 72 hours. An owner holds
+its route's key and can sign its own deliveries, so a party with that many principals able to deploy a `github`
+receiver needs no provider. No authority is gained, and the account bounds what each owner can add per day. A host
+whose owners it does not trust raises `webhooks.caps.totalCount`, or lowers `deliveriesPerDay` and
+`webhooks.caps.ownerCount` together. With the counts shared, as ADR 0029 first had them, 64 owners at ADR 0029's
+defaults could refuse every principal's keyed requests for 72 hours (Alternatives).
 
 A deployer learns that a reference exists when its stored `$policy` does not parse, because that answer is `503`,
 not `secret-denied`. Such a policy is a store fault that the core never writes.
@@ -361,8 +388,7 @@ The options the rulings of 2026-12-04 did not take:
 
 - Q1. `entryView` judging the scheme's fields first (b): a bad byte would be `400`, not the registry's
   `malformed-header`. Refusing at deploy a gated verb that declares them (c): a verb could not read a signed
-  `webhook-id` to deduplicate on. Skipping the fields and handing the verb nothing: the verb would read a field the
-  sender sent as absent.
+  `webhook-id` to deduplicate on.
 - Q2. Section 4's first order, VALIDATE after the store reads (a): gated deployments alone would read the store before
   checking the source, against ADR 0015 section 3. VALIDATE before item 1 (b): bad source would hide a request fault
   that costs nothing to find.
@@ -376,6 +402,16 @@ The options the rulings of 2026-12-04 did not take:
   of authority, and audit deliveries under the wrong cause.
 - Q7. ADR 0029's defaults as constants (a): no host could raise the `github` bound of about 341 a day. Sharing
   `idempotency.caps` (c): one setting for two features whose entries live for very different times.
+- The caps, counted with keyed requests at ADR 0029's defaults: an owner's `github` routes would stay at about 341
+  deliveries a day, an owner's deliveries would refuse its own keyed requests at 1024 live entries, and 64 owners'
+  deliveries (64 × 1024 = 65,536) would refuse every principal's keyed requests for up to 72 hours. It needed no store
+  change. Lost to counting each kind apart.
+- The caps, counted with keyed requests and sized up as section 1 sizes them: an owner's ordinary `github` traffic
+  past 1024 live entries, about 341 deliveries a day, would refuse its own keyed requests, and one owner's full account
+  (262,144 live entries) would pass `idempotency.caps.totalCount` and refuse everyone's, unless a host raised
+  `idempotency.caps` with it, the coupling Q7 (c) was refused for. Lost to counting each kind apart.
+- A `totalCount` of 16,777,216, which keeps ADR 0029's ratio of 64 owners: about 16 million rows of ledger, each
+  counted by a claim on store-sql. Lost to 1,048,576 and the host's choice to raise it.
 - Q8. A string in `warnings` (b): a client would parse prose. Omitting the names (c): drops the draft's SHOULD.
 - Q9. Dropping the record (b): a broken sink would hide forged deliveries. Answering `500` (c): a sink fault would
   change what the sender sees.
@@ -393,8 +429,13 @@ The options the rulings of 2026-12-04 did not take:
 - A sender sees a `5xx` and then a replay `200` for a delivery whose commit was uncertain; the verb deduplicates on
   the event identifier inside the content when it must act once per event (H l.1032-1037).
 - The object import's `commit()` gains its report of whether a write may have landed; only the webhook finish reads it.
-- An owner's deliveries and its keyed requests share the ledger's live count (section 6), so a host tunes the two
-  options' caps together.
+- ADR 0029 sections 1, 5 and 7 are amended: a claim counts only the live entries of its own kind, and `memoryLedger`
+  and store-sql's `claim` gain a `kind` term in their counts. Deliveries never refuse a keyed request, and the two
+  options' caps are tuned apart.
+- At the defaults the webhook entries can reach about a million rows. store-sql counts live entries inside each
+  `claim` statement, so a delivery's claim against a full webhook ledger reads up to that many rows. Slice V3 measures
+  a claim against a ledger filled to the defaults on SQLite and Postgres; if it is too slow for the request path, the
+  defaults come down before release.
 - A replacement that keeps a gate answers with `kept`, a member restactd does not send; a client that compares the two
   servers' deploy answers ignores it.
 
@@ -408,22 +449,39 @@ Christopher Byrd, 2026-12-04, on #76. Each is written into the section named, wh
   `runs-as-owner` is advertised.
 - Q4 (b). `commit()` reports whether a write it issued may have landed, and the core releases the claim when none did
   (section 6).
-- Q5 (a), (a), (a). `verify=none` is a no-op on a verb with no gate, is `400` with `verify_secret`, and clears `http`
-  with the scheme and the reference (section 4).
+- Q5 (a), (a), (a). `verify=none` is a no-op rather than a `400` on a verb with no gate, though item 3 still applies
+  to it; it is `400` with `verify_secret`, and clears `http` with the scheme and the reference (section 4).
 - Q6 (a). A reference whose stored `$policy` does not parse is `503` at deploy and audited `secret-unavailable` at
   delivery (sections 4 and 5).
-- Q7 (b). A `webhooks.caps` option with ADR 0029's members, defaults and checks (sections 1 and 6). ADR 0029 is not
-  amended: its ledger already counts live entries of both kinds against the caps each claim passes, and this record
-  passes its own.
-- Q8 (a). `kept: ["http", "verify", "verify_secret"]` (section 4).
+- Q7 (b). A `webhooks.caps` option with ADR 0029's members and checks, its defaults sized to the retention windows
+  (sections 1 and 6). The values in section 1 are this record's proposal, from section 6's arithmetic.
+- The caps, from review of Q7 (b). Each kind is counted apart: a delivery counts only webhook entries against
+  `webhooks.caps`, and a keyed request only keyed entries against `idempotency.caps`, so deliveries never refuse a
+  keyed request (section 6). ADR 0029 sections 1, 5 and 7 are amended to match, and both ledgers gain a `kind` term in
+  their counts.
+- Q8 (a). A member `kept` names the parameters a replacement kept (section 4).
 - Q9 (a). A sink that throws or rejects is caught, and the record goes to the console line (section 9).
 - Q10 (a) and (c). A byte other than visible ASCII, space or tab in any scheme's field is `malformed-header` (section
   2). A registry change that states it for all four schemes is proposed separately.
 - Q11 (a). An empty `webhook-id` is `malformed-header` (section 2). The same refusal for restactd is proposed
   separately.
 
-Not a ruling: section 3's cache key includes the scheme, and a refresh claims its window before the backend read. Both
-are clarifications from review of the pipeline slice.
+Not a ruling. These are clarifications and readings from review, written into the sections named; none changes what a
+ruling decided.
+
+- Section 3: the cache key includes the scheme, and a refresh claims its window before the backend read.
+- Section 3: a first load that fails, finds no key or finds a short one is remembered for one window, and one cut by a
+  deadline is not. A refresh whose read fails or finds no key answers `403` "does not match", as restactd does.
+- Section 4: `kept` leaves out `http` when the replacement states it, since it names only what was kept (Q8 (a)).
+- Section 5: a scheme field that a verb declares in `request_headers` is still judged by name at step 3, and the verb
+  reads the value step 4 accepted. Q1 (a) said only that `entryView` skips the fields; the name check is the draft's,
+  since the ceiling and the fixed deny govern what a verb may read (H l.952-954).
+- Section 6: a write the store answers as a version conflict does not count as one that may have landed, nor does a
+  refusal `commit()` decides before its first write. Q4 (b) said only that `commit()` reports. A conditional write
+  whose version moved applies nothing, and `objectImport.ts` answers it with a retry or `conflict`; the deadline's
+  gate starts no call once the deadline has passed.
+- Section 6: a core with `webhooks` set starts the ledger's sweep from deliveries, since otherwise a core with only this
+  option would never delete an expired entry.
 
 ## Open questions
 
@@ -433,14 +491,6 @@ bear on the mount this record reads and belong to ADR 0030. One more, filed as s
 - H l.903-905 orders steps 1 to 9 "for a request to a verify-gated verb" and does not place the method check. This
   record checks the method first (section 5), since a request with another method is not an invocation. Proposed
   informative text: "A request whose method the verb's kind does not accept is refused as for any verb, before step 1."
-
-One more for a maintainer, from the rulings of 2026-12-04:
-
-- Whether the ledger should count each kind apart. A claim's caps bound the live entries of both kinds (section 6), so
-  signed deliveries can fill the count an owner's keyed requests need. Counting per kind would amend ADR 0029's
-  contract and change both stores: a `kind` term in the memory ledger's totals and in store-sql's four count
-  subqueries. It needs its own ruling.
-
 ## Slices
 
 Each slice is one specialist pair; test-engineer writes the failing tests first.
@@ -460,9 +510,12 @@ Each slice is one specialist pair; test-engineer writes the failing tests first.
   step 5's conditions, each finish rule, `429` releasing, `409` and the replay `200`, the gate for composed calls and
   `core.invoke`, MCP's `missing-header`, the construction errors, `webhooks.caps` and its checks, the cache key's
   scheme and the refresh window under concurrency and failure, `entryView` skipping the scheme's fields, `commit()`'s
-  report and the release it decides, a sink that throws or rejects, and assertions that the key, the MAC and the body
-  reach no response, log or audit record. Needs ADR 0029 L1 and L3 (PR-4, PR-6), PR B and V2. Fenced: `invoke.ts`
-  after PR-6.
+  report and the release it decides, a sink that throws or rejects, the remembered first load, the failed refresh's
+  `403`, the sweep a delivery starts, and assertions that the key, the MAC and the body reach no response, log or
+  audit record. With it, the per-kind counts of ADR 0029 section 1 as amended, in `memoryLedger`, store-sql's `claim`
+  and the ledger contract; tests first: one kind's live entries at its caps, per owner and in total, never refuse a
+  claim of the other kind, on every store, and the timing of a claim against a ledger filled to section 1's defaults.
+  Needs ADR 0029 L1 and L3 (PR-4, PR-6), PR B and V2. Fenced: `invoke.ts` after PR-6.
 - V4 (PR-10b, W5). A Hono black box on the real runner with store-sql SQLite: a signed delivery per scheme runs once,
   a replay after a core restart is answered as one, a forged one is refused, and the account bounds a flood. Needs V3.
 - V5. Docs (docs-keeper): the core README (the option, the construction errors, what a sender sees), ADR 0011 section

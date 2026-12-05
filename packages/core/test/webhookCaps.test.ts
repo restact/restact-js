@@ -44,7 +44,7 @@ describe("webhooks.caps is checked like idempotency.caps", () => {
 });
 
 describe("what a delivery's claim carries as caps", () => {
-  it("the defaults are sized to the retention windows (ADR 0032 section 1)", async () => {
+  it("the defaults: ownerCount sized to the retention windows, totalCount to a claim's cost", async () => {
     const r = pipeRig();
     await ready(r);
     assert.equal((await send(r)).status, 200);

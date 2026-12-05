@@ -1526,9 +1526,9 @@ Options:
   `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 65536 and
   256 MiB. `ownerCount` is sized to the replay windows and `totalCount` to the cost of a claim; a `github` entry lives
   72 hours, so at 65536 the total holds the whole host's `github` traffic to about 21,845 deliveries a day (65536 over
-  three days), a third of one owner's account, and a host with more traffic raises it. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
-  and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
-  refuse one.
+  three days), a third of one owner's account, and a host with more traffic raises it. Each kind counts only its own
+  entries: deliveries never fill `idempotency.caps`, and keyed requests never fill these. A delivery reserves no bytes
+  and stores no result, so the byte members never refuse one.
 - `audit`: a function that receives the record of each refusal that carries a listed reason (see [Audit](#audit)).
 - A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
 

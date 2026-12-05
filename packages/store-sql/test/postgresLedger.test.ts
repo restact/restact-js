@@ -200,6 +200,16 @@ if (!URL) {
   });
 
   sqlLedgerSuite({
+    openRecorded: async (p, sql) => {
+      for (const s of (await load()).postgresSchema({ prefix: p })) await pool.query(s);
+      return (await load()).postgresStore(
+        (q, params) => {
+          sql.push(q);
+          return pool.query(q, params);
+        },
+        { prefix: p },
+      );
+    },
     openInstalled: async (p) =>
       (await load()).postgresStore((sql, params) => pool.query(sql, params), { prefix: p }),
     label: "postgresStore",

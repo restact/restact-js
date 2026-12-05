@@ -4,7 +4,7 @@ Status: Accepted by Nathan Byrd, 2026-11-29, for #16 (tracking issue #314). Prop
 against main 0c0d6c9, the REST:ACT draft at stackumi/restact 9dffc3a and restactd's pinned runner c2bf9b5. The rulings
 are on [#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675) and are numbered 25 to 29 in
 [ADR 0023](0023-executor-family.md#rulings). The front, the executor and the retire hook are built (W5a to W5d,
-below) but are not exported from the package yet and the gate of section 11 is closed. Until it opens, hosted
+below) and exported from the package (W5e) and the gate of section 11 is closed. Until it opens, hosted
 Cloudflare hosts set
 `trustedVerbs: true` as before (ADR 0019).
 
@@ -26,6 +26,13 @@ Section 3: the root's session and its end. Section 5: the first-poll rule and th
 `cpuMs` is the time left, about 10 s for `validate` and `compile`. Section 7: the retire hook. Section 8: the level in
 the slot name, admission by ticket and the byte cap. Section 9: the executor refuses, and the front reports. Slices
 names W5a to W5d as done.
+
+Amendment, 2026-12-04 (Nathan Byrd approved the packaging design on 2026-12-04, #314 W5e): the package exports
+`./workerd` (`createWorkerdDriver`), `./workerd/executor` (`defineExecutor({ DurableObject, RpcTarget, bundles })`) and
+`./workerd/js-child`, `./workerd/wr-child` and `./workerd/cc-child`. Section 1's executor script is that entry plus the
+child subpaths, and Slices gains W5e. `preempts` stays `false`; `GATE_OPEN` flips only in W8, and `createCore`
+refuses the driver unless `trustedVerbs: true` (ADR 0019). The wiring is in the
+[runner README](../../packages/runner/README.md#hosted-cloudflare).
 
 ## Context
 
@@ -50,11 +57,11 @@ plan, which has no Dynamic Workers; Node, Deno and Bun, which keep the pool and 
 
 ### 1. Components and bindings
 
-| Part                                                                        | What runs there                                                                                                                                                                                                                                                                                                          | Bindings                                                                                                                                                         | Never holds                           |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Front: the host's Worker, with the Hono adapter                             | The core; the driver's front half (a per-call bridge, the deadline timers, poll answers, outcome re-checks); the budget breaker client (W7)                                                                                                                                                                              | Stores, secrets, principal provider config, `EXECUTOR` (a Durable Object namespace bound across scripts to the executor class), optional `BUDGET` Durable Object | The loader                            |
-| Executor: a second script, shipped as a module of `@restact/runner/workerd` | Durable Object class `Executor`. One object is one slot. It admits trees, leases child ids, queues frames under their deadline, forwards the bridge and observes each child's end. No storage, alarms or `waitUntil`. The executor class has no timer; the retire hook the Durable Object supplies has some (section 7). | `LOADER` only. It refuses to construct if its `env` lacks `LOADER` or holds anything else                                                                        | Stores, secrets, the front's bindings |
-| Child: a Dynamic Worker                                                     | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                                                                                                     | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
+| Part                                                                                                                            | What runs there                                                                                                                                                                                                                                                                                                          | Bindings                                                                                                                                                         | Never holds                           |
+| ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Front: the host's Worker, with the Hono adapter                                                                                 | The core; the driver's front half (a per-call bridge, the deadline timers, poll answers, outcome re-checks); the budget breaker client (W7)                                                                                                                                                                              | Stores, secrets, principal provider config, `EXECUTOR` (a Durable Object namespace bound across scripts to the executor class), optional `BUDGET` Durable Object | The loader                            |
+| Executor: a second script, shipped as the `@restact/runner/workerd/executor` entry plus the `workerd/{js,wr,cc}-child` subpaths | Durable Object class `Executor`. One object is one slot. It admits trees, leases child ids, queues frames under their deadline, forwards the bridge and observes each child's end. No storage, alarms or `waitUntil`. The executor class has no timer; the retire hook the Durable Object supplies has some (section 7). | `LOADER` only. It refuses to construct if its `env` lacks `LOADER` or holds anything else                                                                        | Stores, secrets, the front's bindings |
+| Child: a Dynamic Worker                                                                                                         | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                                                                                                     | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
 
 Child code is identical for every load of an id. The runner modules, glue, stubs, frame encoder and entry are shipped as
 source strings, with their own entry in `gen/integrity.js` (ADR 0002). Each kind's bundle is a generated module,
@@ -648,7 +655,9 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   ([#414](https://github.com/stackumi/restact-js/pull/414)), W5c
   ([#421](https://github.com/stackumi/restact-js/pull/421)) and W5d
   ([#428](https://github.com/stackumi/restact-js/pull/428), the executor's Durable Object, the retire hook and the wire
-  version). Not exported from the package; the gate (section 11) is closed until W8.
+  version). Not exported from the package at that point; the gate (section 11) is closed until W8.
+- W5e (done, 2026-12-04): the package exports, `defineExecutor` in `src/workerd/executor-script.ts`, the child
+  subpaths and the pack tests. `preempts` stays `false`.
 - W6: core: the additive `tree` option, `fuelClamp` at `invoke.ts:74`, the gate per section 11.
 - W7: spend guards (#317).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.

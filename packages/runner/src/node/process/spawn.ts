@@ -62,15 +62,9 @@ function limitShellText(): string {
 
 const noop = (): void => {};
 
-export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
-  const id = randomBytes(16).toString("hex");
-  const child = childArgv({
-    node: s.launcher.node,
-    root: s.launcher.root,
-    entry: s.host.entry,
-    id,
-  });
-  const input: ShellInput = {
+// What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
+export function shellInputOf(s: SpawnSpec): ShellInput {
+  return {
     mode: s.mode,
     dataBytes: s.dataBytes,
     ...(s.taskLimit === undefined ? {} : { taskLimit: s.taskLimit }),
@@ -81,6 +75,17 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     root: s.launcher.root,
     packageFiles: s.host.packageFiles,
   };
+}
+
+export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
+  const id = randomBytes(16).toString("hex");
+  const child = childArgv({
+    node: s.launcher.node,
+    root: s.launcher.root,
+    entry: s.host.entry,
+    id,
+  });
+  const input = shellInputOf(s);
   const argv = spawnArgv(s.launcher.prefix, limitShellText(), shellArgs(input), child);
   const [file, ...args] = argv;
   if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");

@@ -36,6 +36,7 @@ export type ProcLimits = {
   data: ProcLimit;
   processes: ProcLimit;
   core: ProcLimit;
+  stack: ProcLimit;
   fileSize: ProcLimit;
 };
 export type CgroupMembership = {
@@ -294,6 +295,8 @@ export function parseLimits(text: string): ProcLimits | undefined {
       [slot, unit, name] = ["data", "bytes", "Max data size"];
     else if (line.startsWith("Max core file size "))
       [slot, unit, name] = ["core", "bytes", "Max core file size"];
+    else if (line.startsWith("Max stack size "))
+      [slot, unit, name] = ["stack", "bytes", "Max stack size"];
     else if (line.startsWith("Max processes "))
       [slot, unit, name] = ["processes", "processes", "Max processes"];
     else continue;
@@ -305,9 +308,9 @@ export function parseLimits(text: string): ProcLimits | undefined {
     if (soft === undefined || hard === undefined) return undefined;
     out[slot] = { soft, hard };
   }
-  const { cpu, data, processes, core, fileSize } = out;
-  return cpu && data && processes && core && fileSize
-    ? { cpu, data, processes, core, fileSize }
+  const { cpu, data, processes, core, stack, fileSize } = out;
+  return cpu && data && processes && core && stack && fileSize
+    ? { cpu, data, processes, core, stack, fileSize }
     : undefined;
 }
 

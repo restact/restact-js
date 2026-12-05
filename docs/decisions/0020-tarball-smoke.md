@@ -84,6 +84,10 @@ the billing reason in ADR 0001: a hosted job bills by the rounded-up minute. It 
   once), a failing `pnpm pack` (`pack`, with the package name and its output), a closed stdout or stderr under
   `node:test` (`pnpm pack` and its descendants stopped) and the cooldown copy (a `minimumReleaseAge` without an
   integer fails at `install`; entries after a blank or comment line are kept).
+- Two more must-fail cases cover the JSPI builds the runner now ships (#314 W5e, 2026-12-04): a missing
+  `gen/js_runner_jspi/` module and a missing `gen/wasm_runner_jspi/` module, each at `import`.
+- Two glue-hash must-fail cases: a changed `gen/js_runner.js` and a changed `gen/wasm_runner_jspi/wasm_runner_jspi.js`
+  each fail at `import` with "does not match its hash".
 - A third-party release that is older than the window can turn an unrelated pull request red, because the install
   floats. The failure names the stage and carries pnpm's output.
 - The smoke does not type-check the consumer and runs only on Node and Linux. Other runtimes stay with the runner and

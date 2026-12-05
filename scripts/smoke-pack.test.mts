@@ -151,8 +151,10 @@ test("a missing runner wasm fails", slow, async () => {
 });
 
 // The pair loads lazily, for wasm verbs only, so no verb call would notice it gone. One half per run, so a
-// check that covers only one of the two maps is caught.
-for (const half of ["wasm_compiler", "wasm_runner"]) {
+// check that covers only one of the two maps is caught. The two JSPI builds load only in workerd's child isolate, so
+// again only their hashes show a file gone. The first file of each JSPI map is a conditional-host-import
+// core, hence the wider pattern.
+for (const half of ["wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runner_jspi"]) {
   test(`a missing ${half} module fails`, slow, async () => {
     const bad = rewrite("@restact/runner", (p) => {
       const dir = join(p, "gen", half);
@@ -163,8 +165,20 @@ for (const half of ["wasm_compiler", "wasm_runner"]) {
     await rejectsAt(
       smoke("hono", bad),
       "import",
-      new RegExp(`gen/${half}/${half}\\.core\\d*\\.wasm is missing`),
+      new RegExp(`gen/${half}/${half}\\..*\\.wasm is missing`),
     );
+  });
+}
+
+// A glue .js is checked by hash only: it is not in the per-file maps, and a changed byte still imports.
+for (const glue of ["gen/wasm_runner_jspi/wasm_runner_jspi.js", "gen/js_runner.js"]) {
+  test(`a changed byte in ${glue} fails`, slow, async () => {
+    const bad = rewrite("@restact/runner", (p) => {
+      const file = join(p, glue);
+      assert.ok(existsSync(file), `fixture: the runner tarball has ${glue}`);
+      writeFileSync(file, `${readFileSync(file, "utf8")}\n`);
+    });
+    await rejectsAt(smoke("hono", bad), "import", /does not match its hash/);
   });
 }
 

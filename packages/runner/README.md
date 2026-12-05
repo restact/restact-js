@@ -561,14 +561,15 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 
 ## Runtime matrix
 
-| Driver          | CPU bound                     | Async imports           | Integrity at load | Tested in CI           |
-| --------------- | ----------------------------- | ----------------------- | ----------------- | ---------------------- |
-| Node pool       | `terminate()` at the deadline | yes, through the bridge | yes               | Node 22 and 24         |
-| Node in process | deadline at interrupt ticks   | Node 24 and later       | yes               | Node 22 and 24         |
-| Deno            | deadline at interrupt ticks   | yes                     | yes               | smoke                  |
-| Bun             | deadline at interrupt ticks   | yes                     | yes               | smoke, known gap (#80) |
-| workerd         | platform CPU limit            | yes                     | module names only | smoke                  |
-| browser         | deadline at interrupt ticks   | with JSPI               | yes               | no                     |
+| Driver                  | CPU bound                              | Async imports           | Integrity at load                      | Tested in CI                      |
+| ----------------------- | -------------------------------------- | ----------------------- | -------------------------------------- | --------------------------------- |
+| Node pool               | `terminate()` at the deadline          | yes, through the bridge | yes                                    | Node 22 and 24                    |
+| Node in process         | deadline at interrupt ticks            | Node 24 and later       | yes                                    | Node 22 and 24                    |
+| Deno                    | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
+| Bun                     | deadline at interrupt ticks            | yes                     | yes                                    | smoke, known gap (#80)            |
+| workerd in process      | platform CPU limit                     | yes                     | module names only                      | smoke                             |
+| workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted: #318 |
+| browser                 | deadline at interrupt ticks            | with JSPI               | yes                                    | no                                |
 
 Deno, Bun and browsers use the same clock stubs, so the deadline bounds them too; it is unmeasured there.
 
@@ -591,16 +592,9 @@ tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
-requires `trustedVerbs: true` for an in-process runner. A Dynamic Workers driver for hosted Cloudflare, which would keep
-promise 2 in two parts, is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
-[#314](https://github.com/stackumi/restact-js/issues/314)); its front half, `createWorkerdDriver` in
-`src/workerd/index.ts`, is written, as is the executor script's Durable Object class, `defineExecutor` in
-`src/workerd/durable.ts`, but neither is exported from the package yet, so the workerd row above is still the in-process
-runner. `defineExecutor` takes `{ build, code, verify }`: `verify` runs once at the first admit, and a rejection makes
-every admit answer unavailable with a fixed text, so a front reports a start-failed event. The executor's env must bind
-`LOADER` and nothing else. The front reports `preempts: false` until the hosted contract job passes (ADR 0026
-section 11), and it refuses to construct without exactly one of `externallyContained: true` or `uncontained: true` and
-a `budget`. Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
+requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver keeps promise 2 once the hosted
+contract job passes; it is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in
+process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 
@@ -608,6 +602,116 @@ Deno needs two permissions:
   resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
 - `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
   call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files.
+
+## Hosted Cloudflare
+
+`@restact/runner/workerd` exports `createWorkerdDriver`, the front half of the Dynamic Workers driver
+([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)). `@restact/runner/workerd/executor` exports
+`defineExecutor`, the Durable Object class of the executor script, and
+`@restact/runner/workerd/js-child`, `wr-child` and `cc-child` are the child bundles it loads. Two scripts deploy from
+one installed version, the executor first, because the front's binding names its class. The examples below are
+illustrative. The hosted contract job ([#318](https://github.com/stackumi/restact-js/issues/318)) confirms them on a
+real deploy.
+
+Executor script:
+
+```jsonc
+// wrangler.jsonc, illustrative
+{
+  "name": "restact-executor",
+  "main": "src/executor.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "worker_loaders": [{ "binding": "LOADER" }],
+  // Older wrangler: "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Executor"] }].
+  "exports": { "Executor": { "type": "durable-object", "storage": "sqlite" } }
+}
+```
+
+```js
+// src/executor.js, illustrative
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { defineExecutor } from "@restact/runner/workerd/executor";
+import * as js from "@restact/runner/workerd/js-child";
+import * as wr from "@restact/runner/workerd/wr-child"; // omit with cc to run JS verbs only
+import * as cc from "@restact/runner/workerd/cc-child";
+
+export const Executor = defineExecutor({ DurableObject, RpcTarget, bundles: { js, wr, cc } });
+export default { fetch: () => new Response(null, { status: 404 }) };
+```
+
+The executor script holds the loader and nothing else: give it no route, no variable, no secret and no other binding.
+Its Durable Objects are reachable only through the front's binding. The bundles reach it through the host's bundler,
+which resolves the subpaths through the export map, and `verify()` checks them against the package's integrity map at
+the first admit of each Durable Object and keeps its verdict.
+
+Front Worker:
+
+```jsonc
+// wrangler.jsonc, illustrative
+{
+  "name": "restact-front",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "EXECUTOR", "class_name": "Executor", "script_name": "restact-executor" }
+    ]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "restact", "database_id": "..." }]
+}
+```
+
+```ts
+// src/worker.ts, illustrative: the Hono README's D1 example with the driver as its runner
+import { RpcTarget } from "cloudflare:workers";
+import { createWorkerdDriver } from "@restact/runner/workerd";
+// ... Hono, createCore, restact, d1Store as in packages/hono/README.md
+app.all("/restact/*", (c) => {
+  handler ??= restact(
+    createCore({
+      basePath: "/restact",
+      // Built inside a handler, never at global scope: the probe reads the clock.
+      runner: createWorkerdDriver({
+        executor: c.env.EXECUTOR,
+        RpcTarget,
+        externallyContained: true,
+        budget: { childSecondsPerDay: 3600 }, // validated now; counted once the budget breaker lands (#317)
+      }),
+      trustedVerbs: true, // required until the hosted contract job passes
+      // objects, verbs, artifacts, principal, etagKey as in the Hono README
+    }),
+  );
+  return handler(c);
+});
+```
+
+The driver reports `preempts: false` with `preemptsReason` "the hosted contract job has not passed yet (ADR 0026
+section 11)". `createCore` refuses it unless `trustedVerbs: true`, which asserts that every verb the store can return
+is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contract job
+([#318](https://github.com/stackumi/restact-js/issues/318)); that is a release item, not a limit of the driver.
+Self-hosted workerd and `wrangler dev` have no untrusted path until
+[#319](https://github.com/stackumi/restact-js/issues/319) (a release item).
+
+The driver runs on hosted Cloudflare. A local workerd or `wrangler dev` process ends on the first anonymous call
+([#483](https://github.com/stackumi/restact-js/issues/483)): an anonymous caller runs at the first isolate level, whose
+retire hook calls `abortIsolate`, and that ends the local process. A call with a tenant `tree` does not, unless `freshIsolatePerCall: true`
+puts every call at the first level. Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran) with a
+`start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
+`driver.verify()`, are planned ([#449](https://github.com/stackumi/restact-js/issues/449)).
+
+What refuses a wrong setup:
+
+| Mistake                                                    | What happens                                                                           |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `defineExecutor` without the bases, or a bad `bundles` map | `TypeError` at the executor's module scope; the deploy fails to start                  |
+| A variable, secret or other binding on the executor        | the constructor throws; the front answers `unavailable` with a `start-failed` event    |
+| A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
+| Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
+| Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
+| `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |
 
 ## Limits and memory
 

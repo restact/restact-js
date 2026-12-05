@@ -1456,6 +1456,12 @@
           "hard": {
             "$big": "32"
           }
+        },
+        "stack": {
+          "soft": {
+            "$big": "8388608"
+          },
+          "hard": "unlimited"
         }
       }
     },
@@ -1505,6 +1511,12 @@
           "hard": {
             "$big": "32"
           }
+        },
+        "stack": {
+          "soft": {
+            "$big": "8388608"
+          },
+          "hard": "unlimited"
         }
       }
     },
@@ -1518,7 +1530,8 @@
         "Max data size             1234567890123456     18446744073709551615 bytes     ",
         "Max file size             unlimited            unlimited            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": {
         "cpu": {
@@ -1554,6 +1567,12 @@
           "hard": {
             "$big": "32"
           }
+        },
+        "stack": {
+          "soft": {
+            "$big": "8388608"
+          },
+          "hard": "unlimited"
         }
       }
     },
@@ -1604,6 +1623,12 @@
           "hard": {
             "$big": "32"
           }
+        },
+        "stack": {
+          "soft": {
+            "$big": "8388608"
+          },
+          "hard": "unlimited"
         }
       }
     },
@@ -1617,7 +1642,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1631,7 +1657,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1645,7 +1672,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             -1                   32                   processes "
+        "Max processes             -1                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1659,7 +1687,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             +5                   32                   processes "
+        "Max processes             +5                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1673,7 +1702,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             0x20                 32                   processes "
+        "Max processes             0x20                 32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1687,7 +1717,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             032                  32                   processes "
+        "Max processes             032                  32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1701,7 +1732,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max core file size        0                    0                    bytes     ",
         "Max processes             32                   32                   processes ",
-        "Max data size             18446744073709551616 1                    bytes     "
+        "Max data size             18446744073709551616 1                    bytes     ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1715,7 +1747,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max core file size        0                    0                    bytes     ",
         "Max processes             32                   32                   processes ",
-        "Max data size             1234567890123456789011                    bytes     "
+        "Max data size             1234567890123456789011                    bytes     ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1729,7 +1762,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1743,7 +1777,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1757,7 +1792,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max core file size        0                    0                    bytes     ",
         "Max processes             32                   32                   processes ",
-        "Max data size             1                    1                    "
+        "Max data size             1                    1                    ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1771,7 +1807,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1785,7 +1822,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                                        processes "
+        "Max processes             32                                        processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1799,7 +1837,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32 32 32 processes"
+        "Max processes             32 32 32 processes",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1814,7 +1853,8 @@
         "Max file size             unlimited            unlimited            bytes     ",
         "Max data size             402653184            402653184            bytes     ",
         "Max core file size        0                    0                    bytes     ",
-        "Max processes             32                   32                   processes "
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     "
       ],
       "expect": "undefined"
     },
@@ -1898,6 +1938,259 @@
       "label": "P06",
       "parser": "parseLimits",
       "text": "hello\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-stack-both-bytes",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              8388608              bytes     "
+      ],
+      "expect": {
+        "cpu": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "402653184"
+          },
+          "hard": {
+            "$big": "402653184"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        },
+        "stack": {
+          "soft": {
+            "$big": "8388608"
+          },
+          "hard": {
+            "$big": "8388608"
+          }
+        }
+      }
+    },
+    {
+      "id": "limits-stack-unlimited-both",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            unlimited            unlimited            bytes     "
+      ],
+      "expect": {
+        "cpu": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "402653184"
+          },
+          "hard": {
+            "$big": "402653184"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        },
+        "stack": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        }
+      }
+    },
+    {
+      "id": "limits-stack-ci-runner",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            16777216             unlimited            bytes     "
+      ],
+      "expect": {
+        "cpu": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "402653184"
+          },
+          "hard": {
+            "$big": "402653184"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        },
+        "stack": {
+          "soft": {
+            "$big": "16777216"
+          },
+          "hard": "unlimited"
+        }
+      }
+    },
+    {
+      "id": "limits-stack-non-number",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            abc                  unlimited            bytes     "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-stack-hard-non-number",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              abc                  bytes     "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-stack-wrong-unit",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            seconds   "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-stack-unit-column-missing",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-stack-duplicate-row",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max stack size            8388608              unlimited            bytes     "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-stack-row-absent",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max nice priority         0                    0                    "
+      ],
       "expect": "undefined"
     },
     {

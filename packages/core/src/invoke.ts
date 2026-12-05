@@ -748,7 +748,10 @@ async function runFrame(
   const s =
     recorded ||
     (shaped
-      ? settle({ code: e.code as string, message: e.message as string, minted: e.minted === true })
+      ? settle(
+          { code: e.code as string, message: e.message as string, minted: e.minted === true },
+          ctx.webhooks !== undefined,
+        )
       : settle({ code: "host-error", message: "", minted: true }));
   // A runner that stopped at the request deadline (a queued or running call its signal ended) is the deadline's 504.
   if (s.code === "timeout" && ctx.dl.expired()) return requestTimeout();

@@ -24,6 +24,7 @@ import { checkSecrets } from "./secrets.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import { checkWebhooks } from "./webhookDeploy.ts";
 import {
   applyScope,
   readWriteScope,
@@ -380,6 +381,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
 
+  const webhooks =
+    opts.webhooks === undefined
+      ? undefined
+      : checkWebhooks(
+          opts.webhooks,
+          { httpVerbs: http !== undefined, secrets: secrets !== undefined },
+          MAX_INPUT,
+        );
+
   const m: unknown = opts.mcp;
   if (
     m !== undefined &&
@@ -466,6 +476,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     ...(http ? { http } : {}),
+    ...(webhooks ? { webhooks } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
     maxTreeLogBytes,

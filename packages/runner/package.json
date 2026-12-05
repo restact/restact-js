@@ -56,6 +56,26 @@
     "./contract": {
       "types": "./dist/contract/index.d.ts",
       "default": "./dist/contract/index.js"
+    },
+    "./workerd": {
+      "types": "./dist/workerd/index.d.ts",
+      "default": "./dist/workerd/index.js"
+    },
+    "./workerd/executor": {
+      "types": "./dist/workerd/executor-script.d.ts",
+      "default": "./dist/workerd/executor-script.js"
+    },
+    "./workerd/js-child": {
+      "types": "./gen/workerd/js-child.d.ts",
+      "default": "./gen/workerd/js-child.js"
+    },
+    "./workerd/wr-child": {
+      "types": "./gen/workerd/wr-child.d.ts",
+      "default": "./gen/workerd/wr-child.js"
+    },
+    "./workerd/cc-child": {
+      "types": "./gen/workerd/cc-child.d.ts",
+      "default": "./gen/workerd/cc-child.js"
     }
   }
 }

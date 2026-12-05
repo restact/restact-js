@@ -152,7 +152,7 @@ export async function checkReference(
 
 // The routes a `verifiers` member lists for this owner, or undefined when it does not list this route. A member that
 // does not parse lists nothing.
-function verifiersOf(
+export function verifiersOf(
   member: Json | undefined,
   route: string,
   owner: string | null,

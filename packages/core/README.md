@@ -25,7 +25,8 @@ bind, and `object-data-access`, `object-cas` and `object-remove` under the full 
 granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
-option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see [Presentation verbs](#presentation-verbs)); `caller-identity`, `identity-subject-kind`
+option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see
+[Presentation verbs](#presentation-verbs)); `caller-identity`, `identity-subject-kind`
 and `caller-groups` with the [`identity`](#caller-identity) option, `identity-real` with `discloseRealIdentity`, and
 `object-set-subject` with the `identity` option under the full tier; `secrets-management` with the `secrets` option;
 nothing the core refuses),
@@ -887,7 +888,13 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 
 ### Presentation verbs
 
-A verb whose declared `produces` has the essence `application/vnd.restact.ui+json` (case and parameters ignored), whose stored kind is `function` and whose name is not an accessor or lifecycle-hook name, carries `"role": "view"` in its discovery entry, which `meta` and the MCP verb listing share. A stored `kind=action` record with that `produces` gets no role. The core serves the verb's output as any other `produces` and ships no renderer. A deploy with that `produces` and an effective kind of `action` is `400` `invalid-input` naming `produces`, and nothing is stored. A deploy of an HTTP verb counts as a function.
+A verb whose declared `produces` has the essence `application/vnd.restact.ui+json` (case and parameters ignored), whose
+stored kind is `function` and whose name is not an accessor or lifecycle-hook name, carries `"role": "view"` in its
+discovery entry, which `meta` and the MCP verb listing share. The role is computed; a stored `role` is never shown. A
+stored `kind=action` record with that `produces`, however it came to be stored, gets no role. The core serves the
+verb's output as any other `produces` and ships no renderer. A deploy of kind `action`, named or by default, whose
+`produces` or any `http_produces` entry has that essence is `400` `invalid-input` naming the parameter that carried
+it, and nothing is stored. An HTTP verb keeps its deployed kind, so an HTTP action is refused too.
 
 ### Deploy parameters
 

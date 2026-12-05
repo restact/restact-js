@@ -250,7 +250,16 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
   const eff = effectiveGrants(h, ctx.grants);
   // Copied key by key, so a throwing `httpVerb` getter is never read here (listedTo and runVerb hold such a record).
   const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
-  const taken = ["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"];
+  // `role` is only ever computed, so a stored one never passes through.
+  const taken = [
+    "httpVerb",
+    "grants",
+    "world",
+    "imports",
+    "capabilities",
+    "requiresFeatures",
+    "role",
+  ];
   const rest = Object.fromEntries(
     Object.keys(h.declarations)
       .filter((k) => !taken.includes(k))
@@ -1091,9 +1100,14 @@ async function modules(
   const http = httpDeclaration(ctx, q, produces);
   if (http instanceof Response) return http;
   if (http) decl.httpVerb = http;
-  // The effective kind: an HTTP verb is a function whatever kind was asked for. Essence closes case and parameters.
-  if (produces && essence(produces) === UI_TYPE && kind !== "function" && !http) {
-    return bad("produces", `parameter produces ${UI_TYPE} needs kind=function`);
+  // Only a function may send the UI type, in produces or in any http_produces entry; essence closes case and
+  // parameter bypasses.
+  if (kind !== "function") {
+    const sends = (t: string) => essence(t) === UI_TYPE;
+    const carrier = produces && sends(produces) ? "produces" : undefined;
+    const extra = q.get("http_produces")?.split(",").some(sends) ? "http_produces" : undefined;
+    const named = carrier ?? extra;
+    if (named) return bad(named, `parameter ${named} ${UI_TYPE} needs kind=function`);
   }
   const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
   if (hook instanceof Response) return hook;

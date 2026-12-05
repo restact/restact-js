@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-08, approved by Chris.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment at the end.
 
+Amended 2026-12-04 for #499 (Chris): the Node 24 run is a job of its own, beside the coverage run.
+
 ## Context
 
 restact-js runs untrusted verbs (QuickJS compiled to wasm, restactd's `js_runner.wasm`) for untrusted callers,
@@ -22,8 +24,9 @@ Node:
   floor fails on a developer's machine first.
 - CI runs the test step under Node 22 and again under Node 24. That is not one check run twice: wasm
   compilation, worker `terminate()` and JSPI are engine behaviour that differs between majors, and the pool's
-  deadline depends on them. Both runs are steps in one job, not a matrix, because hosted jobs bill by the
-  rounded-up minute each and two sub-minute jobs would cost double for the same coverage.
+  deadline depends on them. The Node 22 run (with coverage) is in the `ci` job and the Node 24 run is the
+  `test-node24` job, side by side. Each takes about 16 minutes on a hosted runner, so in one job they came close
+  to the timeout; as two jobs the rounding to the billed minute and the second setup add about two minutes in all.
 
 Packages, build and tests:
 
@@ -86,7 +89,9 @@ security updates for those two packages on. Actions are pinned by commit SHA wit
 - Vitest or Jest: a dependency tree for what node:test already does.
 - ESLint, typescript-eslint and Prettier: more packages, and typescript-eslint does not support TS 7 yet.
 - A Node 20 floor: no unflagged type stripping, and Node 20 reached end of life on 2026-04-30.
-- A CI matrix over Node versions: twice the billed minutes for the same two runs.
+- Both runs as steps of one job: about 31 minutes in series, close to any timeout that still catches a hang.
+- A matrix over Node versions: the Node 22 leg also carries the lint, pack and runtime smokes, so the two legs
+  are not the same job; two named jobs say so.
 - arc-light now: one shared CPU under real-time deadline tests.
 
 ## Consequences

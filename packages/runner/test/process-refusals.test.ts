@@ -1133,9 +1133,9 @@ describe("6b.O02 task-limit names a limit too low for Node's threads as one poss
   });
 });
 
-// A sysctl the host could not read is told as such: the Cause says so and does not claim the host wrote a 1 (review
-// round 1, S3). The full texts are in their own file, because the main golden file holds one sample a code.
-describe("6b.O02 an unreadable AppArmor or user-namespace setting is told as unreadable", () => {
+// A sysctl the host could not read is told as such: the Cause says so and does not claim the host wrote a 1. The full
+// texts are in their own file, because the main golden file holds one sample a code.
+describe("6b.O03 an unreadable AppArmor or user-namespace setting is told as unreadable", () => {
   const variants = JSON.parse(
     readFileSync(
       new URL("./fixtures/process/refusal-texts-unreadable.json", import.meta.url),

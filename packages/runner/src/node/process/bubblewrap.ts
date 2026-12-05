@@ -24,8 +24,8 @@ const LAYOUT_PATHS = ["/usr/bin", "/usr/lib", "/usr/lib64", "/bin", "/lib", "/li
 const REAL_LAYOUT_IO: LayoutIo = { lstat: lstatSync, readlink: (p) => readlinkSync(p, "utf8") };
 
 /**
- * The six system paths as lstat and readlink read them, each once. A link is never followed: its target text is what the
- * argv remakes. A read that cannot say what a path is gives "other", which the layout judgement refuses.
+ * The six system paths as lstat and readlink read them, each once. A link is never followed: its target text is what
+ * the argv remakes. A read that cannot say what a path is gives "other", which the layout judgement refuses.
  */
 export function readSystemLayout(io: LayoutIo = REAL_LAYOUT_IO): SystemLayout {
   return LAYOUT_PATHS.map((path) => {
@@ -185,11 +185,13 @@ export function makeProbeIo(
           child.stderr?.destroy();
         };
         child.on("error", (e) => {
-          if (done) return;
+          // A kill refused with EPERM errors while the child runs; the grace timer settles that run as timed out.
+          if (done || timedOut) return;
           stop();
           reject(e);
         });
-        if (child.stdout === null || child.stderr === null) return;
+        // Node leaves both streams undefined when the spawn got no descriptors; the queued 'error' settles the run.
+        if (!child.stdout || !child.stderr) return;
         const keep = (into: Buffer[]) => {
           let n = 0;
           return (c: Buffer) => {
@@ -223,7 +225,8 @@ export function makeProbeIo(
             finish();
           }, graceMs);
         }, limits.timeoutMs);
-        // The process is reaped at 'exit'; its pipes may stay open in a grandchild, so the result does not wait for them past it.
+        // The process is reaped at 'exit'; its pipes may stay open in a grandchild, so the result does not wait for
+        // them past it.
         child.on("exit", (status, signal) => {
           exit = { status, signal };
           setImmediate(finish);

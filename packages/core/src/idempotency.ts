@@ -294,7 +294,7 @@ export function commitClaim(
   };
   if (sizeOf(result) > c.maxResultBytes) return releaseClaim(c, h);
   return bounded((signal) =>
-    c.ledger.accept("idempotency", h.scope, h.holder, Date.now(), h.retainUntil, result, {
+    c.ledger.accept("idempotency", h.scope, h.holder, Date.now(), h.retainUntil, c.caps, result, {
       signal,
     }),
   );
@@ -305,12 +305,14 @@ const retainAtAccept = (h: Held, now = Date.now()) =>
 
 // A webhook delivery's claim keeps no result (ADR 0032 section 6).
 export function acceptClaim(
-  c: { ledger: RequestLedger },
+  c: { ledger: RequestLedger; caps: LedgerCaps },
   h: Held,
   kind: LedgerKind,
 ): Promise<void> {
   return bounded((signal) =>
-    c.ledger.accept(kind, h.scope, h.holder, Date.now(), retainAtAccept(h), undefined, { signal }),
+    c.ledger.accept(kind, h.scope, h.holder, Date.now(), retainAtAccept(h), c.caps, undefined, {
+      signal,
+    }),
   );
 }
 

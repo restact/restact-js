@@ -15,8 +15,6 @@ type Entry = {
   leaseUntil: number;
   retainUntil: number;
   bytes: number;
-  // The total byte cap the claim carried, which accept judges the stored total against.
-  totalBytes: number;
   result: LedgerReplay | undefined;
 };
 
@@ -112,18 +110,17 @@ export function memoryLedger(): RequestLedger {
         leaseUntil: c.leaseUntil,
         retainUntil: c.retainUntil,
         bytes: c.reserveBytes,
-        totalBytes: caps.totalBytes,
         result: undefined,
       });
       return { state: "claimed" };
     },
-    accept(kind, scope, holder, now, retainUntil, result) {
+    accept(kind, scope, holder, now, retainUntil, caps, result) {
       // Live means unexpired and unlapsed, so a holder past its lease cannot add an entry the caps no longer count.
       const e = entries.get(at(kind, scope));
       if (e === undefined || e.done || e.holder !== holder || !live(e, now)) return false;
       const size = sizeOf(result);
       // The claim is not stored yet, so the stored total excludes it. A result that no longer fits frees the key.
-      if (totals(now, kind, e.owner).tb + size > e.totalBytes) {
+      if (totals(now, kind, e.owner).tb + size > caps.totalBytes) {
         entries.delete(at(kind, scope));
         return false;
       }

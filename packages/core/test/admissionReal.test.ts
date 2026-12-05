@@ -38,6 +38,24 @@ describe("admission on the real pool", () => {
     }
   });
 
+  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", {
+    todo: "open: the default size of 2 lets two calls hold the pool, and admission's shares do not bound them; closing it needs fair queueing per caller in the scheduler or a larger default size",
+  }, async () => {
+    const pool = await makePool();
+    try {
+      const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
+      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
+      await put(r, "up:v", { src: verb("return 'up'") });
+      const spins = [0, 1].map(() => r.call("POST", "/spin:v", { as: "mallory", body: "x" }));
+      await new Promise((f) => setTimeout(f, 500));
+      const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
+      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      await Promise.all(spins);
+    } finally {
+      await pool.close();
+    }
+  });
+
   it("calls: 2 on a real pool: a third concurrent call from one caller is 429 while a second caller is served", async () => {
     // Two of alice's calls and bob's one are three flat calls at once.
     const pool = await makePool({ size: 3 });

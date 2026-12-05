@@ -269,7 +269,7 @@ async function answerMessage(
       ) {
         return fail(id, -32602, "Invalid params");
       }
-      // Decided before authentication and before the schema check, as HTTP decides it before its 401.
+      // Decided after authentication, which came before the body was read, and before the schema check.
       let scope: WriteScope | undefined;
       if (ctx.scopeField !== null) {
         const detail = params.name === "invoke_verb" ? undefined : SCOPE_DETAIL.mcpTool;

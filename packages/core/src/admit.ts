@@ -182,6 +182,9 @@ export function refusalResponse(r: Refusal, root: boolean): Response {
   );
 }
 
+// The answers chargedRead made, so a caller can tell a refusal that already says "nothing ran" from a read's own failure.
+export const chargedRefusals = new WeakSet<Response>();
+
 // A body read charged chunk by chunk: the read stops at the first chunk that does not fit.
 export function chargedRead(slot: Slot | undefined) {
   if (!slot) return undefined;
@@ -189,6 +192,9 @@ export function chargedRead(slot: Slot | undefined) {
   return (chunk: Uint8Array): Response | undefined => {
     read += chunk.byteLength;
     const r = slot.need(read);
-    return r ? refusalResponse(r, true) : undefined;
+    if (!r) return undefined;
+    const res = refusalResponse(r, true);
+    chargedRefusals.add(res);
+    return res;
   };
 }

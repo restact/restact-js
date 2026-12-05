@@ -161,13 +161,13 @@ a body with none is charged as it arrives and the read stops at the first chunk 
 limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
 `detail` is the signal. The details name no principal and no figure.
 
-**Sizing.** Set the runner's `maxWorkers`, or `maxProcesses` for the process executor, to `calls` for each caller that
+**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each caller that
 may run at once, plus 1, and count the anonymous bucket as a caller on a host with a principal provider. At the defaults
-that is 17 for one identified caller beside anonymous callers and 25 for two. The pool's default of 9 lets one caller
-and the anonymous bucket together hold every executor, so size it up where several callers run deep trees. On the thread pool, calls
-that compose nothing run `size` at a time (2 by default) and `maxWorkers` only lets a composing tree's waiting parents
-go beyond that, so raise `size` to the same figure too, or admitted calls queue behind each other and an identified
-caller's call can wait out its deadline. A host with `admission: false` sizes at about 8 per concurrent tree, as before.
+that is 17 for one identified caller beside anonymous callers and 25 for two. `maxWorkers`, or `maxProcesses` for the
+process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds what a caller may
+hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold every running
+place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A host with
+`admission: false` sizes at about 8 per concurrent tree.
 
 The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
 bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core
@@ -1228,7 +1228,7 @@ own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server 
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
 stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
-receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` as [Admission](#admission) says.
+receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size the pool's `size` and `maxWorkers` as [Admission](#admission) says.
 
 Every frame of a tree counts as one call against its root caller's `calls` limit, so a `calls` below 8 caps the depth
 of a chain: with `calls: 4`, a chain whose fifth frame is called gets `429` (`quota`) at that frame, where the depth

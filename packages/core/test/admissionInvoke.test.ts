@@ -138,6 +138,24 @@ describe("the body is charged before it is read (R6, R8)", () => {
     assert.equal((await post(r, "k:v", "alice", new Uint8Array(12 * MiB))).status, 200);
   });
 
+  it("a body with no declared length that the server's room cannot hold is 503 with the nothing-ran clause once", async (t) => {
+    const r = arig({ admission: tight() });
+    t.after(() => r.stub.h.release());
+    await okVerb(r);
+    const held = post(r, "k:v", "alice", new Uint8Array(8 * MiB));
+    await until(() => r.stub.h.entered === 1, "alice's call held");
+    const four = () => new Uint8Array(4 * MiB);
+    // 8 + 4 + 4 fills the server's 16 MiB; bob's third chunk does not fit, part-way through the read.
+    const res = await send(r, "k:v", spyBody([four(), four(), four(), four()]).body, {
+      "x-as": "bob",
+    });
+    const b = await refusedRoot(res, 503, "unavailable");
+    assert.equal(String(b.detail).split(NOTHING_RAN).length - 1, 1, String(b.detail));
+    assert.equal(r.stub.h.entered, 1, "nothing ran");
+    r.stub.h.release();
+    assert.equal((await held).status, 200);
+  });
+
   it("a declared Content-Length over the 12 MiB input cap is 413 and the body is not read", async () => {
     const r = arig({ admission: adm(), hold: false });
     await okVerb(r);

@@ -1,4 +1,12 @@
-import { type Cell, chargedRead, enter, openCell, refusalResponse, type Slot } from "./admit.ts";
+import {
+  type Cell,
+  chargedRead,
+  chargedRefusals,
+  enter,
+  openCell,
+  refusalResponse,
+  type Slot,
+} from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
@@ -628,7 +636,11 @@ async function frameBody(
   // An adopted slot's bytes are the request's, already counted.
   const owned = slot !== undefined && slot === hold.slot;
   let input = await o.input(owned ? chargedRead(slot) : undefined);
-  if (input instanceof Response) return input;
+  if (input instanceof Response) {
+    // A charged read's refusal already says nothing ran; a root labels no answer twice.
+    if (root && chargedRefusals.has(input)) st.done = true;
+    return input;
+  }
   if (input === null) return problem(413, "payload-too-large");
   if (owned && slot) {
     const r = slot.need(input.length);

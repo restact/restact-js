@@ -9,6 +9,9 @@ import { adm } from "./admission.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
+// The rig knows alice, bob and carol by name; any other subject is passed as the JSON the rig's provider reads.
+const who = (sub: string) => JSON.stringify({ sub });
+
 describe("admission on the real pool", () => {
   it("twelve concurrent anonymous spinning calls on a pool sized for them: eight run, four are 429 quota, and an identified caller still gets an executor (#301)", async () => {
     // Flat calls run `size` at a time (the default is 2); `maxWorkers` only lets a composing tree's blocked parents
@@ -22,7 +25,11 @@ describe("admission on the real pool", () => {
       // The refused four answer at once; the admitted eight spin until their wall.
       await new Promise((f) => setTimeout(f, 1500));
       const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
-      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      assert.equal(
+        alice.status,
+        200,
+        `an identified caller still gets an executor: ${alice.status}`,
+      );
       assert.equal(await alice.text(), "up");
       const answers = await Promise.all(spins);
       const refused = answers.filter((x) => x.status === 429);
@@ -38,19 +45,63 @@ describe("admission on the real pool", () => {
     }
   });
 
-  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", {
-    todo: "open: the default size of 2 lets two calls hold the pool, and admission's shares do not bound them; closing it needs fair queueing per caller in the scheduler or a larger default size",
-  }, async () => {
+  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", async () => {
+    // Both spins are one key, so the second place is alice's; she answers while both spins are still running.
     const pool = await makePool();
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
       await put(r, "up:v", { src: verb("return 'up'") });
-      const spins = [0, 1].map(() => r.call("POST", "/spin:v", { as: "mallory", body: "x" }));
+      const ends: number[] = [];
+      const spins = [0, 1].map(() =>
+        r
+          .call("POST", "/spin:v", { as: who("mallory"), body: "x" })
+          .finally(() => ends.push(performance.now())),
+      );
       await new Promise((f) => setTimeout(f, 500));
       const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
-      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      assert.equal(
+        alice.status,
+        200,
+        `an identified caller still gets an executor: ${alice.status}`,
+      );
+      // A first-in first-out queue answers her only after a spin's wall; a key's share leaves her a place at once.
+      assert.equal(ends.length, 0, "alice was answered while neither spin had ended");
       await Promise.all(spins);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("two callers each sending two spinning calls at the default pool size: an identified caller is served before either second spin ends (#301)", async () => {
+    // One place per key, so mallory and eve hold the pool with one spin each and queue their second; alice's key has not
+    // run, so she goes ahead of both queued spins.
+    const pool = await makePool();
+    try {
+      const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
+      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
+      await put(r, "up:v", { src: verb("return 'up'") });
+      const ends: number[] = [];
+      const spin = (as: string) =>
+        r
+          .call("POST", "/spin:v", { as: who(as), body: "x" })
+          .finally(() => ends.push(performance.now()));
+      const spins = [spin("mallory"), spin("eve"), spin("mallory"), spin("eve")];
+      await new Promise((f) => setTimeout(f, 300));
+      const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
+      const aliceEnd = performance.now();
+      assert.equal(
+        alice.status,
+        200,
+        `an identified caller still gets an executor: ${alice.status}`,
+      );
+      await Promise.all(spins);
+      const sorted = [...ends].sort((x, y) => x - y);
+      assert.equal(sorted.length, 4);
+      assert.ok(
+        aliceEnd < (sorted[2] as number),
+        "alice was answered before either second spin ended",
+      );
     } finally {
       await pool.close();
     }

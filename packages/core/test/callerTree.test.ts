@@ -1,0 +1,340 @@
+// The caller tree on every driver call (restact-js #301, ADR 0023 amendment): the core hands the runner who the call is
+// for, so the scheduler can share places between callers. The runner here only records; what it does with the tree is
+// the runner's own suite.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { composeStub, prog, type Step } from "./compose.helpers.ts";
+import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { deploy } from "./deploy.helpers.ts";
+import { BASE } from "./helpers.ts";
+import { put } from "./invoke.helpers.ts";
+import { deployWasm, fakeWasm, steerStore } from "./wasm.helpers.ts";
+import { dep, KEY, PATH, putRef, whRig } from "./webhook.helpers.ts";
+import { signed } from "./webhookDelivery.helpers.ts";
+
+const BODY = new Uint8Array([0x7b, 0x7d]);
+
+type Tree = { token: string; tenant: string; nested?: boolean };
+const treeOf = (opts: unknown) => (opts as { tree?: Tree }).tree;
+const sub = (s: string) => JSON.stringify({ sub: s });
+const TENANT = /^[0-9a-f]{32}$/;
+
+// A runner that advertises composition and carries a validate and a wasm driver, each recording what it was given.
+function treeRig(o: { admission?: unknown; configured?: boolean; mcp?: true } = {}) {
+  const w = fakeWasm();
+  const validated: { opts: unknown }[] = [];
+  const store = steerStore();
+  const runner = Object.assign(composeStub(), {
+    preempts: true,
+    httpFrames: true,
+    heapCap: true,
+    wasmVerbs: w,
+    validate(_src: string, opts?: unknown) {
+      validated.push({ opts });
+      return Promise.resolve({ ok: true as const });
+    },
+  });
+  const r = rig({
+    httpVerbs: {},
+    runner,
+    artifacts: store.wrap,
+    ...(o.admission === undefined ? {} : { admission: o.admission }),
+    ...(o.configured === undefined ? {} : { configured: o.configured }),
+    ...(o.mcp ? { mcp: true as const } : {}),
+  });
+  return Object.assign(r, { w, validated, store, runner, stub: runner });
+}
+type TRig = ReturnType<typeof treeRig>;
+
+const post = (
+  r: Rig,
+  route: string,
+  as: string | null = "alice",
+  headers: Record<string, string> = {},
+) => r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x", headers });
+const ok = (r: Rig, route = "k:v") => put(r, route, { src: prog(["out", "ok"]) });
+// The tree of the nth runner call, which the test insists exists so a missing call cannot pass as a missing tree.
+const nth = (r: TRig, n: number) => {
+  const c = r.stub.calls[n];
+  assert.ok(c, `the runner took call ${n}`);
+  return treeOf(c.opts);
+};
+// The first n runner calls' trees, in the order the runner took them.
+function take(r: TRig, n: 2): [Tree, Tree];
+function take(r: TRig, n: 3): [Tree, Tree, Tree];
+function take(r: TRig, n: 4): [Tree, Tree, Tree, Tree];
+function take(r: TRig, n: number): Tree[] {
+  return Array.from({ length: n }, (_, i) => needTree(nth(r, i), `call ${i}`));
+}
+const needTree = (t: Tree | undefined, what: string): Tree => {
+  assert.ok(t, `${what} carries a tree`);
+  return t;
+};
+
+describe("an invocation's tree: the root caller", () => {
+  it("an anonymous caller on a host with a provider is tenant anon, with a token and no nested", async () => {
+    const r = treeRig();
+    await ok(r);
+    r.stub.calls.length = 0;
+    assert.equal((await post(r, "k:v", null)).status, 200);
+    assert.equal(r.stub.calls.length, 1);
+    const t = needTree(nth(r, 0), "the root call");
+    assert.equal(t.tenant, "anon");
+    assert.equal(typeof t.token, "string");
+    assert.ok(t.token.length >= 1 && t.token.length <= 128, "a token of 1 to 128 characters");
+    assert.equal(t.nested, undefined, "a root is not nested");
+  });
+
+  it("a verified caller's tenant is 32 lowercase hex characters, and a root is not nested", async () => {
+    const r = treeRig();
+    await ok(r);
+    r.stub.calls.length = 0;
+    assert.equal((await post(r, "k:v", "alice")).status, 200);
+    const t = needTree(nth(r, 0), "the root call");
+    assert.match(t.tenant, TENANT);
+    assert.equal(t.nested, undefined);
+  });
+
+  it("one subject keeps one tenant and gets a new token per request; two subjects get different tenants", async () => {
+    const r = treeRig();
+    await ok(r);
+    r.stub.calls.length = 0;
+    for (const who of ["alice", "alice", "bob"]) await post(r, "k:v", who);
+    const [a1, a2, b1] = take(r, 3);
+    assert.equal(a1.tenant, a2.tenant, "the same subject, the same tenant");
+    assert.notEqual(a1.token, a2.token, "a new token per request");
+    assert.notEqual(a1.tenant, b1.tenant, "two subjects, two tenants");
+  });
+
+  it("the subject string appears nowhere in the tree, and a subject named anon does not get the anonymous tenant", async () => {
+    const r = treeRig();
+    await ok(r);
+    r.stub.calls.length = 0;
+    await post(r, "k:v", sub("mallory@example.com"));
+    await post(r, "k:v", sub("anon"));
+    await post(r, "k:v", null);
+    const [mail, named, anonymous] = take(r, 3);
+    assert.doesNotMatch(JSON.stringify(mail), /mallory|example/i, "no subject text in the tree");
+    assert.equal(anonymous.tenant, "anon");
+    assert.notEqual(named.tenant, "anon", "a verified subject never shares the anonymous tenant");
+    assert.match(named.tenant, TENANT);
+  });
+
+  it("no principal provider (an open host): no tree, so the runner keeps first-in first-out", async () => {
+    const r = treeRig({ configured: false });
+    await ok(r);
+    r.stub.calls.length = 0;
+    assert.equal((await post(r, "k:v", null)).status, 200);
+    assert.equal(r.stub.calls.length, 1, "the runner was reached");
+    assert.equal(nth(r, 0), undefined);
+  });
+
+  it("admission: false with a provider still passes the tree", async () => {
+    const r = treeRig({ admission: false });
+    await ok(r);
+    r.stub.calls.length = 0;
+    await post(r, "k:v", "alice");
+    await post(r, "k:v", null);
+    assert.match(needTree(nth(r, 0), "alice's call").tenant, TENANT);
+    assert.equal(needTree(nth(r, 1), "the anonymous call").tenant, "anon");
+  });
+});
+
+describe("the token is the server's, never the request's", () => {
+  // A caller who could repeat one token would hold the scheduler's per-key cap open for every call under it.
+  const ids = ["x-request-id", "x-correlation-id", "request-id", "traceparent", "idempotency-key"];
+  it("two concurrent requests from one caller that send the same id header get different tokens, and neither is the sent value", async () => {
+    const r = treeRig();
+    await ok(r);
+    r.stub.calls.length = 0;
+    const SAME = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const headers = Object.fromEntries(ids.map((h) => [h, SAME]));
+    const res = await Promise.all([0, 1].map(() => post(r, "k:v", "alice", headers)));
+    assert.deepEqual(
+      res.map((x) => x.status),
+      [200, 200],
+    );
+    assert.equal(r.stub.calls.length, 2);
+    const [t1, t2] = take(r, 2);
+    assert.notEqual(t1.token, t2.token);
+    for (const t of [t1, t2]) {
+      assert.ok(!t.token.includes(SAME) && !SAME.includes(t.token), "the token is not the sent id");
+    }
+  });
+
+  it("two /mcp tools/call requests that use the same JSON-RPC id get different tokens", async () => {
+    const r = treeRig({ mcp: true });
+    await ok(r);
+    r.stub.calls.length = 0;
+    const call = () =>
+      r.core.fetch(
+        new Request(`http://localhost${BASE}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-as": "alice" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            method: "tools/call",
+            params: { name: "invoke_verb", arguments: { route: "k:v" } },
+          }),
+        }),
+        {},
+        null,
+      );
+    await Promise.all([call(), call()]);
+    assert.equal(r.stub.calls.length, 2, "both tools/call requests ran");
+    const [t1, t2] = take(r, 2);
+    assert.match(t1.tenant, TENANT, "the facet passes the caller's tree");
+    assert.equal(t1.tenant, t2.tenant);
+    assert.notEqual(t1.token, t2.token);
+  });
+});
+
+describe("a composed child's tree", () => {
+  it("is the root's token and tenant with nested: true, at every depth; the root is not nested", async () => {
+    const r = treeRig();
+    const step = (to: string): Step[] => [["call", to]];
+    await put(r, "a:v", { src: prog(...step("b:v")), query: "calls=b%3Av" });
+    await put(r, "b:v", { src: prog(...step("c:v")), query: "calls=c%3Av" });
+    await ok(r, "c:v");
+    r.stub.calls.length = 0;
+    assert.equal((await post(r, "a:v", "alice")).status, 200);
+    assert.equal(r.stub.calls.length, 3, "three frames reached the runner");
+    const [root, child, grandchild] = take(r, 3);
+    assert.equal(root.nested, undefined);
+    assert.match(root.tenant, TENANT);
+    for (const t of [child, grandchild]) {
+      assert.equal(t.token, root.token, "the root's token");
+      assert.equal(t.tenant, root.tenant, "the root's tenant");
+      assert.equal(t.nested, true);
+    }
+  });
+
+  it("an anonymous root's children are tenant anon and nested", async () => {
+    const r = treeRig();
+    await put(r, "a:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
+    await ok(r, "c:v");
+    r.stub.calls.length = 0;
+    assert.equal((await post(r, "a:v", null)).status, 200);
+    const [root, child] = take(r, 2);
+    assert.equal(root.tenant, "anon");
+    assert.deepEqual(child, { token: root.token, tenant: "anon", nested: true });
+  });
+
+  it("two requests are two trees: a second request's children never carry the first's token", async () => {
+    const r = treeRig();
+    await put(r, "a:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
+    await ok(r, "c:v");
+    r.stub.calls.length = 0;
+    await post(r, "a:v", "alice");
+    await post(r, "a:v", "alice");
+    const t = [0, 1, 2, 3].map((i) => needTree(nth(r, i), `frame ${i}`));
+    assert.notEqual(t[0]?.token, t[2]?.token);
+    assert.equal(t[1]?.token, t[0]?.token);
+    assert.equal(t[3]?.token, t[2]?.token);
+  });
+});
+
+describe("a deploy's driver calls carry the deployer, as a root", () => {
+  it("validate gets the deployer's tenant and a token, not nested; the tenant is the one an invocation by the same subject gets", async () => {
+    const r = treeRig();
+    r.validated.length = 0;
+    const res = await deploy(r, "k:v", { as: "alice", src: prog(["out", "ok"]) });
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(r.validated.length, 1, "validate ran");
+    const t = needTree(treeOf(r.validated[0]?.opts), "validate");
+    assert.match(t.tenant, TENANT);
+    assert.equal(t.nested, undefined);
+    r.stub.calls.length = 0;
+    await post(r, "k:v", "alice");
+    assert.equal(needTree(nth(r, 0), "alice's run").tenant, t.tenant);
+    await deploy(r, "j:v", { as: "bob", src: prog(["out", "ok"]) });
+    assert.notEqual(needTree(treeOf(r.validated[1]?.opts), "bob's validate").tenant, t.tenant);
+  });
+
+  it("a component deploy's compile gets the deployer's tenant, a token, and no nested", async () => {
+    const r = treeRig();
+    const res = await deployWasm(r, "w:v");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(r.w.compileTrees.length, 1, "the deploy compiled");
+    const t = needTree(r.w.compileTrees[0] as Tree | undefined, "the deploy's compile");
+    assert.match(t.tenant, TENANT);
+    assert.equal(t.nested, undefined);
+    r.stub.calls.length = 0;
+    await post(r, "k:v", "alice").catch(() => undefined);
+    const invoked = await post(r, "w:v", "alice");
+    assert.equal(invoked.status, 200, await invoked.clone().text());
+    const run = needTree(treeOf(r.w.invokes[0]?.opts), "the component's run");
+    assert.equal(run.tenant, t.tenant, "the same subject, the same tenant");
+    assert.equal(run.nested, undefined);
+  });
+});
+
+describe("a cold build runs under the tree of the call that leads it", () => {
+  it("led by a root call: that root's tree, not nested, and the run has the same tree", async () => {
+    const r = treeRig();
+    await deployWasm(r, "w:v");
+    r.store.mode = "miss";
+    const res = await post(r, "w:v", "bob");
+    assert.equal(res.status, 200, await res.clone().text());
+    const build = r.w.compiles.findIndex((c) => c.recompile);
+    assert.ok(build >= 0, "the miss rebuilt the artifact");
+    const t = needTree(r.w.compileTrees[build] as Tree | undefined, "the build");
+    const run = needTree(treeOf(r.w.invokes[0]?.opts), "the run");
+    assert.deepEqual(t, run, "the build and the run are one call's tree");
+    assert.equal(t.nested, undefined);
+    assert.match(t.tenant, TENANT);
+  });
+
+  it("led by a composed call: the root's token and tenant, nested", async () => {
+    const r = treeRig();
+    await deployWasm(r, "w:v");
+    await put(r, "p:v", { src: prog(["call", "w:v"]), query: "calls=w%3Av" });
+    r.store.mode = "miss";
+    r.stub.calls.length = 0;
+    const res = await post(r, "p:v", "bob");
+    assert.equal(res.status, 200, await res.clone().text());
+    const root = needTree(nth(r, 0), "the root frame");
+    const build = r.w.compiles.findIndex((c) => c.recompile);
+    assert.ok(build >= 0, "the miss rebuilt the artifact");
+    assert.deepEqual(r.w.compileTrees[build], {
+      token: root.token,
+      tenant: root.tenant,
+      nested: true,
+    });
+    assert.deepEqual(treeOf(r.w.invokes[0]?.opts), {
+      token: root.token,
+      tenant: root.tenant,
+      nested: true,
+    });
+  });
+});
+
+describe("a webhook run's tree is the verb owner's, as admission charges it", () => {
+  it("the run carries the owner's tenant, not the anonymous sender's, and is not nested", async () => {
+    const r = whRig();
+    await putRef(r);
+    const gated = await dep(r, { over: { verify: "github" } });
+    assert.equal(gated.status, 201, await gated.clone().text());
+    const other = await deploy(r, "c/d:v", { as: "alice", src: prog(["out", "ok"]) });
+    assert.equal(other.status, 201, await other.clone().text());
+    r.runner.calls.length = 0;
+    assert.equal((await r.call("POST", "/c/d:v", { as: "alice", body: "x" })).status, 200);
+    const owner = needTree(treeOf(r.runner.calls[0]?.opts), "alice's own call");
+    r.runner.calls.length = 0;
+    const res = await r.call("POST", PATH, {
+      as: null,
+      body: BODY,
+      headers: {
+        "content-type": "application/octet-stream",
+        ...signed("github", KEY, BODY, { t: Math.floor(Date.now() / 1000), id: "msg_tree" }),
+      },
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.runner.calls.length, 1, "the verified delivery ran once");
+    const t = needTree(treeOf(r.runner.calls[0]?.opts), "the webhook run");
+    assert.notEqual(t.tenant, "anon", "not the sender's bucket");
+    assert.equal(t.tenant, owner.tenant, "the verb owner's tenant");
+    assert.equal(t.nested, undefined);
+  });
+});

@@ -112,8 +112,9 @@ hosted Cloudflare ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md),
 
 What is not there yet:
 
-- Composition in process. A verb composes only on a driver that ends a tree at its deadline: the Node pool, the process executor, and Dynamic Workers on hosted Cloudflare (ADR 0023). The Node pool ships today; the
-  others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
+- Composition in process. A verb composes only on a driver that ends a tree at its deadline: the pool on Node,
+  the process executor, Dynamic Workers on hosted Cloudflare, and a driver that preempts on Deno and Bun (ADR 0023). The
+  Node pool ships today; the others land with #247, #314 and #263. The in-process driver, which runs trusted verbs only, does not compose on any
   runtime or store, and a deploy there that declares `calls` is refused: see
   [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
 - The object imports `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md).

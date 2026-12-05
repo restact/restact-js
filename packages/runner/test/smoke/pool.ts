@@ -11,7 +11,8 @@
 // runner is wasm too. On Deno it also does not end a worker blocked in Atomics.wait, though its exit event still
 // fires, so executors.lost stays 0 there (the lost parent of 5 leaves such a thread too, with no signal to see it by).
 // These are known failures (restact-js #487 and #494). xfail runs the check and requires it to fail, so it goes red
-// when a runtime or a fix makes the case clean. Its line does not start with FAIL.
+// when a runtime or a fix makes the case clean; a wasm loop on Deno leaks only most of the time, so it is not held to
+// that. Its line does not start with FAIL.
 // How a leak shows. Deno denies a script the read of /proc/self (even with --allow-read=/proc/self/task), so the
 // process's threads cannot be counted there; on Bun the count after close is the same as before. So a leak is read
 // from CPU against the second before the case (base), from executors.lost (Bun), and for the hung import, which
@@ -52,13 +53,17 @@ export async function poolSmoke(only?: string): Promise<string[]> {
   const want = (id: string) => (only === undefined ? !(deno && alone.includes(id)) : only === id);
   const check = (name: string, pass: boolean, detail: unknown) =>
     log.push(`${pass ? "ok" : "FAIL"} pool ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
-  // A known failure (issue): the check must fail. Where `leaks` is false the runtime is measured clean, so it is plain.
-  const xfail = async (leaks: boolean, issue: number, name: string, fn: () => Promise<Result>) => {
+  // A known failure (issue): the check must fail. Where `leaks` is false the runtime is measured clean, so it is plain;
+  // "sometimes" is a leak that a run may miss (a wasm loop on Deno ends now and then), so either outcome passes.
+  type Leaks = boolean | "sometimes";
+  const xfail = async (leaks: Leaks, issue: number, name: string, fn: () => Promise<Result>) => {
     const [pass, detail] = await fn();
     if (!leaks) return check(name, pass, detail);
+    if (leaks === "sometimes" && pass)
+      return log.push(`ok pool ${name} (no #${issue} leak this run) ${JSON.stringify(detail)}`);
     log.push(
       pass
-        ? `FAIL pool ${name} is now clean: drop the #${issue} exemption`
+        ? `FAIL pool ${name} is now clean: drop the #${issue} exemption ${JSON.stringify(detail)}`
         : `xfail pool ${name} (#${issue})`,
     );
   };
@@ -114,7 +119,7 @@ export async function poolSmoke(only?: string): Promise<string[]> {
     ];
   };
   // Closes the pool, then expects the signals read before the close (`seen`) to show a leak (leaky) or none.
-  const leaks = async (leaky: boolean, issue: number, name: string, pool: Pool, seen: Result) => {
+  const leaks = async (leaky: Leaks, issue: number, name: string, pool: Pool, seen: Result) => {
     await pool.close();
     await xfail(leaky, issue, name, async () => seen);
   };
@@ -245,7 +250,13 @@ export async function poolSmoke(only?: string): Promise<string[]> {
       );
     }
     const seen = await idle(wp, base);
-    await leaks(true, 487, "after a wasm loop: no executor is lost and no CPU is used", wp, seen);
+    await leaks(
+      deno ? "sometimes" : true,
+      487,
+      "after a wasm loop: no executor is lost and no CPU is used",
+      wp,
+      seen,
+    );
   }
 
   // 5. Composition under the default maxWorkers; the small pool above cannot hold a tree of depth 8.

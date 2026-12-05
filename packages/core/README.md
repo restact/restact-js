@@ -1627,10 +1627,10 @@ Options, each checked by `createCore`, which throws a `TypeError` that names the
 
 `caps` is a plain object. A name other than the four, including one inherited from a prototype, throws. Every claim
 reserves `maxResultBytes` against its owner's byte cap until its result is stored, and counts one entry against the
-total; `totalBytes` counts stored results at their real size, a claim is refused while less than `maxResultBytes` of
-it is free, and a result that no longer fits is not stored, so a retry of that request runs again. A ledger that sets
-its own `maxResultBytes` caps the option: `createCore` throws when the option, the default included, is above it. The D1 store's ledger sets one (see
-[`@restact/store-sql`](../store-sql#the-request-ledger)).
+total; `totalBytes` counts stored results at their real size, a claim is refused while less than `maxResultBytes` of it
+is free, and a result that no longer fits is not stored, so a retry of that request runs again. A ledger that sets its
+own `maxResultBytes` caps the option: `createCore` throws when the option, the default included, is above it. The D1
+store's ledger sets one (see [`@restact/store-sql`](../store-sql#the-request-ledger)).
 
 **Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
 or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or
@@ -1905,15 +1905,15 @@ replay guard.
 - `accept` turns a claim into a done entry with an optional result (`status`, `headers`, `body`); `release` removes a
   claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. `accept` also takes
   the `caps` (the same object the claim carried) and answers `false`, and removes the claim, when the result would take
-  the stored total past `caps.totalBytes`. A result larger than the claim's `reserveBytes` can take the owner past its byte cap, so the caller keeps a result
-  within its reservation.
+  the stored total past `caps.totalBytes`. A result larger than the claim's `reserveBytes` can take the owner past its
+  byte cap, so the caller keeps a result within its reservation.
 - `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound` and the owner has no two
   windows newer than `window`; a closed window answers `false` and counts nothing. The window is an integer from the
   caller's own clock, never from a request.
-- `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose
-  `charge` can run beside a sweep keeps one more window, as store-sql does
-  ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so
-  correctness never depends on it.
+- `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose `charge`
+  can run beside a sweep keeps one more window, as store-sql does
+  ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge`
+  answers, so correctness never depends on it.
 - `maxResultBytes` is optional: the largest result, counted as the core's option counts it (the body plus the
   headers as JSON text, escapes included), that one entry can store. A ledger on a
   backend with a row limit sets it, so a host learns at `createCore` and not from a failed `accept`, which would hold

@@ -189,9 +189,11 @@ export interface RequestLedger {
   readonly maxResultBytes?: number;
   // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
-  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result
-  // larger than the claim's reserveBytes can take the owner past its byte cap; the caller bounds it. A result that
-  // would take the stored total past caps.totalBytes is not stored: accept removes the claim and answers false (ADR 0029 section 5).
+  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false
+  // otherwise. A result larger than the claim's reserveBytes can take the owner past its byte cap;
+  // the caller bounds it. A result that would take the stored total past caps.totalBytes is not
+  // stored: accept removes the claim and answers false (ADR 0029 section 5). A result-less accept
+  // stores nothing and is not judged by the total.
   accept(
     kind: LedgerKind,
     scope: string,

@@ -20,11 +20,9 @@ type Entry = {
 
 const enc = new TextEncoder();
 const live = (e: Entry, now: number) => e.retainUntil > now && (e.done || e.leaseUntil > now);
+// Counted as store-sql stores it: the body plus the headers as JSON text (ADR 0029 section 5).
 const sizeOf = (r: LedgerReplay | undefined) =>
-  r === undefined
-    ? 0
-    : r.body.length +
-      r.headers.reduce((n, [k, v]) => n + enc.encode(k).length + enc.encode(v).length, 0);
+  r === undefined ? 0 : r.body.length + enc.encode(JSON.stringify(r.headers)).length;
 // A copy in each direction, so no caller's buffer is shared with a stored result.
 const copy = (r: LedgerReplay): LedgerReplay => ({
   status: r.status,
@@ -120,7 +118,8 @@ export function memoryLedger(): RequestLedger {
       if (e === undefined || e.done || e.holder !== holder || !live(e, now)) return false;
       const size = sizeOf(result);
       // The claim is not stored yet, so the stored total excludes it. A result that no longer fits frees the key.
-      if (totals(now, kind, e.owner).tb + size > caps.totalBytes) {
+      // A result-less accept stores nothing, so it is never refused for a total that is already over the cap.
+      if (size > 0 && totals(now, kind, e.owner).tb + size > caps.totalBytes) {
         entries.delete(at(kind, scope));
         return false;
       }

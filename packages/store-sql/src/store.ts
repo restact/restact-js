@@ -1123,13 +1123,17 @@ export function sqlStore(
         const size = sizeOf(result, headers);
         // The stored total (done rows, this claim not among them) plus the result must fit the total byte cap. On
         // Postgres, results racing for the last room can each pass and overshoot, like claim (ADR 0029 section 7).
+        // A result-less accept stores nothing: it must not pay for the scan or be refused by an overshoot.
+        const fits =
+          result === undefined
+            ? ""
+            : `AND (SELECT COALESCE(SUM(d.bytes), 0) FROM ${led} d WHERE d.ns = ? AND d.kind = ? AND d.state = 'done' ` +
+              "AND d.retain_until > ?) + CAST(? AS BIGINT) <= CAST(? AS BIGINT)";
         return then(
           wrote(
             `UPDATE ${led} SET state = 'done', retain_until = ?, bytes = ?, status = ?, headers = ?, body = ? ` +
               "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' " +
-              "AND retain_until > ? AND lease_until > ? " +
-              `AND (SELECT COALESCE(SUM(d.bytes), 0) FROM ${led} d WHERE d.ns = ? AND d.kind = ? AND d.state = 'done' ` +
-              "AND d.retain_until > ?) + CAST(? AS BIGINT) <= CAST(? AS BIGINT)",
+              `AND retain_until > ? AND lease_until > ? ${fits}`,
             [
               int(retainUntil, "retainUntil"),
               size,
@@ -1142,12 +1146,13 @@ export function sqlStore(
               holder,
               t,
               t,
-              ...[ns, kind, t, size, int(caps.totalBytes, "totalBytes")],
+              ...(result === undefined
+                ? []
+                : [ns, kind, t, size, int(caps.totalBytes, "totalBytes")]),
             ],
           ),
-          // Not stored: either no live claim of this holder (the delete matches nothing) or the result no longer fits,
-          // and the claim is dropped to free the key and the owner's reservation. It skips the per-statement stop
-          // check on purpose: it frees the key, so an abort must not leave it held.
+          // Not stored: no live claim, or the result no longer fits; the claim is dropped to free the key. It skips
+          // the stop check on purpose, so an abort cannot leave the key held.
           (stored) => (stored ? true : then(dropClaim(kind, scope, holder, t), () => false)),
         );
       }, o?.signal),

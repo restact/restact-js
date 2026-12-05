@@ -14,8 +14,8 @@ Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-04), for #76: secti
 live entries of its own kind against the caps it passes, so webhook deliveries never refuse a keyed request. Ruled by
 Christopher Byrd, 2026-12-04.
 
-Amended 2026-12-04, for #447: sections 1, 5 and 7 and the threat model, the split reservation. Ruled by Christopher Byrd,
-2026-12-04.
+Amended 2026-12-04, for #447: sections 1, 5 and 7 and the threat model, the split reservation. Ruled by
+Christopher Byrd, 2026-12-04.
 
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").
@@ -118,6 +118,7 @@ interface RequestLedger {
     scope: string,
     holder: string,
     retainUntil: number,
+    caps: LedgerCaps,
     result?: Replay,
     opts?: CallOpts,
   ): MaybePromise<boolean>;
@@ -145,10 +146,11 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against the
   owner's byte cap and counts one entry against the total count; the total byte cap counts stored results only, and a
   claim needs `reserveBytes` of it free. `accept` replaces the owner's reservation with the stored result's size and
-  stores the result only if it fits the total byte cap, which the caller passes to `accept` as `caps`, else it removes the
-  claim and answers `false` (section 5). A store may exceed a cap by at most the number of claims racing for its last
-  free place (section 7 of this record names store-sql's case); the total byte cap, by the results racing in `accept`
-  for its last room (section 7). A sequential caller never sees one exceeded.
+  stores the result only if it fits the total byte cap, which the caller passes to `accept` as `caps`, else it removes
+  the claim and answers `false` (section 5); a result-less `accept` stores nothing and skips that check. A store may
+  exceed a cap by at most the number of claims racing for its last free place (section 7 of this record names
+  store-sql's case); the total byte cap, by the results racing in `accept` for its last room (section 7). A sequential
+  caller never sees one exceeded.
 - `accept` and `release` act only on a live claim held by `holder`, and answer `false` otherwise, so a holder whose
   claim lapsed and was claimed again cannot finish the newer claim. `accept` turns the claim into a done entry with an
   optional result and the given `retainUntil`; `release` removes it.
@@ -253,11 +255,11 @@ amends ADR 0022 section 5 when accepted.
 - `maxResultBytes`: 1048576 by default, at most `MAX_INPUT`. A committed result larger than it is not stored:
   the core calls `release` instead of `accept`, so the key is free at once, an eviction the draft allows (amended
   2026-12-03). The response to the first request is unaffected. The README says a key guards results up to this size.
-- `caps` (amended 2026-12-04): per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all overridable. A claim reserves
-  `maxResultBytes` against its owner's byte cap and counts one entry against both count caps. The total byte cap
-  counts stored results at their real size, and a claim is refused while less than `maxResultBytes` of it is free.
-  `accept` takes the caps and stores a result only if it fits the total byte cap; otherwise the claim is released, as
-  for a result over `maxResultBytes`.
+- `caps` (amended 2026-12-04, #447): per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all
+  overridable. A claim reserves `maxResultBytes` against its owner's byte cap and counts one entry against both count
+  caps. The total byte cap counts stored results at their real size, and a claim is refused while less than
+  `maxResultBytes` of it is free. `accept` takes the caps and stores a result only if it fits the total byte cap;
+  otherwise the claim is released, as for a result over `maxResultBytes`.
 
 A caller that fills its own caps gets `503` for its own keyed requests. Other callers are refused only when the total
 caps are full: by stored results (16 callers at their own byte caps, at the defaults) or by 65536 claims in flight (4096
@@ -289,10 +291,10 @@ subqueries in the same statement, each over the rows of the claim's `kind`, foll
 changed, which classifies the answer.
 SQLite and D1 serialise writers, so their caps are exact. Postgres at `READ COMMITTED` lets two racing claims both
 pass a count, so its caps can be exceeded by the number of claims racing for the last place; the contract allows that
-(section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `accept` is conditioned
-on the stored total (done rows) plus the result fitting the `caps.totalBytes` it is passed; when it does not, `accept`
-deletes the claim. The claim row stores no cap. Results racing for the last
-room at `READ COMMITTED` can each pass and overshoot, as claims can. `charge` is an
+(section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `accept` is
+conditioned on the stored total (done rows) plus the result fitting the `caps.totalBytes` it is passed, except for a
+result-less accept, which stores nothing and skips the total; when it does not fit, `accept` deletes the claim. Results
+racing for the last room at `READ COMMITTED` can each pass and overshoot, as claims can. `charge` is an
 upsert conditioned on `count < bound` and on fewer than two newer windows of the owner, in the same statement. The SQL
 sweep deletes only windows with three newer windows, one more than `charge` refuses: at `READ COMMITTED` a charge's
 snapshot can miss one newer window, and the third window keeps the row it conflicts on; that row is gone only if two
@@ -407,6 +409,8 @@ The L3 build (#265) and the sweep rule of #368. Where the sections above differ,
 
 - Section 1: `accept` and `release` take `now` after the holder, as `RequestLedger` in `types.ts` has them; the sketch above
   left it out.
+- Section 1, `accept` takes `caps` after `retainUntil` (#447), the same caps its `claim` carries, so the
+  total byte cap is judged at `accept`.
 - Section 3, a done entry without a result. A `done` answer whose `result` is absent is a store fault: the core answers
   `503` `unavailable` and the verb does not run. Running it would repeat a verb on a store that has lost what it
   promised to keep.

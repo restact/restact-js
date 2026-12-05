@@ -90,7 +90,7 @@ export function memoryLedger(): RequestLedger {
       }
       const t = totals(c.now, c.kind, c.owner);
       const { caps } = c;
-      // A claim that reserves no bytes is decided by the counts alone, as in store-sql (ADR 0029 section 5).
+      // A claim that reserves no bytes is decided by the counts alone, as in store-sql (ADR 0029 section 1).
       const byBytes = c.reserveBytes > 0;
       if (
         t.oc + 1 > caps.ownerCount ||

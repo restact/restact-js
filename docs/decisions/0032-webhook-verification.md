@@ -438,7 +438,7 @@ The options the rulings of 2026-12-04 did not take:
   and store-sql's `claim` gain a `kind` term in their counts. Deliveries never refuse a keyed request, and the two
   options' caps are tuned apart.
 - At the defaults the webhook entries can reach about a million rows. store-sql checks the caps inside each `claim`
-  statement with four subqueries, the owner's and the total count and the owner's and the total `SUM(bytes)`, and a
+  statement with subqueries: a delivery's claim runs the two count subqueries, the owner's and the total, and a
   claim reads every row of its namespace and kind, dead ones included until a sweep deletes them (store-sql README,
   #373). So a claim's cost grows with the rows held at any fill, not only when the ledger is full. SQLite and D1
   serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. A claim that

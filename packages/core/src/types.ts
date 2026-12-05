@@ -188,7 +188,8 @@ export interface RequestLedger {
   // The largest result, counted as maxResultBytes counts it, that one entry can store; createCore refuses a larger
   // maxResultBytes. Absent: the ledger sets no bound of its own.
   readonly maxResultBytes?: number;
-  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
+  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent. A claim with
+  // reserveBytes 0 is decided by the count caps alone, so a caller that stores a result must reserve for it.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
   // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false
   // otherwise. A result larger than the claim's reserveBytes can take the owner past its byte cap;

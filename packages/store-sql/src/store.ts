@@ -1049,7 +1049,7 @@ export function sqlStore(
         const mine = `ns = ? AND kind = ? AND owner = ? AND ${alive("")}`;
         const all_ = `ns = ? AND kind = ? AND ${alive("")}`;
         // A claim that reserves no bytes is decided by the counts alone: the byte sums scan every live row of the owner
-        // or the kind (ADR 0029 section 5).
+        // or the kind (ADR 0029 section 1).
         const sums = reserve > 0;
         // One statement: the insert is skipped when a cap refuses it, and a conflicting row is replaced only when it
         // is absent in the sense of the contract. SQLite and D1 serialise writers; on Postgres a race for the last

@@ -146,8 +146,10 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against the
   owner's byte cap and counts one entry against the total count; the total byte cap counts stored results only, and a
   claim needs `reserveBytes` of it free. A claim that reserves no bytes (`reserveBytes` 0, as a webhook delivery's is) is
-  decided by the count caps alone, even when the owner or the kind is already over a byte cap, because `accept` may store
-  a result larger than its reserve and because store-sql's byte sums scan every live row of the owner or the kind. `accept` replaces the owner's reservation with the stored result's size and
+  decided by the count caps alone, even when the owner or the kind is already over a byte cap. Such a claim adds no bytes, and the only caller
+  that makes one (a webhook delivery) stores no result; a caller that stores a result reserves for it (idempotency
+  reserves `maxResultBytes`, at least 1). Skipping the byte check also spares store-sql's byte sums, which scan every
+  live row of the owner or the kind. `accept` replaces the owner's reservation with the stored result's size and
   stores the result only if it fits the total byte cap, which the caller passes to `accept` as `caps`, else it removes
   the claim and answers `false` (section 5); a result-less `accept` stores nothing and skips that check. A store may
   exceed a cap by at most the number of claims racing for its last free place (section 7 of this record names

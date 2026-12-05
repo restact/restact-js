@@ -5,7 +5,7 @@
 // 1,048,576 (the default totalCount) and times them again. A claim with reserveBytes 0 is the statement without the byte
 // subqueries; reserveBytes 1 runs both SUM(bytes) subqueries as the statement did before. Prints one JSON line per cell.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { RequestLedger } from "@restact/core";
@@ -29,8 +29,11 @@ const STAGES = [65_536, 1_048_576];
 const CHUNK = 65_536;
 
 // The run stops when the box is short of memory (the fill is the only thing that grows).
+// /proc/meminfo exists on Linux only; elsewhere the guard is skipped.
 const availableGiB = () =>
-  Number(/MemAvailable:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))?.[1]) / 1048576;
+  platform() === "linux"
+    ? Number(/MemAvailable:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))?.[1]) / 1048576
+    : Number.NaN;
 const guard = () => {
   if (availableGiB() < 6) throw new Error("MemAvailable under 6 GiB: stopping");
 };
@@ -51,10 +54,13 @@ type Cell = {
   done(): Promise<void>;
 };
 
+const dropSql = (prefix: string, t: string) =>
+  `DROP TABLE IF EXISTS ${prefix}meta, ${prefix}objects, ${prefix}verbs, ${prefix}artifacts, ${prefix}artifact_chunks, ${t}, ${prefix}ledger_charge`;
+
 async function open(prefix: string): Promise<Cell> {
   const t = `${prefix}ledger`;
   if (engine === "sqlite") {
-    const dir = mkdtempSync(join(homedir(), ".cache", "ledger-bench-"));
+    const dir = mkdtempSync(join(tmpdir(), "ledger-bench-"));
     const db = new DatabaseSync(join(dir, "bench.db"));
     db.exec("PRAGMA journal_mode = WAL");
     const store = sqliteStore(db, { prefix, namespace: NS }) as unknown as {
@@ -76,6 +82,8 @@ async function open(prefix: string): Promise<Cell> {
     const url = process.env.RESTACT_PG_URL;
     if (!url) throw new Error("RESTACT_PG_URL is not set");
     const pool = new pg.Pool({ connectionString: url, max: 2 });
+    // A killed run leaves its tables behind; a unique prefix keeps the next run's fill clean.
+    await pool.query(dropSql(prefix, t));
     for (const s of postgresSchema({ prefix })) await pool.query(s);
     const store = postgresStore((sql, p) => pool.query(sql, p), {
       prefix,
@@ -90,9 +98,7 @@ async function open(prefix: string): Promise<Cell> {
         await pool.query(`ANALYZE ${t}`);
       },
       done: async () => {
-        await pool.query(
-          `DROP TABLE IF EXISTS ${prefix}meta, ${prefix}objects, ${prefix}verbs, ${prefix}artifacts, ${prefix}artifact_chunks, ${t}, ${prefix}ledger_charge`,
-        );
+        await pool.query(dropSql(prefix, t));
         await pool.end();
       },
     };
@@ -125,7 +131,7 @@ const pct = (xs: number[], p: number) => {
   return s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)] as number;
 };
 
-const cell = await open("lb_");
+const cell = await open(`lb${Date.now().toString(36)}_`);
 let rows = 0;
 let seq = 0;
 try {

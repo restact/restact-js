@@ -135,6 +135,10 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-REPLACE-403")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
+    // The core honors Idempotency-Key but does not advertise the feature the binary gates the check on
+    // (stackumi/restact-js#527), so the check skips until it does.
+    assert.equal(by.get("REC/IDEM-01")?.outcome, "SKIP");
+    assert.match(by.get("REC/IDEM-01")?.reason ?? "", /idempotency-key/);
     // ADR 0028 slice 5: the core runs with identity configured, so the pairwise checks run. The two invoker checks
     // skip on identity-invoker, which this core does not advertise.
     for (const id of [
@@ -339,23 +343,23 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  // The ROOT-SCOPE checks must never be listed: the gate holds under implicit binding.
+  // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
   test("8: expected.ts holds 19 FAIL and 1 WARN entry, each naming an issue", () => {
     assert.equal(EXPECTED.length, 20);
     assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 19);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
     assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 20);
     for (const e of EXPECTED) {
-      // An issue not yet filed says so, and is replaced by its number when it is.
-      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+|.+ \(unfiled\))$/, e.id);
+      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
-    // The four cells the issue names, each mapped to the restactd change that gates it.
+    // The write-scope cells, each mapped to the restactd issue that turns it green, and the probe cells to theirs.
     const by = new Map(EXPECTED.map((e) => [e.id, e.issue]));
-    assert.equal(by.get("OPT/WSCOPE-PATCH"), "stackumi/restactd#1941");
+    assert.equal(by.get("OPT/WSCOPE-PATCH"), "stackumi/restactd#1938");
     for (const id of ["SETBYTES", "SETBYTESAT", "SHARED"]) {
-      assert.equal(by.get(`OPT/WSCOPE-${id}`), "stackumi/restactd#1943", id);
+      assert.equal(by.get(`OPT/WSCOPE-${id}`), "stackumi/restactd#1936", id);
     }
+    assert.equal(EXPECTED.filter((e) => e.issue === "stackumi/restactd#1953").length, 15);
   });
 
   test("8: the required features are the 28 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
@@ -367,7 +371,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   test("the pinned second run parses to its OPT/HTTPV- results", () => {
     const p = parseOutput(pinnedHttp);
     assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
-    assert.ok(p.results.every((r) => /^OPT\/(HTTPV|WEBHOOK)-/.test(r.id)));
+    assert.ok(p.results.every((r) => /^(OPT\/(HTTPV|WEBHOOK)-|OBJ\/READ-TIER-GET$)/.test(r.id)));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
       failed: HTTPV_EXPECTED.length,
@@ -377,6 +381,12 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     const by = new Map(p.results.map((r) => [r.id, r.outcome]));
     assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
+    // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
+    assert.equal(by.get("OBJ/READ-TIER-GET"), "SKIP");
+    assert.match(
+      p.results.find((r) => r.id === "OBJ/READ-TIER-GET")?.reason ?? "",
+      /does not expose props/,
+    );
     // The MCP facet's checks are inside the prefix and deploy a verb; they pass under strict binding.
     assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
@@ -388,7 +398,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       [],
     );
     assert.equal(HTTPV_PASSES, 21);
-    assert.equal(HTTPV_SKIPS, 1);
+    assert.equal(HTTPV_SKIPS, 2);
   });
 
   test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
@@ -412,10 +422,10 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
     for (const e of HTTPV_EXPECTED) {
       assert.ok(e.id.startsWith("OPT/WEBHOOK-"), e.id);
-      assert.match(e.issue, /^(.+ \(unfiled\)|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
+      assert.equal(e.issue, "stackumi/restact-js#526", e.id);
     }
     assert.equal(HTTPV_EXPECTED.length, 5);
-    assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-"]);
+    assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"]);
   });
 
   test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {
@@ -590,7 +600,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     );
     assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH, "ws/1/secrets");
     assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_OWNER, "alice");
-    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-,OPT/WEBHOOK-");
+    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-,OPT/WEBHOOK-,OBJ/READ-TIER-GET");
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
     assert.equal(http.RESTACT_CONFORMANCE_REQUIRE_FEATURES, HTTPV_REQUIRED_FEATURES.join(","));
     assert.equal(core.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
@@ -868,7 +878,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stderr, /CORE\/LIM-01/);
   });
 
-  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV- and OPT/WEBHOOK-", () => {
+  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV-, OPT/WEBHOOK- and OBJ/READ-TIER-GET", () => {
     const r = runMain(
       'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH,$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
     );
@@ -877,7 +887,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/WEBHOOK-\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/WEBHOOK-,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
     );
   });
 
@@ -1096,6 +1106,28 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
         assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
       }
+      // The anchors are the deploying principal's: bob may not overwrite one.
+      const bobWrite = await fetch(`${s.baseUrl}/v1/conf`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+      assert.ok(
+        [401, 403].includes(bobWrite.status),
+        `bob's write to /conf answered ${bobWrite.status}`,
+      );
+      // The root listing holds exactly the anchor set.
+      // The whole store holds exactly the anchor set: the ports' own anchors and what they hang from.
+      const anchors = new Set<string>();
+      for (const { q } of PORTS) {
+        const parts = anchorOfPort(q).split("/").filter(Boolean);
+        for (let i = 1; i <= parts.length; i++) anchors.add(`/${parts.slice(0, i).join("/")}`);
+      }
+      const stored = (await s.objects.scan?.("/", undefined, 1000))?.items.map((i) => i.path) ?? [];
+      assert.deepEqual(stored.sort(), [...anchors].sort());
       // Nothing beyond the ports' own anchors: the checks create their own objects.
       for (const path of ["/idem", "/wssubj", "/ws"]) {
         assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 404, path);

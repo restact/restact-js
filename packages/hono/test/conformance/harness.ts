@@ -10,6 +10,7 @@ import {
   memoryLedger,
   memorySecrets,
   memoryStore,
+  type ObjectStore,
 } from "../../../core/src/index.ts";
 import { createPool } from "../../../runner/src/node/index.ts";
 import { restact } from "../../src/index.ts";
@@ -28,6 +29,8 @@ const DELEGATED = "restact-delegated";
 // The one subject the core's `operator` predicate admits: root-scope verbs (ADR 0027 section 2) need it, and nothing
 // else in the run holds it.
 export const OPERATOR_SUBJECT = "restact-operator";
+// The deploying principal, and the owner a webhook check's secret is stored under.
+export const DEPLOYER_SUBJECT = "alice";
 const BASE = "/restact";
 export const WEBHOOK_MOUNT = "ws/{id}/secrets/{id}";
 export const WEBHOOK_SECRET_PATH = "ws/1/secrets";
@@ -63,6 +66,8 @@ export type Server = {
   baseUrl: string;
   secret: Uint8Array;
   tokens: Tokens;
+  // The core's object store, so a test can read what the harness wrote.
+  objects: ObjectStore;
   close(): Promise<void>;
 };
 
@@ -215,7 +220,7 @@ export const mintTokens = async (secret: Uint8Array): Promise<Tokens> => {
   return {
     // The deploying principal is alice, as in restactd's own run: AUTHZ/OWNER-01 deploys at conf as alice, and under
     // strict binding that needs the object the setup's deploys created to be hers.
-    RESTACT_CONFORMANCE_TOKEN: await mint("alice", { scope: "identity:disclose" }),
+    RESTACT_CONFORMANCE_TOKEN: await mint(DEPLOYER_SUBJECT, { scope: "identity:disclose" }),
     // identity:disclose is the consent a signed-in caller needs for set-subject on a verb it does not own, under the
     // pairwise identity this core runs (OPT/WSCOPE-SETSUBJECT calls the verb as alice, deployed by the other principal).
     RESTACT_TOKEN_ALICE: await mint("alice", { scope: "identity:disclose" }),
@@ -340,7 +345,8 @@ export const startServer = async (
     // Strict, the default under authentication (ADR 0027): the checks that deploy create their own anchors. The
     // root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
     objectBinding: "strict",
-    // ADR 0029 section 8: REC/IDEM-01 passes only against a core that honors Idempotency-Key.
+    // ADR 0029 section 8: the core honors Idempotency-Key. REC/IDEM-01 still skips, because the binary gates it on the
+    // `idempotency-key` feature, which the core does not advertise yet.
     idempotency: { ledger: memoryLedger() },
     // ADR 0028: pairwise subjects, so the IDENT/* checks run instead of skipping on a missing feature. The key is fresh
     // per run; nothing in the run compares identifiers across runs.
@@ -360,6 +366,7 @@ export const startServer = async (
     baseUrl: `${srv.origin}${BASE}`,
     secret,
     tokens: await mintTokens(secret),
+    objects,
     close: async () => {
       await srv.close();
       await pool.close();

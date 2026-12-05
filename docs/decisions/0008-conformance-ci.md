@@ -476,11 +476,11 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
 
 CI mode (the nightly asset, #59):
 
-20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the five real fixtures.
-21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the five real fixtures.
+20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the seven real fixtures.
+21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the seven real fixtures.
 22. No mode, both binaries, a binary without `RESTACT_CONFORMANCE_FIXTURES` (a checkout alone included), and a relative
     or incomplete fixtures directory in local mode are each a configuration error.
-23. CI mode rejects a relative path, a missing binary, and each of the five fixtures missing in turn.
+23. CI mode rejects a relative path, a missing binary, and each of the seven fixtures missing in turn.
 24. `main.ts` in CI mode gives the binary the real fixture paths.
 25. `main.ts` with no mode exits 2 naming both modes.
 
@@ -513,8 +513,9 @@ left the list.
 Amendment line, 2026-11-25 (#288): the core passes a script's `mem_mb` to the runner as its heap cap (ADR 0009 section
 4), so `CORE/LIM-05` passes. The first pass is 91 PASS, 0 FAIL, 1 WARN and 68 SKIP; `EXPECTED_PASSES` is 91.
 
-Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029), so `REC/IDEM-01` is an
-expected pass and leaves the skip list; `expected.ts` carries the counts.
+Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029). `REC/IDEM-01` still skips,
+because the binary gates it on the `idempotency-key` feature, which the core does not advertise until
+stackumi/restact-js#527 lands; `expected.ts` carries the counts.
 
 Amendment line, 2026-12-05 (#463, #312): the core runs `objectBinding: "strict"`, the default under authentication (ADR 0027).
 `deployPorts` creates the objects the ports hang from, as the deploying principal, and the deploying principal is alice, as in
@@ -522,4 +523,9 @@ restactd's own run; alice and bob carry `identity:disclose`, the consent `OPT/WS
 gains `object-binding` and `ancestor-creation-guard`. The binary also gets `RESTACT_FIX_OBJPROBE` and `RESTACT_FIX_BYTES`, so the
 `OPT/WSCOPE-` checks run. The second pass selects `OPT/WEBHOOK-` as well and its core has `webhooks` and a `secrets` mount
 (`ws/{id}/secrets/{id}`), with the key path and its owner given to the binary; it requires `webhook-verification`. Which cells are
-red, and why, is in `expected.ts`.
+red, and why, is in `expected.ts`. The second pass also selects `OBJ/READ-TIER-GET` (#312), so a change in its answer is judged; it skips today, because the core
+serves no `/props` for a verb (restact-js#186). The first pass's
+skips go from 60 to 69: `REC/IDEM-01` (the core does not advertise `idempotency-key`, stackumi/restact-js#527);
+`AUTHZ/REDEPLOY-GRANTEE`, `AUTHZ/REDEPLOY-MANAGE-403` and `OPT/VERB-OWNED-04`, which the runner runs only in implicit
+binding (stackumi/restactd#1954); and `OPT/VERB-OWNED-03`, `OPT/WSCOPE-PUBLISH` and the three `OPT/WSCOPE-RUNS-AS-` checks, whose
+features the core does not advertise.

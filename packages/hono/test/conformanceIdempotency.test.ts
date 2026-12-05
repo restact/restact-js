@@ -1,5 +1,6 @@
-// ADR 0029 section 8: the conformance harness's server honors Idempotency-Key, which is what moves REC/IDEM-01 from the
-// skip list to the expected passes (conformance/expected.ts). The binary is not needed to see that.
+// ADR 0029 section 8: the conformance harness's server honors Idempotency-Key. REC/IDEM-01 stays a skip until the core
+// advertises the `idempotency-key` feature the binary gates it on (stackumi/restact-js#527). The binary is not needed
+// to see that the header works.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startServer } from "./conformance/harness.ts";

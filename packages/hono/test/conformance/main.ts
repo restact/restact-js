@@ -17,6 +17,7 @@ import {
 } from "./expected.ts";
 import {
   binaryEnv,
+  DEPLOYER_SUBJECT,
   deployPorts,
   type Exit,
   type Inputs,
@@ -92,7 +93,9 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         fixtures,
         only: pass.only,
         requireFeatures: pass.requireFeatures,
-        ...(pass.webhooks ? { webhook: { secretPath: WEBHOOK_SECRET_PATH, owner: "alice" } } : {}),
+        ...(pass.webhooks
+          ? { webhook: { secretPath: WEBHOOK_SECRET_PATH, owner: DEPLOYER_SUBJECT } }
+          : {}),
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });

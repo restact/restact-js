@@ -83,6 +83,7 @@ import {
   MIN_HEAP,
   type Rec,
   replaced,
+  sameJson,
   WASM,
   withoutImports,
 } from "./verbRecord.ts";
@@ -1146,24 +1147,36 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
           );
       }
       const wasmOver: Partial<Rec> = built ? { artifactHashes: [built.artifactHash] } : {};
-      const rec: Rec = cur
-        ? replaced(cur, {
-            lang,
-            code,
-            ...(p.sub === null ? {} : { codeBy: p.sub }),
-            ...wasmOver,
-            ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
-          })
-        : {
-            pattern: r.pattern,
-            name: r.name,
-            declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
-            owner: p.sub,
-            ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
-            lang,
-            code,
-            ...wasmOver,
-          };
+      let rec: Rec;
+      if (cur) {
+        rec = replaced(cur, {
+          lang,
+          code,
+          ...(p.sub === null ? {} : { codeBy: p.sub }),
+          ...wasmOver,
+          ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
+        });
+        // ADR 0034: declarations this write changed were not set by a writer who is not the recorded one, so declBy
+        // then names no principal; only a full deploy names its writer again.
+        if (
+          !sameJson(cur.declarations, rec.declarations) &&
+          !(p.sub !== null && cur.declBy === p.sub)
+        ) {
+          const { declBy: _dropped, ...rest } = rec;
+          rec = rest;
+        }
+      } else {
+        rec = {
+          pattern: r.pattern,
+          name: r.name,
+          declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
+          owner: p.sub,
+          ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
+          lang,
+          code,
+          ...wasmOver,
+        };
+      }
       return {
         write: rec,
         status: cur ? 200 : 201,

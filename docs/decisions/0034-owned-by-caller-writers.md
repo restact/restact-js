@@ -1,7 +1,7 @@
 # 0034. ownedByCaller writers
 
-Status: Accepted, 2026-12-03, for #396. The storage choice was Nathan Byrd's, 2026-12-03. The language-switch case in
-section 2 is open as stackumi/restact#249.
+Status: Accepted, 2026-12-03, for #396. The storage choice was Nathan Byrd's, 2026-12-03. Amended 2026-12-04 for #491:
+section 2 follows stackumi/restact#249 as ruled.
 
 ## Context
 
@@ -20,17 +20,15 @@ fields rewrites the row without them, so the member reads `false` after any writ
 fails closed. The alternative, new columns, needed a schema 4 step with a non-repeatable `ALTER TABLE ... ADD COLUMN`
 on SQLite and a `compat` raise, because an older build replacing code would leave a stale column and read `true`.
 
-### 2. A code-only PUT counts as a code write only
+### 2. A code-only PUT keeps declBy unless it changes a derived declaration
 
-A PUT to `.../code` sets `codeBy` and keeps `declBy`. For a WebAssembly component the host also rewrites the derived
-declarations (the imports, through `componentOver`). On a language switch it clamps or drops the declared memory limit
-(`asScript` and `componentOver`). Neither changes `declBy`. This follows stackumi/restact#242: a code-only
-replacement sets the code alone.
-
-Open question (stackumi/restact#249): a grantee with write access PUTs a component over the owner's script, which drops
-the owner's declared memory limit. The owner then PUTs the script back and reads `true` with the limit gone. The effect
-is a resource bound, not authority. The rule's reason for counting declarations is "higher limits", so the draft may
-want a language-changing code PUT to set `declBy`. Until the spec rules, this core follows the text as written.
+A PUT to `.../code` sets `codeBy`. For a WebAssembly component the host also rewrites the derived declarations (the
+imports, through `componentOver`), and on a language switch it clamps or drops the declared memory limit (`asScript`).
+The write compares the declarations before and after, by value. When they are equal, `declBy` is kept. When they
+differ, `declBy` is kept only if it already names the writer; otherwise it is unset, which counts as another
+principal's. Only a write that sets every declaration (a full deploy) names its writer again, so only the owner's full
+deploy returns `ownedByCaller` to the owner. Creating a verb by PUT code sets both writers to the caller. This follows
+stackumi/restact#249.
 
 ### 3. The props writer is not stored
 
@@ -40,19 +38,20 @@ creation, so the create write sets that writer to the owner and it never differs
 ### 4. An anonymous write leaves the writer unset
 
 A write with no recorded author drops the writer instead of keeping the previous one, so the owner reads `false` until
-the owner restores it: a full deploy by the owner restores both writers, and a code PUT restores the code writer only.
+the owner restores it: a full deploy by the owner restores both writers, and a code PUT restores the code writer, and the declarations writer only if the code PUT left the
+declarations unchanged.
 `replaced()` in `verbRecord.ts` keeps `codeBy` only when no code is written, as it does `artifactHashes`. A policy write
 and an artifact repin keep both writers.
 
 ## Writes
 
-| Write                                           | codeBy | declBy |
-| ----------------------------------------------- | ------ | ------ |
-| Create (POST deploy or PUT code to a new route) | p.sub  | p.sub  |
-| Full deploy (POST) of an existing verb          | p.sub  | p.sub  |
-| Code-only replacement (PUT `.../code`)          | p.sub  | kept   |
-| Policy write                                    | kept   | kept   |
-| Artifact repin                                  | kept   | kept   |
+| Write                                           | codeBy | declBy                                                                       |
+| ----------------------------------------------- | ------ | ---------------------------------------------------------------------------- |
+| Create (POST deploy or PUT code to a new route) | p.sub  | p.sub                                                                        |
+| Full deploy (POST) of an existing verb          | p.sub  | p.sub                                                                        |
+| Code-only replacement (PUT `.../code`)          | p.sub  | kept, or none when it changes a derived declaration the caller did not write |
+| Policy write                                    | kept   | kept                                                                         |
+| Artifact repin                                  | kept   | kept                                                                         |
 
 Here `p.sub` is the authenticated principal's subject; for a delegated token it is the grant's subject. An anonymous
 write leaves the writer unset instead of writing `p.sub`.

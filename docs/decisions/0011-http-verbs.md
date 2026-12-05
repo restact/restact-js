@@ -419,7 +419,8 @@ store is configured (H§http-features). The decisions the program starts from:
   computed over the content as received. A runtime that decodes `Content-Encoding` before the application sees the
   body fails such a delivery closed, with `mismatch`.
 
-The pipeline's order, the deployment invariants, the failure answers and the audit record are in [ADR 0032](0032-webhook-verification.md).
+The pipeline's order, the deployment invariants, the failure answers and the audit record are in
+[ADR 0032](0032-webhook-verification.md).
 
 ## Threat model
 

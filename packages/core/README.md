@@ -1522,7 +1522,7 @@ Options:
   256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
   and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
   refuse one.
-- `audit`: a function that receives the record of each refused or failed delivery (see [Audit](#audit)).
+- `audit`: a function that receives the record of each refusal that carries a listed reason (see [Audit](#audit)).
 - A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
 
 A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
@@ -1594,25 +1594,28 @@ an earlier step refuses first.
 
 ### Audit
 
-Every refused or failed delivery produces one record, `{ route, scheme, reason }`: the verb's route as stored (`<pattern>:<verb>`),
-its scheme (`unknown` when the stored `verify` member cannot be read) and one reason:
+A refusal that carries one of the reasons below produces one record, `{ route, scheme, reason }`: the verb's route as
+stored (`<pattern>:<verb>`), its scheme (`unknown` when the stored `verify` member cannot be read) and one reason:
 
 - `too-large`, `wrong-route`, `missing-header`, `malformed-header`, `stale-timestamp`, `future-timestamp`: steps 1, 2 and 4.
-- `owner-changed`, `not-bound`, `secret-denied`, `secret-unavailable`, `key-too-short`: the key at step 5.
-- `mismatch`, or `rate-limited` for a mismatch right after a key refresh: step 6.
+- `owner-changed`, `not-bound`, `secret-denied`, `secret-unavailable`, `key-too-short`: the key at step 5. A `not-bound`
+  for a verb whose stored `verify` member cannot be read has scheme `unknown` and comes before step 1.
+- `mismatch`, or `rate-limited` for a mismatch within 10 seconds of the key's last read (the first load too): step 6.
 - `replay`, `in-flight`, `guard-full`, `quota`: steps 7 and 8.
 
-An accepted delivery is not audited. The record never holds a key, a signature, the key's length or a body, and neither
-does a response or a console line.
+An accepted delivery is not audited. Nor are the answers that have no listed reason: an admission refusal, a body that
+could not be read, a request timeout, a ledger or charge store failure, and a verb with no owner. An operator who alerts
+on the hook has to watch those elsewhere. The record never holds a key, a signature, the key's length or a body, and
+neither does a response or a console line.
 
 With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
-is caught and the record goes to the console as if there were no function; the core does not wait for a returned
-promise, so the function never delays or changes an answer.
+is caught and the record goes to the console as if there were no function. The core calls the function synchronously, so
+a slow synchronous one delays the answer; it does not wait for a returned promise.
 
 Without `audit`, the core prints `restact: webhook delivery refused: route=<route> scheme=<scheme> reason=<reason>` with
 `console.warn`. The first line for a route and reason goes out at once. Later ones in the same second are held, and the
-newest prints when the second ends with ` dropped=<n>`, the number left out, so forged deliveries cannot flood the log.
-A console that throws is ignored. A held line does not keep the process alive.
+newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
+deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
 
 ## Verbs: resolution and invocation
 

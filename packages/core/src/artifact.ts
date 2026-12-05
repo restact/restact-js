@@ -123,7 +123,10 @@ export async function artifactOf(
       if (root) ranOrNot.add(res);
       return res;
     }
-    const own: Flight = { out: build(held, rec, tree), at: performance.now() };
+    // Always nested: the build is counted and ordered under the leader's key but never capped, so a same-caller child
+    // does not wait on its leader's cap and a leader's cold build does not hold others' places behind it.
+    const nested = tree.tree ? { tree: { ...tree.tree, nested: true } } : {};
+    const own: Flight = { out: build(held, rec, nested), at: performance.now() };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands

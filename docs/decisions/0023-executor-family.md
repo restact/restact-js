@@ -448,7 +448,8 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
   `anon` for the anonymous bucket, else a lowercase-hex SHA-256 prefix of the key (ADR 0026). It never reads either from
   request input, a verb's output or compose arguments. A composed frame passes its root's tree with `nested: true`. The
   key is the one admission charges: a call's root caller, the deployer for a deploy's `validate` and `compile`, the call
-  that leads a cold build (the flight takes the leader's tree, `nested` as the leader is), and the verb owner for a
+  that leads a cold build (the flight takes the leader's token and tenant and is always `nested`, so a build is counted
+  under the leader's key but never waits on its cap), and the verb owner for a
   webhook run.
 - With no principal provider configured, `callerKey` is `null` (ADR 0036 R2) and the core passes no tree. `admission:
   false` does not change what it passes: the key follows the provider, not admission.
@@ -544,6 +545,8 @@ admissible tree leaves an executor for another key.
   queue places.
 - A cold build counts against its leader's key until it ends, past the leader's own deadline when that comes first,
   since the build runs under the driver's limit (ADR 0022 ruling 7).
+  It is always `nested`: a same-caller child that leads a build would otherwise wait on its own parent's cap until a
+  504, and a leader's build would hold back the callers who join it. Pending Nathan.
 
 ### Alternatives considered
 

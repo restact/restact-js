@@ -695,11 +695,13 @@ is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contrac
 Self-hosted workerd and `wrangler dev` have no untrusted path until
 [#319](https://github.com/stackumi/restact-js/issues/319) (a release item).
 
-Where the clock advances (local workerd, `wrangler dev`) anonymous calls run at the second isolate level, so a local
-process serves them; the driver reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`.
-`freshIsolatePerCall: true` still runs every identified call at the first level, whose retire hook calls
-`abortIsolate` and ends a local process. Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran) with a
-`start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
+On hosted Cloudflare, where the clock is frozen, anonymous calls stay at the first isolate level. Where the clock advances
+(local workerd, `wrangler dev`) they run at the second level, so a local process serves them; the driver reports
+`preempts: false` there, so `createCore` needs `trustedVerbs: true`. `freshIsolatePerCall: true` still runs every
+identified call at the first level, whose retire hook calls `abortIsolate` and ends a local process.
+
+Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
+with a `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/stackumi/restact-js/issues/449)).
 
 What refuses a wrong setup:

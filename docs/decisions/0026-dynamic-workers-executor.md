@@ -34,9 +34,10 @@ child subpaths, and Slices gains W5e. `preempts` stays `false`; `GATE_OPEN` flip
 refuses the driver unless `trustedVerbs: true` (ADR 0019). The wiring is in the
 [runner README](../../packages/runner/README.md#hosted-cloudflare).
 
-Amended 2026-12-04 for #483: the anonymous bucket is L1 only on a frozen clock (hosted Cloudflare). Where the frozen-clock
-probe sees the clock advance (local workerd, `wrangler dev`, Node) it is L2, slots `anon:L2:*`, so no local process is
-ended by a retire. `preempts` is false there, so `createCore` requires `trustedVerbs: true`. Sections 7, 8 and 12 say so.
+Amended 2026-12-04, for #483, by Nathan's ruling of 2026-12-04 (W5e design, Q4): the anonymous bucket is L1 only on a
+frozen clock (hosted Cloudflare). Where the frozen-clock probe sees the clock advance (local workerd, `wrangler dev`,
+Node) it is L2, slots `anon:L2:*`, so no anonymous call ends a local process. `preempts` is false there, so
+`createCore` requires `trustedVerbs: true`. Sections 7, 8 and 12 say so.
 
 ## Context
 
@@ -291,7 +292,8 @@ only within one tenant's slots (L2). A fresh isolate per call (L1) retires the i
 driver option (`freshIsolatePerCall`, proposed) and the level of the anonymous bucket on a frozen clock, where M22c
 prices it acceptably. Where the clock advances (local workerd, `wrangler dev`) the anonymous bucket is L2, because L1's
 retire would end the process; `preempts` is false there, so only trusted verbs run (`createCore` requires
-`trustedVerbs: true`). The level of an identified tenant follows `freshIsolatePerCall` on either clock. L1 stays unverified until the hosted `getCode` check (W8,
+`trustedVerbs: true`). The level of an identified tenant follows `freshIsolatePerCall` on either clock. L1 stays
+unverified until the hosted `getCode` check (W8,
 [#360](https://github.com/stackumi/restact-js/issues/360)).
 Reuse across tenants (L3) needs shared slots and is not offered.
 
@@ -331,8 +333,8 @@ abort signal (#336).
 ### 8. Slots: names, caps, queue, placement
 
 - A slot is `${tenantKey}:${level}:${i}` with i < S and level `L1` or `L2`; the anonymous bucket is one tenant, key
-  `anon` (`anon:L1:*` on a frozen clock, `anon:L2:*` where the clock advances), and an identified tenant's key is a hex prefix of 16 to 64 characters. The level is in the name so that
-  changing `freshIsolatePerCall` moves a tenant to other objects instead of changing the level of one whose isolates
+  `anon` (`anon:L1:*` on a frozen clock, `anon:L2:*` where the clock advances), and an identified tenant's key is a
+  hex prefix of 16 to 64 characters. The level is in the name so that changing `freshIsolatePerCall` moves a tenant to other objects instead of changing the level of one whose isolates
   hold state. A call with no tree option is anonymous. An object fixes its slot name and level at its first good admit
   and refuses another (`executor is fixed to another slot`). Names come only from the authenticated root principal.
 - Admission: the front calls `tryAdmit` on each of the tenant's S slots in turn from a random start, then `admit` at the
@@ -438,8 +440,8 @@ binding or an HTTP seam. That is #319, a release item.
   server attests, as ADR 0023 section 3 says); and, under L2, persist into later calls on that id. Those are the same
   tenant's frames, so it reaches the same root principal's data and bridges and never another principal's. The exception
   is a local workerd or `wrangler dev`, where the anonymous bucket runs at L2: an escape that persists into later calls
-  reaches other anonymous callers' frames. That is accepted because `preempts` is false there and only trusted verbs run. Under L1,
-  unverified until the hosted `getCode` check (W8, #360), nothing persists. It has no `fetch`, no `env` (measured) and
+  reaches other anonymous callers' frames. That is accepted because `preempts` is false there and only trusted verbs
+  run. Under L1, unverified until the hosted `getCode` check (W8, #360), nothing persists. It has no `fetch`, no `env` (measured) and
   no bindings.
 - **An escape from the V8 isolate** reaches the executor's process. By Cloudflare's claim it reaches no other customer.
   Inside the account it reaches the executor script, which holds only the loader, and possibly other children in that
@@ -540,7 +542,7 @@ the totals cover the spike and nothing else, and all of it fell inside the inclu
   15. So a creation is billed once per unique id (or `load()`) per day, not per isolate. This is strong evidence by
   tally, not proof.
 - **L1 retires.** M22c's 40 deferred `abortIsolate()` retires, M16's retires and the CPU-kill re-creations apparently
-  added no creations, so L1 stays the anonymous default at about 37 ms per call.
+  added no creations, so L1 stays the anonymous default on hosted Cloudflare at about 37 ms per call.
 - **Requests per verb.** 1.81k Workers requests fits one per front request plus one per call into a child (M18 alone is
   1,000), and 1.72k Durable Object requests is mostly M18's 1,000 executor calls: about one front request, one executor
   request and one child request per verb, as the design assumed.

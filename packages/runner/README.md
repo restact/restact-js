@@ -277,6 +277,8 @@ call over either ceiling resolves `unavailable` with the message "the pool is at
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. `validate` on the pool is limited to 10 s.
 
+Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`, else a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree` form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+
 ### Pool events and counts
 
 ```ts

@@ -47,7 +47,7 @@ export const slotName = (tenant: string, level: Level, i: number): string =>
 /** A random first slot, so callers spread over the bucket and every slot is a start slot. */
 export const startSlot = (count: number): number => Math.floor(Math.random() * count);
 
-export type Tree = { token: string; tenant: string };
+export type Tree = { token: string; tenant: string; nested?: boolean };
 const PRINTABLE = /^[\x21-\x7e]{1,128}$/;
 const TENANT = /^[0-9a-f]{16,64}$/;
 
@@ -58,7 +58,10 @@ export const isId = (v: unknown): v is string => typeof v === "string" && PRINTA
 export function parseTree(v: unknown): Tree | undefined | null {
   if (v === undefined) return undefined;
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
-  const { token, tenant } = v as Record<string, unknown>;
+  const { token, tenant, nested } = v as Record<string, unknown>;
   if (!isId(token) || typeof tenant !== "string") return null;
-  return tenant === ANON || TENANT.test(tenant) ? { token, tenant } : null;
+  // `nested` marks a frame below the root; the pool's scheduler reads it, the front only checks it.
+  if (nested !== undefined && typeof nested !== "boolean") return null;
+  if (tenant !== ANON && !TENANT.test(tenant)) return null;
+  return nested === undefined ? { token, tenant } : { token, tenant, nested };
 }

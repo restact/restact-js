@@ -52,6 +52,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Changed
 
+- The worker pool in `@restact/runner` takes a `tree` option on `invoke`, `validate`, `wasmVerbs.compile` and `wasmVerbs.invoke`, and runs at most `maxRunningPerKey` of one caller's calls at once (default `size` - 1, from 1 to `size`). A free place goes to the caller whose last call started longest ago, and one caller's calls start in order. `@restact/core` passes `tree` on every call when a principal provider is configured, keyed as admission keys calls, so one caller's long calls no longer hold every place: at the default `size` of 2 another caller's call runs beside them. A pool given no `tree` keeps its first-in, first-out queue, and a malformed `tree` resolves `host-error` on every runner. This is breaking for a host whose traffic is mostly one caller, or mostly anonymous callers, which now runs `size` - 1 calls at once: raise `size`, or set `maxRunningPerKey` to `size` where every caller is trusted.
 - A code-only `PUT .../code` over an existing verb that changes a declaration the writer did not set (a component's
   imports, a script's dropped or clamped memory limit) now keeps `declBy` only when it already names the writer, and
   otherwise leaves it unset, so `ownedByCaller` reads `false` for the owner until the owner's full deploy. An unchanged

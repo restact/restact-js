@@ -567,6 +567,7 @@ a capped job's deadline, `maxQueue` with capped jobs (a free place still takes a
 one that must wait), `wouldWait` per tree, `maxRunningPerKey`, and a malformed tree. In `packages/core/test`: the
 default-pool todo test in `admissionReal.test.ts` becomes a real test, with a two-key variant, and the tree on each of
 the four calls.
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no

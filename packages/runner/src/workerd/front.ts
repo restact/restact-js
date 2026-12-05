@@ -103,7 +103,7 @@ export type WorkerdDriver = {
   readonly preemptsReason: string | undefined;
   validate(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: Tree },
   ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
   readonly wasmVerbs: {
@@ -112,7 +112,7 @@ export type WorkerdDriver = {
     readonly maxMemoryBytes: number;
     compile(
       component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: Tree },
     ): Promise<Outcome<Compiled>>;
     invoke(
       artifact: Uint8Array,
@@ -558,7 +558,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
       if (badOpts) return badOpts;
       const tree = parseTree(treeIn);
-      if (tree === null) return bad("tree must be { token, tenant }");
+      if (tree === null) return bad("tree must be { token, tenant, nested? }");
       const early = common(signal, correlationId);
       if (early) return early;
       let frame: Uint8Array;
@@ -583,7 +583,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     });
   }
 
-  function validate(source: string, opts?: { signal?: AbortSignal; correlationId?: string }) {
+  function validate(
+    source: string,
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: Tree },
+  ) {
     return run(async () => {
       if (closed) return gone_();
       const { signal, correlationId } = isObj(opts)
@@ -591,6 +594,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         : ({} as { signal?: undefined; correlationId?: undefined });
       const early = common(signal, correlationId);
       if (early) return early;
+      if (parseTree(isObj(opts) ? opts.tree : undefined) === null)
+        return bad("tree must be { token, tenant, nested? }");
       let frame: Uint8Array;
       try {
         if (typeof source !== "string") return bad("the source must be a string");
@@ -633,7 +638,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
         if (badOpts) return badOpts;
         const tree = parseTree(treeIn);
-        if (tree === null) return bad("tree must be { token, tenant }");
+        if (tree === null) return bad("tree must be { token, tenant, nested? }");
         const early = common(signal, correlationId);
         if (early) return early;
         if (!isU8(artifact)) return bad("the artifact must be a Uint8Array");
@@ -676,6 +681,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         const { signal, correlationId, recompile } = opts;
         const early = common(signal, correlationId);
         if (early) return early;
+        if (parseTree(opts.tree) === null) return bad("tree must be { token, tenant, nested? }");
         let frame: Uint8Array;
         try {
           if (!isU8(component)) return bad("the component must be a Uint8Array");

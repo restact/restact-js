@@ -1,3 +1,4 @@
+import type { AdmissionCtx } from "./admit.ts";
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
@@ -127,6 +128,8 @@ export type VerbsCtx = ObjectsCtx & {
   maxTreeLogBytes: number;
   // Present when the host configured `idempotency` (ADR 0029).
   idempotency?: IdemCtx;
+  // Absent when the host turned admission off (ADR 0036).
+  admission?: AdmissionCtx;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;

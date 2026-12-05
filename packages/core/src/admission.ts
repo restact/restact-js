@@ -25,6 +25,8 @@ export type Tree = {
 export type Admission = {
   tree(key: CallerKey | null, deadlineAt: number): Tree;
   usage(key: CallerKey): { calls: number; bytes: number };
+  /** The most bytes one frame of this key can ever hold: its share, or the server's total for a key-less tree. */
+  capacity(key: CallerKey | null): number;
   totalBytes(): number;
   /** Live key entries, so a test can see the map does not grow with callers. */
   size(): number;
@@ -55,8 +57,8 @@ export function callerKey(
   p: { readonly sub: string | null },
   configured: boolean,
 ): CallerKey | null {
-  // Open: an open question on #248 (choice 2): with no provider configured there are no callers to tell
-  // apart, so the smallest behaviour is no per-caller key, leaving only the server total.
+  // With no provider configured there are no callers to tell apart (ADR 0036 R2), so a tree has no key and
+  // only the server total counts.
   if (!configured) return null;
   return (p.sub === null ? ANONYMOUS : `s:${p.sub}`) as CallerKey;
 }
@@ -163,7 +165,7 @@ export function createAdmission(limits: AdmissionLimits): Admission {
           let e = key === null ? undefined : entries.get(key);
           const limit = key === ANONYMOUS ? limits.anonymous : limits.caller;
           const used = e ?? { calls: 0, bytes: 0 };
-          // Open: an open question on #248 (choice 5): when both limits are exceeded this returns the caller's.
+          // A frame over both limits is refused by the caller's, the one it can act on (ADR 0036 R5).
           if (key !== null && (used.calls + 1 > limit.calls || used.bytes + bytes > limit.bytes))
             return { by: "caller" };
           if (total + bytes > limits.maxBytes) return { by: "host" };
@@ -187,7 +189,7 @@ export function createAdmission(limits: AdmissionLimits): Admission {
               // A released or expired frame is dead; refusing by the host fails closed rather than counting for it.
               if (!f.live) return { by: "host" };
               const en = rec.entry;
-              // Open: an open question on #248 (choice 5): the caller's limit is checked before the host's here too.
+              // The caller's limit is checked before the server's here too (ADR 0036 R5).
               if (en && en.bytes + more > en.limit.bytes) return { by: "caller" };
               if (total + more > limits.maxBytes) return { by: "host" };
               if (en) en.bytes += more;
@@ -206,6 +208,11 @@ export function createAdmission(limits: AdmissionLimits): Admission {
       const e = entries.get(key);
       return { calls: e?.calls ?? 0, bytes: e?.bytes ?? 0 };
     },
+    capacity: (key) =>
+      Math.min(
+        limits.maxBytes,
+        key === null ? Infinity : key === ANONYMOUS ? limits.anonymous.bytes : limits.caller.bytes,
+      ),
     totalBytes: () => total,
     size: () => entries.size,
     trees: () => live.size(),

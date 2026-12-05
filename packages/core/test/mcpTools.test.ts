@@ -527,8 +527,22 @@ describe("mcp tools: fidelity and guards", () => {
       const http = await r.call("POST", "/", { as: "alice" });
       assert.equal(http.status, 404);
       await sameProblem(await tool(r, "invoke_verb", { route }), http);
-      const bad = await tool(r, "invoke_verb", { route }, "nobody");
-      assert.equal(problemOf(bad).status, (await r.call("POST", "/", { as: "nobody" })).status);
+      // A refused credential is an HTTP answer before the message is read, whatever the tool.
+      const bad = await r.core.fetch(
+        new Request(`http://localhost${MCP}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-as": "nobody" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "invoke_verb", arguments: { route } },
+          }),
+        }),
+        {},
+        null,
+      );
+      assert.equal(bad.status, (await r.call("POST", "/", { as: "nobody" })).status);
     });
   }
 

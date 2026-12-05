@@ -1,3 +1,4 @@
+import { checkAdmission } from "./admit.ts";
 import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
   checkRequestTimeout,
@@ -248,6 +249,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (typeof provider.challenge !== "string" || provider.challenge === "") {
     throw new TypeError("createCore: the principal provider needs a non-empty challenge");
   }
+  const admission = checkAdmission(opts.admission, provider.configured === true, () =>
+    performance.now(),
+  );
   const legal = legalHeader(provider.challenge);
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
   // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
@@ -462,6 +466,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     grants,
     ...(identity ? { identity } : {}),
     ...(idempotency ? { idempotency } : {}),
+    ...(admission ? { admission } : {}),
     base,
     publicBase,
     runner: opts.runner,

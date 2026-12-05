@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { adm, arig, enc, MiB, okVerb, spyBody, until } from "./admission.helpers.ts";
-import { assertProblem, BASE } from "./helpers.ts";
+import { ANON, assertProblem, BASE } from "./helpers.ts";
 
 const MCP = `http://localhost${BASE}/mcp`;
 const call = (route: string, id = 1) =>
@@ -34,7 +34,7 @@ function mrig(over: Parameters<typeof arig>[0] = {}) {
     const sub = req.headers.get("x-as");
     return Promise.resolve(
       sub === null
-        ? {}
+        ? { principal: ANON }
         : { principal: { sub, roles: [], groups: [], scopes: [], claims: new Map() } },
     );
   }) as never;

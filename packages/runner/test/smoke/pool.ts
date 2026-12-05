@@ -11,8 +11,7 @@
 // runner is wasm too. On Deno it also does not end a worker blocked in Atomics.wait, though its exit event still
 // fires, so executors.lost stays 0 there (the lost parent of 5 leaves such a thread too, with no signal to see it by).
 // These are known failures (restact-js #487 and #494). xfail runs the check and requires it to fail, so it goes red
-// when
-// a runtime or a fix makes the case clean. Its line does not start with FAIL.
+// when a runtime or a fix makes the case clean. Its line does not start with FAIL.
 // How a leak shows. Deno denies a script the read of /proc/self (even with --allow-read=/proc/self/task), so the
 // process's threads cannot be counted there; on Bun the count after close is the same as before. So a leak is read
 // from CPU against the second before the case (base), from executors.lost (Bun), and for the hung import, which
@@ -160,10 +159,17 @@ export async function poolSmoke(only?: string): Promise<string[]> {
       });
     for (let i = 0; i < 5; i++) await kill(); // settle
     await sleep(1_500);
+    // Two batches, and the larger growth counts: pages swapped out under memory pressure can make one batch read
+    // as shrinking, and only a runtime where both stay flat is clean.
     const r0 = process.memoryUsage().rss;
     for (let i = 0; i < 5; i++) await kill();
     await sleep(1_500);
-    const growthMiB = Math.round((process.memoryUsage().rss - r0) / MiB);
+    const r1 = process.memoryUsage().rss;
+    for (let i = 0; i < 5; i++) await kill();
+    await sleep(1_500);
+    const r2 = process.memoryUsage().rss;
+    const batches = [Math.round((r1 - r0) / MiB), Math.round((r2 - r1) / MiB)];
+    const growthMiB = Math.max(...batches);
     // Deno never counts the blocked worker lost, so that is not claimed there.
     const lostOk = deno || hp.executors.lost === 0;
     await leaks(
@@ -171,7 +177,7 @@ export async function poolSmoke(only?: string): Promise<string[]> {
       494,
       "after a hung import: no executor is lost and memory does not grow",
       hp,
-      [lostOk && growthMiB <= 20, { executors: hp.executors, growthMiB }],
+      [lostOk && growthMiB <= 20, { executors: hp.executors, batches, growthMiB }],
     );
   }
 
@@ -214,7 +220,7 @@ export async function poolSmoke(only?: string): Promise<string[]> {
     );
   }
 
-  // A wasm verb that spins is ended by the deadline too, with fuel far past what it can burn first.
+  // 4, continued. A wasm verb that spins is ended by the deadline too, with fuel far past what it can burn first.
   if (want("wasm-loop")) {
     const probe = new Uint8Array(
       await readFile(new URL("../fixtures/wasm/probe.wasm", import.meta.url)),
@@ -242,7 +248,7 @@ export async function poolSmoke(only?: string): Promise<string[]> {
     await leaks(true, 487, "after a wasm loop: no executor is lost and no CPU is used", wp, seen);
   }
 
-  // Composition under the default maxWorkers; the small pool above cannot hold a tree of depth 8.
+  // 5. Composition under the default maxWorkers; the small pool above cannot hold a tree of depth 8.
   if (want("compose")) {
     const kp = make({});
     const text = (o: { ok: boolean; value?: Uint8Array }) =>

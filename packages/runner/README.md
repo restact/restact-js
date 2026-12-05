@@ -576,13 +576,14 @@ nested level; the in-process runner keeps every level in one thread, so a nested
 `memory-limit` with a working call after it. The Deno and Bun smokes then run the pool: its contract suite, the ways a
 verb is ended at its limit (a loop, a memory bomb, a hung import, a wasm loop) with a check that the pool serves the
 next call, and composition to depth 8, two calls in a row and a parent lost while its child runs. `terminate()` leaves
-some of those threads running on Deno and Bun (a wasm loop, a script that escapes the interrupt, a hung import on Deno),
-which the smokes record as expected failures ([#487](https://github.com/stackumi/restact-js/issues/487),
-[#494](https://github.com/stackumi/restact-js/issues/494)). The Deno pool smoke runs its two spinning cases in processes
-of their own, so that earlier leaks do not fill the cores of a small runner. The pool is not yet a listed driver on Deno
-or Bun. Apart from those leaks, Deno and workerd pass. On Bun a guest stack overflow resolves `trap` ("Out of bounds
-memory access") instead of `memory-limit`, and the call after it works
-([#80](https://github.com/stackumi/restact-js/issues/80)); its smoke passes only while that is the sole failure. The browser row has no test.
+some of those threads running on Deno and Bun (a wasm loop, a script that escapes the interrupt, a hung import and a
+lost parent on Deno), which the smokes record as expected failures
+([#487](https://github.com/stackumi/restact-js/issues/487), [#494](https://github.com/stackumi/restact-js/issues/494)).
+The Deno pool smoke runs its two spinning cases in processes of their own, so that earlier leaks do not fill the cores
+of a small runner. The pool is not yet a listed driver on Deno or Bun. Apart from those leaks, Deno and workerd pass. On
+Bun a guest stack overflow resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after
+it works ([#80](https://github.com/stackumi/restact-js/issues/80)); its smoke passes only while that is the sole
+failure. The browser row has no test.
 
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
 pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll

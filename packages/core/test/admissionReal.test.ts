@@ -82,7 +82,9 @@ describe("admission on the real pool", () => {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
       await put(r, "slow:v", { src: verb("while (true) {}"), query: "wall_ms=5000" });
-      await put(r, "up:v", { src: verb("return 'up'") });
+      // A long wall of its own: a wall counts from the request, so a slow respawn of the two killed spins under load
+      // would time alice out while she waits, and the order assertion below is the only proof wanted.
+      await put(r, "up:v", { src: verb("return 'up'"), query: "wall_ms=20000" });
       const ends: Record<string, number> = {};
       const spin = (route: string, as: string) =>
         r

@@ -3,6 +3,9 @@
 
 export const MIB = 1_048_576;
 export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * MIB } as const;
+// The stack limit the limit shell sets, soft and hard (limit.sh sets `ulimit -s 8192`, in KiB): a thread stack
+// follows it and counts in a canary's data size, so the proof compares it as it compares the data limit.
+export const STACK_LIMIT_BYTES = 8 * 1024 * 1024;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
 
 export type Wrapper =

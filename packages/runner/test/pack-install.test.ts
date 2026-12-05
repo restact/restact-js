@@ -1,29 +1,91 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { PKG } from "./helpers.ts";
+import { withWorkerd } from "./smoke/workerd-serve.ts";
+import { closure, loadScan } from "./workerd-ship-helpers.ts";
 
-// Catches "works from src, not from the package": installs the packed tarball into a fresh project
-// and drives it by package name. Slow (prepack runs the full build).
-test("the packed tarball installs and runs validate + invoke by package name", {
-  timeout: 300_000,
-}, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "runner-pack-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+// Catches "works from src, not from the package": one tarball is packed and installed into a fresh project, and every
+// case below reads or drives that install by package name. Slow (prepack runs the full build), so it is built once.
+// Safety: only the local-workerd test starts workerd, bounded to 60 s, with one tenant tree and plain verbs; nothing
+// here calls retire, a hosted service or npm publish.
+const slow = { timeout: 300_000 };
+const NAME = "@restact/runner";
+
+let root = "";
+let proj = "";
+let tgz = "";
+let listing: string[] = [];
+let pkgDir = "";
+type Manifest = { exports: Record<string, Record<string, string>> };
+
+before(() => {
+  root = mkdtempSync(join(tmpdir(), "runner-pack-"));
   const out = join(root, "out");
-  const proj = join(root, "proj");
+  proj = join(root, "proj");
   mkdirSync(out);
   mkdirSync(proj);
-
   execFileSync("pnpm", ["pack", "--pack-destination", out], { cwd: PKG, stdio: "pipe" });
-  const tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
+  tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
+  listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split("\n").filter(Boolean);
+  writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
+  execFileSync(
+    "npm",
+    ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
+    { cwd: proj, stdio: "pipe" },
+  );
+  pkgDir = join(proj, "node_modules", NAME);
+}, slow);
+after(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+});
 
-  const listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" })
-    .split("\n")
-    .filter(Boolean);
+const manifest = () => JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as Manifest;
+const targets = () =>
+  Object.values(manifest().exports).flatMap((c) => Object.values(c).map((t) => t.slice(2)));
+const integrity = async () =>
+  (await import(pathToFileURL(join(pkgDir, "gen", "integrity.js")).href)) as Record<
+    string,
+    object | undefined
+  >;
+const GLUE = [
+  "gen/js_runner.js",
+  "gen/wasm_compiler/wasm_compiler.js",
+  "gen/wasm_runner/wasm_runner.js",
+  "gen/js_runner_jspi/js_runner_jspi.js",
+  "gen/wasm_runner_jspi/wasm_runner_jspi.js",
+];
+const MAPS = ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"];
+const SUBPATHS = [
+  "workerd",
+  "workerd/executor",
+  "workerd/js-child",
+  "workerd/wr-child",
+  "workerd/cc-child",
+];
+// A consumer's process: PATH only, so nothing ambient reaches the code under test.
+const node = (file: string) =>
+  execFileSync(process.execPath, [file], {
+    cwd: proj,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "" },
+    timeout: 60_000,
+  });
+
+test("the packed tarball installs and runs validate + invoke by package name", slow, async () => {
   assert.ok(
     !listing.includes("package/vendor/js_runner.wasm"),
     "tarball ships the component twice",
@@ -46,16 +108,6 @@ test("the packed tarball installs and runs validate + invoke by package name", {
     listing.filter((f) => f.startsWith("package/test/") || f.includes(".claude/")),
     [],
     "tarball must not ship test/ or .claude/",
-  );
-
-  writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
-  execFileSync(
-    "npm",
-    ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
-    {
-      cwd: proj,
-      stdio: "pipe",
-    },
   );
 
   // Node's fetch refuses file: URLs, so the bytes come from fs, as in the other runner tests.
@@ -86,5 +138,309 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
     text: "HI",
     pool: "HI",
     contract: { checks: 29, compile: "pass" },
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The front's and the executor's closures as the packed dist/ holds them. The src and dist front closures are the same
+// files; workerd-front-graph.test.ts:76-99 holds the allow-list, a superset that this exact set is checked against.
+const FRONT_SET = [
+  ...["index", "front", "probe", "slots", "wireVersion", "bridge", "pollk", "digest"].map(
+    (f) => `dist/workerd/${f}.js`,
+  ),
+  ...[
+    "dispatch",
+    "call",
+    "wasmCodes",
+    "wasmFrame",
+    "frame",
+    "stubs",
+    "wit",
+    "events",
+    "signal",
+  ].map((f) => `dist/${f}.js`),
+  "gen/integrity.js",
+];
+const EXECUTOR_SET = [
+  ...["executor-script", "durable", "executor", "retire", "code", "digest", "wireVersion"].map(
+    (f) => `dist/workerd/${f}.js`,
+  ),
+  "dist/integrityError.js",
+  "gen/integrity.js",
+];
+const CHILD_FILES = ["js", "wr", "cc"].map((k) => `gen/workerd/${k}-child.js`);
+
+async function packedWalk(entry: string) {
+  const scan = await loadScan();
+  assert.ok(existsSync(join(pkgDir, entry)), `the packed package has no ${entry}`);
+  return closure(scan, [entry], pkgDir);
+}
+
+test(
+  "the tarball lists every export target, both closures, the child bundles, every integrity file and the glue",
+  slow,
+  async () => {
+    const have = new Set(listing);
+    const want = new Set<string>(targets());
+    for (const k of ["./workerd", "./workerd/executor"])
+      assert.ok(manifest().exports[k], `the packed exports lack ${k}`);
+    const front = await packedWalk("dist/workerd/index.js");
+    const exec = await packedWalk("dist/workerd/executor-script.js");
+    for (const f of [...front.files.keys(), ...exec.files.keys()]) want.add(f);
+    for (const k of ["js", "wr", "cc"])
+      for (const ext of ["js", "d.ts"]) want.add(`gen/workerd/${k}-child.${ext}`);
+    const ig = await integrity();
+    for (const m of MAPS) {
+      const files = Object.keys(ig[m] ?? {});
+      assert.ok(files.length > 0, `gen/integrity.js: the ${m} map is missing or empty`);
+      for (const f of files) want.add(`gen/${f}`);
+    }
+    for (const g of GLUE) want.add(g);
+    const missing = [...want].filter((f) => !have.has(`package/${f}`));
+    assert.deepEqual(missing, [], "the tarball lacks files a consumer needs");
+  },
+);
+
+test("the tarball holds nothing beyond the package files, dist, gen and the two pins", slow, () => {
+  const paths = listing.filter((f) => !f.endsWith("/"));
+  const ok = (f: string) =>
+    ["package/package.json", "package/README.md", "package/LICENSE", "package/LICENSE.md"].includes(
+      f,
+    ) ||
+    f.startsWith("package/dist/") ||
+    f.startsWith("package/gen/") ||
+    f === "package/vendor/js_runner.json" ||
+    f === "package/vendor/wasm-runner.pin.json";
+  assert.deepEqual(
+    paths.filter((f) => !ok(f)),
+    [],
+  );
+  assert.deepEqual(
+    paths.filter(
+      (f) =>
+        /\/(test|tests|fixtures|scripts|src)\//.test(f) ||
+        f.includes(".claude/") ||
+        /\.(test\.js|test\.ts|map)$/.test(f) ||
+        (f.endsWith(".wasm") && !f.startsWith("package/gen/")),
+    ),
+    [],
+  );
+});
+
+test(
+  "the packed closures are the expected sets and import no node:, cloudflare: or bare package",
+  slow,
+  async () => {
+    for (const [entry, set] of [
+      ["dist/workerd/index.js", FRONT_SET],
+      ["dist/workerd/executor-script.js", EXECUTOR_SET],
+    ] as const) {
+      const { files, unresolved } = await packedWalk(entry);
+      assert.deepEqual(unresolved, [], `${entry}: a relative import does not resolve`);
+      assert.deepEqual([...files.keys()].sort(), [...set].sort(), `${entry}: closure`);
+      const bad: string[] = [];
+      for (const [file, { specs }] of files)
+        for (const s of specs)
+          if (/^(node|cloudflare):/.test(s) || !s.startsWith(".")) bad.push(`${file} imports ${s}`);
+      assert.deepEqual(bad, [], `${entry}: imports`);
+    }
+    const scan = await loadScan();
+    for (const f of CHILD_FILES)
+      assert.deepEqual(scan(readFileSync(join(pkgDir, f), "utf8")).specs, [], `${f} has an import`);
+  },
+);
+
+test(
+  "the five subpaths import by package name with only PATH set, and export the same value names",
+  slow,
+  () => {
+    writeFileSync(
+      join(proj, "subpaths.mjs"),
+      `const out = {};
+for (const s of ${JSON.stringify(SUBPATHS)}) out[s] = Object.keys(await import("@restact/runner/" + s)).sort();
+console.log(JSON.stringify(out));
+`,
+    );
+    const got = JSON.parse(node("subpaths.mjs").trim().split("\n").pop() ?? "");
+    const bundle = ["compatibilityDate", "cores", "mainModule", "modules"];
+    assert.deepEqual(got, {
+      workerd: ["createWorkerdDriver"],
+      "workerd/executor": ["defineExecutor"],
+      "workerd/js-child": bundle,
+      "workerd/wr-child": bundle,
+      "workerd/cc-child": bundle,
+    });
+  },
+);
+
+test(
+  "the packed bundles verify against the packed integrity map, and an edited module is refused with the package's own error class",
+  slow,
+  () => {
+    writeFileSync(
+      join(proj, "integrity.mjs"),
+      `import { childCode } from "./node_modules/@restact/runner/dist/workerd/code.js";
+import { childBuild } from "./node_modules/@restact/runner/gen/integrity.js";
+import { RunnerIntegrityError } from "@restact/runner";
+import * as js from "@restact/runner/workerd/js-child";
+import * as wr from "@restact/runner/workerd/wr-child";
+import * as cc from "@restact/runner/workerd/cc-child";
+const good = childCode({ js, wr, cc });
+await good.verify();
+const edited = { mainModule: js.mainModule, compatibilityDate: js.compatibilityDate, cores: js.cores,
+  modules: { ...js.modules, [js.mainModule]: js.modules[js.mainModule] + "\\n// edited" } };
+const bad = await childCode({ js: edited, wr, cc }).verify().then(() => null, (e) => e);
+console.log(JSON.stringify({
+  buildMatches: good.build === childBuild,
+  rejected: bad !== null,
+  sameClass: bad instanceof RunnerIntegrityError,
+  name: bad?.name,
+}));
+`,
+    );
+    const got = JSON.parse(node("integrity.mjs").trim().split("\n").pop() ?? "");
+    assert.deepEqual(got, {
+      buildMatches: true,
+      rejected: true,
+      sameClass: true,
+      name: "RunnerIntegrityError",
+    });
+  },
+);
+
+const NEITHER_START =
+  "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform.";
+const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
+const CLOCK_ADVANCED =
+  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
+
+test(
+  "the packed front constructs on Node with a fake namespace, reports preempts false, and refuses an uncontained setup",
+  slow,
+  () => {
+    writeFileSync(
+      join(proj, "front.mjs"),
+      `import { createWorkerdDriver } from "@restact/runner/workerd";
+const executor = { idFromName: () => ({}), get: () => ({}) };
+class RpcTarget {}
+const d = createWorkerdDriver({ executor, RpcTarget, uncontained: true, budget: false });
+let neither = null;
+try { createWorkerdDriver({ executor, RpcTarget, budget: false }); } catch (e) { neither = { type: e.constructor.name, message: e.message }; }
+console.log(JSON.stringify({ preempts: d.preempts, reason: d.preemptsReason, neither }));
+`,
+    );
+    const got = JSON.parse(node("front.mjs").trim().split("\n").pop() ?? "");
+    assert.equal(got.preempts, false);
+    assert.ok([GATE_CLOSED, CLOCK_ADVANCED].includes(got.reason), `reason: ${got.reason}`);
+    assert.equal(got.neither?.type, "TypeError");
+    assert.ok(String(got.neither?.message).startsWith(NEITHER_START), String(got.neither?.message));
+  },
+);
+
+// The executor main module a host writes, with all three bundles.
+const EXECUTOR_MAIN = `
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { defineExecutor } from "./dist/workerd/executor-script.js";
+import * as js from "./gen/workerd/js-child.js";
+import * as wr from "./gen/workerd/wr-child.js";
+import * as cc from "./gen/workerd/cc-child.js";
+export const Executor = defineExecutor({ DurableObject, RpcTarget, bundles: { js, wr, cc } });
+export default { fetch: () => new Response("executor") };
+`;
+// One tenant tree, so the slot is the tenant's L2 slot and nothing is retired: the real abortIsolate would end the
+// local workerd process. driver.validate takes no tree (it runs anonymous, at L1), so it is not called here.
+const FRONT = `
+import { RpcTarget } from "cloudflare:workers";
+import { createWorkerdDriver } from "./dist/workerd/index.js";
+const enc = (s) => new TextEncoder().encode(s);
+const dec = (b) => new TextDecoder().decode(b);
+let driver;
+let n = 0;
+export default {
+  async fetch(_req, env) {
+    driver ??= createWorkerdDriver({ executor: env.EXEC, RpcTarget, uncontained: true, budget: false, maxTicks: 10000 });
+    const src = "function invoke(i) { return 'hello ' + i }";
+    const tree = () => ({ token: "tree-" + ++n, tenant: "ab12ab12ab12ab12" });
+    const a = await driver.invoke(src, enc("x"), { deadlineMs: 20000, tree: tree() });
+    const b = await driver.invoke(src, enc("y"), { deadlineMs: 20000, tree: tree() });
+    const show = (o) => (o.ok ? { ok: true, text: dec(o.value) } : { ok: false, code: o.error.code });
+    return Response.json({ preempts: driver.preempts, a: show(a), b: show(b) });
+  },
+};
+`;
+
+test("local workerd runs a verb through the front and the executor built only from installed files", {
+  timeout: 150_000,
+}, async () => {
+  // Paths come from Node's resolver in the consumer project, so the export map is what picks each file.
+  writeFileSync(
+    join(proj, "resolve.mjs"),
+    `const out = {};
+for (const s of ${JSON.stringify(SUBPATHS)}) out[s] = import.meta.resolve("@restact/runner/" + s);
+console.log(JSON.stringify(out));
+`,
+  );
+  const resolved = JSON.parse(node("resolve.mjs").trim().split("\n").pop() ?? "") as Record<
+    string,
+    string
+  >;
+  const real = (u: string) => new URL(u).pathname;
+  const rel = (abs: string) => abs.slice(real(pathToFileURL(`${pkgDir}/`).href).length);
+  const names = (subs: string[]) => subs.map((s) => rel(real(resolved[s] as string)));
+  for (const s of SUBPATHS) assert.ok(resolved[s], `no resolution for ${s}`);
+
+  const front = await packedWalk(rel(real(resolved.workerd as string)));
+  const exec = await packedWalk(rel(real(resolved["workerd/executor"] as string)));
+  const frontFiles = [...front.files.keys()];
+  const execFiles = [
+    ...new Set([
+      ...exec.files.keys(),
+      ...names(["workerd/js-child", "workerd/wr-child", "workerd/cc-child"]),
+      "gen/integrity.js",
+    ]),
+  ];
+
+  // Byte for byte: the installed files are copied, never rebuilt, under their package-relative names.
+  const asm = join(root, "asm");
+  for (const f of new Set([...frontFiles, ...execFiles])) {
+    mkdirSync(dirname(join(asm, f)), { recursive: true });
+    cpSync(join(pkgDir, f), join(asm, f));
+  }
+  writeFileSync(join(asm, "worker.js"), FRONT);
+  writeFileSync(join(asm, "executor-main.js"), EXECUTOR_MAIN);
+
+  const embed = (m: string[]) =>
+    m.map((n) => `(name = "${n}", esModule = embed "${n}")`).join(", ");
+  const executor = `(name = "exec", worker = (
+    compatibilityDate = "2026-10-01",
+    modules = [${embed(["executor-main.js", ...execFiles])}],
+    bindings = [(name = "LOADER", workerLoader = (id = "restact-w5e"))],
+    durableObjectNamespaces = [(className = "Executor", uniqueKey = "restact-w5e-executor")],
+    durableObjectStorage = (inMemory = void),
+  ))`;
+
+  let body = "";
+  const code = await withWorkerd(
+    asm,
+    ["worker.js", ...frontFiles].map((f) => [f, "esModule"] as [string, "esModule"]),
+    async (port, signal) => {
+      const res = await fetch(`http://127.0.0.1:${port}/`, { signal });
+      body = await res.text();
+      return res.ok;
+    },
+    {
+      experimental: true,
+      bindings:
+        '(name = "EXEC", durableObjectNamespace = (className = "Executor", serviceName = "exec"))',
+      services: executor,
+      files: ["executor-main.js", ...execFiles],
+      timeoutMs: 60_000,
+    },
+  );
+  assert.equal(code, 0, body);
+  assert.deepEqual(JSON.parse(body), {
+    preempts: false,
+    a: { ok: true, text: "hello x" },
+    b: { ok: true, text: "hello y" },
   });
 });

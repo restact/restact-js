@@ -95,7 +95,10 @@ jobs:
       - run: pnpm smoke:pack
         timeout-minutes: 5
       # Coverage on this one run only; it is a script because NODE_OPTIONS cannot carry the flag.
+      # The startup proof's live tests grow memory in canaries; CI runs them (ADR 0024 section 6).
       - run: pnpm test:coverage
+        env:
+          RESTACT_PROOF_LIVE: "1"
       # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
       # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host;
       # #133: a verb on the object import).
@@ -120,6 +123,8 @@ jobs:
           node-version: 24.22.2
           package-manager-cache: false
       - run: pnpm test
+        env:
+          RESTACT_PROOF_LIVE: "1"
 
   # Holds the restactd read token and runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action:
   # code that runs later in a job that referenced a secret can recover it from the runner's memory, so `conformance`

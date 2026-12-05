@@ -6,6 +6,8 @@ import { closeSync, fstatSync, readFileSync, readSync, writeSync } from "node:fs
 import { pin } from "../../../gen/integrity.js";
 import { createChildChannel, type FromHost } from "../../process/channel.ts";
 import {
+  CANARY_FINAL_BYTES,
+  CANARY_STEP_BYTES,
   encodeHello,
   encodeReport,
   PROTOCOL_VERSION,
@@ -78,10 +80,54 @@ function spinPool(): Promise<unknown> {
   return Promise.all([hashOnce(), hashOnce(), hashOnce(), hashOnce()]);
 }
 
+// Memory the grow probe holds, referenced until the child exits so that the host's /proc read sees it and a pong can
+// report it. Buffers are off the JavaScript heap: the data limit, not V8's heap limit, is what refuses them.
+const held: Buffer[] = [];
+let heldBytes = 0;
+// A stop above any limit the host can configure is not a stop the host sends.
+const MAX_STOP_BYTES = 4 * 1024 * 1_048_576;
+
+// Allocates in steps of CANARY_STEP_BYTES, every page written, until stopBytes are held, then makes one request of
+// CANARY_FINAL_BYTES. A refused request ends the call with refused true at the bytes held; a granted final request is
+// filled and held. At most ceil(stopBytes / CANARY_STEP_BYTES) + 1 requests are made, none retried, and nothing is
+// freed, so nothing the allocator keeps mapped changes what the kernel refuses.
+function grow(stopBytes: number): { reachedBytes: number; refused: boolean } {
+  if (!Number.isSafeInteger(stopBytes) || stopBytes < 1 || stopBytes > MAX_STOP_BYTES) {
+    return fail(1, "bad-stop");
+  }
+  const request = (size: number): boolean => {
+    let buf: Buffer;
+    try {
+      buf = Buffer.allocUnsafeSlow(size);
+    } catch (e) {
+      // The kernel refused the mapping: the data limit holds. Any other failure is not an answer.
+      if (
+        e instanceof RangeError ||
+        (e as NodeJS.ErrnoException).code === "ERR_MEMORY_ALLOCATION_FAILED"
+      ) {
+        return false;
+      }
+      return fail(1, "grow-failed");
+    }
+    buf.fill(0xa5);
+    held.push(buf);
+    heldBytes += size;
+    return true;
+  };
+  const passes = Math.ceil(stopBytes / CANARY_STEP_BYTES);
+  for (let n = 0; n < passes && heldBytes < stopBytes; n++) {
+    if (!request(Math.min(CANARY_STEP_BYTES, stopBytes - heldBytes))) {
+      return { reachedBytes: heldBytes, refused: true };
+    }
+  }
+  if (!request(CANARY_FINAL_BYTES)) return { reachedBytes: heldBytes, refused: true };
+  return { reachedBytes: heldBytes, refused: false };
+}
+
 async function answer(p: Probe): Promise<void> {
   switch (p.k) {
     case "ping":
-      send({ k: "pong", heldBytes: 0 });
+      send({ k: "pong", heldBytes });
       return;
     case "loop":
       // Nothing is read or written again: the host ends this child by a group kill, and RLIMIT_CPU is the backstop.
@@ -98,8 +144,12 @@ async function answer(p: Probe): Promise<void> {
       });
       return;
     }
+    case "grow": {
+      // After a refusal the child may be unable to answer; it then exits and the host reports the canary as lost.
+      send({ k: "grown", ...grow(p.stopBytes) });
+      return;
+    }
     default:
-      // grow is slice 6a.7's: it allocates, and no code path here does. The child ends with no answer.
       return fail(1, "unsupported-probe");
   }
 }

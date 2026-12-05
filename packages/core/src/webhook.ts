@@ -50,7 +50,7 @@ const B64_MAC = /^[A-Za-z0-9+/]{43}=$/;
 const B64_PADDED = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 // ADR 0032: a byte outside visible ASCII, space and tab in a stripe or standard-webhooks field is malformed, ignored
-// elements included, so one delivery verifies on every server or on none.
+// elements included; the scheme registry and restactd use the same byte set.
 const FIELD_BYTES = /^[\t\x20-\x7e]*$/;
 
 const bad = (reason: FieldReason): FieldResult => ({ ok: false, reason });

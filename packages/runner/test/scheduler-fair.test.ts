@@ -19,6 +19,9 @@ import {
 const A = "a".repeat(16);
 const B = "b".repeat(16);
 const C = "c".repeat(16);
+const D = "d".repeat(16);
+const E = "e".repeat(16);
+const never = (n: number) => n.toString(16).padStart(16, "0"); // a distinct caller key per n
 const tree = (tenant: string, token: string, nested?: boolean): Tree =>
   nested === undefined ? { token, tenant } : { token, tenant, nested };
 
@@ -207,15 +210,23 @@ test("fair: a frame of a tree that holds an executor starts at once even without
 
 test("fair: a nested job whose token is not held here starts at once, and the key's next root then waits", async () => {
   const { clock, tf, t, go, end } = await setup({ size: 2, maxWorkers: 9 });
-  go("n1", tree(A, "tx", true)); // its root runs on another scheduler
+  // a1 puts A at its cap (size - 1 = 1), so only the nested exemption lets n1 in.
+  go("a1", tree(A, "ta1"));
   await flush();
-  assert.deepEqual(tf.starts(), ["n1"], "a nested job waited on the cap");
+  go("n1", tree(A, "tx", true)); // its root runs on another scheduler, so tx is not held here
+  await flush();
+  assert.deepEqual(tf.starts(), ["a1", "n1"], "a nested job waited on its key's cap");
   const r = go("a2", tree(A, "ta2"));
   await flush();
   assert.equal(r.done, false);
-  assert.deepEqual(tf.starts(), ["n1"], "the nested job did not count toward its key");
+  assert.deepEqual(tf.starts(), ["a1", "n1"], "a root of the key started beside the capped key");
   await end("n1");
-  assert.deepEqual(tf.starts(), ["n1", "a2"]);
+  await end("a1");
+  assert.deepEqual(
+    tf.starts(),
+    ["a1", "n1", "a2"],
+    "the key's next root did not start once the share freed",
+  );
   await end("a2");
   await finish(t, clock);
 });
@@ -314,10 +325,18 @@ test("fair: a capped job holds a queue place; another key's call runs on the fre
   await flush();
   assert.deepEqual(tf.starts(), ["a1"], "a2 was not capped, so the queue bound proves nothing");
   assert.equal(a2.done, false);
-  go("b1", tree(B, "tb1"));
+  // The way the pool admits a call: reserve(n, wouldWait(tree), tree), then submit with the reservation.
+  const tb = tree(B, "tb1");
+  assert.equal(t.wouldWait(tb), false, "a free place and a queue of capped jobs: B would not wait");
+  const rb = t.reserve(0, t.wouldWait(tb), tb);
+  assert.ok(rb, "the capped job's queue place kept B's call out of the pool");
+  go("b1", tb, { reservation: rb });
   await flush();
   assert.deepEqual(tf.starts(), ["a1", "b1"], "the capped job's queue place kept B's call out");
-  const c1 = go("c1", tree(C, "tc1")); // size is full and the queue holds a2
+  const tc = tree(C, "tc1");
+  assert.equal(t.wouldWait(tc), true, "size is full: C would wait");
+  assert.equal(t.reserve(0, t.wouldWait(tc), tc), undefined, "the queue place is the capped job's");
+  const c1 = go("c1", tc); // size is full and the queue holds a2
   await flush();
   assert.equal(code(c1.value), "unavailable");
   assert.match(String(c1.value && !c1.value.ok && c1.value.error.message), /capacity/);
@@ -333,10 +352,156 @@ test("fair: wouldWait is true for a root of a key at its cap and false for anoth
   await flush();
   assert.equal(t.wouldWait(tree(A, "ta2")), true, "a root of the key at its cap would not wait");
   assert.equal(t.wouldWait(tree(B, "tb1")), false, "another key would wait on a free place");
-  assert.equal(t.wouldWait(tree(A, "ta1", true)), false, "a nested job would wait");
+  assert.equal(
+    t.wouldWait(tree(A, "tx", true)),
+    false,
+    "a nested job of a token not held here would wait",
+  );
   assert.equal(t.wouldWait(tree(A, "ta1")), false, "a frame of a held tree would wait");
   assert.equal(t.wouldWait(), false, "a keyless call would wait");
   await end("a1");
+  await finish(t, clock);
+});
+
+test("fair: wouldWait is false for another key while a place is free, though a capped job is queued", async () => {
+  const { clock, tf, t, go, end } = await setup({ size: 2 });
+  go("a1", tree(A, "ta1"));
+  const a2 = go("a2", tree(A, "ta2"));
+  await flush();
+  assert.equal(a2.done, false);
+  assert.deepEqual(tf.starts(), ["a1"], "a2 was not capped, so the queue proves nothing");
+  assert.equal(t.wouldWait(tree(B, "tb1")), false, "a queue of capped jobs made B wait");
+  assert.equal(t.wouldWait(), false, "a queue of capped jobs made a keyless call wait");
+  assert.equal(t.wouldWait(tree(A, "ta3")), true, "a third root of the capped key would not wait");
+  await end("a1");
+  await end("a2");
+  await finish(t, clock);
+});
+
+// The order is least-recently-started with a bounded memory of idle keys and a watermark (ADR 0023 amendment 2026-12-04):
+// a key with no record ranks at the watermark, which only rises, so a queued job's wait is bounded.
+const CALLERS = /^[cde]\d+$/;
+
+test("fair: three keys that each re-send as the last call ends do not starve a composed child of a fourth", async () => {
+  const { clock, tf, t, go, end } = await setup({ size: 2, maxWorkers: 9 });
+  const h = hold();
+  go("c1", tree(C, "c1"));
+  go("d1", tree(D, "d1"));
+  await flush();
+  go("ra", tree(A, "ta"), { imports: h.imports, deadlineMs: 45_000 });
+  await flush();
+  await end("c1"); // ra takes the freed place
+  go("c2", tree(C, "c2"));
+  await flush();
+  tf.execOf("ra").bridge(1); // ra blocks; c2 takes the room
+  await flush();
+  go("child", tree(A, "ta", true), { deadlineMs: 44_000 });
+  await flush();
+  go("e1", tree(E, "e1"));
+  await flush();
+  const keys: Record<string, string> = { c: C, d: D, e: E };
+  const sent: Record<string, number> = { c: 2, d: 1, e: 1 };
+  let rounds = 0;
+  while (!tf.starts().includes("child") && rounds < 12) {
+    rounds++;
+    await clock.advance(3_000);
+    const busy = new Set(
+      tf.f.execs.filter((e) => e.busy).map((e) => (e.sent.at(-1) as { source: string }).source),
+    );
+    const name = tf.starts().find((s) => busy.has(s) && CALLERS.test(s)); // the longest-running caller job
+    if (name === undefined)
+      assert.fail("no caller job is running; started: " + tf.starts().join(","));
+    await end(name);
+    const k = name.charAt(0);
+    const next = (sent[k] ?? 0) + 1;
+    sent[k] = next;
+    go(k + next, tree(keys[k] ?? "", k + next));
+    await flush();
+  }
+  assert.ok(
+    tf.starts().includes("child"),
+    "the composed child never started in " + rounds + " rounds; started: " + tf.starts().join(","),
+  );
+  assert.ok(
+    rounds <= 6,
+    "the child waited " + rounds + " rounds behind keys that had just started",
+  );
+  await end("child");
+  h.release();
+  await flush();
+  await end("ra");
+  await finish(t, clock);
+});
+
+test("fair: a stream of never-seen keys cannot hold a queued job back past the memory's bound", async () => {
+  // size 1, maxQueue 4, maxWorkers 1: the memory of idle keys holds 5, so the 6th idle key evicts the first and raises the
+  // watermark above a1's start. Each newcomer is queued before the last call ends, so it is a newcomer every time.
+  const { clock, tf, t, go, end } = await setup({ size: 1, maxWorkers: 1, maxQueue: 4 });
+  const bound = 4 + 1;
+  go("a1", tree(A, "ta1"));
+  await flush();
+  go("a2", tree(A, "ta2"));
+  await flush();
+  assert.deepEqual(tf.starts(), ["a1"]);
+  let cur = "a1";
+  let n = 0;
+  while (cur !== "a2" && n < 3 * bound) {
+    n++;
+    go("k" + n, tree(never(n), "k" + n));
+    await end(cur);
+    cur = tf.starts().at(-1) as string;
+  }
+  const at = tf.starts().indexOf("a2");
+  assert.ok(
+    at >= 0,
+    "a2 never started behind " + n + " newcomers; started: " + tf.starts().join(","),
+  );
+  assert.ok(at > 1, "a2 started before any newcomer, which the order forbids");
+  assert.ok(
+    at <= bound + 4,
+    "a2 waited behind " + (at - 1) + " newcomers, past the memory bound " + bound,
+  );
+  await end("a2");
+  await finish(t, clock);
+});
+
+test("fair: a key that started recently and went idle ranks behind a newcomer and ahead of a later start", async () => {
+  const { clock, tf, t, go, end } = await setup({ size: 1 });
+  go("b1", tree(B, "tb1"));
+  await flush();
+  await end("b1"); // B is idle now, last started first
+  go("a1", tree(A, "ta1"));
+  await flush();
+  go("b2", tree(B, "tb2"));
+  go("c1", tree(C, "tc1"));
+  go("a2", tree(A, "ta2"));
+  await flush();
+  await end("a1");
+  assert.deepEqual(tf.starts().slice(2), ["c1"], "a key that started recently beat a newcomer");
+  await end("c1");
+  assert.deepEqual(
+    tf.starts().slice(3),
+    ["b2"],
+    "an idle key lost its place: its start (1) is older than A's (2)",
+  );
+  await end("b2");
+  assert.deepEqual(tf.starts().slice(4), ["a2"]);
+  await end("a2");
+  await finish(t, clock);
+});
+
+test("fair: a newcomer starts before a key that holds a queued job and a recent start", async () => {
+  const { clock, tf, t, go, end } = await setup({ size: 1 });
+  go("b1", tree(B, "tb1"));
+  go("b2", tree(B, "tb2"));
+  await flush();
+  go("c1", tree(C, "tc1")); // submitted last
+  await flush();
+  await end("b1");
+  assert.deepEqual(tf.starts(), ["b1", "c1"], "a key that just started went ahead of a newcomer");
+  await end("c1");
+  await end("b2");
+  assert.deepEqual(tf.starts(), ["b1", "c1", "b2"]);
   await finish(t, clock);
 });
 

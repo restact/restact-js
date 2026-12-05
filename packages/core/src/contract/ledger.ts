@@ -515,18 +515,172 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         assert.equal(await state(l, { scope: sc(4), reserveBytes: 1, caps }), "full");
       });
 
-      it("reserves reserveBytes against totalBytes across owners", async () => {
+      // ADR 0029 section 5: a claim reserves bytes against its owner's cap only; the total byte cap counts stored
+      // results at their real size. A claim in flight counts one entry against totalCount and no bytes.
+      it("does not reserve reserveBytes against totalBytes: claims in flight of different owners all succeed", async () => {
         const l = await make();
         const caps = { ...BIG, totalBytes: 1000 };
+        for (let i = 1; i <= 5; i++) {
+          assert.equal(
+            await state(l, { scope: sc(i), owner: "o" + i, reserveBytes: 600, caps }),
+            "claimed",
+            `claim ${i}: 3000 reserved in flight against a 1000-byte total`,
+          );
+        }
+      });
+
+      it("refuses a claim while stored results leave less than reserveBytes of totalBytes free", async () => {
+        const l = await make();
+        const caps = { ...BIG, totalBytes: 1000 };
+        for (const [i, owner] of ["a", "b", "c"].entries()) {
+          const scope = sc(i + 1);
+          assert.equal(await state(l, { scope, owner, reserveBytes: 300, caps }), "claimed");
+          const body = enc("x".repeat(290));
+          assert.equal(
+            await l.accept("idempotency", scope, "holder-a", N, N + DAY, replay({ headers: [], body })),
+            true,
+            "each result fits the total",
+          );
+        }
+        // About 870 stored, so about 130 free.
+        assert.equal(await state(l, { scope: sc(4), owner: "d", reserveBytes: 300, caps }), "full");
         assert.equal(
-          await state(l, { scope: sc(1), owner: "a", reserveBytes: 600, caps }),
+          await state(l, { scope: sc(5), owner: "d", reserveBytes: 100, caps }),
+          "claimed",
+          "the room that is left is what a claim needs",
+        );
+      });
+
+      it("counts a stored result of another kind against its own kind only", async () => {
+        const l = await make();
+        const caps = { ...BIG, totalBytes: 1000 };
+        await l.claim(claimOf({ kind: "webhook", scope: sc(1), reserveBytes: 300, caps }));
+        const body = enc("x".repeat(900));
+        await l.accept("webhook", sc(1), "holder-a", N, N + DAY, replay({ headers: [], body }));
+        assert.equal(await state(l, { kind: "webhook", scope: sc(2), reserveBytes: 300, caps }), "full");
+        assert.equal(
+          await state(l, { kind: "idempotency", scope: sc(3), reserveBytes: 300, caps }),
           "claimed",
         );
-        assert.equal(await state(l, { scope: sc(2), owner: "b", reserveBytes: 600, caps }), "full");
+      });
+
+      it("still bounds claims in flight by totalCount when totalBytes is small", async () => {
+        const l = await make();
+        const caps = { ...BIG, totalCount: 6, totalBytes: 1200 };
+        for (let i = 1; i <= 6; i++) {
+          assert.equal(
+            await state(l, { scope: sc(i), owner: "o" + i, reserveBytes: 300, caps }),
+            "claimed",
+          );
+        }
+        assert.equal(await state(l, { scope: sc(7), owner: "o7", reserveBytes: 300, caps }), "full");
+        await l.release("idempotency", sc(3), "holder-a", N);
         assert.equal(
-          await state(l, { scope: sc(3), owner: "b", reserveBytes: 400, caps }),
+          await state(l, { scope: sc(7), owner: "o7", reserveBytes: 300, caps }),
           "claimed",
         );
+      });
+
+      it("still reserves reserveBytes against one owner's ownerBytes, whatever the total", async () => {
+        const l = await make();
+        const caps = { ...BIG, ownerBytes: 900, totalBytes: 100_000 };
+        for (let i = 1; i <= 3; i++) {
+          assert.equal(await state(l, { scope: sc(i), reserveBytes: 300, caps }), "claimed");
+        }
+        assert.equal(await state(l, { scope: sc(4), reserveBytes: 300, caps }), "full");
+        assert.equal(
+          await state(l, { scope: sc(5), owner: "bob", reserveBytes: 300, caps }),
+          "claimed",
+          "another owner has its own byte cap",
+        );
+      });
+
+      it("stores a result that fits the total and charges its real size, not the reservation", async () => {
+        const l = await make();
+        const caps = { ...BIG, totalBytes: 1000 };
+        assert.equal(await state(l, { scope: sc(1), owner: "a", reserveBytes: 600, caps }), "claimed");
+        const body = enc("x".repeat(100));
+        assert.equal(
+          await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay({ headers: [], body })),
+          true,
+        );
+        const done = await l.claim(claimOf({ scope: sc(1), holder: "later", caps }));
+        assert.equal(done.state, "done");
+        assertBytes(done.state === "done" ? done.result?.body : undefined, body);
+        // About 100 stored, so about 900 free: 850 fits and 950 does not.
+        assert.equal(await state(l, { scope: sc(2), owner: "b", reserveBytes: 850, caps }), "claimed");
+        assert.equal(await state(l, { scope: sc(3), owner: "c", reserveBytes: 950, caps }), "full");
+      });
+
+      it("answers false when the result would take the stored total past totalBytes, and frees the key", async () => {
+        const l = await make();
+        const caps = { ...BIG, totalBytes: 1000 };
+        assert.equal(await state(l, { scope: sc(1), owner: "a", reserveBytes: 600, caps }), "claimed");
+        assert.equal(
+          await state(l, { scope: sc(2), owner: "b", reserveBytes: 600, caps }),
+          "claimed",
+          "both are in flight",
+        );
+        const body = enc("x".repeat(550));
+        const accept = (scope: string) =>
+          l.accept("idempotency", scope, "holder-a", N, N + DAY, replay({ headers: [], body }));
+        assert.equal(await accept(sc(1)), true, "about 550 stored");
+        assert.equal(await accept(sc(2)), false, "about 1100 would be past the cap");
+        assert.equal(
+          await state(l, { scope: sc(2), owner: "b", holder: "retry", reserveBytes: 600, caps }),
+          "claimed",
+          "the key is free: no entry, done or in flight, is left behind",
+        );
+        await l.release("idempotency", sc(2), "retry", N);
+        // The stored total stayed within the cap: about 450 free, not -100.
+        assert.equal(await state(l, { scope: sc(3), owner: "c", reserveBytes: 500, caps }), "full");
+        assert.equal(await state(l, { scope: sc(4), owner: "c", reserveBytes: 400, caps }), "claimed");
+      });
+
+      it("releases the owner's byte reservation when accept refuses a result over the total", async () => {
+        const l = await make();
+        const caps = { ...BIG, ownerBytes: 700, totalBytes: 1000 };
+        await l.claim(claimOf({ scope: sc(1), owner: "a", reserveBytes: 600, caps }));
+        await l.claim(claimOf({ scope: sc(2), owner: "b", reserveBytes: 600, caps }));
+        const body = enc("x".repeat(550));
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay({ headers: [], body }));
+        assert.equal(
+          await l.accept("idempotency", sc(2), "holder-a", N, N + DAY, replay({ headers: [], body })),
+          false,
+        );
+        assert.equal(
+          await state(l, { scope: sc(3), owner: "b", reserveBytes: 100, caps }),
+          "claimed",
+          "owner b holds nothing now, so its 700 bytes are free (the total has about 450)",
+        );
+      });
+
+      it("judges accept by the caps its own claim carried", async () => {
+        const l = await make();
+        const tight = { ...BIG, totalBytes: 300 };
+        await l.claim(claimOf({ scope: sc(1), owner: "a", reserveBytes: 100, caps: tight }));
+        await l.claim(claimOf({ scope: sc(2), owner: "b", reserveBytes: 100, caps: BIG }));
+        const body = enc("x".repeat(500));
+        assert.equal(
+          await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay({ headers: [], body })),
+          false,
+          "500 does not fit the 300 its claim carried",
+        );
+        assert.equal(
+          await l.accept("idempotency", sc(2), "holder-a", N, N + DAY, replay({ headers: [], body })),
+          true,
+          "500 fits the large total its claim carried",
+        );
+      });
+
+      it("keeps a result-less accept inside any total", async () => {
+        const l = await make();
+        const caps = { ...BIG, totalBytes: 1000 };
+        await l.claim(claimOf({ scope: sc(1), owner: "a", reserveBytes: 600, caps }));
+        await l.claim(claimOf({ scope: sc(2), owner: "b", reserveBytes: 600, caps }));
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay({ headers: [], body: enc("x".repeat(950)) }));
+        assert.equal(await l.accept("idempotency", sc(2), "holder-a", N, N + DAY), true);
+        assert.equal((await l.claim(claimOf({ scope: sc(2), holder: "g", caps }))).state, "done");
       });
 
       it("replaces the reservation with the stored result's size on accept", async () => {

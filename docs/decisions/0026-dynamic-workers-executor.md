@@ -30,8 +30,8 @@ names W5a to W5d as done.
 Amendment, 2026-12-04 (Nathan Byrd approved the packaging design on 2026-12-04, #314 W5e): the package exports
 `./workerd` (`createWorkerdDriver`), `./workerd/executor` (`defineExecutor({ DurableObject, RpcTarget, bundles })`) and
 `./workerd/js-child`, `./workerd/wr-child` and `./workerd/cc-child`. Section 1's executor script is that entry plus the
-child subpaths, and Slices gains W5e. `preempts` stays `false`; `GATE_OPEN` flips only in W8, and `createCore` refuses the
-driver unless `trustedVerbs: true` (ADR 0019). The wiring is in the
+child subpaths, and Slices gains W5e. `preempts` stays `false`; `GATE_OPEN` flips only in W8, and `createCore`
+refuses the driver unless `trustedVerbs: true` (ADR 0019). The wiring is in the
 [runner README](../../packages/runner/README.md#hosted-cloudflare).
 
 ## Context
@@ -656,8 +656,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   ([#421](https://github.com/stackumi/restact-js/pull/421)) and W5d
   ([#428](https://github.com/stackumi/restact-js/pull/428), the executor's Durable Object, the retire hook and the wire
   version). Not exported from the package at that point; the gate (section 11) is closed until W8.
-- W5e (done, 2026-12-04): the package exports, `defineExecutor` in `src/workerd/executor-script.ts`, the child subpaths and
-  the pack tests. `preempts` stays `false`.
+- W5e (done, 2026-12-04): the package exports, `defineExecutor` in `src/workerd/executor-script.ts`, the child
+  subpaths and the pack tests. `preempts` stays `false`.
 - W6: core: the additive `tree` option, `fuelClamp` at `invoke.ts:74`, the gate per section 11.
 - W7: spend guards (#317).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.

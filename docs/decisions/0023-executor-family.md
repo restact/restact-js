@@ -428,8 +428,8 @@ Slices 5 to 9 are in ADR 0024.
 11. The Dynamic Workers driver over `runner.ts`'s `Call`, built in the slices W1 to W9 of ADR 0026 (tracking #314),
     reporting `preempts: false` until its hosted contract job passes and spec question S2 is accepted (rulings 25 and
     28; ruling 19 is replaced), its refusal without `externallyContained` or `uncontained`, the second `gen/` build's
-    integrity entry, and the `./workerd` export (built in W5e, 2026-12-04, with `./workerd/executor` and the three child subpaths), with no
-    module-level `cloudflare:` import, since the smoke imports every entry on Node. CHANGELOG.
+    integrity entry, and the `./workerd` export (built in W5e, 2026-12-04, with `./workerd/executor` and the three child
+    subpaths), with no module-level `cloudflare:` import, since the smoke imports every entry on Node. CHANGELOG.
 12. Deno and Bun: the suite in each smoke, composition included, the least Deno permissions, `createCore` without
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
     server) before the docs list composition there, or this record says that composition is advertised there without a

@@ -33,8 +33,9 @@ cannot preempt a verb, so the core needs `trustedVerbs: true`. The option assert
 operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
 clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
 a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
-limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver is exported as
-`@restact/runner/workerd`; it reports `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`
+limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver is
+exported as `@restact/runner/workerd`; it reports `preempts: false` until the hosted contract job passes, so a Worker
+still sets `trustedVerbs: true`
 (ADR 0026, #314; see the [runner README](../runner/README.md#hosted-cloudflare)). See
 [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 

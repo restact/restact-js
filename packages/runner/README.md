@@ -587,7 +587,9 @@ tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
-requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver, which keeps promise 2 in two parts, is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
+requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver keeps promise 2 once the hosted
+contract job passes; it is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in
+process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 
@@ -604,7 +606,8 @@ Deno needs two permissions:
 `defineExecutor`, the Durable Object class of the executor script, and
 `@restact/runner/workerd/js-child`, `wr-child` and `cc-child` are the child bundles it loads. Two scripts deploy from
 one installed version, the executor first, because the front's binding names its class. The examples below are
-illustrative. The hosted contract job ([#318](https://github.com/stackumi/restact-js/issues/318)) confirms them on a real deploy.
+illustrative. The hosted contract job ([#318](https://github.com/stackumi/restact-js/issues/318)) confirms them on a
+real deploy.
 
 Executor script:
 
@@ -670,7 +673,7 @@ app.all("/restact/*", (c) => {
         executor: c.env.EXECUTOR,
         RpcTarget,
         externallyContained: true,
-        budget: { childSecondsPerDay: 3600 }, // validated now; counted from W7 (#317)
+        budget: { childSecondsPerDay: 3600 }, // validated now; counted once the budget breaker lands (#317)
       }),
       trustedVerbs: true, // required until the hosted contract job passes
       // objects, verbs, artifacts, principal, etagKey as in the Hono README
@@ -689,8 +692,8 @@ Self-hosted workerd and `wrangler dev` have no untrusted path until
 
 The driver runs on hosted Cloudflare. A local workerd or `wrangler dev` process ends on the first anonymous call
 ([#483](https://github.com/stackumi/restact-js/issues/483)): an anonymous caller runs at the first isolate level, whose
-retire hook calls `abortIsolate`, and that ends the local process. A call with a tenant `tree` does not. Between the
-two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran) with a
+retire hook calls `abortIsolate`, and that ends the local process. A call with a tenant `tree` does not, unless `freshIsolatePerCall: true`
+puts every call at the first level. Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran) with a
 `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/stackumi/restact-js/issues/449)).
 

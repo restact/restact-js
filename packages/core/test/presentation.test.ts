@@ -176,7 +176,7 @@ describe("invoking a view (draft §The media type)", () => {
   });
 });
 
-// An HTTP verb is forced to kind=function when stored, so the kind rule must judge the type, not the raw kind.
+// An HTTP verb keeps its deployed kind, so an HTTP action is refused like any action.
 describe("HTTP verbs are not exempt from the kind rule", () => {
   const post = (r: ReturnType<typeof httpRig>, query: string, kind?: string) =>
     r.call("POST", `/modules?verb=library%3AhomeView${kind ? `&kind=${kind}` : ""}&${query}`, {

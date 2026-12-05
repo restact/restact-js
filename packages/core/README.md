@@ -25,7 +25,7 @@ bind, and `object-data-access`, `object-cas` and `object-remove` under the full 
 granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
-option; `invocation-write-scope` always (see [Write scope](#write-scope)); `caller-identity`, `identity-subject-kind`
+option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see [Presentation verbs](#presentation-verbs)); `caller-identity`, `identity-subject-kind`
 and `caller-groups` with the [`identity`](#caller-identity) option, `identity-real` with `discloseRealIdentity`, and
 `object-set-subject` with the `identity` option under the full tier; `secrets-management` with the `secrets` option;
 nothing the core refuses),
@@ -884,6 +884,10 @@ at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates,
 new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
 existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
 `exec` from anyone else is `400`.
+
+### Presentation verbs
+
+A verb whose declared `produces` has the essence `application/vnd.restact.ui+json` (case and parameters ignored), whose stored kind is `function` and whose name is not an accessor or lifecycle-hook name, carries `"role": "view"` in its discovery entry, which `meta` and the MCP verb listing share. A stored `kind=action` record with that `produces` gets no role. The core serves the verb's output as any other `produces` and ships no renderer. A deploy with that `produces` and an effective kind of `action` is `400` `invalid-input` naming `produces`, and nothing is stored. A deploy of an HTTP verb counts as a function.
 
 ### Deploy parameters
 

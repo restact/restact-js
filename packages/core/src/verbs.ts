@@ -55,6 +55,7 @@ import {
   concreteRoute,
   type ObjectRoute,
   parseRoute,
+  RESERVED,
   routeKey,
 } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
@@ -240,6 +241,7 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
+const UI_TYPE = "application/vnd.restact.ui+json";
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 const entryOf = (h: Head, ctx: VerbsCtx) => {
   // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives
@@ -276,11 +278,19 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
         ].sort(),
       }
     : {};
+  // A view is a stored function that produces the UI type. The name check keeps a record written around the deploy
+  // route from tagging an accessor or a lifecycle hook as a navigation entry.
+  const view =
+    h.declarations.kind === "function" &&
+    typeof h.declarations.produces === "string" &&
+    essence(h.declarations.produces) === UI_TYPE &&
+    !RESERVED.test(h.name);
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
       ...rest,
+      ...(view ? { role: "view" } : {}),
       ...req,
       // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.
       ...(eff.httpVerb && ctx.features.includes("verb-http-handler")
@@ -1081,6 +1091,10 @@ async function modules(
   const http = httpDeclaration(ctx, q, produces);
   if (http instanceof Response) return http;
   if (http) decl.httpVerb = http;
+  // The effective kind: an HTTP verb is a function whatever kind was asked for. Essence closes case and parameters.
+  if (produces && essence(produces) === UI_TYPE && kind !== "function" && !http) {
+    return bad("produces", `parameter produces ${UI_TYPE} needs kind=function`);
+  }
   const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
   if (hook instanceof Response) return hook;
   const description = q.get("description");

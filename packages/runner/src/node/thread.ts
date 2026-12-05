@@ -129,6 +129,7 @@ function thread(
     // The worker waits on the flag; a reply goes on the port first, then the flag, then the wake, so a notify that
     // arrives late or twice cannot hand it another request's reply (ADR 0003).
     reply: (id, r) => {
+      if (ending) return;
       let msg: object;
       try {
         msg = { ...(r as object), id };
@@ -150,8 +151,8 @@ function thread(
     },
     end: () => {
       ending = true;
-      // A worker blocked in the bridge is woken to exit: terminate() alone leaves its thread on Deno. A stop that
-      // lands on a reply still ends it, and the worker never reads the port after it.
+      // A worker blocked in the bridge is woken to exit: terminate() alone leaves its thread on Deno. The worker takes
+      // a reply only, so a stop that lands on one still ends it at its next wait and the port is never read.
       Atomics.store(flag, 0, STOP);
       Atomics.notify(flag, 0);
       try {

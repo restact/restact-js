@@ -11,7 +11,7 @@ import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
-import { STOP } from "./flag.ts";
+import { REPLY } from "./flag.ts";
 
 const { modules, memoryCeiling, sab, port, crash, late, maxTicks } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -59,8 +59,8 @@ const bridge =
     // A stop is the pool ending this worker: Deno's terminate() does not end a thread blocked here, so it leaves on its
     // own, before it reads the port.
     while (Atomics.load(flag, 0) === 0) Atomics.wait(flag, 0, 0);
-    if (Atomics.load(flag, 0) === STOP) process.exit(0);
-    Atomics.store(flag, 0, 0);
+    // Takes a reply only: a stop that lands after this stays in the flag and ends the worker at its next wait.
+    if (Atomics.compareExchange(flag, 0, REPLY, 0) !== REPLY) process.exit(0);
     const r = receiveMessageOnPort(port)?.message as Reply | undefined;
     if (r?.id !== id) return desynced();
     // A plain object is a refusal the driver hands to the guest; an Error is a host failure.

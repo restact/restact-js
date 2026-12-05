@@ -583,7 +583,7 @@ next call, and composition to depth 8, two calls in a row and a parent lost whil
 some of those threads running on Deno and Bun (a wasm loop, a script that escapes the interrupt), which the smokes
 record as expected failures ([#487](https://github.com/stackumi/restact-js/issues/487)). A worker blocked in an import
 is woken to exit before it is terminated, because Deno's `terminate()` does not end a thread blocked in
-`Atomics.wait`; the hung import and the lost parent leave nothing behind.
+`Atomics.wait`. A lost parent is parked in the same wait while its child runs, so the wake ends it too.
 The Deno pool smoke runs its two spinning cases in processes of their own, so that earlier leaks do not fill the cores
 of a small runner. The pool is not yet a listed driver on Deno or Bun. Apart from those leaks, Deno and workerd pass. On
 Bun a guest stack overflow resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after

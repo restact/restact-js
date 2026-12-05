@@ -9,14 +9,15 @@
 //   5. composition, ending with a lost parent.
 // On Deno and Bun terminate() does not stop a thread that never yields: plain JS on Deno, wasm on both, and the JS
 // runner is wasm too. Deno also does not end a worker blocked in Atomics.wait, so the pool wakes such a worker to
-// exit before it terminates it (#494); the hung import of 2 and the lost parent of 5 then leave no thread.
+// exit before it terminates it (#494). The hung import of 2 is parked in that wait, and so is a parent lost while its
+// child runs (5), so the wake ends both.
 // The loops are known failures (restact-js #487). xfail runs the check and requires it to fail, so it goes red
 // when a runtime or a fix makes the case clean; a wasm loop on Deno leaks only most of the time, so it is not held to
 // that. Its line does not start with FAIL.
 // How a leak shows. Deno denies a script the read of /proc/self (even with --allow-read=/proc/self/task), so the
 // process's threads cannot be counted there; on Bun the count after close is the same as before. So a leak is read
 // from CPU against the second before the case (base), from executors.lost (Bun), and for the hung import, which
-// uses no CPU, from memory growth (about 100 MiB on Deno before the wake, 2 on Bun, 0 on Node). Two spinning threads fill a 2 vCPU
+// uses no CPU, from memory growth (2 MiB on Bun, 0 on Node and Deno). Two spinning threads fill a 2 vCPU
 // runner, so on Deno the spinning cases of 4 run one per process (an argument names the case), where no earlier
 // leak holds a core. On Bun the slot-lost log comes from the contract's own wasm loop and from the smoke's wasm loop
 // and prototype-chain loop (a warning only).
@@ -150,8 +151,8 @@ export async function poolSmoke(only?: string): Promise<string[]> {
   }
 
   // 2. A hung import: the worker is blocked in Atomics.wait. Deno's terminate() alone does not end such a worker, so
-  // the pool wakes it first, and every runtime must end it with no thread or memory left (#494). A blocked thread uses no
-  // CPU, so it runs before the contract, where memory the contract freed would hide the growth.
+  // the pool wakes it first, and every runtime must end it with no thread or memory left (#494). A blocked thread
+  // uses no CPU, so it runs before the contract, where memory the contract freed would hide the growth.
   if (want("hung")) {
     const hp = make(opts);
     await warm(hp);

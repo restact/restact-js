@@ -78,7 +78,7 @@ since it can fail a custom driver that passed before.
 
 ### 3. The import bridge
 
-A thread blocks in `Atomics.wait` (`worker.ts:58`), a process in `readSync` on stdin, and a Dynamic Worker would
+A thread blocks in `Atomics.wait` (`worker.ts:61`), a process in `readSync` on stdin, and a Dynamic Worker would
 suspend by JSPI on one RPC method. ADR 0003's rules hold on each, from one dispatch module without `node:` imports
 (today `pool.ts:328-369`):
 
@@ -236,8 +236,8 @@ loop, a builtin and a hung import, with no thread or CPU use left. It needs no o
 planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
 composition on them, once slice 12 passes. Deno's `terminate()` does not end a thread blocked in `Atomics.wait`, so the
 thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
-exits without reading the port. If load shows a `terminate()` that does not stop the thread, the fallback is
-a Web Worker driver on the same scheduler.
+exits without reading the port. What `terminate()` still does not stop on Deno and Bun is spinning code (JS on Deno, wasm on both), tracked in
+[#487](https://github.com/stackumi/restact-js/issues/487); the fallback for that is a child process or in-wasm fuel.
 
 ### 8. Where ADR 0022 and #248 attach
 
@@ -396,7 +396,7 @@ this section says what holds now and where the code is.
   executor behind the internal seam. "Today `pool.ts:328-369`", `pool.ts:217-223` (blocked executors) and `pool.ts:228`
   (the failed start) describe the code before slice 2: the id and message checks are in `dispatch.ts`, blocked executors
   and `maxWorkers` in `scheduler.ts` (`occupied`), and the failed start in `scheduler.ts` (`start-failed`, then the
-  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:58`. The `pool.ts` lines in section 8 (`:413`,
+  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:61`. The `pool.ts` lines in section 8 (`:413`,
   `:455`, `:465`, `:506`, `:546`) describe the code before slice 3: the reservations are in `scheduler.ts` (`reserve`,
   `wouldWait`) and the copies follow them in `pool.ts` (`submit`).
 - Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in

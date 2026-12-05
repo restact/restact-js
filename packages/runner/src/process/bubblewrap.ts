@@ -265,7 +265,7 @@ export function parseStatusStream(text: string): BwrapStatus {
 export type HostUserns = Readonly<{
   apparmorRestrict: 0 | 1 | "absent" | "unreadable";
   maxUserNamespaces: number | "absent" | "unreadable";
-  // "ubuntu 24.04" from /etc/os-release ID and VERSION_ID, else "other".
+  // "ubuntu 24.04" from the os-release ID and VERSION_ID, else "other".
   release: "ubuntu 24.04" | "other";
 }>;
 

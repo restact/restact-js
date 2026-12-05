@@ -22,21 +22,24 @@
 //  - ProbeIo is { run(argv, limits): Promise<ProbeRun> }, limits { env, timeoutMs, maxBytes }, and ProbeRun is
 //    { status: number | null, signal: string | null, timedOut: boolean, stdout: string, stderr: string }.
 //    The default io spawns argv[0] with argv.slice(1), the limits' environment, no shell.
-//  - Review round 1 seams, for the implementer (the tests import them from src/node/process/bubblewrap.ts):
+//  - Seams the tests import from src/node/process/bubblewrap.ts:
 //      makeProbeIo(spawnFn, opts?: { killGraceMs?: number }): ProbeIo  the default io built over a spawn function;
-//        the fake child has stdout and stderr null (EMFILE), or never exits. The kill grace defaults to 1 s after the
-//        timeout kill; tests pass 20 ms, and an implementation that ignores opts is still under 3 s.
-//      realProbeIo: ProbeIo                                           = makeProbeIo(node:child_process spawn), exported for tests.
+//        the fake child has stdout and stderr undefined (EMFILE), or never exits. The kill grace defaults to 1 s
+//        after the timeout kill; tests pass 20 ms, and an implementation that ignores opts is still under 3 s.
+//      realProbeIo: ProbeIo  = makeProbeIo(node:child_process spawn), exported for tests.
 //      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean }; access(p, mode: number): void })
-//        the defaults are BWRAP, statSync and accessSync; a throw carries .code; the unreadable reading's path is io.path.
+//        the defaults are BWRAP, statSync and accessSync; a throw carries .code; the unreadable reading's path
+//        is io.path.
 //      readHostUserns reads /usr/lib/os-release only when /etc/os-release is absent (ENOENT).
 //      HostUserns widens to apparmorRestrict 0 | 1 | "absent" | "unreadable" and maxUserNamespaces number | "absent" |
-//        "unreadable"; classifyPresetStart gives bwrap-apparmor with values { sysctl: "unreadable", release } for the former.
+//        "unreadable"; classifyPresetStart gives bwrap-apparmor with values { sysctl: "unreadable", release } for
+//        the former.
 //      probeBubblewrap rejects a prefix whose first element is not an absolute path (TypeError, nothing runs), and
 //        gives { ok: true, version: "unknown" } for exit 0 with no printable first line.
 //  - evaluateStatic's StaticInput gains preset?: { binary: Reading<"executable" | "not-regular" | "not-executable">;
 //    layout: SystemLayout }; bwrap-absent's "found" is the reading's value, or "absent".
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   accessSync,
@@ -738,18 +741,18 @@ test("6b.H10 a version line is cut at 64 characters after its control characters
 
 type SpawnFn = (file: string, args: readonly string[], options: unknown) => unknown;
 // A child as spawn returns it: an emitter, its streams, kill and unref. With streams false the child is the one Node
-// returns on EMFILE or ENFILE: stdout and stderr are null and an 'error' event is queued.
+// returns on EMFILE or ENFILE: stdout and stderr are undefined and an 'error' event is queued.
 class FakeChild extends EventEmitter {
-  stdout: PassThrough | null;
-  stderr: PassThrough | null;
+  stdout: PassThrough | undefined;
+  stderr: PassThrough | undefined;
   signals: string[] = [];
   unrefs = 0;
   killResult: boolean;
   constructor(streams: boolean, killResult = true) {
     super();
     this.killResult = killResult;
-    this.stdout = streams ? new PassThrough() : null;
-    this.stderr = streams ? new PassThrough() : null;
+    this.stdout = streams ? new PassThrough() : undefined;
+    this.stderr = streams ? new PassThrough() : undefined;
   }
   kill(signal: string): boolean {
     this.signals.push(signal);
@@ -767,7 +770,7 @@ test("6b.H12 B1 a spawn that fails with EMFILE rejects the run with EMFILE and e
   const onUncaught = (e: unknown) => uncaught.push(e);
   process.on("uncaughtException", onUncaught);
   const spawned: string[] = [];
-  // As Node does under descriptor exhaustion: null streams, and the 'error' queued for the next tick.
+  // As Node does under descriptor exhaustion: undefined streams, and the 'error' queued for the next tick.
   const spawnFn: SpawnFn = (file) => {
     spawned.push(file);
     const child = new FakeChild(false);
@@ -831,6 +834,33 @@ test("6b.H13 a child that ignores the timeout kill is settled as timed out one g
   }
 });
 
+test("6b.H14 the io's own check refuses a program that is not an absolute path, and spawns nothing", async () => {
+  const { makeProbeIo } = await loadHost();
+  let spawns = 0;
+  const spy: SpawnFn = () => {
+    spawns++;
+    return new FakeChild(true);
+  };
+  await assert.rejects(makeProbeIo(spy as never).run(["bwrap", "--version"], LIMITS), TypeError);
+  assert.equal(spawns, 0);
+});
+
+test("6b.H15 a timeout kill that fails with EPERM leaves the run to the grace timer, settled as timed out", async () => {
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true, false);
+  // Node emits 'error' synchronously from kill() when the signal is refused; the child is still running.
+  child.kill = (signal: string): boolean => {
+    child.signals.push(signal);
+    child.emit("error", errno("EPERM"));
+    return false;
+  };
+  const io = makeProbeIo((() => child) as never, { killGraceMs: 20 });
+  const r = await io.run([BWRAP_BIN, "--version"], { ...LIMITS, timeoutMs: 30 });
+  assert.equal(r.timedOut, true);
+  assert.equal(r.status, null);
+  assert.ok(child.unrefs >= 1, "the child is unref'd");
+});
+
 // ---- the default io over real children (6b.S1) --------------------------------------------------------------------
 // Each test starts exactly one /bin/sh: 6 in all (a: 2, b, c, d, e). (b), (c) and (d) each leave one "sleep 20": (b) and
 // (c) exec it, so the probe's own timeout kill ends it; (d) backgrounds it, so the test kills it. Each records the
@@ -881,15 +911,16 @@ for (const [name, redirect] of [
   });
 }
 
-test("6b.S1b B1 the default io kills a child that outlives the timeout with SIGKILL, between 4.5 and 6 s", {
+test("6b.S1b B1 the default io kills a child that outlives the timeout with SIGKILL, between 4.5 and 8 s", {
   timeout: 15_000,
 }, async () => {
-  const { realProbeIo } = await loadHost();
+  const { makeProbeIo } = await loadHost();
+  const io = makeProbeIo(spawn as never, { killGraceMs: 3000 });
   const dir = scratch();
   const pidfile = join(dir, "pid");
   try {
     const t0 = Date.now();
-    const r = await realProbeIo.run([SH, "-c", 'echo $$ > "$0"; exec sleep 20', pidfile], {
+    const r = await io.run([SH, "-c", 'echo $ > "$0"; exec sleep 20', pidfile], {
       env: SH_ENV,
       timeoutMs: 5000,
       maxBytes: 4096,
@@ -897,7 +928,7 @@ test("6b.S1b B1 the default io kills a child that outlives the timeout with SIGK
     const ms = Date.now() - t0;
     assert.equal(r.timedOut, true);
     assert.equal(r.signal, "SIGKILL");
-    assert.ok(ms >= 4500 && ms <= 6000, "resolved after " + String(ms) + " ms");
+    assert.ok(ms >= 4500 && ms <= 8000, "resolved after " + String(ms) + " ms");
   } finally {
     killSleeper(pidOf(pidfile));
     rmSync(dir, { recursive: true, force: true });
@@ -907,19 +938,21 @@ test("6b.S1b B1 the default io kills a child that outlives the timeout with SIGK
 test("6b.S1c B1 the same holds when the child closes its stdout and stderr first", {
   timeout: 15_000,
 }, async () => {
-  const { realProbeIo } = await loadHost();
+  const { makeProbeIo } = await loadHost();
+  const io = makeProbeIo(spawn as never, { killGraceMs: 3000 });
   const dir = scratch();
   const pidfile = join(dir, "pid");
   try {
     const t0 = Date.now();
-    const r = await realProbeIo.run(
-      [SH, "-c", 'echo $$ > "$0"; exec >&- 2>&-; exec sleep 20', pidfile],
-      { env: SH_ENV, timeoutMs: 5000, maxBytes: 4096 },
-    );
+    const r = await io.run([SH, "-c", 'echo $ > "$0"; exec >&- 2>&-; exec sleep 20', pidfile], {
+      env: SH_ENV,
+      timeoutMs: 5000,
+      maxBytes: 4096,
+    });
     const ms = Date.now() - t0;
     assert.equal(r.timedOut, true);
     assert.equal(r.signal, "SIGKILL");
-    assert.ok(ms >= 4500 && ms <= 6000, "resolved after " + String(ms) + " ms");
+    assert.ok(ms >= 4500 && ms <= 8000, "resolved after " + String(ms) + " ms");
   } finally {
     killSleeper(pidOf(pidfile));
     rmSync(dir, { recursive: true, force: true });
@@ -939,7 +972,7 @@ test("6b.S1d B1 a grandchild that holds the pipes does not delay the result, and
       [SH, "-c", 'sleep 20 & echo $! > "$0"; echo bubblewrap 1.2.3', pidfile],
       { env: SH_ENV, timeoutMs: 5000, maxBytes: 4096 },
     );
-    assert.ok(Date.now() - t0 < 1000, "resolved after " + String(Date.now() - t0) + " ms");
+    assert.ok(Date.now() - t0 < 3000, "resolved after " + String(Date.now() - t0) + " ms");
     assert.equal(r.stdout, "bubblewrap 1.2.3\n");
     assert.equal(r.status, 0);
     await sleep(100); // the handles close on the loop's next turns

@@ -75,7 +75,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import type { HostFacts } from "../src/node/process/host.ts";
 import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned, SpawnSpec, Started } from "../src/node/process/spawn.ts";
@@ -89,9 +88,8 @@ import {
   parseStatusStream,
   type SystemLayout,
 } from "../src/process/bubblewrap.ts";
-import { createProofChannel } from "../src/process/channel.ts";
 import { encodeHello, PROTOCOL_VERSION, type Probe, type Report } from "../src/process/frames.ts";
-import { type CheckedProcessOptions, checkProcessOptions } from "../src/process/options.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import { type Refusal, refusalText } from "../src/process/refusals.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
@@ -267,8 +265,18 @@ const STREAM_CASES: [string, string, BwrapStatus][] = [
   ["a child-pid alone", '{"child-pid":4242}\n', { k: "ok", childPid: 4242 }],
   ["nothing written", "", { k: "ok" }],
   ["a cut object", '{"child-pid":42', { k: "malformed" }],
-  // 10 KB: past the host's 4 KiB read, and under the pipe's buffer, so a writer that is not read cannot block the outer.
-  ["over 4 KiB", '{"child-pid":4242}\n' + '{"pad":"x"}\n'.repeat(850), { k: "malformed" }],
+  // 19 bytes and 151 objects of 27 bytes are exactly 4,096 bytes; 400 objects are past the bound and under the stream's
+  // buffer, so a writer that is not read cannot block the outer.
+  [
+    "exactly 4 KiB of whole objects",
+    '{"child-pid":4242}\n' + '{"pad":"xxxxxxxxxxxxxxxx"}\n'.repeat(151),
+    { k: "ok", childPid: 4242 },
+  ],
+  [
+    "over 4 KiB, whole objects at the bound",
+    '{"child-pid":4242}\n' + '{"pad":"xxxxxxxxxxxxxxxx"}\n'.repeat(400),
+    { k: "malformed" },
+  ],
 ];
 
 for (const [label, payload, want] of STREAM_CASES) {

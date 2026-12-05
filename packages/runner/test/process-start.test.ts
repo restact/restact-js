@@ -517,9 +517,3 @@ test("6a.C16 no entry reaches src/node/process, and the package exports stay ., 
   };
   assert.deepEqual(Object.keys(pkg.exports), [".", "./node", "./contract"]);
 });
-
-// ---- Contained starts are 6b's -----------------------------------------------------------------------------------
-
-test.todo(
-  "6a.C03 a contained start under bubblewrap reaches ready with every reach attempt failing (slice 6b)",
-);

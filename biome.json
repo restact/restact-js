@@ -75,6 +75,7 @@
         "scripts/**",
         "packages/*/scripts/**",
         "packages/*/test/**",
+        "examples/*/test/**",
         "test/**"
       ],
       "linter": {

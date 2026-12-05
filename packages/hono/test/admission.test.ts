@@ -1,7 +1,7 @@
 // A slow request body holds the caller's slot through the Hono adapter (ADR 0036 section 9, R6): admission happens before
 // the body is read, so a second request is refused 429 with Retry-After: 1 on the wire while the first still trickles.
 import assert from "node:assert/strict";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { describe, it } from "node:test";
 import { BASE, deploy, listen, problemCode, rig } from "./harness.ts";
 
@@ -11,28 +11,56 @@ const LIMITS = {
   anonymous: { calls: 1, bytes: 64 * 1024 * 1024 },
 };
 
-// Opens a POST that declares a 1 MiB body and sends 16 bytes of it, then holds the socket open.
+// Opens a POST that declares a 1 MiB body and sends 16 bytes of it, then holds the socket open. The connect is
+// asynchronous, so a poll can take the single slot first and the held request is refused; any bytes back on the
+// socket mean that, and `reopenIfRefused` retries (bounded) so the test never polls with no hold outstanding.
 function holdBody(port: number, path: string) {
-  const sock = connect(port, "127.0.0.1", () => {
-    sock.write(
-      `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\n\r\n`,
-    );
-    sock.write(Buffer.alloc(16));
-  });
-  sock.on("error", () => {});
-  return () => sock.destroy();
+  const MAX_OPENS = 5;
+  let sock: Socket;
+  let refused = false;
+  let opens = 0;
+  const open = () => {
+    opens++;
+    refused = false;
+    const s = connect(port, "127.0.0.1", () => {
+      s.write(
+        `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\n\r\n`,
+      );
+      s.write(Buffer.alloc(16));
+    });
+    s.on("data", () => {
+      refused = true;
+    });
+    s.on("error", () => {});
+    sock = s;
+  };
+  open();
+  return {
+    drop: () => sock.destroy(),
+    reopenIfRefused: () => {
+      if (!refused) return;
+      if (opens >= MAX_OPENS) {
+        throw new Error(
+          `the held request was refused on all ${MAX_OPENS} attempts: its slot was never taken`,
+        );
+      }
+      sock.destroy();
+      open();
+    },
+  };
 }
 
 describe("hono: admission", () => {
   it("a stalled body holds the caller's slot: the second request is 429 quota with Retry-After: 1, and the slot returns when the first ends", async () => {
     const r = rig("base", false, { admission: LIMITS });
     const s = await listen(r.app);
-    let drop = () => {};
+    let hold: ReturnType<typeof holdBody> | undefined;
     try {
       await deploy(s.origin, "k:v");
-      drop = holdBody(s.port, `${BASE}/v1/k:v`);
+      hold = holdBody(s.port, `${BASE}/v1/k:v`);
       let res: Response | undefined;
       for (let i = 0; i < 100; i++) {
+        hold.reopenIfRefused();
         res = await fetch(`${s.origin}${BASE}/v1/k:v`, { method: "POST", body: "x" });
         if (res.status === 429) break;
         await new Promise((f) => setTimeout(f, 50));
@@ -40,7 +68,7 @@ describe("hono: admission", () => {
       assert.equal(res?.status, 429, "the held request was never counted");
       assert.equal(res.headers.get("retry-after"), "1");
       assert.equal(problemCode(await res.text()), "quota");
-      drop();
+      hold.drop();
       let again = 0;
       for (let i = 0; i < 100 && again !== 200; i++) {
         again = (await fetch(`${s.origin}${BASE}/v1/k:v`, { method: "POST", body: "x" })).status;
@@ -48,7 +76,7 @@ describe("hono: admission", () => {
       }
       assert.equal(again, 200, "the slot came back after the first request ended");
     } finally {
-      drop();
+      hold?.drop();
       await s.close();
     }
   });

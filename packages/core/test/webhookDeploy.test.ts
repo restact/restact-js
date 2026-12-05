@@ -708,6 +708,14 @@ describe("a replacement that keeps the gate names what it kept", () => {
     assert.deepEqual(await keptOf(res), ["http", "verify", "verify_secret"]);
   });
 
+  it("a redeploy that re-supplies http names only verify and verify_secret", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const res = await deploy(r, ROUTE, { as: "alice", query: "http=true&exec=public", src: NEW });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await keptOf(res), ["verify", "verify_secret"]);
+  });
+
   it("a PUT of the code answers it too", async () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);

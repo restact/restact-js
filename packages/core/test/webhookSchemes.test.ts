@@ -793,6 +793,23 @@ describe("webhook schemes: bytes outside visible ASCII, stripe and standard-webh
     }
   });
 
+  it("space and tab inside webhook-id verify, with a valid MAC", async () => {
+    for (const id of ["msg 1", "msg\t1"]) {
+      assert.equal(await runSw(sw("v1," + swSigned(id), id)), "verifies", JSON.stringify(id));
+    }
+  });
+
+  it("a tab inside an ignored webhook-signature entry verifies", async () => {
+    assert.equal(await runSw(sw("v2,a\tb v1," + SW.sig)), "verifies");
+  });
+
+  it("a space or tab inside an ignored Stripe-Signature element verifies", async () => {
+    for (const sep of [" ", "\t"]) {
+      const v = "t=" + ST.t + ",v1=" + ST.hex + ",v0=a" + sep + "b";
+      assert.equal(await runSt(st(v)), "verifies", JSON.stringify(sep));
+    }
+  });
+
   it("an empty webhook-id is malformed-header, though a MAC over the empty id is valid", async () => {
     assert.equal(await runSw(sw("v1," + swSigned(""), "")), "malformed-header");
   });

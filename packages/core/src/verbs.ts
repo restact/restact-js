@@ -724,7 +724,7 @@ async function gateOf(
   } else if (hook.mode === "absent" && typeof cv === "object") {
     // A replacement that omits verify keeps the scheme, the reference and the HTTP declaration (ADR 0032 section 4).
     ({ scheme, secret } = cv);
-    // Chris's ruling on #76: the answer names what was kept; http is named only when the replacement left it out.
+    // ADR 0032: the answer names what was kept; http is named only when the replacement left it out.
     keptNames = a.httpParam ? ["verify", "verify_secret"] : ["http", "verify", "verify_secret"];
     if (a.httpParam && !http) return bad("http", "a webhook verb must be deployed with http=true");
     base = a.httpParam

@@ -127,7 +127,7 @@ export async function checkReference(
   if (!secret.startsWith("/") || !secrets.isMount(secret)) return refuse("secret-not-mount");
   const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
   if (got === FAIL) return unavailable(ctx.dl);
-  // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (Chris's ruling on #76).
+  // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (ADR 0032).
   if (!got) return refuse("secret-denied");
   const d = decide(got, p);
   if (!d) return unavailable(ctx.dl);

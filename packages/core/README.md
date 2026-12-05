@@ -1469,8 +1469,8 @@ so an owner who removes the route from `verifiers` stops the next redeploy. `PUT
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
 declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.
-A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside visible ASCII (`0x21` to `0x7e`, plus space in
-`webhook-signature`) is `malformed-header`, wherever it appears, ignored elements included.
+A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside visible ASCII, space and tab
+(`0x20` to `0x7e` and `0x09`) is `malformed-header`, wherever it appears, ignored elements included.
 `meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
 while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`. The design is in
 [ADR 0032](../../docs/decisions/0032-webhook-verification.md).

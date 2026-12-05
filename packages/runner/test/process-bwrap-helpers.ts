@@ -208,8 +208,7 @@ function verifiedInit(c: { spawned: Spawned }): number | undefined {
 }
 
 // The test's own end of preset canaries, with none of the code under test: the init's SIGKILL (the pid verified
-// against /proc just before the signal), then endAll's group SIGKILL and its wait of at
-// most 1 s by start time.
+// against /proc just before the signal), then endAll's group SIGKILL and its wait of at most 1 s by start time.
 export async function endInitFirst(list: readonly { spawned: Spawned }[]): Promise<string[]> {
   for (const c of list) {
     const pid = verifiedInit(c);
@@ -233,6 +232,38 @@ export async function guardedInitFirst(live: Live[], body: () => Promise<void>):
     if (ok) assert.deepEqual(left, [], "processes outlived the end by more than 1 s");
     else if (left.length > 0) console.error("left after the end, signalled by pid:", left);
   }
+}
+
+export type Sent = { pid: number; signal: string | number | undefined };
+
+// Wraps process.kill and records every call. Each call passes through unless `passes` is given and refuses it, so a
+// test names what may reach the kernel; signal 0 (an existence check) always passes. The self-check proves the wrapper
+// is the one in place.
+export function spyKills(passes?: (k: Sent) => boolean): { sent: Sent[]; restore: () => void } {
+  const real = process.kill;
+  const sent: Sent[] = [];
+  process.kill = ((pid: number, signal?: string | number) => {
+    sent.push({ pid, signal });
+    if (signal !== 0 && passes !== undefined && !passes({ pid, signal })) return true;
+    return real.call(process, pid, signal);
+  }) as typeof process.kill;
+  const restore = () => {
+    process.kill = real;
+  };
+  // A failed self-check must not leave the wrapper installed.
+  try {
+    process.kill(process.pid, 0);
+    assert.deepEqual(
+      sent,
+      [{ pid: process.pid, signal: 0 }],
+      "the wrapper on process.kill records calls",
+    );
+  } catch (e) {
+    restore();
+    throw e;
+  }
+  sent.length = 0;
+  return { sent, restore };
 }
 
 export async function scan(hello: readonly number[]) {

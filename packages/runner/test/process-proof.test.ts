@@ -5,6 +5,7 @@
 // growerStop(L, V0), planned by the host from the canary's own VmData; the host compares the data row of its own
 // /proc/<pid>/limits with the configured limit.
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type { Spawned } from "../src/node/process/spawn.ts";
@@ -31,7 +32,10 @@ import {
   judgeEnd,
   judgeGrower,
   judgeHold,
+  judgeReap,
   judgeState,
+  judgeStatusStream,
+  mergePpid,
   type ProcEntry,
   type ProofPlan,
   planProof,
@@ -44,6 +48,7 @@ import {
   type RefusalCode,
   refusalText,
 } from "../src/process/refusals.ts";
+import { spyKills, startOf, until } from "./process-bwrap-helpers.ts";
 import {
   awaitReady,
   holders,
@@ -845,12 +850,7 @@ describe("6a.R08 a failure's rejection, through the pure seam", () => {
 // between reads or a forged file, so the host has no parent pid to trust. Loaded inside the tests so a missing helper
 // fails these tests and not the file.
 describe("6b.R00 mergePpid takes the parent pid from the two files and trusts neither when they differ", () => {
-  const merge = async (a: number | undefined, b: number | undefined) => {
-    const mod = (await import("../src/process/proof.ts")) as unknown as {
-      mergePpid: (status: number | undefined, stat: number | undefined) => number | undefined;
-    };
-    return mod.mergePpid(a, b);
-  };
+  const merge = async (a: number | undefined, b: number | undefined) => mergePpid(a, b);
   test("equal values give that value", async () => {
     assert.equal(await merge(4242, 4242), 4242);
   });
@@ -868,9 +868,8 @@ describe("6b.R00 mergePpid takes the parent pid from the two files and trusts ne
   });
 });
 
-// Task 6b.5, the pure part. The ids 6b.R01 and 6b.R00 belong to the host-read tests of task 6b.1 in this file, so the
-// design note's 6b.R01, 6b.R02 and 6b.R03 are 6b.R06, 6b.R07 and 6b.R08 here. Seams these tests fix (the implementer
-// follows them):
+// Task 6b.5, the pure part (ADR 0024 section 6). The ids 6b.R01 and 6b.R00 belong to the host-read tests of task 6b.1
+// in this file, so this block's ids start at 6b.R06. Seams these tests use:
 //  - planProof's input gains preset?: boolean. With true the plan has reap: CanaryPlan, one idle canary
 //    { role: "reap", dataBytes: L, loops: false } with no stop, outside batches (which are unchanged). CanaryPlan's
 //    role gains "reap". With false or absent the plan has no reap.
@@ -879,14 +878,9 @@ describe("6b.R00 mergePpid takes the parent pid from the two files and trusts ne
 //    an absent time is an init still there at the deadline.
 //  - StaticInput.preset gains probe?: { ok: true; version: string } | Refusal, probeBubblewrap's result, which
 //    evaluateStatic adds to its list when it is a refusal.
-// Each is loaded or cast locally, so a missing one fails its tests and not the file.
-type ReapPlan = ProofPlan & { reap?: CanaryPlan };
-const planWith = (o: { size: number; maxProcesses: number; preset?: boolean }): ReapPlan =>
-  (planProof as unknown as (i: typeof o & { memoryLimitBytes: number }) => ReapPlan)({
-    memoryLimitBytes: L,
-    ...o,
-  });
-const allCanaries = (p: ReapPlan): readonly CanaryPlan[] => [
+const planWith = (o: { size: number; maxProcesses: number; preset?: boolean }): ProofPlan =>
+  planProof({ memoryLimitBytes: L, ...o });
+const allCanaries = (p: ProofPlan): readonly CanaryPlan[] => [
   p.control,
   ...p.growers,
   ...p.batches.flat(),
@@ -917,10 +911,7 @@ describe("6b.R06 planProof with a preset adds one idle reap canary after the end
   test("maxProcesses 4 at size 2 plans 1 + 2 + 4 + 1 = 8 canaries with one reap canary", () => {
     const four = planWith({ size: 2, maxProcesses: 4, preset: true });
     assert.equal(allCanaries(four).length, 8);
-    assert.equal(
-      allCanaries(four).filter((c) => c.role === ("reap" as CanaryPlan["role"])).length,
-      1,
-    );
+    assert.equal(allCanaries(four).filter((c) => c.role === "reap").length, 1);
   });
   // Negative: a plan with no preset starts no reap canary, since step 5 needs an init.
   test("preset false and an absent preset plan 1 + 2 + 3 = 6 canaries and no reap canary", () => {
@@ -934,22 +925,12 @@ describe("6b.R06 planProof with a preset adds one idle reap canary after the end
 
 describe("6b.R07 judgeReap needs the init gone within 1,000 ms of the outer's kill", () => {
   const K = 70_000; // the kill's own clock reading: the judge works in differences
-  const judge = async (initGoneAtMs: number | undefined) => {
-    const m = (await import("../src/process/proof.ts")) as unknown as {
-      judgeReap?: (e: {
-        killedAtMs: number;
-        initGoneAtMs?: number;
-        pid: number;
-      }) => Refusal | undefined;
-    };
-    if (typeof m.judgeReap !== "function")
-      assert.fail("judgeReap is not exported by src/process/proof.ts");
-    return m.judgeReap({
+  const judge = async (initGoneAtMs: number | undefined) =>
+    judgeReap({
       killedAtMs: K,
       pid: 4242,
       ...(initGoneAtMs === undefined ? {} : { initGoneAtMs }),
     });
-  };
   test("an init gone 300 ms after the kill passes", async () => {
     passes(await judge(K + 300));
   });
@@ -1063,6 +1044,347 @@ describe("6b.R08 the preset's statics and the option probe give one rejection an
       evaluateStatic(good, input(GOOD, { ok: true, version: "bubblewrap 0.13.1" })),
       [],
     );
+  });
+});
+
+describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then who else holds it, then the list", () => {
+  // Seams these tests use (a missing one fails its test with a message):
+  //  - the `listed` input is readonly number[] | { denied: string } | "malformed": a failed read of Node's command
+  //    line carries its own errno, and a missing or ill-formed --restact-fds= argument is "malformed". An absent list
+  //    (undefined, the earlier shape) still refuses.
+  //  - a holder's `links` may also be "too-large": the descriptor directory held more than 4,096 entries.
+  type Links = readonly string[] | { denied: string } | "gone" | "too-large";
+  type Listed = readonly number[] | { denied: string } | "malformed" | undefined;
+  type In = {
+    outerPid: number;
+    nodePid: number;
+    outer: string | { denied: string };
+    holders: readonly { pid: number; links: Links }[];
+    listed: Listed;
+  };
+  const OUTER = 100;
+  const NODE = 300;
+  const INIT = 200;
+  const SOCK = "socket:[7]";
+  const other = ["/dev/null", "socket:[9]", "pipe:[11]"];
+  const base: In = {
+    outerPid: OUTER,
+    nodePid: NODE,
+    outer: SOCK,
+    holders: [
+      { pid: NODE, links: other },
+      { pid: INIT, links: other },
+    ],
+    listed: [3],
+  };
+  // The input shape is wider than the code's today (the seams above), so the call goes through a local type; a thrown
+  // error is a failure of the judge, not a refusal.
+  const call = judgeStatusStream as unknown as (h: In) => Refusal | undefined;
+  const judge = (over: Partial<In>): Refusal | undefined => {
+    try {
+      return call({ ...base, ...over });
+    } catch (e) {
+      return assert.fail("judgeStatusStream threw: " + String(e));
+    }
+  };
+  const unreadable = (r: Refusal | undefined, path: string, reason: string, errno?: string) => {
+    const v = refusesWith(r, "host-file-unreadable");
+    assert.equal(v["path"], path);
+    assert.equal(v["reason"], reason);
+    if (errno === undefined) assert.ok(!("errno" in v), "no errno is named: " + show(r));
+    else assert.equal(v["errno"], errno);
+  };
+
+  test("an outer holding a socket or a pipe, other links and a list of [3] pass", () => {
+    passes(judge({}));
+    passes(judge({ outer: "pipe:[7]" }));
+  });
+  test("a denied outer directory is host-file-unreadable for /proc/<outer>/fd/4 with its errno", () => {
+    unreadable(judge({ outer: { denied: "EACCES" } }), "/proc/100/fd/4", "permission", "EACCES");
+    unreadable(judge({ outer: { denied: "EPERM" } }), "/proc/100/fd/4", "permission", "EPERM");
+    unreadable(judge({ outer: { denied: "EIO" } }), "/proc/100/fd/4", "io-error", "EIO");
+  });
+  test("an outer link that is no socket or pipe is malformed with no errno", () => {
+    for (const outer of ["anon_inode:[eventfd]", "/dev/null", "socket:[]", "pipe:[7]x", ""]) {
+      unreadable(judge({ outer }), "/proc/100/fd/4", "malformed");
+    }
+  });
+  test("a holder that is gone is proof-canary-lost, the init as well as Node", () => {
+    for (const holders of [
+      [
+        { pid: NODE, links: "gone" as const },
+        { pid: INIT, links: other },
+      ],
+      [
+        { pid: NODE, links: other },
+        { pid: INIT, links: "gone" as const },
+      ],
+    ]) {
+      const v = refusesWith(judge({ holders }), "proof-canary-lost");
+      assert.equal(v["canary"], "canary");
+      assert.equal(v["status"], "gone");
+    }
+  });
+  test("a holder with a denied directory is host-file-unreadable for /proc/<pid>/fd", () => {
+    unreadable(
+      judge({
+        holders: [
+          { pid: NODE, links: other },
+          { pid: INIT, links: { denied: "EACCES" } },
+        ],
+      }),
+      "/proc/200/fd",
+      "permission",
+      "EACCES",
+    );
+    unreadable(
+      judge({
+        holders: [
+          { pid: NODE, links: { denied: "EIO" } },
+          { pid: INIT, links: other },
+        ],
+      }),
+      "/proc/300/fd",
+      "io-error",
+      "EIO",
+    );
+  });
+  // Negative: Node or the init holding the outer's descriptor means code in the sandbox can write the status stream.
+  test("Node's links holding the outer's link, or the init's, is proof-descriptors 4", () => {
+    for (const holders of [
+      [
+        { pid: NODE, links: [...other, SOCK] },
+        { pid: INIT, links: other },
+      ],
+      [
+        { pid: NODE, links: other },
+        { pid: INIT, links: [SOCK, ...other] },
+      ],
+    ]) {
+      const v = refusesWith(judge({ holders }), "proof-descriptors");
+      assert.equal(said(v["descriptor"]), "4");
+    }
+  });
+  test("a holder's link with the same number but another inode is no hold", () => {
+    passes(
+      judge({
+        holders: [
+          { pid: NODE, links: ["socket:[70]", "socket:[8]"] },
+          { pid: INIT, links: [] },
+        ],
+      }),
+    );
+  });
+  test("a list naming 4 is proof-descriptors 4; a list of [3] passes", () => {
+    for (const listed of [[3, 4], [4], [4, 9]]) {
+      const v = refusesWith(judge({ listed }), "proof-descriptors");
+      assert.equal(said(v["descriptor"]), "4");
+    }
+    passes(judge({ listed: [3] }));
+    passes(judge({ listed: [] }));
+  });
+  test("an absent list refuses for /proc/<node>/cmdline", () => {
+    const r = judge({ listed: undefined });
+    assert.equal(r?.code, "host-file-unreadable", show(r));
+    assert.equal(valuesOf(r)["path"], "/proc/300/cmdline");
+  });
+  // A failed read keeps its errno; a missing or ill-formed argument is "malformed" and names none.
+  test("a list read that failed refuses with its real errno", () => {
+    unreadable(
+      judge({ listed: { denied: "EACCES" } }),
+      "/proc/300/cmdline",
+      "permission",
+      "EACCES",
+    );
+    unreadable(judge({ listed: { denied: "ENOENT" } }), "/proc/300/cmdline", "io-error", "ENOENT");
+    unreadable(judge({ listed: { denied: "EMFILE" } }), "/proc/300/cmdline", "io-error", "EMFILE");
+  });
+  test("a missing or ill-formed list is malformed with no errno", () => {
+    unreadable(judge({ listed: "malformed" }), "/proc/300/cmdline", "malformed");
+  });
+  test("a holder with too many descriptors is host-file-unreadable too-large for /proc/<pid>/fd", () => {
+    unreadable(
+      judge({
+        holders: [
+          { pid: NODE, links: "too-large" },
+          { pid: INIT, links: other },
+        ],
+      }),
+      "/proc/300/fd",
+      "too-large",
+    );
+    unreadable(
+      judge({
+        holders: [
+          { pid: NODE, links: other },
+          { pid: INIT, links: "too-large" },
+        ],
+      }),
+      "/proc/200/fd",
+      "too-large",
+    );
+  });
+  test("the outer is judged before the holders, Node before the init, the holders before the list", () => {
+    // Each pair gives two faults at once; the first named wins.
+    unreadable(
+      judge({
+        outer: { denied: "EACCES" },
+        holders: [
+          { pid: NODE, links: "gone" },
+          { pid: INIT, links: other },
+        ],
+      }),
+      "/proc/100/fd/4",
+      "permission",
+      "EACCES",
+    );
+    unreadable(
+      judge({
+        outer: "anon_inode:[x]",
+        holders: [
+          { pid: NODE, links: [SOCK] },
+          { pid: INIT, links: other },
+        ],
+      }),
+      "/proc/100/fd/4",
+      "malformed",
+    );
+    unreadable(
+      judge({
+        holders: [
+          { pid: NODE, links: { denied: "EACCES" } },
+          { pid: INIT, links: [SOCK] },
+        ],
+      }),
+      "/proc/300/fd",
+      "permission",
+      "EACCES",
+    );
+    assert.equal(
+      judge({
+        holders: [
+          { pid: NODE, links: other },
+          { pid: INIT, links: "gone" },
+        ],
+        listed: [4],
+      })?.code,
+      "proof-canary-lost",
+    );
+    assert.equal(
+      judge({
+        holders: [
+          { pid: NODE, links: [SOCK] },
+          { pid: INIT, links: other },
+        ],
+        listed: "malformed",
+      })?.code,
+      "proof-descriptors",
+    );
+  });
+});
+
+describe("6b.R09 parseFdList reads the descriptor list by the limit shell's own rule", () => {
+  // The seam: src/process/shell.ts exports parseFdList(list: string): readonly number[] | undefined, the FDS rule of
+  // parseChildArgs: empty, or decimal numbers from 1 with no leading zero, joined by single commas.
+  const parse = async (s: string) => {
+    const m = (await import("../src/process/shell.ts")) as unknown as {
+      parseFdList?: (list: string) => readonly number[] | undefined;
+    };
+    if (typeof m.parseFdList !== "function")
+      assert.fail("parseFdList is not exported by src/process/shell.ts");
+    return m.parseFdList(s);
+  };
+  test("a good list gives its numbers, and the empty list gives []", async () => {
+    assert.deepEqual(await parse("3"), [3]);
+    assert.deepEqual(await parse("3,5,12"), [3, 5, 12]);
+    assert.deepEqual(await parse(""), []);
+  });
+  // Negative: "3,x" read as [3, NaN] would pass the check for 4; each of these must be refused as a list.
+  test("a list that fails the rule gives undefined", async () => {
+    for (const bad of [
+      "3,x",
+      "x",
+      "3,",
+      ",3",
+      "3,,4",
+      "03",
+      "0",
+      "-1",
+      "3 4",
+      "3;4",
+      "1e3",
+      "2147483648x",
+    ]) {
+      assert.equal(await parse(bad), undefined, JSON.stringify(bad));
+    }
+  });
+});
+
+describe("6b.R09 fdLinks reads a process's descriptor links within a cap, and only for the process that was found", () => {
+  // The seam: src/node/process/proof.ts exports fdLinks(pid, startTime, io?) with io's three members below (the real
+  // fs and a start-time read of /proc/<pid>/stat by default). It gives the link texts, "gone" when the directory is
+  // gone or the start time read afterwards differs or is absent, { denied } with the errno, or "too-large" for a
+  // directory of more than 4,096 entries.
+  type Io = {
+    readdir(path: string): string[];
+    readlink(path: string): string;
+    startTime(pid: number): bigint | undefined;
+  };
+  type FdLinks = (pid: number, startTime: bigint, io?: Io) => unknown;
+  const load = async (): Promise<FdLinks> => {
+    const m = (await loadProof()) as unknown as { fdLinks?: FdLinks };
+    if (typeof m.fdLinks !== "function")
+      assert.fail("fdLinks is not exported by src/node/process/proof.ts");
+    return m.fdLinks;
+  };
+  const dirOf = (n: number): string[] => Array.from({ length: n }, (_, i) => String(i));
+  const io = (n: number, calls: string[] = [], startNow: bigint | "absent" = 500n): Io => ({
+    readdir: (p) => {
+      calls.push("readdir " + p);
+      return dirOf(n);
+    },
+    readlink: (p) => {
+      calls.push("readlink");
+      return "socket:[" + (p.split("/").at(-1) ?? "") + "]";
+    },
+    startTime: (pid) => {
+      calls.push("startTime " + String(pid));
+      return startNow === "absent" ? undefined : startNow;
+    },
+  });
+  // 4,096 and 4,097 sit on either side of the cap.
+  test("a directory of 4,096 entries gives its links", async () => {
+    const links = (await load())(7, 500n, io(4096));
+    assert.ok(Array.isArray(links), show(links));
+    assert.equal((links as string[]).length, 4096);
+  });
+  test("a directory of 4,097 entries is too-large", async () => {
+    assert.equal((await load())(7, 500n, io(4097)), "too-large");
+  });
+  test("a start time that changed after the reads is gone, and so is none", async () => {
+    const f = await load();
+    assert.equal(f(7, 500n, io(3, [], 501n)), "gone");
+    assert.equal(f(7, 500n, io(3, [], "absent")), "gone");
+    assert.deepEqual(f(7, 500n, io(3, [], 500n)), ["socket:[0]", "socket:[1]", "socket:[2]"]);
+  });
+  // The re-read must come after the reads: a start time read first would not see a pid reused in between.
+  test("the start time is read for the pid after the directory and its links", async () => {
+    const calls: string[] = [];
+    (await load())(7, 500n, io(2, calls));
+    assert.deepEqual(calls.slice(0, 1), ["readdir /proc/7/fd"]);
+    assert.equal(calls.at(-1), "startTime 7");
+    assert.equal(calls.filter((c) => c.startsWith("startTime")).length, 1);
+  });
+  test("a directory that is not there is gone; any other error is denied with its errno", async () => {
+    const f = await load();
+    const fail = (code: string): Io => ({
+      ...io(0),
+      readdir: () => {
+        throw Object.assign(new Error(code), { code });
+      },
+    });
+    assert.equal(f(7, 500n, fail("ENOENT")), "gone");
+    assert.deepEqual(f(7, 500n, fail("EACCES")), { denied: "EACCES" });
   });
 });
 
@@ -1204,6 +1526,212 @@ test(
     }
   },
 );
+
+// ---- 6b.R09 listedFds, on real command lines: 1 shell and its one sleep per test, ended in a finally ----
+//
+// The seam: src/node/process/proof.ts exports listedFds(pid): readonly number[] | { denied: string } | "malformed",
+// the last argument of the process's command line when it is --restact-fds=<list>. A read that fails keeps its errno.
+type ListedFds = (pid: number) => unknown;
+const loadListedFds = async (): Promise<ListedFds> => {
+  const m = (await loadProof()) as unknown as { listedFds?: ListedFds };
+  if (typeof m.listedFds !== "function")
+    assert.fail("listedFds is not exported by src/node/process/proof.ts");
+  return m.listedFds;
+};
+
+// Runs `sh -c 'sleep 30; :' sh <arg>` detached: the shell stays the process (the trailing `:` stops an exec of the
+// sleep), so its command line ends with the argument. Counts: 2 processes (the shell, its one sleep), the sleep bounds
+// a leftover at 30 s. The finally kills the group only when the shell's start time still matches.
+async function withListedShell(
+  arg: string,
+  body: (pid: number) => Promise<void> | void,
+): Promise<void> {
+  const sh = spawn("sh", ["-c", "sleep 30; :", "sh", arg], { detached: true, stdio: "ignore" });
+  sh.unref();
+  const pid = sh.pid;
+  assert.ok(pid !== undefined, "the shell started");
+  const start = startOf(pid);
+  assert.ok(start !== undefined, "the shell has a start time");
+  try {
+    // The shell must show its arguments before the read: its command line is the shell's, not the fork's.
+    await until(
+      () =>
+        readFileSync("/proc/" + String(pid) + "/cmdline", "latin1").includes(arg)
+          ? true
+          : undefined,
+      2_000,
+      "the shell's own command line",
+    );
+    await body(pid);
+  } finally {
+    if (startOf(pid) === start) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // Gone since the check.
+      }
+    }
+  }
+}
+
+test("6b.R09 B2, 1 shell: a last argument of --restact-fds=3,5 gives [3, 5]", {
+  skip: LINUX,
+  timeout: 10_000,
+}, async () => {
+  const listedFds = await loadListedFds();
+  await withListedShell("--restact-fds=3,5", (pid) => {
+    assert.deepEqual(listedFds(pid), [3, 5]);
+  });
+});
+
+test("6b.R09 B2, 1 shell: a last argument of --restact-fds=3,x is malformed and passes nothing", {
+  skip: LINUX,
+  timeout: 10_000,
+}, async () => {
+  const listedFds = await loadListedFds();
+  await withListedShell("--restact-fds=3,x", (pid) => {
+    assert.equal(listedFds(pid), "malformed");
+  });
+});
+
+test("6b.R09 B0, no process started: this process's last argument is no list, so it is malformed", {
+  skip: LINUX,
+  timeout: 10_000,
+}, async () => {
+  assert.equal((await loadListedFds())(process.pid), "malformed");
+});
+
+// A pid above the kernel's maximum (2^22) is never in /proc: the read fails with ENOENT, and the errno is kept.
+test("6b.R09 B0, no process started: a pid that is gone gives its real errno, not io-error", {
+  skip: LINUX,
+  timeout: 10_000,
+}, async () => {
+  assert.deepEqual((await loadListedFds())(4_194_305), { denied: "ENOENT" });
+});
+
+// ---- 6b.R10 and 6b.R11 reapCanary's refusal path, on stand-ins: no bubblewrap, no canary ----
+//
+// c is { spawned: { killGroup } } over a detached sleep the test started: the outer. The init is another process the
+// test started, at its real start time. Counts per test: exactly 2 processes (the outer's `sleep 30`; the init's
+// `sleep 30` in R10, `sh -c 'true & echo $!; exec sleep 5'` in R11, whose backgrounded `true` is the zombie), a timeout
+// of 10 s, and a finally that kills both by pid after a start-time check. The kill spy lets through the outer's group
+// SIGKILL alone, so a stray signal to the init is recorded and not delivered; it is restored in a finally.
+type Held = { pid: number; start: bigint };
+function startHeld(file: string, args: string[], detached: boolean): ChildProcess & { held: Held } {
+  const child = spawn(file, args, {
+    detached,
+    stdio: ["ignore", file === "sh" ? "pipe" : "ignore", "ignore"],
+  });
+  child.unref();
+  const pid = child.pid;
+  assert.ok(pid !== undefined, file + " started");
+  const start = startOf(pid);
+  assert.ok(start !== undefined && start > 0n, file + " has a start time");
+  return Object.assign(child, { held: { pid, start } });
+}
+// SIGKILL by pid only while the start time still matches, so a reused pid is never signalled.
+const killHeld = (h: Held, group: boolean): void => {
+  if (startOf(h.pid) !== h.start) return;
+  try {
+    process.kill(group ? -h.pid : h.pid, "SIGKILL");
+  } catch {
+    // Gone since the check.
+  }
+};
+// The refusal of reapCanary against these two stand-ins, with the kill spy's record and the call's duration.
+async function reapStandIn(outer: Held, init: { pid: number; startTime: bigint }) {
+  const { reapCanary } = await loadProof();
+  const c = {
+    spawned: { killGroup: () => process.kill(-outer.pid, "SIGKILL") },
+  } as unknown as Parameters<typeof reapCanary>[0];
+  const spy = spyKills((k) => k.pid === -outer.pid && k.signal === "SIGKILL");
+  const t0 = Date.now();
+  try {
+    const refusal = await reapCanary(c, { init });
+    return { refusal, ms: Date.now() - t0, signals: spy.sent.filter((k) => k.signal !== 0) };
+  } finally {
+    spy.restore();
+  }
+}
+
+test("6b.R10 B2, 2 sleepers: an init that stays is proof-reap after at least 1,000 ms, with only the outer's group killed", {
+  skip: LINUX,
+  timeout: 10_000,
+}, async () => {
+  const outer = startHeld("sleep", ["30"], true);
+  const init = startHeld("sleep", ["30"], true);
+  try {
+    const { refusal, ms, signals } = await reapStandIn(outer.held, {
+      pid: init.held.pid,
+      startTime: init.held.start,
+    });
+    const v = refusesWith(refusal, "proof-reap");
+    assert.equal(said(v["pid"]), String(init.held.pid));
+    assert.equal(said(v["waitMs"]), "1000");
+    // A reapCanary that kills and returns, or that gives up early, is shorter than the window.
+    assert.ok(ms >= 1000, "the refusal came after " + String(ms) + " ms");
+    assert.ok(ms < 5000, "the refusal came after " + String(ms) + " ms");
+    // The intercept fired, and it is the only signal: the init and Node are never signalled by pid.
+    assert.deepEqual(signals, [{ pid: -outer.held.pid, signal: "SIGKILL" }]);
+    await until(
+      () => (startOf(outer.held.pid) !== outer.held.start ? true : undefined),
+      2_000,
+      "the outer's death",
+    );
+    assert.equal(startOf(init.held.pid), init.held.start, "the init is untouched");
+  } finally {
+    killHeld(outer.held, true);
+    killHeld(init.held, true);
+  }
+});
+
+test("6b.R11 B2, 1 sleeper and 1 shell: an init that is a zombie is not gone, so reapCanary refuses proof-reap", {
+  skip: LINUX,
+  timeout: 10_000,
+}, async () => {
+  const outer = startHeld("sleep", ["30"], true);
+  const maker = startHeld("sh", ["-c", "true & echo $!; exec sleep 5"], false);
+  try {
+    const line = await new Promise<string>((resolve, reject) => {
+      let seen = "";
+      const timer = setTimeout(() => reject(new Error("no pid from the zombie maker")), 3_000);
+      maker.stdout?.on("data", (b: Buffer) => {
+        seen += b.toString("latin1");
+        if (seen.includes("\n")) {
+          clearTimeout(timer);
+          resolve(seen.split("\n")[0] ?? "");
+        }
+      });
+    });
+    const zombie = Number(line);
+    assert.ok(Number.isInteger(zombie) && zombie > 1, "the zombie's pid: " + line);
+    // The premise: the init is dead and unreaped, its stat still there with its start time.
+    const start = await until(
+      () => {
+        try {
+          const st = parseStat(readFileSync("/proc/" + String(zombie) + "/stat", "utf8"));
+          return st?.state === "Z" ? st.startTime : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      2_000,
+      "the zombie",
+    );
+    const { refusal, ms, signals } = await reapStandIn(outer.held, {
+      pid: zombie,
+      startTime: start,
+    });
+    const v = refusesWith(refusal, "proof-reap");
+    assert.equal(said(v["pid"]), String(zombie));
+    assert.equal(said(v["waitMs"]), "1000");
+    assert.ok(ms >= 1000, "the refusal came after " + String(ms) + " ms");
+    assert.deepEqual(signals, [{ pid: -outer.held.pid, signal: "SIGKILL" }]);
+  } finally {
+    killHeld(outer.held, true);
+    killHeld(maker.held, false);
+  }
+});
 
 const PROOF_IN = (memoryLimitBytes: number) => ({
   memoryLimitBytes,

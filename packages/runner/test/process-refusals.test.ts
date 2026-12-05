@@ -1170,3 +1170,42 @@ describe("6b.O03 an unreadable AppArmor or user-namespace setting is told as unr
     }
   });
 });
+
+describe("6b.O04 bwrap-init with check status names no process and no /proc check", () => {
+  // The status stream named no child-pid: the Cause says so and the Fix does not send the operator to /proc. The
+  // golden holds the full text, so a Cause that names the process 0 or a /proc check fails here.
+  const sample = JSON.parse(
+    readFileSync(new URL("./fixtures/process/refusal-texts-status.json", import.meta.url), "utf8"),
+  ) as Record<string, { code: string; values: Record<string, string | number>; text: string }>;
+  const v = sample["bwrap-init with check status"];
+  test("the file holds the one sample", () => {
+    assert.deepEqual(Object.keys(sample), ["bwrap-init with check status"]);
+    assert.equal(v?.code, "bwrap-init");
+    assert.deepEqual(v?.values, { childPid: 0, check: "status" });
+  });
+  test("the text is the one refusalText gives", () => {
+    assert.ok(v !== undefined);
+    assert.equal(refusalText({ code: v.code, values: v.values } as unknown as Refusal), v.text);
+  });
+  test("only the Cause and the Fix differ from the code's other sample, and neither names the process 0 or /proc", () => {
+    assert.ok(v !== undefined);
+    const have = v.text.split("\n");
+    const base = (golden["bwrap-init"] as Golden).text.split("\n");
+    assert.equal(have.length, base.length);
+    for (const at of [0, 3, 4]) assert.equal(have[at], base[at], `line ${at}`);
+    assert.notEqual(have[1], base[1]);
+    assert.notEqual(have[2], base[2]);
+    assert.doesNotMatch(have[1] as string, /process 0|\/proc|failed the host/);
+    assert.doesNotMatch(have[2] as string, /\/proc/);
+  });
+  test("every other check keeps the sample's text, with its pid and check named", () => {
+    for (const check of ["gone", "ppid", "nspid", "start-time", "node-ppid"]) {
+      const text = refusalText({
+        code: "bwrap-init",
+        values: { childPid: 4243, check },
+      } as Refusal);
+      assert.ok(text.includes(`the process 4243, which bubblewrap's status names`), text);
+      assert.ok(text.includes(`the host's check "${check}" in its own /proc`), text);
+    }
+  });
+});

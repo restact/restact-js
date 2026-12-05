@@ -52,7 +52,9 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { test } from "node:test";
+import { reapCanary } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
+import { encodeProbe } from "../src/process/frames.ts";
 import { checkProcessOptions, MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
 import { findChild, growerStop, type ProcEntry } from "../src/process/proof.ts";
@@ -66,6 +68,7 @@ import {
   needBwrap,
   readyPid,
   scan,
+  spyKills,
   startOf,
   startOne,
   until,
@@ -202,7 +205,8 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     const hellos = await Promise.all(cs.map((c) => awaitReady(c)));
     const entries = readProcEntries(hellos);
     const found = await Promise.all(cs.map((c, i) => find(entries, c, hellos[i] as number)));
-    // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read after it.
+    // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read
+    // after it.
     const states = await Promise.all(
       cs.map((c) => awaitAnswer(c, { k: "report", fds: [3] }, 10_000)),
     );
@@ -325,17 +329,21 @@ test("6a.R17 B3, the whole proof at 896 MiB, size 2, maxProcesses 3, reach skip:
     // The interception fired: every canary of the plan went through the spawn.
     assert.equal(spawns.length, 6, "1 control, 2 growers and 3 end canaries");
     assert.ok(peak <= 3, `at most 3 canaries alive at once, saw ${String(peak)}`);
+    // Right after prove resolves, before this test's own cleanup: a leak by prove would show here.
+    for (const s of spawns)
+      assert.deepEqual(holders(s.id), [], `prove left a process holding ${s.id}`);
   } finally {
     for (const s of spawns) s.killGroup();
     await reapAll(spawns);
     for (const s of spawns) await killHolders(s.id);
   }
+  // The check after the cleanup stays: the finally's own end must have left nothing either.
   for (const s of spawns) assert.deepEqual(holders(s.id), [], `a process still holds ${s.id}`);
 });
 
 // ============================== 6b.R04 to 6b.R17: the proof under the bubblewrap preset ==============================
 //
-// Seams these tests fix (the implementer follows them; the tests load or cast them locally):
+// Seams these tests use:
 //  - reapCanary(c: LiveCanary, f: { init: { pid: number; startTime: bigint } }): Promise<Refusal | undefined>, exported
 //    by src/node/process/proof.ts: step 5. It SIGKILLs the canary's outer alone (the spawned pid, or its group), never
 //    the init or Node by pid, waits up to 1 s for the init to be gone by start time (a zombie is not gone), and gives
@@ -344,26 +352,6 @@ test("6a.R17 B3, the whole proof at 896 MiB, size 2, maxProcesses 3, reach skip:
 //    starts), checks each identity with judgeInit, ends each canary with endBubblewrap, and after step 3 starts one
 //    idle reap canary for step 5. ContainmentProof gains preset?: { name: "bubblewrap"; version: string }, the version
 //    being the first line of bwrap's --version as probeBubblewrap reports it.
-type Found = { pid: number; startTime: bigint };
-type ReapFn = (c: Live, f: { init: Found }) => Promise<Refusal | undefined>;
-type Sent = { pid: number; signal: string | number | undefined };
-
-// Wraps process.kill and passes every call through, so a test can assert what the code under test signalled.
-function spyKills(): { sent: Sent[]; restore: () => void } {
-  const real = process.kill;
-  const sent: Sent[] = [];
-  process.kill = ((pid: number, signal?: string | number) => {
-    sent.push({ pid, signal });
-    return real.call(process, pid, signal);
-  }) as typeof process.kill;
-  return {
-    sent,
-    restore: () => {
-      process.kill = real;
-    },
-  };
-}
-
 test("6b.R04 W2, 1 canary under the preset: step 5 kills the outer alone and the init is gone within 1 s", {
   skip: WSKIP,
   timeout: 30_000,
@@ -372,21 +360,21 @@ test("6b.R04 W2, 1 canary under the preset: step 5 kills the outer alone and the
   // 3 processes plus Node's threads; timeout 30 s. guardedInitFirst ends it at the end of the test.
   const lives: Live[] = [];
   await guardedInitFirst(lives, async () => {
-    const mod = (await loadProof()) as unknown as { reapCanary?: ReapFn };
-    if (typeof mod.reapCanary !== "function") {
-      assert.fail("reapCanary is not exported by src/node/process/proof.ts");
-    }
     const c = await startOne();
     lives.push(c);
     const hello = await readyPid(c);
     const { node, init } = await judge(c, hello, await scan([hello]));
     assert.ok(!("code" in init), "the init is identified before step 5: " + show(init));
     if ("code" in init) return;
+    // --new-session: the outer's group holds the outer alone, so the kill below reaches nothing else by group.
+    const initStat = parseStat(readFileSync("/proc/" + String(init.pid) + "/stat", "utf8"));
+    assert.ok(initStat !== undefined, "the init's stat is readable");
+    assert.notEqual(initStat?.pgrp, c.spawned.pid, "the init is outside the outer's process group");
     const spy = spyKills();
     let refusal: Refusal | undefined;
     const t0 = performance.now();
     try {
-      refusal = await mod.reapCanary(c, { init });
+      refusal = await reapCanary(c, { init });
     } finally {
       spy.restore();
     }
@@ -527,7 +515,8 @@ test("6b.R16 W3, 2 canaries at once under the preset and 896 MiB: both are refus
     const hellos = await Promise.all(cs.map((c) => readyPid(c)));
     const entries = readProcEntries(hellos);
     const found = await Promise.all(cs.map((c, i) => find(entries, c, hellos[i] as number)));
-    // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read after it.
+    // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read
+    // after it.
     const states = await Promise.all(
       cs.map((c) => awaitAnswer(c, { k: "report", fds: [3] }, 10_000)),
     );
@@ -630,11 +619,13 @@ test("6b.R17 W3, the whole proof under the preset at 896 MiB, size 2, maxProcess
   skip: W3,
   timeout: 120_000,
 }, async () => {
-  // Bounds: class W3, 7 canaries in all (the control, two growers, three end canaries, one reap canary), at most 3 alive
-  // at once (checked by onSpawn and each exit), the peak R16's (about 2.0 GiB resident plus a few MiB of bubblewrap
-  // processes) in a 3 GiB scope; timeout 120 s. The finally ends every canary onSpawn saw, init first, and waits at
-  // most 1 s for each.
+  // Bounds: class W3, 7 canaries in all (the control, two growers, three end canaries, one reap canary), at most 3
+  // alive at once (checked by onSpawn and each exit), the peak R16's (about 2.0 GiB resident plus a few MiB of
+  // bubblewrap processes) in a 3 GiB scope; timeout 120 s. The finally ends every canary onSpawn saw, init first, and
+  // waits at most 1 s for each.
   const spawns: Spawned[] = [];
+  // Every write to a canary, by id: step 4 sends each canary one state report probe, the reap canary included.
+  const writes = new Map<string, Uint8Array[]>();
   let alive = 0;
   let peak = 0;
   try {
@@ -646,7 +637,7 @@ test("6b.R17 W3, the whole proof under the preset at 896 MiB, size 2, maxProcess
     const { launcherFor } = await loadLaunchers();
     const launcher = launcherFor(checked, host, await layoutOf());
     assert.ok(launcher.preset, "the default options give a preset launcher");
-    const proof = (await prove({
+    const proof = await prove({
       memoryLimitBytes: L,
       taskLimit: 32,
       size: 2,
@@ -656,13 +647,33 @@ test("6b.R17 W3, the whole proof under the preset at 896 MiB, size 2, maxProcess
       launcher,
       onSpawn: (s: Spawned) => {
         spawns.push(s);
+        const seen: Uint8Array[] = [];
+        writes.set(s.id, seen);
+        // Spawned's write is a plain property of the object the proof holds, so the wrapper sees every probe.
+        const real = s.write.bind(s);
+        (s as { write: Spawned["write"] }).write = (bytes) => {
+          seen.push(bytes);
+          real(bytes);
+        };
         alive += 1;
         peak = Math.max(peak, alive);
         void s.exited.then(() => {
           alive -= 1;
         });
       },
-    })) as Awaited<ReturnType<typeof prove>> & { preset?: { name: string; version: string } };
+    });
+    // Right after prove resolves, before this test's own cleanup: a leak by prove would show here. A zombie's command
+    // line is empty, so holders cannot see one; the init's stat is read by the child-pid the status stream named.
+    for (const s of spawns) {
+      assert.deepEqual(holders(s.id), [], "prove left a process holding " + s.id);
+      const st = s.statusNow();
+      if (st.k !== "ok" || st.childPid === undefined) continue;
+      assert.equal(
+        isZombie(st.childPid),
+        false,
+        "prove left the init " + String(st.childPid) + " a zombie",
+      );
+    }
     assert.equal(proof.reach, "tested");
     assert.equal(proof.dataLimitBytes, L);
     assert.equal(proof.taskLimit, 32);
@@ -688,13 +699,35 @@ test("6b.R17 W3, the whole proof under the preset at 896 MiB, size 2, maxProcess
     assert.equal(proof.host.pidNamespace, readlinkSync("/proc/self/ns/pid"));
     // The interception fired: every canary of the plan went through the spawn, the reap canary included.
     assert.equal(spawns.length, 7, "1 control, 2 growers, 3 end canaries and 1 reap canary");
+    // ADR 0024 section 6 step 4 holds for every canary: each got exactly one state report probe, the reap canary's
+    // included. The wrapper fired for every canary, so a rename of the write path breaks this loudly.
+    const encoded = encodeProbe({ k: "report", fds: [3] });
+    assert.ok(encoded.ok, "the report probe encodes");
+    if (!encoded.ok) return;
+    const want = Buffer.from(encoded.bytes);
+    for (const s of spawns) {
+      const seen = writes.get(s.id) ?? [];
+      assert.ok(seen.length >= 1, "no write to " + s.id + " was seen");
+      const n = seen.filter((b) => Buffer.from(b).equals(want)).length;
+      assert.equal(n, 1, "canary " + s.id + " got " + String(n) + " state probes");
+    }
     assert.ok(peak <= 3, "at most 3 canaries alive at once, saw " + String(peak));
   } finally {
     await guardedInitFirstSpawns(spawns);
   }
-  // A sandbox's init and outer carry the canary's id in their command lines, so one scan covers both.
+  // The check after the cleanup stays: the finally's own end must have left nothing either. A sandbox's init and outer
+  // carry the canary's id in their command lines, so one scan covers both.
   for (const s of spawns) assert.deepEqual(holders(s.id), [], "a process still holds " + s.id);
 });
+
+// True when /proc/<pid>/stat is there and reads state Z: a dead process nothing has reaped.
+function isZombie(pid: number): boolean {
+  try {
+    return parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.state === "Z";
+  } catch {
+    return false;
+  }
+}
 
 // The end of the canaries a proof started, seen only through onSpawn: the same init-first end as guardedInitFirst.
 async function guardedInitFirstSpawns(spawns: readonly Spawned[]): Promise<void> {

@@ -197,7 +197,7 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
 
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `d273ef68094eee911cb803278d8bda4537af56eb`, the
+- The local mode runs the debug binary of a restactd checkout at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
@@ -254,8 +254,9 @@ The run, in order:
    `restact-js` and `algorithms: ["HS256"]`. `createCore` gets `basePath: "/restact"` and the default `hosts`, and
    is mounted with ``app.all(`/restact/*`, restact(core))`` on `127.0.0.1`, port 0.
 3. Tokens, each with that issuer, signed HS256 and expiring in one hour: `RESTACT_CONFORMANCE_TOKEN` (sub
-   `conformance`), `RESTACT_TOKEN_ALICE`, `RESTACT_TOKEN_BOB`, `RESTACT_TOKEN_GROUPS` (sub `gina`,
-   `groups: ["builders"]`) and `RESTACT_TOKEN_DELEGATED_AUD` (sub `alice`, `aud: ["restact-js",
+   `alice`, the deployer, scope `identity:disclose`), `RESTACT_TOKEN_ALICE` and `RESTACT_TOKEN_BOB` (both with that
+   scope), `RESTACT_TOKEN_GROUPS` (sub `gina`, `groups: ["builders"]`), `RESTACT_TOKEN_OPERATOR` (sub
+   `restact-operator`) and `RESTACT_TOKEN_DELEGATED_AUD` (sub `alice`, `aud: ["restact-js",
    "restact-delegated"]`). The others carry `aud: "restact-js"`.
 4. Ports, both `function invoke(input)` sources: `demo` handles `echo`, `call`, `loop`, `grow` and `fanout`, the
    commands the core-profile checks send, and throws on any other; `word_count` returns the number of

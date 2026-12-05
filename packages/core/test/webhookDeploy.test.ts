@@ -777,7 +777,7 @@ describe("a verify_secret without a leading slash names the same reference", () 
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
     const res = await dep(r, { over: { verify_secret: bare } });
-    assert.ok(res.status < 300, await res.clone().text());
+    assert.equal(res.status, 200, await res.clone().text());
     assert.equal(storedVerify(await verbRecord(r))?.secret, REF);
   });
 
@@ -819,6 +819,8 @@ describe("a verify_secret without a leading slash names the same reference", () 
     "/vault//db",
     "vault/db/",
     "/vault/db/",
+    "vault/",
+    "/vault/",
     "other/db",
     "vault/db/x",
   ];
@@ -834,7 +836,7 @@ describe("a verify_secret without a leading slash names the same reference", () 
     assert.equal((await dep(r, { over: { verify_secret: bare } })).status, 201);
     const before = await verbRecord(r);
     const res = await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW });
-    assert.ok(res.status < 300, await res.clone().text());
+    assert.equal(res.status, 200, await res.clone().text());
     assert.equal(storedVerify(await verbRecord(r))?.secret, REF);
     assert.equal(storedVerify(await verbRecord(r))?.scheme, storedVerify(before)?.scheme);
   });

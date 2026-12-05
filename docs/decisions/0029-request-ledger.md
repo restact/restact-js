@@ -139,8 +139,11 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   `in-flight` for a live claim, or `done` with the stored result.
 - The caps count live entries (claimed or done, not expired) of the claim's own kind: the owner's entries of that kind
   against the owner caps, and every entry of that kind against the total caps. For each kind, the owner's count and
-  bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against both byte
-  caps; `accept` replaces the reservation with the stored result's size. A store may exceed a cap by at most the number
+  bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against the
+  owner's byte cap and counts one entry against the total count; the total byte cap counts stored results only, and a
+  claim needs `reserveBytes` of it free. `accept` replaces the owner's reservation with the stored result's size and
+  stores the result only if it fits the total byte cap the claim carried, else it removes the claim and answers
+  `false` (section 5). A store may exceed a cap by at most the number
   of claims racing for its last free place (section 7 of this record names store-sql's case); a sequential caller never
   sees one exceeded.
 - `accept` and `release` act only on a live claim held by `holder`, and answer `false` otherwise, so a holder whose
@@ -247,11 +250,16 @@ amends ADR 0022 section 5 when accepted.
 - `maxResultBytes`: 1048576 by default, at most `MAX_INPUT`. A committed result larger than it is not stored:
   the core calls `release` instead of `accept`, so the key is free at once, an eviction the draft allows (amended
   2026-12-03). The response to the first request is unaffected. The README says a key guards results up to this size.
-- `caps`: per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all overridable. Every claim
-  reserves `maxResultBytes`, so the byte caps bound what the ledger can hold whatever the results turn out to be.
+- `caps`: per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all overridable. A claim reserves
+  `maxResultBytes` against its owner's byte cap and counts one entry against both count caps. The total byte cap
+  counts stored results at their real size, and a claim is refused while less than `maxResultBytes` of it is free.
+  `accept` stores a result only if it fits the total byte cap; otherwise the claim is released, as for a result over
+  `maxResultBytes`.
 
-A caller that fills its own caps gets `503` for its own keyed requests and for nobody else's until its entries
-expire. The total caps bound the keyed entries for all callers. Webhook deliveries count against ADR 0032's
+A caller that fills its own caps gets `503` for its own keyed requests. Other callers are refused only when the total
+caps are full: by stored results (16 callers at their own byte caps, at the defaults) or by 65536 claims in flight (4096
+callers at 16 each). Under a burst, a result that no longer fits the total is not stored, so a retry of that request
+runs again; the response to the first request is unaffected. Webhook deliveries count against ADR 0032's
 `webhooks.caps` alone, so they never fill these caps.
 
 ### 6. The replay
@@ -278,7 +286,10 @@ subqueries in the same statement, each over the rows of the claim's `kind`, foll
 changed, which classifies the answer.
 SQLite and D1 serialise writers, so their caps are exact. Postgres at `READ COMMITTED` lets two racing claims both
 pass a count, so its caps can be exceeded by the number of claims racing for the last place; the contract allows that
-(section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `charge` is an
+(section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `claim` keeps the
+total byte cap in the row's `headers` column while the claim is in flight, and `accept` is conditioned on the stored
+total (done rows) plus the result fitting it; when it does not, `accept` deletes the claim. Results racing for the last
+room at `READ COMMITTED` can each pass and overshoot, as claims can. `charge` is an
 upsert conditioned on `count < bound` and on fewer than two newer windows of the owner, in the same statement. The SQL
 sweep deletes only windows with three newer windows, one more than `charge` refuses: at `READ COMMITTED` a charge's
 snapshot can miss one newer window, and the third window keeps the row it conflicts on; that row is gone only if two
@@ -304,7 +315,7 @@ non-durable ledger is accepted here: the draft allows eviction, and a restart is
 | a request's key, guessed or stolen from another caller | nothing                                                      | the guesser's subject is in the scope, so its request is a new one and runs under its own authority                      |
 | a repeat after revocation                              | nothing                                                      | resolution and the execute policy run before the claim (section 3)                                                       |
 | the anonymous principal                                | nothing new                                                  | the key is ignored for it, so no shared identity replays a result to another caller                                      |
-| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound each kind's entries; reservations bound bytes before a result exists                |
+| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound each kind's entries and stored bytes; reservations bound an owner's bytes        |
 | a verb's code                                          | what its own outcome stores, once, for the caller who ran it | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
 | a verb that writes then fails                          | a second run on a repeat                                     | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
 | a payload swapped under one key                        | `422`                                                        | the fingerprint covers the method, the content type and the input                                                        |

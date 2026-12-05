@@ -15,6 +15,8 @@ type Entry = {
   leaseUntil: number;
   retainUntil: number;
   bytes: number;
+  // The total byte cap the claim carried, which accept judges the stored total against.
+  totalBytes: number;
   result: LedgerReplay | undefined;
 };
 
@@ -51,7 +53,8 @@ export function memoryLedger(): RequestLedger {
       }
       if (e.kind !== kind) continue;
       t.tc++;
-      t.tb += e.bytes;
+      // Only stored results count against the total's bytes; a claim in flight counts one entry (ADR 0029 section 5).
+      if (e.done) t.tb += e.bytes;
       if (e.owner === owner) {
         t.oc++;
         t.ob += e.bytes;
@@ -109,6 +112,7 @@ export function memoryLedger(): RequestLedger {
         leaseUntil: c.leaseUntil,
         retainUntil: c.retainUntil,
         bytes: c.reserveBytes,
+        totalBytes: caps.totalBytes,
         result: undefined,
       });
       return { state: "claimed" };
@@ -117,10 +121,16 @@ export function memoryLedger(): RequestLedger {
       // Live means unexpired and unlapsed, so a holder past its lease cannot add an entry the caps no longer count.
       const e = entries.get(at(kind, scope));
       if (e === undefined || e.done || e.holder !== holder || !live(e, now)) return false;
+      const size = sizeOf(result);
+      // The claim is not stored yet, so the stored total excludes it. A result that no longer fits frees the key.
+      if (totals(now, kind, e.owner).tb + size > e.totalBytes) {
+        entries.delete(at(kind, scope));
+        return false;
+      }
       e.done = true;
       e.retainUntil = retainUntil;
       e.result = result === undefined ? undefined : copy(result);
-      e.bytes = sizeOf(result);
+      e.bytes = size;
       return true;
     },
     release(kind, scope, holder, now) {

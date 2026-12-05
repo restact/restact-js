@@ -2,6 +2,7 @@ import type {
   Access,
   ArtifactStore,
   LedgerAnswer,
+  LedgerKind,
   LedgerReplay,
   MaybePromise,
   ObjectStore,
@@ -1019,6 +1020,12 @@ export function sqlStore(
     `(${t}retain_until > ? AND (${t}state = 'done' OR ${t}lease_until > ?))`;
   const sizeOf = (r: LedgerReplay | undefined, headers: string | null) =>
     r === undefined ? 0 : r.body.length + (headers === null ? 0 : enc.encode(headers).length);
+  const drop = (kind: LedgerKind, scope: string, holder: string, now: number) =>
+    wrote(
+      `DELETE FROM ${led} WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' ` +
+        "AND retain_until > ? AND lease_until > ?",
+      [ns, kind, scope, holder, now, now],
+    );
   const ledger: RequestLedger = {
     durable: true,
     ...(rowMax === undefined ? {} : { maxResultBytes: rowMax - LEDGER_ROW_MARGIN }),
@@ -1048,18 +1055,19 @@ export function sqlStore(
           wrote(
             `INSERT INTO ${led} (ns, kind, scope, owner, holder, state, fingerprint, lease_until, retain_until, ` +
               "bytes, status, headers, body) " +
-              "SELECT ?, ?, ?, ?, ?, 'claimed', ?, CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), NULL, NULL, NULL " +
+              // While a claim is in flight `headers` holds the total byte cap it carried, for accept to judge by.
+              "SELECT ?, ?, ?, ?, ?, 'claimed', ?, CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), NULL, ?, NULL " +
               `WHERE (SELECT COUNT(*) FROM ${led} WHERE ${mine}) < CAST(? AS BIGINT) ` +
               `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${mine}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
               `AND (SELECT COUNT(*) FROM ${led} WHERE ${all_}) < CAST(? AS BIGINT) ` +
-              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${all_}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${all_} AND state = 'done') + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
               "ON CONFLICT (ns, kind, scope) DO UPDATE SET owner = excluded.owner, holder = excluded.holder, " +
               "state = 'claimed', fingerprint = excluded.fingerprint, lease_until = excluded.lease_until, " +
-              "retain_until = excluded.retain_until, bytes = excluded.bytes, status = NULL, headers = NULL, " +
+              "retain_until = excluded.retain_until, bytes = excluded.bytes, status = NULL, headers = excluded.headers, " +
               `body = NULL WHERE NOT ${alive(`${led}.`)}`,
             [
               ...[ns, c.kind, c.scope, c.owner, c.holder, fp],
-              ...[lease, retain, reserve],
+              ...[lease, retain, reserve, String(tb)],
               ...[ns, c.kind, c.owner, now, now, oc],
               ...[ns, c.kind, c.owner, now, now, reserve, ob],
               ...[ns, c.kind, now, now, tc],
@@ -1113,13 +1121,20 @@ export function sqlStore(
         const headers = result === undefined ? null : JSON.stringify(result.headers);
         // Live only: a holder past its lease must not add an entry the caps no longer count.
         const t = int(now, "now");
-        return wrote(
-          `UPDATE ${led} SET state = 'done', retain_until = ?, bytes = ?, status = ?, headers = ?, body = ? ` +
-            "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' " +
-            "AND retain_until > ? AND lease_until > ?",
+        const size = sizeOf(result, headers);
+        // The stored total (done rows, this claim not among them) plus the result must fit the cap the claim carried,
+        // read from its `headers`. A claim without one, from a build before the split, has no cap to judge by. On
+        // Postgres, results racing for the last room can each pass and overshoot, like claim (ADR 0029 section 7).
+        return then(
+          wrote(
+            `UPDATE ${led} SET state = 'done', retain_until = ?, bytes = ?, status = ?, headers = ?, body = ? ` +
+              "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' " +
+              "AND retain_until > ? AND lease_until > ? " +
+              `AND (SELECT COALESCE(SUM(d.bytes), 0) FROM ${led} d WHERE d.ns = ? AND d.kind = ? AND d.state = 'done' ` +
+              "AND d.retain_until > ?) + CAST(? AS BIGINT) <= COALESCE(CAST(headers AS BIGINT), 9007199254740991)",
           [
             int(retainUntil, "retainUntil"),
-            sizeOf(result, headers),
+            size,
             result === undefined ? null : int(result.status, "status"),
             headers,
             result === undefined ? null : new Uint8Array(result.body),
@@ -1129,19 +1144,16 @@ export function sqlStore(
             holder,
             t,
             t,
+            ...[ns, kind, t, size],
           ],
+          ),
+          // Not stored: either no live claim of this holder (the delete matches nothing) or the result no longer fits,
+          // and the claim is dropped to free the key and the owner's reservation.
+          (stored) => (stored ? true : then(drop(kind, scope, holder, t), () => false)),
         );
       }, o?.signal),
     release: (kind, scope, holder, now, o) =>
-      ledgerReady(
-        () =>
-          wrote(
-            `DELETE FROM ${led} WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' ` +
-              "AND retain_until > ? AND lease_until > ?",
-            [ns, kind, scope, holder, int(now, "now"), now],
-          ),
-        o?.signal,
-      ),
+      ledgerReady(() => drop(kind, scope, holder, int(now, "now")), o?.signal),
     charge: (owner, window, bound, o) =>
       ledgerReady(
         () =>

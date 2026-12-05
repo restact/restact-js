@@ -190,7 +190,10 @@ export interface RequestLedger {
   // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
   // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result
-  // larger than the claim's reserveBytes can take the owner and the total past their byte caps; the caller bounds it.
+  // larger than the claim's reserveBytes can take the owner past its byte cap; the caller bounds it. A claim reserves
+  // bytes against its owner only and counts one entry against the total; the total byte cap counts stored results, so
+  // accept stores a result only if it fits the total byte cap its claim carried, else it removes the claim and answers
+  // false.
   accept(
     kind: LedgerKind,
     scope: string,

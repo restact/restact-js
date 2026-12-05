@@ -1450,7 +1450,7 @@ Options:
 - `caps`: the caps of a delivery's ledger claim, checked like `idempotency.caps` (a plain object; members `ownerCount`,
   `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 1048576 and
   256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
-  and keyed requests never fill these. A delivery reserves no bytes, so the byte members never refuse one.
+  and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never refuse one.
 - A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
 
 A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
@@ -1625,8 +1625,9 @@ Options, each checked by `createCore`, which throws a `TypeError` that names the
 | `caps`           | `ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`                                        | 1024; 16 MiB; 65536; 256 MiB | positive safe integers         |
 
 `caps` is a plain object. A name other than the four, including one inherited from a prototype, throws. Every claim
-reserves `maxResultBytes` against the byte caps until its result is stored, so the caps bound the ledger whatever the
-answers turn out to be. A ledger that sets its own `maxResultBytes` caps the option: `createCore` throws when the
+reserves `maxResultBytes` against its owner's byte cap until its result is stored, and counts one entry against the
+total; `totalBytes` counts stored results at their real size, a claim is refused while less than `maxResultBytes` of
+it is free, and a result that no longer fits is not stored, so a retry of that request runs again. A ledger that sets its own `maxResultBytes` caps the option: `createCore` throws when the
 option, the default included, is above it. The D1 store's ledger sets one (see
 [`@restact/store-sql`](../store-sql#the-request-ledger)).
 
@@ -1901,9 +1902,10 @@ replay guard.
   if any), `mismatch` (both fingerprints present and different) or `full`. An entry past `retainUntil`, and a claim past
   `leaseUntil`, is absent. A refused claim records and discards nothing.
 - `accept` turns a claim into a done entry with an optional result (`status`, `headers`, `body`); `release` removes a
-  claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. A result larger than
-  the claim's `reserveBytes` can take the owner and the total past their byte caps, so the caller keeps a result within
-  its reservation.
+  claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. `accept` also
+  answers `false`, and removes the claim, when the result would take the stored total past the claim's `totalBytes`. A
+  result larger than the claim's `reserveBytes` can take the owner past its byte cap, so the caller keeps a result
+  within its reservation.
 - `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound` and the owner has no two
   windows newer than `window`; a closed window answers `false` and counts nothing. The window is an integer from the
   caller's own clock, never from a request.
@@ -1915,8 +1917,10 @@ replay guard.
   backend with a row limit sets it, so a host learns at `createCore` and not from a failed `accept`, which would hold
   the key until its lease ends.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
-  (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
-  `accept` replaces it with the result's size.
+  (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, with one difference: a claim reserves
+  `reserveBytes` against the owner's byte cap until `accept` replaces it with the result's size, but counts only one
+  entry against the total, and `totalBytes` counts stored results at their real size. A claim is refused while the
+  stored total has less than `reserveBytes` free.
 
 `memoryLedger()` is a ledger in process memory with `durable: false`; it drops dead entries as claims and charges arrive, so
 its size follows the live set. It copies result bytes on the way in and out. The

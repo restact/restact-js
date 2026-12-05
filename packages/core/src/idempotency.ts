@@ -31,6 +31,34 @@ const DEFAULT_CAPS: LedgerCaps = {
   totalBytes: 256 * 1024 * 1024,
 };
 
+// A caps option over its defaults: a plain object of known members, each a positive safe integer. `label` names the
+// option in the TypeError.
+export function checkCaps(raw: unknown, defaults: LedgerCaps, label: string): LedgerCaps {
+  const caps = { ...defaults };
+  const given = (raw ?? {}) as Record<string, unknown>;
+  const proto = Object.getPrototypeOf(given);
+  if (
+    typeof given !== "object" ||
+    given === null ||
+    (proto !== Object.prototype && proto !== null)
+  ) {
+    throw new TypeError(`createCore: ${label} must be an object`);
+  }
+  for (const k of Object.keys(given)) {
+    if (!Object.hasOwn(defaults, k))
+      throw new TypeError(`createCore: ${label}.${k} is not a known member`);
+  }
+  for (const k of Object.keys(defaults) as (keyof LedgerCaps)[]) {
+    const v = given[k];
+    if (v === undefined) continue;
+    if (!Number.isSafeInteger(v) || (v as number) < 1) {
+      throw new TypeError(`createCore: ${label}.${k} must be a positive integer`);
+    }
+    caps[k] = v as number;
+  }
+  return caps;
+}
+
 export function checkIdempotency(
   o: IdempotencyOptions | undefined,
   requestTimeoutMs: number,
@@ -78,28 +106,7 @@ export function checkIdempotency(
       `createCore: idempotency.maxResultBytes is ${maxResultBytes}, above the ledger's maxResultBytes of ${most}`,
     );
   }
-  const caps = { ...DEFAULT_CAPS };
-  const given = (o.caps ?? {}) as Record<string, unknown>;
-  const proto = Object.getPrototypeOf(given);
-  if (
-    typeof given !== "object" ||
-    given === null ||
-    (proto !== Object.prototype && proto !== null)
-  ) {
-    throw new TypeError("createCore: idempotency.caps must be an object");
-  }
-  for (const k of Object.keys(given)) {
-    if (!Object.hasOwn(DEFAULT_CAPS, k))
-      throw new TypeError(`createCore: idempotency.caps.${k} is not a known member`);
-  }
-  for (const k of Object.keys(DEFAULT_CAPS) as (keyof LedgerCaps)[]) {
-    const v = given[k];
-    if (v === undefined) continue;
-    if (!Number.isSafeInteger(v) || (v as number) < 1) {
-      throw new TypeError(`createCore: idempotency.caps.${k} must be a positive integer`);
-    }
-    caps[k] = v as number;
-  }
+  const caps = checkCaps(o.caps, DEFAULT_CAPS, "idempotency.caps");
   // No frame of the request runs past the lease, so a claim lapses only after its holder has stopped.
   const leaseMs = requestTimeoutMs + MAX_WALL_MS + 60_000;
   return {
@@ -121,7 +128,9 @@ const enc = new TextEncoder();
 // The headers count as the JSON text a store keeps them in, escapes included (#369).
 const sizeOf = (r: LedgerReplay) => r.body.length + enc.encode(JSON.stringify(r.headers)).length;
 
-function sweepOnce(c: IdemCtx, now: number) {
+// Starts the ledger's sweep at most once a minute and never waits for it (ADR 0029 section 1; ADR 0032 section 6: a delivery
+// starts it too, so a core with only webhooks sweeps).
+export function sweepOnce(c: { ledger: RequestLedger; sweep: { last: number } }, now: number) {
   const sweep = c.ledger.sweep;
   if (sweep === undefined || now - c.sweep.last < SWEEP_EVERY_MS) return;
   c.sweep.last = now;

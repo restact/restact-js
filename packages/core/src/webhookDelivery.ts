@@ -358,7 +358,8 @@ export function createDeliveryVerifier(o: {
     const k = await shared(id, v.secret, version, scheme, dl);
     if (typeof k === "string") {
       if (k === "timeout") return requestTimeout();
-      return refuse(k === "leader-timeout" ? "secret-unavailable" : k, cannotVerify());
+      // The sender was wrong against the key the server holds; an outage of the backend is not told apart from that.
+      return refuse("mismatch", mismatch());
     }
     keep(id, k, t, t);
     if (matches(parsed.candidates, await mac(k, content))) return { body };

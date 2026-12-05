@@ -1444,7 +1444,14 @@ Options:
   replay record a restart forgets would run a captured delivery again.
 - `maxBytes`: an integer from 1 to 12 MiB (the default) for the content a delivery may carry.
 - `deliveriesPerDay`: a safe integer of at least 1 (default 65536), the owner's account of deliveries per UTC day.
-- `audit`: a function that receives `{ route, scheme, reason }`.
+- `caps`: the caps of a delivery's ledger claim, checked like `idempotency.caps` (a plain object; members `ownerCount`,
+  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 1048576 and
+  256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
+  and keyed requests never fill these. A delivery reserves no bytes, so the byte members never refuse one.
+- A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
+
+A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
+read of a key stays `503`.
 
 `createCore` throws a `TypeError` naming the cause when `webhooks` is not an object, `httpVerbs` or `secrets` is absent,
 the ledger is missing or not durable, or a member is out of range.

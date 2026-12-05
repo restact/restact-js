@@ -144,6 +144,7 @@ export type WebhooksOptions = {
   ledger: RequestLedger;
   maxBytes?: number;
   deliveriesPerDay?: number;
+  caps?: Partial<LedgerCaps>;
   audit?: (record: WebhookAudit) => void;
 };
 // ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a

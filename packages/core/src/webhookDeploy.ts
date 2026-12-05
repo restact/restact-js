@@ -2,12 +2,14 @@
 // the reference checks a deployer passes. The key is read here only to measure it and never leaves this module.
 
 import type { Deadline } from "./deadline.ts";
+import { checkCaps } from "./idempotency.ts";
 import { decide, FAIL, guard, unavailable } from "./objects.ts";
 import { problem } from "./problem.ts";
 import type { Secrets } from "./secrets.ts";
 import type {
   CoreOptions,
   Json,
+  LedgerCaps,
   ObjectStore,
   Principal,
   RequestLedger,
@@ -19,11 +21,22 @@ export type WebhooksCtx = {
   ledger: RequestLedger;
   maxBytes: number;
   deliveriesPerDay: number;
+  // The caps of every delivery's ledger claim, counted among deliveries only (ADR 0032 section 1).
+  caps: LedgerCaps;
+  // When the ledger's sweep last started, shared with idempotency's sweeper through sweepOnce.
+  sweep: { last: number };
   audit?: (r: WebhookAudit) => void;
 };
 export type StoredVerify = { scheme: Scheme; secret: string; acceptedBy: string };
 
 const DEFAULT_DELIVERIES_PER_DAY = 65536;
+// Sized to the retention windows (section 1).
+const DEFAULT_CAPS: LedgerCaps = {
+  ownerCount: 262_144,
+  ownerBytes: 16 * 1024 * 1024,
+  totalCount: 1_048_576,
+  totalBytes: 256 * 1024 * 1024,
+};
 
 // Validated whole, so the feature is never half on and the token never silently absent.
 export function checkWebhooks(
@@ -38,7 +51,7 @@ export function checkWebhooks(
     return bad("must be an object");
   if (!has.httpVerbs) return bad("needs the httpVerbs option");
   if (!has.secrets) return bad("needs the secrets option");
-  const { ledger, maxBytes, deliveriesPerDay, audit } = raw as Record<string, unknown>;
+  const { ledger, maxBytes, deliveriesPerDay, audit, caps } = raw as Record<string, unknown>;
   const l = ledger as Partial<RequestLedger> | null | undefined;
   if (typeof l !== "object" || l === null) return bad("needs a ledger");
   // A replay record that a restart forgets would run a captured delivery again.
@@ -56,7 +69,10 @@ export function checkWebhooks(
     return bad("deliveriesPerDay must be a safe integer of at least 1");
   }
   if (audit !== undefined && typeof audit !== "function") return bad("audit must be a function");
+  const checked = checkCaps(caps, DEFAULT_CAPS, "webhooks.caps");
   return {
+    caps: checked,
+    sweep: { last: -Infinity },
     ledger: l as RequestLedger,
     maxBytes: (maxBytes as number | undefined) ?? maxInput,
     deliveriesPerDay: (deliveriesPerDay as number | undefined) ?? DEFAULT_DELIVERIES_PER_DAY,

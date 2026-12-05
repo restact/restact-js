@@ -1,6 +1,5 @@
-// A deploy parameter whose percent-decoded bytes are not UTF-8 is refused 400 invalid-input before anything is
-// stored: the form decoder would otherwise turn them into U+FFFD and deploy a route the deployer never sent
-// (CORE/PATH-UTF8-02). A malformed escape such as %zz is not bytes and keeps its literal form.
+// A deploy parameter whose percent-decoded bytes are not UTF-8 is refused 400 invalid-input before anything is stored
+// (CORE/PATH-UTF8-02); a malformed escape such as %zz is not bytes and keeps its literal form.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { composeRig } from "./compose.helpers.ts";
@@ -17,8 +16,13 @@ const raw = (r: R, query: string) =>
     headers: { "content-type": "text/javascript" },
   });
 
-async function refusedNothingStored(r: R, res: Response) {
-  await assertProblem(res, 400, "invalid-input");
+async function refusedNothingStored(r: R, res: Response, parameter: string, detail?: RegExp) {
+  const body = (await assertProblem(res, 400, "invalid-input")) as {
+    detail?: string;
+    errors?: { source?: { parameter?: string } }[];
+  };
+  assert.equal(body.errors?.[0]?.source?.parameter, parameter, "the refusal names the parameter");
+  if (detail) assert.match(body.detail ?? "", detail);
   assert.deepEqual(await stored(r), [], "nothing was deployed");
   assert.deepEqual(await listing(r, "alice"), [], "discovery shows no verb");
 }
@@ -32,26 +36,41 @@ describe("deploy refuses a parameter that is not UTF-8 (CORE/PATH-UTF8-02)", () 
   for (const [what, route] of routes) {
     it(`verb with ${what} is 400 invalid-input and stores nothing`, async () => {
       const r = rig();
-      await refusedNothingStored(r, await raw(r, `verb=${route}&kind=action`));
+      await refusedNothingStored(r, await raw(r, `verb=${route}&kind=action`), "verb");
     });
   }
 
   it("a calls entry with %FF is refused and stores nothing", async () => {
     const r = composeRig();
-    await refusedNothingStored(r, await raw(r, "verb=r:v&kind=action&calls=a%FF%3Av"));
+    await refusedNothingStored(r, await raw(r, "verb=r:v&kind=action&calls=a%FF%3Av"), "calls");
   });
 
-  it("a description with %FF is refused and stores nothing", async () => {
+  for (const [what, value] of [
+    ["%FF", "a%FFb"],
+    ["lowercase hex %ff", "a%ffb"],
+    ["a sequence split by another character", "a%C3x%A9b"],
+  ]) {
+    it(`a description with ${what} is refused and stores nothing`, async () => {
+      const r = rig();
+      await refusedNothingStored(
+        r,
+        await raw(r, `verb=ok:x&kind=action&description=${value}`),
+        "description",
+      );
+    });
+  }
+
+  it("a parameter key that is not UTF-8 is refused as an unrecognized parameter and stores nothing", async () => {
     const r = rig();
-    await refusedNothingStored(r, await raw(r, "verb=ok:x&kind=action&description=a%FFb"));
+    await refusedNothingStored(
+      r,
+      await raw(r, "verb=ok:x&kind=action&descr%FFiption=x"),
+      "descr\u{FFFD}iption",
+      /unrecognized parameter/,
+    );
   });
 
-  it("a parameter key that is not UTF-8 is refused and stores nothing", async () => {
-    const r = rig();
-    await refusedNothingStored(r, await raw(r, "verb=ok:x&kind=action&descr%FFiption=x"));
-  });
-
-  it("+ is a space before the bytes are checked: a valid pair still deploys", async () => {
+  it("a + in a description is a space and its valid multi-byte escape decodes", async () => {
     const r = rig();
     const res = await raw(r, "verb=ok:x&kind=action&description=a+b%C3%A9");
     assert.equal(res.status, 201, await res.clone().text());

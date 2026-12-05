@@ -1,8 +1,8 @@
 // The process executor's frames (ADR 0024 section 3): the tags, each frame's fields as one FieldType, and the encoder
 // and decoder of every frame. A child's bytes are hostile, so decodeFromChild builds a value only from the type table,
-// with null-prototype records, and turns every bad input into a result value: it never throws on a frame (a bad Limits is the caller's bug and throws). Frames in both
-// directions share the layout: a u32 length (the bytes after it), a u8 type, a u32 id, then typed fields. Pure ES2022,
-// no node: import, so the host and the child load it alike; dispatch.ts and runner.ts come in as types only.
+// with null-prototype records, and turns every bad input into a result value: it never throws on a frame. Frames in
+// both directions share the layout: a u32 length (the bytes after it), a u8 type, a u32 id, then typed fields. Pure
+// ES2022, no node: import, so the host and the child load it alike; dispatch.ts and runner.ts come in as types only.
 import type { Breach, Expect, Reply } from "../dispatch.ts";
 import type { Outcome } from "../runner.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_RESULT_TYPES, WIT_TYPES } from "../wit.ts";
@@ -103,18 +103,22 @@ const FRAME_CAPS: LimitCaps = { maxFrameBytes: MAX_FRAME_BYTES, maxItems: MAX_LI
 const HOST_FRAME_CAPS: LimitCaps = { maxFrameBytes: MAX_FRAME_BYTES };
 
 // A limit may only lower its default (ADR 0023: no internal seam weakens the proof): a value that is not a safe
-// integer, is negative or is above its cap is a caller's bug and throws. Zero is allowed, it only refuses more.
-export function checkLimits(l: Limits | undefined, caps: LimitCaps): void {
-  if (l === undefined) return;
+// integer, is negative or is above its cap is a caller's bug and throws, before any frame is read. Zero is allowed, it
+// only refuses more. The result is a frozen copy of the defined fields: callers read limits from it, once, so a later
+// change to their own object changes nothing.
+export function checkLimits(l: Limits | undefined, caps: LimitCaps): Limits {
+  const out: Limits = {};
   for (const field of ["maxFrameBytes", "maxItems"] as const) {
-    const v = l[field];
+    const v = l?.[field];
     if (v === undefined) continue;
     const cap = caps[field];
     if (!Number.isSafeInteger(v) || v < 0 || (cap !== undefined && v > cap))
       throw new RangeError(
         `${field} must be an integer from 0${cap === undefined ? "" : ` to ${cap}`}, got ${String(v)}`,
       );
+    out[field] = v;
   }
+  return Object.freeze(out);
 }
 export type { RawFrame };
 
@@ -237,7 +241,7 @@ export function encodeCall(
   args: readonly unknown[],
   l?: Limits,
 ): Encoded {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   if (typeof iface !== "string" || typeof fn !== "string" || !knownCall(iface, fn))
     return { ok: false, why: "type" };
   const types = (WIT_ARG_TYPES[iface] as { [f: string]: readonly string[] })[
@@ -258,7 +262,7 @@ const LOG_LEVEL_FIELD: FieldType = { k: "enum", cases: LOG_LEVELS };
 const LOG_STREAM_FIELD: FieldType = { k: "enum", cases: LOG_STREAMS };
 
 export function encodeLog(e: LogLine, l?: Limits): Encoded {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   return build(
     FROM_CHILD.log,
     0,
@@ -272,7 +276,7 @@ export function encodeLog(e: LogLine, l?: Limits): Encoded {
 }
 
 export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Encoded {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   if (typeof o !== "object" || o === null) return { ok: false, why: "type" };
   if (o.ok) {
     const v = o.value;
@@ -318,7 +322,7 @@ const FD_RECORDS: FieldType = { k: "list", of: FD_RECORD };
 
 // The host writes these. The proof probes carry id 0 and are not part of a job session.
 export function encodeProbe(p: Probe, l?: Limits): Encoded {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   // Reading the caller's object can throw (a getter, a revoked proxy), so it is inside the try.
   try {
     switch (p.k) {
@@ -351,7 +355,7 @@ function cutText(s: string, max: number): string {
 // A canary writes these. A state report is cut to the caps the host enforces, so a launcher that leaks 65 variables is
 // reported as a leak and not as a protocol fault.
 export function encodeReport(r: Report, l?: Limits): Encoded {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   try {
     switch (r.k) {
       case "grown":
@@ -386,12 +390,12 @@ export function encodeReport(r: Report, l?: Limits): Encoded {
 }
 
 export function encodeJob(j: WireJob, l?: Limits): Encoded {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   return build(FROM_HOST.job, 0, [[JOB, j]], l);
 }
 
 // The result of an import. A value that does not fit the function's result type, or a frame over the cap, is sent as the
-// host result: the child's import then fails and its call ends host-error. It never throws on a reply (a bad Limits is the caller's bug and throws).
+// host result: the child's import then fails and its call ends host-error. It never throws on a reply.
 export function encodeResult(
   id: number,
   r: Reply,
@@ -399,7 +403,7 @@ export function encodeResult(
   fn: string,
   l?: Limits,
 ): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" } {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   // An id that is not a u32 is written as 0, so the host frame itself always fits.
   const wire = fieldSize(U32, id) === undefined ? 0 : id;
   const host = (why: "type" | "over-cap") => ({
@@ -548,7 +552,7 @@ function decodeCall(f: RawFrame, c: Cursor): ChildMessage {
 
 // One raw frame from a child. Items are counted across the frame and capped, since the child is untrusted.
 export function decodeFromChild(f: RawFrame, l: Limits = {}): FromChildFrame {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   try {
     const known = Object.values(FROM_CHILD).includes(f.type as never);
     if (!known) return breach("bad-frame-type");
@@ -640,7 +644,7 @@ export function decodeFromHost(
     | { k: "result"; id: number; iface: string; fn: string },
   l: Limits = {},
 ): FromHostFrame {
-  checkLimits(l, HOST_FRAME_CAPS);
+  l = checkLimits(l, HOST_FRAME_CAPS);
   try {
     const isProbe = Object.values(PROOF_FROM_HOST).includes(f.type as never);
     // A tag of the other direction, a reserved one and an unknown one are all out of place.
@@ -693,13 +697,13 @@ function readNames(c: Cursor): string[] {
 
 // One raw frame from a canary, where the host waits for the report of one kind. A canary is as hostile as any child: the tag
 // decides before the id and before any field, counts are checked against the bytes present by readField, and the state
-// report's own caps apply on top of the frame's. Never throws on a frame (a bad Limits is the caller's bug and throws).
+// report's own caps apply on top of the frame's. Never throws on a frame.
 export function decodeReport(
   f: RawFrame,
   expect: Report["k"],
   l: Limits = {},
 ): { k: "report"; r: Report } | { k: "breach"; why: CodecBreach } | { k: "over-cap" } {
-  checkLimits(l, FRAME_CAPS);
+  l = checkLimits(l, FRAME_CAPS);
   try {
     if (!Object.hasOwn(PROOF_FROM_CHILD, expect) || f.type !== PROOF_FROM_CHILD[expect])
       return breach("bad-frame-type");

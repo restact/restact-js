@@ -41,8 +41,8 @@ const MIN_TAIL = 16;
 const EMPTY = new Uint8Array(0);
 
 export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameReader {
-  checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
-  const maxFrame = l.maxFrameBytes ?? MAX_FRAME_BYTES;
+  const checked = checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
+  const maxFrame = checked.maxFrameBytes ?? MAX_FRAME_BYTES;
   const maxLength = maxFrame - LENGTH_BYTES;
   let hdr = new Uint8Array(HEADER);
   let hn = 0; // header bytes collected

@@ -103,10 +103,7 @@ function openSession(
 }
 
 export function createHostChannel(o: { pin: string; integrity: string } & Limits): HostChannel {
-  checkLimits(o, { maxFrameBytes: MAX_FRAME_BYTES, maxItems: MAX_LIST_ITEMS });
-  const limits: Limits = {};
-  if (o.maxFrameBytes !== undefined) limits.maxFrameBytes = o.maxFrameBytes;
-  if (o.maxItems !== undefined) limits.maxItems = o.maxItems;
+  const limits = checkLimits(o, { maxFrameBytes: MAX_FRAME_BYTES, maxItems: MAX_LIST_ITEMS });
   const reader = createFrameReader(limits);
   let started = false;
   let final: FromChild | undefined;
@@ -216,9 +213,14 @@ export type ProofChannel = {
 // is, and releases the reader. After the hello an oversize frame is a breach, since there is no job to blame it on.
 export function createProofChannel(o: { pin: string; integrity: string } & Limits): ProofChannel {
   // A canary is hostile, so the cap covers the whole session, the hello included; a caller may only lower it.
-  checkLimits(o, { maxFrameBytes: PROOF_MAX_FRAME_BYTES, maxItems: MAX_LIST_ITEMS });
-  const limits: Limits = { maxFrameBytes: o.maxFrameBytes ?? PROOF_MAX_FRAME_BYTES };
-  if (o.maxItems !== undefined) limits.maxItems = o.maxItems;
+  const checked = checkLimits(o, {
+    maxFrameBytes: PROOF_MAX_FRAME_BYTES,
+    maxItems: MAX_LIST_ITEMS,
+  });
+  const limits: Limits = Object.freeze({
+    ...checked,
+    maxFrameBytes: checked.maxFrameBytes ?? PROOF_MAX_FRAME_BYTES,
+  });
   const reader = createFrameReader(limits);
   let started = false;
   let final: FromCanary | undefined;
@@ -312,10 +314,8 @@ export type ChildChannel = {
 // The host is trusted, so there is no item cap; the frame cap and the order checks stay. The caller's rule: after each
 // push, call next() until it returns more or a terminal result.
 export function createChildChannel(l: Limits = {}): ChildChannel {
-  checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
-  const reader = createFrameReader(
-    l.maxFrameBytes === undefined ? {} : { maxFrameBytes: l.maxFrameBytes },
-  );
+  const limits = checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
+  const reader = createFrameReader(limits);
   let final: FromHost | undefined;
   const stop = (why: CodecBreach | "over-cap" | "unexpected"): FromHost => {
     final = { k: "fail", why };
@@ -343,7 +343,7 @@ export function createChildChannel(l: Limits = {}): ChildChannel {
         case "breach":
           return stop(r.why);
         default: {
-          const d = decodeFromHost(r.frame, expect, l);
+          const d = decodeFromHost(r.frame, expect, limits);
           switch (d.k) {
             case "job":
               return d;

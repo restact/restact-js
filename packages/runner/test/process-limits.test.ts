@@ -12,11 +12,13 @@ import {
   decodeFromChild,
   decodeFromHost,
   decodeReport,
+  encodeCall,
   encodeDone,
   encodeJob,
   encodeLog,
   encodeProbe,
   encodeReport,
+  encodeResult,
   type Limits,
   MAX_FRAME_BYTES,
   MAX_LIST_ITEMS,
@@ -79,6 +81,16 @@ const entries: Entry[] = [
     run: (l) => encodeReport({ k: "pong", heldBytes: 0 }, l),
     caps: { maxFrameBytes: MAX_FRAME_BYTES },
   },
+  {
+    name: "encodeCall",
+    run: (l) => encodeCall(1, "x", "y", [], l),
+    caps: { maxFrameBytes: MAX_FRAME_BYTES },
+  },
+  {
+    name: "encodeResult",
+    run: (l) => encodeResult(1, { k: "host" }, "", "", l),
+    caps: { maxFrameBytes: MAX_FRAME_BYTES },
+  },
   { name: "encodeJob", run: (l) => encodeJob(job, l), caps: { maxFrameBytes: MAX_FRAME_BYTES } },
   {
     name: "decodeFromChild",
@@ -106,6 +118,7 @@ for (const e of entries) {
       ["Infinity", Number.POSITIVE_INFINITY],
       ["a fraction", 1.5],
       ["a negative", -1],
+      ["an unsafe integer", 2 ** 53],
     ];
     if (cap !== undefined) bad.push(["the default plus one", cap + 1]);
     for (const [label, v] of bad)
@@ -122,7 +135,7 @@ for (const e of entries) {
   }
 }
 
-test("createProofChannel refuses PROOF_MAX_FRAME_BYTES + 1 instead of clamping it", () => {
+test("createProofChannel refuses a maxFrameBytes of PROOF_MAX_FRAME_BYTES + 1", () => {
   assert.throws(
     () => createProofChannel({ ...id, maxFrameBytes: PROOF_MAX_FRAME_BYTES + 1 }),
     rangeError("maxFrameBytes"),
@@ -150,4 +163,54 @@ test("a zero maxFrameBytes refuses every frame on the reader", () => {
   const r = createFrameReader({ maxFrameBytes: 0 });
   r.push(new Uint8Array([5, 0, 0, 0]));
   assert.equal(r.next().k, "over-cap");
+});
+test("a lowered maxFrameBytes still caps the host channel: a hello over 16 bytes is over-cap", () => {
+  const ch = createHostChannel({ ...id, maxFrameBytes: 16 });
+  ch.push(helloFrame());
+  assert.deepEqual({ ...(ch.next() as object) }, { k: "not-started", why: "over-cap" });
+});
+
+test("a lowered maxFrameBytes still caps the reader: a declared length of 100 is over-cap", () => {
+  const r = createFrameReader({ maxFrameBytes: 16 });
+  r.push(new Uint8Array([100, 0, 0, 0]));
+  assert.equal(r.next().k, "over-cap");
+});
+
+test("a zero maxFrameBytes refuses every frame on the reader", () => {
+  const r = createFrameReader({ maxFrameBytes: 0 });
+  r.push(new Uint8Array([5, 0, 0, 0]));
+  assert.equal(r.next().k, "over-cap");
+});
+
+test("a child channel reads its limits once: later changes to the caller's object do nothing", () => {
+  const l: Limits = { maxFrameBytes: 1024, maxItems: 8 };
+  const ch = createChildChannel(l);
+  l.maxFrameBytes = Number.NaN;
+  l.maxItems = Number.POSITIVE_INFINITY;
+  assert.doesNotThrow(() => {
+    ch.next({ k: "first" });
+  });
+  ch.push(new Uint8Array([0xd0, 0x07, 0, 0]));
+  assert.deepEqual({ ...(ch.next({ k: "first" }) as object) }, { k: "fail", why: "over-cap" });
+});
+
+test("a child channel decodes a frame under the original caps after its limits object is changed", () => {
+  const l: Limits = { maxFrameBytes: 1024, maxItems: 8 };
+  const ch = createChildChannel(l);
+  const enc = encodeJob(job);
+  assert.ok(enc.ok);
+  l.maxItems = Number.NaN;
+  ch.push(enc.bytes);
+  assert.equal(ch.next({ k: "first" }).k, "job");
+});
+
+test("a host channel reads its limits once: later changes to the caller's object do nothing", () => {
+  const o = { ...id, maxFrameBytes: 1024, maxItems: 8 };
+  const ch = createHostChannel(o);
+  o.maxFrameBytes = Number.NaN;
+  o.maxItems = Number.NaN;
+  ch.push(helloFrame());
+  assert.doesNotThrow(() => ch.next());
+  ch.push(new Uint8Array([0xd0, 0x07, 0, 0]));
+  assert.equal((ch.next() as { k: string }).k, "message");
 });

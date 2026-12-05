@@ -265,7 +265,16 @@ function reachable(entries: string[]): Set<string> {
 
 test("5.08 wit.ts and process/*.ts import no node: module, stay out of the entries, and exports are unchanged", () => {
   const exportsMap = (JSON.parse(read("package.json")) as { exports: object }).exports;
-  assert.deepEqual(Object.keys(exportsMap), [".", "./node", "./contract"]);
+  assert.deepEqual(Object.keys(exportsMap), [
+    ".",
+    "./node",
+    "./contract",
+    "./workerd",
+    "./workerd/executor",
+    "./workerd/js-child",
+    "./workerd/wr-child",
+    "./workerd/cc-child",
+  ]);
 
   assert.ok(existsSync(root + "src/wit.ts"), "src/wit.ts must exist");
   assert.ok(existsSync(root + "src/process"), "src/process/ must exist");
@@ -298,6 +307,14 @@ test("5.08 wit.ts and process/*.ts import no node: module, stay out of the entri
     processFiles.filter((f) => seen.has(f)),
     [],
     "an entry reaches the process modules",
+  );
+  // The workerd entries load on any runtime, so they must not reach the process modules either.
+  const workerdSeen = reachable(["src/workerd/index.ts", "src/workerd/executor-script.ts"]);
+  assert.ok(workerdSeen.has("src/workerd/front.ts"), "fixture: the walk reached front.ts");
+  assert.deepEqual(
+    processFiles.filter((f) => workerdSeen.has(f)),
+    [],
+    "a workerd entry reaches the process modules",
   );
   for (const e of ["src/index.ts", "src/node/index.ts", "src/contract/index.ts"])
     assert.ok(

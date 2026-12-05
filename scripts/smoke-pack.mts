@@ -251,15 +251,15 @@ const bareEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? "" });
 
 // Imports every exports key of every package by name, from the project, in one child.
 async function importAll(tarballs: Tarballs, dir: string): Promise<void> {
-  // gen/integrity.js is not an exports entry, so it is read by path. The wasm pairs load lazily, so only their
-  // hashes show a file missing from the tarball.
+  // gen/integrity.js is not an exports entry, so it is read by path. The wasm pairs and the JSPI builds load
+  // lazily (the JSPI builds only in workerd's child isolate), so only their hashes show a file missing from the tarball.
   const script = `
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 const gen = "node_modules/@restact/runner/gen/";
 const integrity = await import(pathToFileURL(gen + "integrity.js").href);
-for (const label of ["default", "wasmCompiler", "wasmRunner"]) {
+for (const label of ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"]) {
   const files = Object.entries(integrity[label] ?? {});
   if (files.length === 0) throw new Error("gen/integrity.js: the " + label + " map is missing or empty");
   for (const [file, sha] of files) {
@@ -267,6 +267,18 @@ for (const label of ["default", "wasmCompiler", "wasmRunner"]) {
     try { bytes = readFileSync(gen + file); } catch { throw new Error("gen/" + file + " is missing"); }
     if (createHash("sha256").update(bytes).digest("hex") !== sha) throw new Error("gen/" + file + " does not match its hash");
   }
+}
+const glues = {
+  glue: "js_runner.js",
+  wasmCompilerGlue: "wasm_compiler/wasm_compiler.js",
+  wasmRunnerGlue: "wasm_runner/wasm_runner.js",
+  jspiRunnerGlue: "js_runner_jspi/js_runner_jspi.js",
+  wasmRunnerJspiGlue: "wasm_runner_jspi/wasm_runner_jspi.js",
+};
+for (const [label, file] of Object.entries(glues)) {
+  let bytes;
+  try { bytes = readFileSync(gen + file); } catch { throw new Error("gen/" + file + " is missing"); }
+  if (createHash("sha256").update(bytes).digest("hex") !== integrity[label]) throw new Error("gen/" + file + " does not match its hash");
 }
 for (const name of ${JSON.stringify([...tarballs.keys()])}) {
   const m = JSON.parse(readFileSync("node_modules/" + name + "/package.json", "utf8"));

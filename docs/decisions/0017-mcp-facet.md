@@ -10,6 +10,11 @@ Done, Tasks 1 to 4: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfa
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: a `tools/call` of `invoke_verb` reads the `Restact-Write-Scope` field of the HTTP request and the response carries its echo. On any other tool, or on any other message, the field is `400`. Section 7 of that record has the answer forms.
 
+Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R10): a `/mcp` `POST` is authenticated from
+its header fields before its body is read, and the body is charged to that caller's admission share. A failed credential
+is an HTTP `401` before any byte is read, for every message. Sections 2, 3 and 5 carry notes, and so does the first of
+the Alternatives.
+
 ## Context
 
 A host that mounts restact-js cannot offer its verbs to a Model Context Protocol client, such as an agent. The MCP
@@ -84,6 +89,16 @@ and notifications never call the principal provider. A repeated member name is r
 refuses one elsewhere and restactd refuses it here. A cross-origin request to `/mcp` is `403 forbidden` for every
 method, as restactd does; `isCrossSite` skips safe methods, so the branch checks them too.
 
+Amended by ADR 0036 (2026-12-04): the branch still answers the cross-origin `403`, the `405` and the
+`MCP-Protocol-Version` `400` before `authenticate`, since each depends on the request alone. A `POST` then calls
+`authenticate` once, before its body is read, so `initialize`, `ping`, `tools/list` and notifications reach the
+principal provider too, and a failed credential is an HTTP `401` problem for each of them, where they were answered.
+Admission then enters the request's frame under that principal's key, and the body is read and charged to it (ADR 0036
+section 16). A full caller share is HTTP `429` `quota` and a full `maxBytes` HTTP `503` `unavailable`, each "nothing
+ran" with `Retry-After: 1`, as problem responses before the body is read, not tool errors: a stated parity gap, since no
+message has been read to answer in (ADR 0036 section 16). Every message of the request runs as that principal; no
+decision is carried to another request, and nothing is kept between requests.
+
 ### 3. Versions and the request cap (M3, M4, M5)
 
 Supported revisions: `2025-06-18`, `2025-11-25` and `2026-07-28` (M5, matching restactd). `initialize` answers the
@@ -103,6 +118,12 @@ tool error, as in restactd. This is a stated parity gap: verb input between the 
 HTTP and is refused over MCP. A host that wants larger tool inputs raises `maxRequestBytes`, and accepts that much
 reading before the caller is known.
 
+Amended by ADR 0036 (2026-12-04): the body is read after authentication and admission, and charged to the caller's share
+as it arrives, so a host that raises `maxRequestBytes` accepts that much reading from a known caller or from the
+anonymous share. A declared `Content-Length` is checked against the cap after authentication. The cap, its `413` and the
+parity gap stay. A body beyond the caller's whole share, possible only when `maxRequestBytes` is raised above it, is
+`413` as well (ADR 0036 section 18), with a detail that tells the two apart.
+
 ### 4. Tools
 
 The four tool definitions are constants in `mcp.ts`. Each `inputSchema` has `additionalProperties: false` and admits
@@ -120,6 +141,15 @@ invalid-input` problem.
 
 `tools/call` calls `authenticate` with the `/mcp` request, exactly as for HTTP. A provider refusal becomes a tool error
 carrying the `401` problem; the HTTP status of the `/mcp` response stays `200`.
+
+Amended by ADR 0036 (2026-12-04): `tools/call` no longer calls `authenticate`; it runs as the principal that the request
+was authenticated as before its body was read (section 2). A failed credential is therefore an HTTP `401` problem, with
+its `www-authenticate`, before any byte is read, not a tool error inside a `200`; M§mcp-facet allows either. Each
+message still gets the JSON-RPC checks, the schema check, the write scope's `400` tool error on a tool other than
+`invoke_verb` (ADR 0035 section 7, now after authentication), and each tool's own refusals as tool errors carrying the
+problem the HTTP request would get. An `invoke_verb` call runs in the request's admitted frame, and a refusal raised
+inside it, such as a composed child's `quota`, is a tool error with no `Retry-After`. Section 8's parity test of a bad
+credential compares an HTTP `401` with an HTTP `401`.
 
 Neither `route` nor `path` is percent-decoded (M6, as restactd). Each tool then calls the internal function its HTTP
 equivalent reaches, so policy, quota and refusal order are shared, not copied:
@@ -192,6 +222,8 @@ change amends section 9 to point at section 6 above.
 - A tool per verb: forbidden by the draft.
 - Authenticating before reading the body, with the cap at `MAX_INPUT`: no parity gap, but it reorders `serve` and
   differs from restactd; a configurable cap covers the need (M3).
+  Amended by ADR 0036 (2026-12-04): authentication now comes before the body is read, for admission; the cap stays
+  `maxRequestBytes` (M3).
 - Refusing `mcp` together with `httpVerbs`: two documented options would fail together at startup (M1 keeps HTTP verbs
   in scope).
 

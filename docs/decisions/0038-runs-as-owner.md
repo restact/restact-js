@@ -4,6 +4,7 @@ Status: Accepted, 2026-12-05, for #503. It amends ADRs 0007, 0009, 0010, 0011, 0
 say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byrd ruled the recommended option for each
 choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.
 restact-js builds to that text; the spec changes are stackumi/restact#263 (S1) and stackumi/restact#264 (S2).
+Amended 2026-12-06, for #503: section 3, the run-time check also requires `codeBy` to be the owner (Nathan Byrd).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0037, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), stackumi/restact#159 and stackumi/restact#155
@@ -123,12 +124,18 @@ changes and store-sql needs no migration. `runsAsBy` follows ADR 0032's `accepte
 changed, so that its owner is not the principal that opted in, never runs as that owner. At run time:
 
 - no `runsAs`: the verb runs as its caller;
-- `runsAs: "owner"` with `runsAsBy` equal to a non-null `owner`: it runs as its owner;
-- `runsAs: "owner"` with `runsAsBy` absent or different, or a null `owner`: `503` `unavailable` with the detail "this
+- `runsAs: "owner"` with `runsAsBy` and `codeBy` both equal to a non-null `owner`: it runs as its owner;
+- `runsAs: "owner"` with `runsAsBy` or `codeBy` absent or different, or a null `owner`: `503` `unavailable` with the detail "this
   verb cannot run as its owner now", and nothing runs (choice 5);
 - `runsAs` with any other value: `500` `internal`, a record this core did not write (ADR 0025 section 7).
 
-A getter that throws on either member is a failed store read, `503`, as for the other declaration reads
+Amended 2026-12-06, for #503: the check reads ADR 0034's `codeBy` as well as `runsAsBy`, so the opt-in covers the
+code the owner wrote and no other. This core sets `codeBy` to the owner on every code write it allows on an opted-in
+verb (section 2), so nothing it writes is refused. A host without this feature sharing the store keeps the stored
+declarations on a `PUT …/code` from a `write` grantee and records that grantee as `codeBy`; without the check that
+grantee's code would run with the owner's authority.
+
+A getter that throws on any of these members is a failed store read, `503`, as for the other declaration reads
 (`invoke.ts:566-606`).
 
 ### 4. Discovery and meta

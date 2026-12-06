@@ -453,6 +453,24 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
     assert.equal(ACCESSOR_SKIPS, 0);
   });
 
+  // Negative: any FAIL of a cell that has a listed cause must not pass as expected when the cause differs.
+  test("a listed accessor cell failing for another reason is a problem", () => {
+    const other = pinnedAccessors.replace(
+      'status 400 (wanted 200); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a GET or HEAD carries no content',
+      'status 500 (wanted 200); body={"restact_code":"internal","detail":"boom',
+    );
+    assert.notEqual(other, pinnedAccessors, "the pinned line has the shape this test rewrites");
+    const out = judge(parseOutput(other), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS);
+    assert.match(
+      out.join("\n"),
+      /OPT\/ACCESSOR-(GET|LIST) is FAIL and not on the expected list as that/,
+    );
+  });
+
+  test("the listed accessor cells name the core's GET-content 400 as their cause", () => {
+    for (const e of ACCESSOR_EXPECTED) assert.match(e.detail ?? "", /invalid-input/, e.id);
+  });
+
   test("the third list judges the pinned third run clean and the others' runs not", () => {
     assert.deepEqual(
       judge(parseOutput(pinnedAccessors), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),

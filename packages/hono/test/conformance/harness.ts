@@ -163,8 +163,12 @@ export const judge = (
   }
 
   const want = new Map(expected.map((e) => [e.id, e.outcome]));
+  const detail = new Map(expected.map((e) => [e.id, e.detail]));
   for (const r of p.results) {
     if ((r.outcome === "FAIL" || r.outcome === "WARN") && want.get(r.id) !== r.outcome) {
+      out.push(`${r.id} is ${r.outcome} and not on the expected list as that: ${r.reason}`);
+    } else if (want.get(r.id) === r.outcome && !r.reason.includes(detail.get(r.id) ?? "")) {
+      // Listed for one cause; a different failure of the same check is a new problem.
       out.push(`${r.id} is ${r.outcome} and not on the expected list as that: ${r.reason}`);
     }
     // A SKIP for a missing variable or token means the harness is broken, not the server.

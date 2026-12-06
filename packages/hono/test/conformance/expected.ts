@@ -1,7 +1,9 @@
 // Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261125 (ADR 0008,
 // "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
+// `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
+// failure of the same check is unexpected.
+export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string; detail?: string };
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -76,9 +78,16 @@ export const ACCESSOR_ONLY: string[] = [
 
 // Both send the function input as GET content, which the core refuses with 400: the draft makes ?input= the rule and
 // GET content a MAY (P l.794-805). A restactd conformance bug; the cells leave the list when it is fixed and re-pinned.
+// The detail is the core's 400 for GET content, so a regression of the {id} or list path reads as unexpected.
+const GET_CONTENT = '"restact_code":"invalid-input","detail":"a GET or HEAD carries no content';
 export const ACCESSOR_EXPECTED: Expected[] = [
-  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "stackumi/restactd#1976" },
-  { id: "OPT/ACCESSOR-LIST", outcome: "FAIL", issue: "stackumi/restactd#1976" },
+  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "stackumi/restactd#1976", detail: GET_CONTENT },
+  {
+    id: "OPT/ACCESSOR-LIST",
+    outcome: "FAIL",
+    issue: "stackumi/restactd#1976",
+    detail: GET_CONTENT,
+  },
 ];
 
 // PASS lines of the third pass: six of the eight accessor cells of nightly-20261125; the other two are listed above.

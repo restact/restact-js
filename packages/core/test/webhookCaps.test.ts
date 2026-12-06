@@ -44,14 +44,14 @@ describe("webhooks.caps is checked like idempotency.caps", () => {
 });
 
 describe("what a delivery's claim carries as caps", () => {
-  it("the defaults are sized to the retention windows (ADR 0032 section 1)", async () => {
+  it("the defaults: totalCount sized to a claim's cost, ownerCount a quarter of it", async () => {
     const r = pipeRig();
     await ready(r);
     assert.equal((await send(r)).status, 200);
     assert.deepEqual(r.rec.claims[0]?.caps, {
-      ownerCount: 262_144,
+      ownerCount: 16_384,
       ownerBytes: 16 * MIB,
-      totalCount: 1_048_576,
+      totalCount: 65_536,
       totalBytes: 256 * MIB,
     });
   });
@@ -63,7 +63,7 @@ describe("what a delivery's claim carries as caps", () => {
     const caps = {
       ownerCount: 5,
       ownerBytes: 16 * MIB,
-      totalCount: 1_048_576,
+      totalCount: 65_536,
       totalBytes: 256 * MIB,
     };
     assert.deepEqual(r.rec.claims[0]?.caps, caps);
@@ -84,7 +84,7 @@ describe("what a delivery's claim carries as caps", () => {
     await ready(r);
     assert.equal((await send(r)).status, 200);
     assert.equal(r.rec.claims[0]?.caps.ownerCount, 5);
-    assert.equal(r.rec.claims[0]?.caps.totalCount, 1_048_576);
+    assert.equal(r.rec.claims[0]?.caps.totalCount, 65_536);
   });
 });
 

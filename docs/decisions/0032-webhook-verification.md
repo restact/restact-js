@@ -15,6 +15,9 @@ Amended 2026-12-04, for #76: Christopher Byrd's rulings on the questions this re
 that review of Q7 raised, listed under "Rulings" and written into sections 1 to 9, and clarifications from review,
 listed under "Not a ruling". The caps ruling amends ADR 0029 sections 1, 5 and 7.
 
+Amended 2026-12-05, for #537: the defaults `webhooks.caps.totalCount` 65,536 and `webhooks.caps.ownerCount` 16,384,
+written into sections 1 and 6, the Threat model and Alternatives (Rulings).
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R11): section 7's sentence that the webhook
 account is "the only compute account, drawing on nothing of the owner's". Admission charges a delivery's run to the verb
 owner's admission webhook-account key, a key and share of its own, from after step 6 of section 5 and before step 7's
@@ -80,10 +83,10 @@ silent absence of the token.
   checked as ADR 0029's amendment of 2026-12-03 checks `idempotency.caps`: a plain object or one with a `null`
   prototype, each given member a positive safe integer, a member not given at its default, and any other name refused,
   inherited names included, each by a `TypeError` naming the member. The members and checks mirror ADR 0029's so that
-  one shape serves both options. The defaults are sized to the retention windows (Q7 (b)): per owner, `ownerCount`
-  262,144; in total, `totalCount` 1,048,576. These are this record's proposed defaults, from section 6's arithmetic,
-  and slice V3 builds them. `ownerBytes` and `totalBytes` keep ADR 0029's 16 MiB and 256 MiB and bound nothing a
-  delivery holds, since a webhook entry reserves and keeps no bytes; they stay for that one shape.
+  one shape serves both options. `totalCount` is sized to a claim's cost and `ownerCount` to a quarter of it (Rulings,
+  2026-12-05): in total, `totalCount` 65,536; per owner, `ownerCount` 16,384. The per-owner default is from section 6's
+  arithmetic and slice V3 builds it. `ownerBytes` and `totalBytes` keep ADR 0029's 16 MiB and 256 MiB
+  and bound nothing a delivery holds, since a webhook entry reserves and keeps no bytes; they stay for that one shape.
   The two options never meet: a delivery counts only webhook entries against `webhooks.caps`, and a keyed request only
   keyed entries against `idempotency.caps` (ADR 0029 section 1 as amended).
 - `audit`: section 9.
@@ -258,14 +261,20 @@ Step 7 calls ADR 0029's `claim` with kind `webhook`, owner = the verb's owner, n
   amended); keyed requests never count against these caps, and deliveries never count against `idempotency.caps`. A
   webhook entry reserves and keeps no bytes, so the byte members never refuse a delivery.
 
-The defaults follow the retention windows. A `github` entry lives 72 hours. The entries that are live at one moment were
-accepted within the last 72 hours, which touch at most four UTC days, and the account admits `deliveriesPerDay` (65,536)
-per owner per day, so one owner holds at most 4 × 65,536 = 262,144 live entries: an `ownerCount` of 262,144 never
-refuses a delivery the account would admit. An entry of a scheme with a timestamp lives 360 seconds, so an owner holds
-far fewer. ADR 0029's `ownerCount` of 1024 would hold an owner's `github` routes to about 341 deliveries a day (1024
-over three days), the bound Q7 was raised for; for a scheme with a timestamp it allows about 245,760 a day. A
-`totalCount` of 1,048,576 is four owners' worst case. At a steady full account an owner holds about 3 × 65,536 = 196,608
-live `github` entries, so about six owners keep the total full, and sixteen fill it in a day (Threat model).
+`totalCount` follows a claim's cost; `ownerCount` is a quarter of it, so that no one owner can fill the total. A
+`github` entry lives 72 hours, so at an `ownerCount` of 16,384 an owner's sustained `github` deliveries are held to
+about 5,461 a day (16,384 over three days), under the account's `deliveriesPerDay` (65,536); the owner's deliveries past
+that get `503` until its entries expire. An entry of a scheme with a timestamp lives 360 seconds, so `deliveriesPerDay`
+bounds an owner first: at a steady full account it holds about 65,536 / 240 = 273 live entries. ADR 0029's
+`ownerCount` of 1024 would hold an owner's `github` routes to about 341 deliveries a day (1024 over three days), the
+bound Q7 was raised for; for a scheme with a timestamp it allows about 245,760 a day. A `totalCount` of 65,536 is one
+owner's account for a single day, the size the index of #373 is planned for, and a claim on it costs 13 to 23 ms where a
+million rows cost about 300 ms (Rulings, 2026-12-05). A `github` entry lives 72 hours, so at 65,536 the total holds the
+whole host's `github` traffic to about 21,845 deliveries a day (65,536 over three days), a third of one owner's account;
+a scheme with a timestamp (360 seconds) is barely affected. Four owners each at `ownerCount` (4 × 16,384 = 65,536
+live entries) fill the total, and every owner's deliveries then get `503` until entries expire, up to 72 hours (Threat
+model); one owner cannot. A host with more traffic, or that wants more replay history, raises `webhooks.caps.totalCount`
+and `webhooks.caps.ownerCount` together.
 
 A core with `webhooks` set starts the ledger's `sweep` from a delivery that reaches step 7, as ADR 0029's amendment of
 2026-12-03 has a keyed request start it: at most once per 60 seconds for that core, not awaited, under a 5 second
@@ -355,16 +364,17 @@ A delivery's authority is the anonymous principal's, never the owner's or the ca
 unauthenticated caller of a `public` verb holds. The owner's `read` is decided on its subject alone, so a role
 another request carried never extends it.
 
-Deliveries are counted apart from keyed requests (section 6), so no number of deliveries refuses a keyed request.
-Anyone who can make a provider send signed deliveries to an owner's route can fill that owner's live webhook entries up
-to `webhooks.caps.ownerCount`, and with `github` keep them full for 72 hours; the owner's later deliveries then get
-`503`. The webhook total is shared by every owner: at the defaults about six owners at a steady full account keep it
-full, and sixteen fill it in a day, after which every owner's deliveries get `503` for up to 72 hours. An owner holds
-its route's key and can sign its own deliveries, so a party with that many principals able to deploy a `github`
-receiver needs no provider. No authority is gained, and the account bounds what each owner can add per day. A host
-whose owners it does not trust raises `webhooks.caps.totalCount`, or lowers `deliveriesPerDay` and
-`webhooks.caps.ownerCount` together. With the counts shared, as ADR 0029 first had them, 64 owners at ADR 0029's
-defaults could refuse every principal's keyed requests for 72 hours (Alternatives).
+Deliveries are counted apart from keyed requests (section 6), so no number of deliveries refuses a keyed request. Anyone
+who can make a provider send signed deliveries to an owner's route can fill that owner's live webhook entries up to
+`webhooks.caps.ownerCount`, and with `github` keep them full for 72 hours; the owner's later deliveries then get `503`.
+The webhook total is shared by every owner. An owner holds its route's key and can sign its own deliveries, so one
+principal that can deploy a `github` receiver can sign deliveries without a provider, but its live entries stop at
+`ownerCount` (16,384): past that its own `github` deliveries get `503` and no other owner's are affected. Filling the
+total takes four such principals, each holding 16,384 entries for up to 72 hours, and then every owner's deliveries get
+`503`. No authority is gained, and `ownerCount` and the account bound what each owner can add. A host whose owners it
+does not trust lowers `deliveriesPerDay` and `webhooks.caps.ownerCount`, or raises `webhooks.caps.totalCount`. With the
+counts shared, as ADR 0029 first had them, 64 owners at ADR 0029's defaults could refuse every principal's keyed
+requests for 72 hours (Alternatives).
 
 A deployer learns that a reference exists when its stored `$policy` does not parse, because that answer is `503`,
 not `secret-denied`. Such a policy is a store fault that the core never writes.
@@ -413,11 +423,18 @@ The options the rulings of 2026-12-04 did not take:
   deliveries (64 × 1024 = 65,536) would refuse every principal's keyed requests for up to 72 hours. It needed no store
   change. Lost to counting each kind apart.
 - The caps, counted with keyed requests and sized up as section 1 sizes them: an owner's ordinary `github` traffic
-  past 1024 live entries, about 341 deliveries a day, would refuse its own keyed requests, and one owner's full account
-  (262,144 live entries) would pass `idempotency.caps.totalCount` and refuse everyone's, unless a host raised
-  `idempotency.caps` with it, the coupling Q7 (c) was refused for. Lost to counting each kind apart.
+  past 1024 live entries, about 341 deliveries a day, would refuse its own keyed requests, and four owners at
+  `webhooks.caps.ownerCount` (4 × 16,384 = 65,536 live entries) would reach `idempotency.caps.totalCount` and refuse
+  everyone's, unless a host raised `idempotency.caps` with it, the coupling Q7 (c) was refused for. Lost to counting
+  each kind apart.
 - A `totalCount` of 16,777,216, which keeps ADR 0029's ratio of 64 owners: about 16 million rows of ledger, each
-  counted by a claim on store-sql. Lost to 1,048,576 and the host's choice to raise it.
+  counted by a claim on store-sql. Lost to the default of 65,536 and the host's choice to raise it.
+- An `ownerCount` of 262,144, four days of one owner's full account, which never refuses a delivery the account would
+  admit. One owner at its full account would hold more `github` entries than the total (65,536) and could fill it
+  alone, refusing every owner's deliveries for up to 72 hours. Lost to a quarter of the total.
+- A `totalCount` of 1,048,576, sized to four owners' worst case. Measured with the bench of #523, a claim on a ledger
+  of that many live entries costs a median of 272 ms on SQLite, 312 ms on Postgres and 302 ms on D1 with one owner.
+  Lost to the claim cost on the request path.
 - Q8. A string in `warnings` (b): a client would parse prose. Omitting the names (c): drops the draft's SHOULD.
 - Q9. Dropping the record (b): a broken sink would hide forged deliveries. Answering `500` (c): a sink fault would
   change what the sender sees.
@@ -438,16 +455,16 @@ The options the rulings of 2026-12-04 did not take:
 - ADR 0029 sections 1, 5 and 7 are amended: a claim counts only the live entries of its own kind, and `memoryLedger`
   and store-sql's `claim` gain a `kind` term in their counts. Deliveries never refuse a keyed request, and the two
   options' caps are tuned apart.
-- At the defaults the webhook entries can reach about a million rows. store-sql checks the caps inside each `claim`
-  statement with subqueries: a delivery's claim runs the two count subqueries, the owner's and the total, and a
-  claim reads every row of its namespace and kind, dead ones included until a sweep deletes them (store-sql README,
-  #373). So a claim's cost grows with the rows held at any fill, not only when the ledger is full. SQLite and D1
-  serialise writers, so a slow claim holds up every write to the database, and D1 bills each row read. A claim that
-  reserves no bytes, as every delivery's does, is decided by the count caps alone, so `memoryLedger` and store-sql's
-  statement carry no byte check or `SUM(bytes)` subquery for it (ADR 0029 section 1). The other lever is the
-  index of #373 on `retain_until` (after `kind`, since the counts filter by kind), which removes the dead-row reads.
-  Slice V3 measures a claim against a ledger filled to the defaults on SQLite, Postgres and D1; if it is still too slow
-  for the request path, `totalCount` comes down first, before release.
+- At the defaults the live webhook entries can reach 65,536 rows (dead rows add to the rows read until a sweep).
+  store-sql checks the caps inside each `claim` statement with subqueries: a delivery's claim runs the two count
+  subqueries, the owner's and the total, and a claim reads every row of its namespace and kind, dead ones included until
+  a sweep deletes them (store-sql README, #373). So a claim's cost grows with the rows held at any fill, not only when
+  the ledger is full. SQLite and D1 serialise writers, so a slow claim holds up every write to the database, and D1
+  bills each row read. A claim that reserves no bytes, as every delivery's does, is decided by the count caps alone, so
+  `memoryLedger` and store-sql's statement carry no byte check or `SUM(bytes)` subquery for it (ADR 0029 section 1). The
+  other lever is the index of #373 on `retain_until` (after `kind`, since the counts filter by kind), which removes the
+  dead-row reads. The measurement (Rulings, 2026-12-05) found a million rows too slow for the request path, so
+  `totalCount` is 65,536, where a claim costs about 13 to 23 ms.
 - A replacement that keeps a gate answers with `kept`, a member restactd does not send; a client that compares the two
   servers' deploy answers ignores it.
 
@@ -465,12 +482,21 @@ Christopher Byrd, 2026-12-04, on #76. Each is written into the section named, wh
   to it; it is `400` with `verify_secret`, and clears `http` with the scheme and the reference (section 4).
 - Q6 (a). A reference whose stored `$policy` does not parse is `503` at deploy and audited `secret-unavailable` at
   delivery (sections 4 and 5).
-- Q7 (b). A `webhooks.caps` option with ADR 0029's members and checks, its defaults sized to the retention windows
-  (sections 1 and 6). The values in section 1 are this record's proposal, from section 6's arithmetic.
+- Q7 (b). A `webhooks.caps` option with ADR 0029's members and checks, its `totalCount` default sized to a claim's cost
+  and its `ownerCount` default to a quarter of it (sections 1 and 6; Rulings, 2026-12-05). The values in section
+  1 are from section 6's arithmetic.
 - The caps, from review of Q7 (b). Each kind is counted apart: a delivery counts only webhook entries against
   `webhooks.caps`, and a keyed request only keyed entries against `idempotency.caps`, so deliveries never refuse a
   keyed request (section 6). ADR 0029 sections 1, 5 and 7 are amended to match, and both ledgers gain a `kind` term in
   their counts.
+- Q7 (b), `totalCount` (Christopher Byrd, 2026-12-05, #537). The default `webhooks.caps.totalCount` is 65,536, matching
+  the index size #373 plans; a host that needs more replay history raises it. It is written into sections 1 and 6. The
+  bench of #523 (median of 50 claims) at 1,048,576 live entries measured SQLite 272 ms, Postgres 312 ms and D1 302 ms
+  with one owner, and 149 to 170 ms with 1,000 owners; at 65,536 entries a claim costs about 13 to 23 ms.
+  `idempotency.caps.totalCount` is already 65,536 and is unchanged.
+- Q7 (b), `ownerCount` (Christopher Byrd, 2026-12-05, #537, option A). The default `webhooks.caps.ownerCount` is 16,384,
+  a quarter of the new `totalCount`, so no single principal can fill the shared webhook total and four owners each at
+  `ownerCount` are needed; it was 262,144. It is written into sections 1 and 6, the Threat model and Alternatives.
 - Q8 (a). `kept: ["http", "verify", "verify_secret"]` (section 4). One exception, which Christopher Byrd confirmed:
   a replacement that restates `http=true` names `["verify", "verify_secret"]`, because its `http` was replaced, not
   kept.

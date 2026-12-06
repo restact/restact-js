@@ -18,6 +18,7 @@ import {
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
+import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -30,12 +31,17 @@ export type HttpOutcome = {
   contentType: string | undefined;
 };
 
+const carriesRunsAs = (h: VerbHeader) =>
+  (h.declarations as Record<string, unknown> | null | undefined)?.runsAs !== undefined;
+
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb
 // without verb-http-handler (H§http-features) and a verify-gated one where webhook-verification is not advertised
 // (ADR 0025 section 7).
 export const listedTo = (h: VerbHeader, p: Principal, features: readonly string[]) => {
   if (isHttpVerb(h) && !features.includes("verb-http-handler")) return false;
   if (verifyGated(h) && !features.includes("webhook-verification")) return false;
+  // A record that carries the opt-in is held where runs-as-owner is not advertised (ADR 0038 section 1).
+  if (!features.includes(RUNS_AS_TOKEN) && carriesRunsAs(h)) return false;
   const r = parseVerbStored(h.policy);
   return !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner));
 };

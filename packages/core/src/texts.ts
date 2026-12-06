@@ -26,6 +26,16 @@ export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries
 export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
 export const TOO_LARGE = "the call is larger than the server will hold for one call";
 
+// ADR 0038: the fixed details of runs-as-owner's refusals; none repeats a value from a caller or a record.
+export const RUNS_AS_HELD = "the stored verb needs runs-as-owner, which this server does not run";
+export const RUNS_AS_VALUE = "parameter runs_as must be owner or caller";
+export const RUNS_AS_ANON = "an anonymous deployer has no authority to lend";
+export const RUNS_AS_OWNER_ONLY = "this verb runs as its owner; only its owner may replace it";
+export const RUNS_AS_CLEARS_GATE =
+  "state runs_as when clearing verify on a verb that runs as its owner";
+export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
+export const RUNS_AS_TOKEN = "runs-as-owner";
+
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 
 // Retry-After is at least a second and at most 30 (the failed-start backoff's ceiling).

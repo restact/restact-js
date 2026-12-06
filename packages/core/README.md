@@ -888,7 +888,7 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 ### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`, `compose`, `object` and, where `composition` is advertised, `calls`.
+`description` (at most 4096 characters), `lang`, `compose`, `object`, where `composition` is advertised `calls`, and with `runsAsOwner` `runs_as` (see [Runs as owner](#runs-as-owner)).
 Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
 `http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
@@ -1499,6 +1499,47 @@ delete such objects. A crash between a backend `put` and the end of the request 
 which the host's backend sweeps. So can a store write that throws or runs past the deadline (one unreferenced version
 in the backend): the request answers `503` or `504` while the write may still land. The rules are in
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
+
+## Runs as owner
+
+```ts
+const core = createCore({
+  // ...
+  runsAsOwner: true,
+});
+```
+
+`runsAsOwner` is a boolean; any other value throws a `TypeError`. Absent or `false`, the core does not advertise
+`runs-as-owner` and `runs_as` is a `400` unrecognized parameter. With `true`, the core advertises `runs-as-owner`
+and recognizes `runs_as` on `POST /v1/modules`. Turning it on lets every principal that may deploy lend its own
+authority to its code, and lets every caller that code's `execute` policy admits borrow it. A verb never learns which
+caller invoked it.
+
+`runs_as` is `owner` or `caller`; any other value, the empty one included, is `400` `invalid-input` naming
+`runs_as` with the detail "parameter runs_as must be owner or caller". `owner` stores `runsAs: "owner"` and
+`runsAsBy`, the deployer's subject, in the record's declarations. `caller` stores neither. A replacement that omits
+`runs_as` re-declares the verb as running as its caller, as it re-declares every other declaration; only `verify` is
+kept. In order:
+
+1. The value is checked before any store read. `runs_as=owner` from the anonymous principal is `400` naming
+   `runs_as`. From a principal whose credential carried an `act` claim it is `403` `forbidden`, since such a
+   credential holds less than its subject's authority.
+2. On a replacement, after the `write` check, a deployer that is not the record's owner is `403` `forbidden` with the
+   detail "this verb runs as its owner; only its owner may replace it" when the stored record runs as its owner or the
+   request sets `runs_as=owner`. A `write` grantee still replaces a verb that runs as its caller. `PUT …:verb/code`
+   follows the same rule and keeps both members; `PUT …:verb/policy` is the owner's already and keeps them.
+3. With `webhooks`, `verify=none` on a verb whose stored record runs as its owner needs `runs_as` in the request.
+   Without it the deployment is `400` naming `runs_as`.
+4. A deployment that leaves a record running as its owner with an `execute` policy that admits the anonymous principal
+   carries the warning "anyone may run this verb as its owner" in `warnings`. `exec=owner` avoids it.
+
+Discovery, `meta` and `list_verbs` show `runsAs: "owner"` on such a verb and never `runsAsBy`. A verb that runs as
+its caller has no `runsAs` member.
+
+Without the option, a stored record that carries `runsAs` is held. A caller that `execute` admits gets `501`
+`unsupported-feature` with the detail "the stored verb needs runs-as-owner, which this server does not run", and one
+it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`. `DELETE` still
+removes it.
 
 ## Webhook verification
 

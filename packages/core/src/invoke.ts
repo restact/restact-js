@@ -38,6 +38,8 @@ import {
   MAY_HAVE_WRITTEN,
   NOT_STARTED,
   NOTHING_RAN,
+  RUNS_AS_HELD,
+  RUNS_AS_TOKEN,
   retryAfterSeconds,
   withClause,
 } from "./texts.ts";
@@ -562,11 +564,13 @@ async function frameBody(
   // The first reads of the declarations, httpVerb included, sit in the try: a getter that throws is a failed store read
   // and is classified before the HTTP and verify holds, which would otherwise read a throw as gated.
   let decls: Record<string, unknown>;
+  let optedIn: boolean;
   try {
     const d: unknown = rec.declarations;
     if (typeof d !== "object" || d === null || Array.isArray(d)) return problem(500, "internal");
     decls = d as Record<string, unknown>;
     void decls.httpVerb;
+    optedIn = decls.runsAs !== undefined;
   } catch {
     return unavailable(ctx.dl);
   }
@@ -587,6 +591,11 @@ async function frameBody(
       {},
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
+  }
+  // A record that carries the opt-in is held where the token is not advertised, after the execute check so a caller who
+  // may not run the verb learns nothing of it (ADR 0038 section 1).
+  if (optedIn && !ctx.features.includes(RUNS_AS_TOKEN)) {
+    return problem(501, "unsupported-feature", {}, { detail: RUNS_AS_HELD });
   }
   // The entry gate: a composed call and core.invoke are no delivery (ADR 0032 section 8).
   if (gated && !o.hook) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });

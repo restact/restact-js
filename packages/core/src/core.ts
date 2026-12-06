@@ -22,6 +22,7 @@ import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { checkSecrets } from "./secrets.ts";
+import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -323,6 +324,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
+    throw new TypeError("createCore: runsAsOwner must be a boolean");
+  }
   const idempotency = checkIdempotency(opts.idempotency, requestTimeoutMs, MAX_INPUT);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
@@ -473,6 +477,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
     ...(secrets ? ["secrets-management"] : []),
     ...(webhooks ? ["webhook-verification"] : []),
+    ...(opts.runsAsOwner === true ? [RUNS_AS_TOKEN] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl" | "writeScope"> = {

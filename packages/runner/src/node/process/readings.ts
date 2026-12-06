@@ -69,7 +69,7 @@ export const realIo = (): StaticIo => ({
   readText: readBounded,
 });
 
-const errnoOf = (e: unknown): string => {
+export const errnoOf = (e: unknown): string => {
   const c = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
   return typeof c === "string" && c.length > 0 ? c : NO_ERRNO;
 };

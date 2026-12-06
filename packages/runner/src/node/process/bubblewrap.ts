@@ -250,7 +250,7 @@ export function makeProbeIo(
 /** The default io, exported for tests; not part of the package entry. */
 export const realProbeIo: ProbeIo = makeProbeIo(spawn);
 
-// The first line of bubblewrap's output with control characters dropped, so its text cannot add a line to a message.
+// The first line of the program's output with control characters dropped, so its text cannot add a line to a message.
 function oneLine(text: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: the class is every C0 control character and DEL
   const line = (text.split("\n")[0] ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim();
@@ -282,6 +282,19 @@ export async function probeBubblewrap(
   if (!(prefix[0] ?? "").startsWith("/")) {
     throw new TypeError("restact: the bubblewrap prefix starts with an absolute path");
   }
+  return probeRun(argv, prefix[0] as string, "bwrap-options", io);
+}
+
+/**
+ * Runs argv once; exit 0 gives the version, any other end is the refusal `code` with the host's own reading of the end
+ * and the version from "<program> --version" alone. Shared by the bubblewrap and setpriv probes.
+ */
+export async function probeRun(
+  argv: readonly string[],
+  program: string,
+  code: "bwrap-options" | "setpriv-options",
+  io: ProbeIo,
+): Promise<{ ok: true; version: string } | Refusal> {
   const r = await runOnce(io, argv);
   if ("stdout" in r && !r.timedOut && r.signal === null && r.status === 0) {
     return { ok: true, version: oneLine(r.stdout) || "unknown" };
@@ -291,10 +304,10 @@ export async function probeBubblewrap(
   else if (r.timedOut) status = "timed out";
   else if (r.signal !== null) status = "signal " + r.signal.replace(/[^A-Z0-9]/g, "");
   else status = "exit " + String(r.status);
-  const v = await runOnce(io, [prefix[0] as string, "--version"]);
+  const v = await runOnce(io, [program, "--version"]);
   const version = "stdout" in v && v.status === 0 && !v.timedOut ? oneLine(v.stdout) : "";
   return {
-    code: "bwrap-options",
+    code,
     values: { status, version: version === "" ? "unknown" : version },
   };
 }

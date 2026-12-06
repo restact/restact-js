@@ -24,6 +24,7 @@ import {
   parseMeminfo,
   parseMemoryStat,
   parseMountinfo,
+  parseMountinfoSuper,
   parsePidNamespace,
   parseStat,
   parseStatus,
@@ -998,4 +999,29 @@ describe("6c.A02 parseStatus reads CapInh, CapBnd, CapAmb and Groups", () => {
     assert.equal(parseStatus(statusText("4294967296 ")), undefined);
     assert.equal(parseStatus(base.replace("Groups:\t", "Groups:\t1000 \nGroups:\t")), undefined);
   });
+});
+
+// ---- parseMountinfoSuper: the superblock options (slice 6c) -------------------------------------------------------
+
+test("6c.P18 parseMountinfoSuper gives each mount's last field as superOptions, and parseMountinfo gives none", () => {
+  const text =
+    "22 1 0:21 / / rw,relatime - ext4 /dev/sda1 rw,errors=remount-ro\n" +
+    "29 22 0:23 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=2,gid=100\n";
+  const full = parseMountinfoSuper(text);
+  assert.ok(full, "parseMountinfoSuper returned undefined");
+  assert.deepStrictEqual(
+    full.map((m) => [m.point, m.superOptions]),
+    [
+      ["/", ["rw", "errors=remount-ro"]],
+      ["/proc", ["rw", "hidepid=2", "gid=100"]],
+    ],
+  );
+  assert.deepStrictEqual(full[1]?.options, ["rw", "nosuid", "nodev", "noexec", "relatime"]);
+  const plain = parseMountinfo(text);
+  assert.ok(plain, "parseMountinfo returned undefined");
+  assert.ok(
+    plain.every((m) => !("superOptions" in m)),
+    "parseMountinfo's result has no superOptions",
+  );
+  assert.equal(parseMountinfoSuper("22 1 0:21 / / rw - ext4 /dev/sda1\n"), undefined);
 });

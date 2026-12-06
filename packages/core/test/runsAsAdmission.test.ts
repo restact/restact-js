@@ -12,6 +12,7 @@ describe("the slot of a frame that runs as its owner", () => {
     t.after(() => r.stub.h.release());
     const base = {
       owner: "alice",
+      codeBy: "alice",
       policy: { execute: ["public"] },
       src: prog(["out", "ok"]),
     };

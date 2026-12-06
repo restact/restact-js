@@ -41,6 +41,8 @@ export async function putRaw(
     owner?: string | null;
     policy?: Record<string, unknown>;
     src?: string;
+    // The principal that last wrote the code (ADR 0034); absent as a host without the feature leaves it.
+    codeBy?: string;
   } = {},
 ) {
   const i = route.lastIndexOf(":");
@@ -50,6 +52,7 @@ export async function putRaw(
       name: route.slice(i + 1),
       declarations: over.declarations ?? { kind: "action" },
       owner: over.owner === undefined ? "alice" : over.owner,
+      ...(over.codeBy === undefined ? {} : { codeBy: over.codeBy }),
       ...(over.policy ? { policy: over.policy } : {}),
       lang: "text/javascript",
       code: new TextEncoder().encode(over.src ?? "raw"),

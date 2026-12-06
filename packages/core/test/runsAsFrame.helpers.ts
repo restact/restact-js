@@ -22,8 +22,10 @@ export type Step =
   | ["setSubject", string]
   | ["setSubjectAt", string, string]
   | ["id"]
+  | ["get", string]
+  | ["getAt", string, string]
   | ["call", string];
-export type Trace = { codes: string[]; view?: Seen; child?: Trace };
+export type Trace = { codes: string[]; view?: Seen; child?: Trace; got?: unknown[] };
 
 const dec = (b: unknown) => new TextDecoder().decode(b as Uint8Array);
 type Compose = { invoke?: (...a: unknown[]) => unknown };
@@ -35,6 +37,16 @@ export function player(): Fn {
     for (const s of steps) {
       if (s[0] === "id") {
         t.view = readView(c);
+        continue;
+      }
+      if (s[0] === "get" || s[0] === "getAt") {
+        // What a read returned, so a test tells a refused read (none) from the value.
+        let v: unknown = null;
+        const res = await refusal(async () => {
+          v = s[0] === "get" ? await o.get?.(s[1]) : await o.getAt?.(s[1], s[2] as string);
+        });
+        t.codes.push(res.code);
+        t.got = [...(t.got ?? []), v ?? null];
         continue;
       }
       if (s[0] === "call") {
@@ -104,8 +116,11 @@ export function throwingMember(member: string) {
 
 export type VOpts = {
   owner?: string | null;
-  // The opt-in as this core writes it: runsAs "owner" and runsAsBy the owner.
+  // The opt-in as this core writes it: runsAs "owner" and runsAsBy the owner, and codeBy the owner (a code write this
+  // core allows on an opted-in verb is the owner's, ADR 0038 section 3).
   runs?: boolean;
+  // Overrides the record's codeBy; null leaves it absent, as a host without the feature leaves it.
+  codeBy?: string | null;
   execute?: string[];
   // Merged last, so a test stores the record the deploy route would not make.
   decl?: Record<string, unknown>;
@@ -114,6 +129,13 @@ export const verbAt = (r: FRig, route: string, steps: Step[], o: VOpts = {}) => 
   const owner = o.owner === undefined ? "alice" : o.owner;
   return putRaw(r, route, {
     owner,
+    ...(o.codeBy === undefined
+      ? o.runs
+        ? { codeBy: owner ?? undefined }
+        : {}
+      : o.codeBy === null
+        ? {}
+        : { codeBy: o.codeBy }),
     policy: { execute: o.execute ?? ["public"] },
     src: JSON.stringify(steps),
     // Descriptors are copied, not spread, so a getter a test planted in `decl` is not read here.

@@ -102,6 +102,26 @@ describe("the own chain (setSubject), over the switched principal", () => {
   });
 });
 
+describe("the executor context of a composed child", () => {
+  const ctxOf = (r: Awaited<ReturnType<typeof world>>, i: number) => {
+    const id = (r.calls[i]?.opts as { correlationId?: string } | undefined)?.correlationId;
+    assert.equal(typeof id, "string", `call ${i} carries a correlationId`);
+    return (
+      r.core as unknown as { executorContext(id: string): Record<string, unknown> | undefined }
+    ).executorContext(id as string);
+  };
+  it("names the request's caller, bob, and not the switched parent's alice", async () => {
+    const r = await world();
+    await verbAt(r, "a/c:v", [["id"]], { runs: true });
+    await verbAt(r, "a/r:v", [["call", "a/c:v"]], { runs: true });
+    assert.equal((await run(r, "a/r:v", "bob")).status, 200);
+    assert.equal(r.calls.length, 2, "the root and the child ran (the intercept fired)");
+    // calls[0] is the root, calls[1] the child: the composed call starts inside the root's run.
+    assert.equal(ctxOf(r, 0)?.caller, "bob");
+    assert.equal(ctxOf(r, 1)?.caller, "bob");
+  });
+});
+
 describe("identifiers in a tree", () => {
   const seen = (t: ReturnType<typeof trace>) => [t.view?.subject, t.child?.view?.subject];
   it("a tree that returns to the owner reads each frame's own identifier, not the first one cached", async () => {

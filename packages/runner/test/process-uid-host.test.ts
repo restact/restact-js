@@ -51,6 +51,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -60,6 +61,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from "node:fs";
 import { getCompileCacheDir } from "node:module";
@@ -68,7 +70,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { realProbeIo } from "../src/node/process/bubblewrap.ts";
 import { readStatic } from "../src/node/process/readings.ts";
-import { probeSetpriv, readUidStatics } from "../src/node/process/uid.ts";
+import { probeSetpriv, readSetprivBinary, readUidStatics } from "../src/node/process/uid.ts";
 import type { SystemLayout } from "../src/process/bubblewrap.ts";
 import type { Reading, StaticInput, StaticReadings } from "../src/process/preconditions.ts";
 import { evaluateStatic } from "../src/process/preconditions.ts";
@@ -141,7 +143,8 @@ const goodStatics = (o: Record<string, unknown> = {}) => ({
     subgid: { k: "absent" },
   },
   procMounts: ok([{ point: "/proc", fsType: "proc", superOptions: ["rw"] }]),
-  tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]),
+  // The host's uid is the status's effective uid: the healthy host is root, so root owns every link.
+  tmpdir: ok([link("/srv/tmp", 0, 0o700), link("/srv"), link("/")]),
   compileCache: undefined,
   ...o,
 });
@@ -223,6 +226,18 @@ test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list
     owner: 1001,
     mode: "1777",
   });
+});
+
+test("6c.H01 a host whose effective uid is 1001 owns its tmp chain and is refused for its capabilities alone", () => {
+  // The host's uid is the status's effective uid: a tmp directory owned by it is writable only by it, so the tmp judge
+  // passes; the capability check is what refuses a non-root host.
+  const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
+  const rs = evaluateStatic(host({ status: ok(status(HOST_PID)) }), withUid({}, own));
+  assert.deepEqual(codes(rs), ["uid-capabilities"]);
+  assert.equal(
+    rs.some((r) => r.code === "uid-tmp-writable"),
+    false,
+  );
 });
 
 test("6c.H01 a setpriv that is not a regular file or not executable is setpriv-absent naming what was found", () => {
@@ -322,9 +337,9 @@ const GOOD_FILES: Record<string, string | Error> = {
   "/proc/self/mountinfo": MOUNTINFO(),
 };
 type Fs = Record<string, { uid: number; mode: number }>;
-// /srv/tmp is owned by the host's uid 1001 and closed; the rest is root's.
+// The healthy host is root (the status's effective uid): /srv/tmp is root's and closed, like the rest.
 const GOOD_FS: Fs = {
-  "/srv/real/tmp": { uid: 1001, mode: 0o40700 },
+  "/srv/real/tmp": { uid: 0, mode: 0o40700 },
   "/srv/real": { uid: 0, mode: 0o40755 },
   "/srv": { uid: 0, mode: 0o40755 },
   "/": { uid: 0, mode: 0o40755 },
@@ -436,13 +451,18 @@ test("6c.H03 a malformed id file refuses as an unreadable file, and a named rang
   for (const [path, text, place] of [
     ["/etc/passwd", "svc:x:2004:100::/:/bin/false\n", "/etc/passwd"],
     ["/etc/group", "svc:x:2005:\n", "/etc/group"],
-    ["/etc/subuid", "svc:2008:4\n", "/etc/subuid"],
+    ["/etc/subuid", "svc:2008:4\n", "/etc/subuid"], // the span covers 2008 to 2011: 2008 and 2009 are in the range
     ["/etc/subgid", "svc:1900:101\n", "/etc/subgid"],
   ] as const) {
     const first = Number(text.split(":")[path.includes("sub") ? 1 : 2]);
-    const id = path === "/etc/subgid" ? 2000 : first;
+    // judgeRange gives one refusal per id, in id order: the subuid span holds two of the range's ids.
+    const ids = path === "/etc/subgid" ? [2000] : path === "/etc/subuid" ? [2008, 2009] : [first];
     const f = fakeUidIo({ files: { [path]: text } });
-    assert.deepEqual(evalOver(f.io), [{ code: "uid-range", values: { id, place } }], path);
+    assert.deepEqual(
+      evalOver(f.io),
+      ids.map((id) => ({ code: "uid-range", values: { id, place } })),
+      path,
+    );
   }
 });
 
@@ -521,7 +541,7 @@ test("6c.H03 the chain is the realpath of the directory then each ancestor to /,
   assert.deepEqual(
     links.map((l) => [l.uid, l.mode & 0o7777]),
     [
-      [1001, 0o700],
+      [0, 0o700],
       [0, 0o755],
       [0, 0o755],
       [0, 0o755],
@@ -555,7 +575,7 @@ test("6c.H03 a compile cache has its own realpath chain, and an ancestor that ot
 });
 
 test("6c.H03 a tmp directory another account owns, and one below a group-writable ancestor, are each uid-tmp-writable", () => {
-  // The owner 65534 is neither the host (1001) nor root: an overflow owner can replace the directory.
+  // The owner 65534 is neither the host (root, uid 0) nor a root-owned link: an overflow owner can replace the directory.
   const stranger = fakeUidIo({ fs: { "/srv/real/tmp": { uid: 65534, mode: 0o40700 } } });
   assert.deepEqual(evalOver(stranger.io), [
     {
@@ -827,6 +847,38 @@ test("6c.H06 an argv whose program is not an absolute path is an internal error 
   const { io, runs } = fakeProbeIo([]);
   await assert.rejects(probeSetpriv(["setpriv", "--version"], io), TypeError);
   assert.equal(runs.length, 0);
+});
+
+// ---- readSetprivBinary: bubblewrap's binary reading with the program setpriv ---------------------------------------
+
+test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and access of /usr/bin/setpriv", () => {
+  let want: Reading<"executable" | "not-regular" | "not-executable">;
+  try {
+    if (!statSync(SETPRIV).isFile()) want = ok("not-regular");
+    else {
+      try {
+        accessSync(SETPRIV, 1);
+        want = ok("executable");
+      } catch {
+        want = ok("not-executable");
+      }
+    }
+  } catch (e) {
+    assert.equal((e as { code?: string }).code, "ENOENT");
+    want = { k: "absent" };
+  }
+  assert.deepEqual(readSetprivBinary(), want);
+  const file = { isFile: () => true };
+  assert.deepEqual(
+    readSetprivBinary({
+      path: SETPRIV,
+      stat: () => file,
+      access: () => {
+        throw errno("EACCES");
+      },
+    }),
+    ok("not-executable"),
+  );
 });
 
 // ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------

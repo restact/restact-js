@@ -232,19 +232,20 @@ describe("accessors on: the deploy surface (ADR 0039 section 2)", () => {
 });
 
 describe("accessors: discovery (ADR 0039 section 3)", () => {
-  it("on: advertises active-properties and not the dispatch tokens, nor service.accessorDispatch, yet", async () => {
+  // A2 turned dispatch on, so the three tokens and the service member now come with the option.
+  it("on: advertises the three tokens and service.accessorDispatch: true", async () => {
     const r = rig({ accessors: true });
     const f = await featuresOf(r);
-    assert.ok(f.includes("active-properties"));
-    assert.ok(!f.includes("set-list-accessors"));
-    assert.ok(!f.includes("bare-path-accessor-dispatch"));
-    assert.equal("accessorDispatch" in (await serviceOf(r as never)), false);
+    for (const t of TOKENS) assert.ok(f.includes(t), t);
+    assert.equal((await serviceOf(r as never)).accessorDispatch, true);
   });
 
   it("the object form advertises the same, and the document does not depend on the caller", async () => {
     mock.method(console, "warn", () => {});
     const r = rig({ accessors: { implicitBinding: "allow" }, objectBinding: "implicit" });
-    assert.ok((await featuresOf(r)).includes("active-properties"));
+    const f = await featuresOf(r);
+    for (const t of TOKENS) assert.ok(f.includes(t), t);
+    assert.equal((await serviceOf(r as never)).accessorDispatch, true);
   });
 
   it("off: none of the three", async () => {

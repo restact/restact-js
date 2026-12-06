@@ -1,6 +1,6 @@
-// A1 review fixes (ADR 0039, #532): a code PUT must not create an accessor of the wrong kind, the 3xx rule must hold
-// for a stored record too, and the run-time compose check and host invoke follow the option. O is
-// draft-byrd-restact-objects-00.md, P the protocol draft.
+// Accessor names behind the `accessors` option (ADR 0039, #532): a code PUT must not create an accessor of the wrong
+// kind, the 3xx rule must hold for a stored record too, and the run-time compose check and host invoke follow the
+// option. O is draft-byrd-restact-objects-00.md, P the protocol draft.
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import { act, composeRig, fn, post, prog } from "./compose.helpers.ts";
@@ -13,16 +13,17 @@ afterEach(() => mock.restoreAll());
 
 const P = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map<string, string>() };
 
-describe("PUT .../code never creates an accessor of the wrong kind (O l.1015-1018, P l.901-904)", () => {
-  // A bare code write carries no kind, so creating get or list would store an action: the draft's MUST-reject.
-  // P allows 404 (needs the deploy profile) or 400 for a creating code PUT; this core serves the profile, so the
-  // refusal is 400 invalid-input naming the kind.
+describe("PUT .../code never creates an accessor of the wrong kind (O l.1015-1018)", () => {
+  // A bare code write carries no kind, so creating get or list would store an action: the objects draft's MUST-reject
+  // (O l.1015-1018). P l.900-904 names 404 for a code PUT that would create, so the 400 here rests on O and on ADR 0039
+  // section 2, not on P: the refusal is 400 invalid-input naming the kind.
   for (const name of ["get", "list"]) {
     it(`creating ${name} by code PUT is 400 naming kind and stores nothing`, async () => {
       const r = rig({ accessors: true });
       const res = await putCode(r, `/obj:${name}`, { as: "alice" });
       const b = await assertProblem(res, 400, "invalid-input");
-      assert.match(JSON.stringify(b), /kind/i, "the problem names the kind");
+      const errs = b.errors as { source?: { parameter?: string } }[] | undefined;
+      assert.equal(errs?.[0]?.source?.parameter, "kind", "the problem names the kind");
       assert.deepEqual(await stored(r), [], "no record was written");
     });
   }

@@ -78,6 +78,9 @@ const invokeAs = (tenant?: string) => (d: Driver, i: number) =>
   d.invoke(SRC, IN, opts(tenant === undefined ? {} : { tree: { token: "tok-" + i, tenant } }));
 const want = (prefix: string, level: string, n: number) =>
   Array.from({ length: n }, (_, i) => `${prefix}:${level}:${i}`).sort();
+// Deploy slots carry a role marker so they never share an object with the tenant's invoke slots.
+const wantD = (prefix: string, level: string, n: number) =>
+  Array.from({ length: n }, (_, i) => `${prefix}:${level}:d${i}`).sort();
 
 // ---- T-a9 ----
 
@@ -242,14 +245,14 @@ for (const [verb, as] of [
   ["validate", validateAs],
   ["wasmVerbs.compile", compileAs],
 ] as const) {
-  test(`${verb} with an identified tree is admitted in that tenant's own keyed slots at L1`, async () => {
+  test(`${verb} with an identified tree is admitted in that tenant's own keyed deploy slots at L1`, async () => {
     const rig = await names(
       { tenantKey: TENANT_KEY },
       as({ token: "dep-1", tenant: TENANT }),
       80,
       verb === "validate",
     );
-    assert.deepEqual(rig.seen, want(await slotPrefix(TENANT_KEY, TENANT), "L1", 2));
+    assert.deepEqual(rig.seen, wantD(await slotPrefix(TENANT_KEY, TENANT), "L1", 2));
     for (const a of rig.fake.ops("tryAdmit")) assert.equal((a.arg as AdmitArg).level, "L1");
   });
 
@@ -257,7 +260,7 @@ for (const [verb, as] of [
     const prefix = await slotPrefix(TENANT_KEY, "anon");
     for (const tree of [undefined, { token: "d" }, { token: "d", tenant: "anon" }]) {
       const rig = await names({ tenantKey: TENANT_KEY }, as(tree), 80, verb === "validate");
-      assert.deepEqual(rig.seen, want(prefix, "L1", 4), JSON.stringify(tree));
+      assert.deepEqual(rig.seen, wantD(prefix, "L1", 4), JSON.stringify(tree));
     }
   });
 
@@ -316,15 +319,17 @@ test("one tenant's validate, compile and invoke never share a slot name with ano
   const anon = await names(key, validateAs());
   const anonI = await names(key, invokeAs());
   assert.deepEqual(aV.seen, aC.seen, "a tenant's validate and compile use one set of L1 slots");
-  assert.ok(aV.seen.every((s) => s.includes(":L1:")));
+  assert.ok(aV.seen.every((s) => /:L1:d\d+$/.test(s)));
   assert.ok(aI.seen.every((s) => s.includes(":L2:")));
   // aC equals aV by the check above, so it is left out of the pairwise check
   const all = [aV.seen, aI.seen, bV.seen, bI.seen, anon.seen].flat();
   assert.equal(new Set(all).size, all.length, "two roles share a slot object");
-  assert.deepEqual(
-    anon.seen,
-    anonI.seen,
-    "the anonymous bucket is one set for invoke and validate",
+  // The anonymous bucket's deploy slots are their own set too, not the invoke slots.
+  assert.deepEqual(anon.seen, wantD(await slotPrefix(TENANT_KEY, "anon"), "L1", 4));
+  assert.equal(
+    anon.seen.filter((s) => anonI.seen.includes(s)).length,
+    0,
+    "anonymous deploy and invoke share a slot object",
   );
 });
 
@@ -359,4 +364,78 @@ test("on a frozen clock freshIsolatePerCall puts an identified tenant at L1 in k
   for (const a of fresh.fake.ops("tryAdmit")) assert.equal((a.arg as AdmitArg).level, "L1");
   const plain = await names({ tenantKey: TENANT_KEY }, invokeAs(TENANT));
   assert.deepEqual(plain.seen, want(prefix, "L2", 2));
+});
+
+// ---- review: deploy slots never share an object with the tenant's invoke slots ----
+
+test("on a frozen clock a tenant's deploy slot names are disjoint from its invoke names, in the plain and the keyed form", async () => {
+  for (const extra of [{}, { tenantKey: TENANT_KEY }, { freshIsolatePerCall: true }]) {
+    const label = "tenantKey" in extra ? await slotPrefix(TENANT_KEY, TENANT) : TENANT;
+    const rig = await mk({}, extra);
+    for (let i = 0; i < 80; i++) {
+      assert.equal(((await invokeAs(TENANT)(rig.driver, i)) as Done).ok, true);
+      await validateAs({ token: "v" + i, tenant: TENANT })(rig.driver);
+      await compileAs({ token: "c" + i, tenant: TENANT })(rig.driver);
+    }
+    const deploy = new Set<string>();
+    const invoke = new Set<string>();
+    for (const a of rig.fake.ops("tryAdmit")) {
+      const s = a.slot;
+      (/:d\d+$/.test(s) ? deploy : invoke).add(s);
+    }
+    const what = JSON.stringify(extra);
+    assert.deepEqual([...deploy].sort(), wantD(label, "L1", 2), what);
+    assert.ok(invoke.size > 0, what + ": no invoke slot was admitted");
+    assert.deepEqual(
+      [...deploy].filter((s) => invoke.has(s)),
+      [],
+      what,
+    );
+  }
+});
+
+// A fake of the executor's one-call-per-object rule: a name is held while a frame runs on it, a try on a held name
+// is busy, and a queued admit waits for the name to free.
+function occupancy() {
+  const held = new Set<string>();
+  const hold = deferred<unknown>();
+  return {
+    held,
+    hold,
+    run: async (_r: unknown, s: { slot: string }) => {
+      held.add(s.slot);
+      try {
+        return s.slot.endsWith(":d0") ? RESULT : await hold.promise;
+      } finally {
+        held.delete(s.slot);
+      }
+    },
+    tryAdmit: (slot: string) => (held.has(slot) ? BUSY : GRANT),
+    admit: async (slot: string) => {
+      while (held.has(slot)) await new Promise((r) => setTimeout(r, 5));
+      return GRANT;
+    },
+  };
+}
+
+test("freshIsolatePerCall on a frozen clock, one identified slot: a compile with the live tree's tenant is admitted at once, not queued behind the tree", async () => {
+  const occ = occupancy();
+  const { driver, fake } = await mk(
+    { run: occ.run, tryAdmit: occ.tryAdmit, admit: occ.admit },
+    { freshIsolatePerCall: true, slots: { identified: 1 } },
+  );
+  const root = driver.invoke(SRC, IN, opts({ tree: { token: "live", tenant: TENANT } }));
+  await until(() => occ.held.has(TENANT + ":L1:0"), "the tree holding its invoke slot");
+  const compile = compileAs({ token: "live", tenant: TENANT, nested: true })(driver);
+  try {
+    // The compile's frame ran on a session while the tree still holds its slot.
+    await until(() => fake.sessions.length === 2, "the compile's own session", 500);
+    assert.equal(fake.ops("admit").length, 0, "the compile queued behind the tree");
+    assert.equal(fake.ops("tryAdmit")[1]?.slot, TENANT + ":L1:d0");
+    assert.equal(occ.held.has(TENANT + ":L1:0"), true, "the tree was still running");
+  } finally {
+    // Frees the tree so a failed run ends and the queued compile, if any, settles.
+    occ.hold.resolve(RESULT);
+    await Promise.all([root, compile]);
+  }
 });

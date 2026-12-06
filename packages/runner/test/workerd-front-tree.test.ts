@@ -278,3 +278,45 @@ test("on an advancing clock freshIsolatePerCall puts an identified tenant at L2,
     assert.match(a.slot, /:L2:\d+$/);
   }
 });
+
+// ---- review: validate and compile at L2 in deploy slots, on an advancing clock ----
+
+test("on an advancing clock validate and compile with an identified tree are admitted at L2 in deploy slots that are not the tenant's invoke slots", async () => {
+  const cases: [string, string][] = [
+    [TENANT, TENANT],
+    ["anon", "anon"],
+  ];
+  for (const [tenant, label] of cases) {
+    const count = tenant === "anon" ? 4 : 2;
+    const { driver, fake } = await mk();
+    const tree = (i: string) => ({ token: i, tenant });
+    for (let i = 0; i < 80; i++) {
+      assert.equal((await driver.invoke(SRC, IN, opts({ tree: tree("i" + i) }))).ok, true);
+      assert.equal((await driver.validate(SRC, { tree: tree("v" + i) })).ok, true);
+      await driver.wasmVerbs.compile(new Uint8Array(8), { recompile: false, tree: tree("c" + i) });
+    }
+    const admits = fake.ops("tryAdmit");
+    assert.ok(admits.length > 0, "no tryAdmit reached the namespace");
+    for (const a of admits) assert.equal((a.arg as AdmitArg).level, "L2", a.slot);
+    const deploy = [...new Set(admits.map((a) => a.slot).filter((s) => /:d\d+$/.test(s)))].sort();
+    const invoke = [...new Set(admits.map((a) => a.slot).filter((s) => !/:d\d+$/.test(s)))].sort();
+    const names = (p: string, d: string, n: number) =>
+      Array.from({ length: n }, (_, i) => `${p}:L2:${d}${i}`).sort();
+    assert.deepEqual(deploy, names(label, "d", count), tenant);
+    assert.deepEqual(invoke, names(label, "", count), tenant);
+    assert.deepEqual(
+      deploy.filter((s) => invoke.includes(s)),
+      [],
+    );
+  }
+});
+
+test("on an advancing clock a validate with no tree uses the anonymous deploy slots at L2", async () => {
+  const { driver, fake } = await mk();
+  for (let i = 0; i < 80; i++) assert.equal((await driver.validate(SRC)).ok, true);
+  const admits = fake.ops("tryAdmit");
+  assert.ok(admits.length > 0, "no tryAdmit reached the namespace");
+  const slots = [...new Set(admits.map((a) => a.slot))].sort();
+  assert.deepEqual(slots, ["anon:L2:d0", "anon:L2:d1", "anon:L2:d2", "anon:L2:d3"]);
+  for (const a of admits) assert.equal((a.arg as AdmitArg).level, "L2");
+});

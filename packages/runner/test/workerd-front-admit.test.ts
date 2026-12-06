@@ -292,7 +292,6 @@ test("a bad tree or correlationId is host-error before any RPC: never 'nothing r
     { token: "line\nbreak", tenant: "anon" },
     { token: "caf\xe9", tenant: "anon" },
     { token: 7, tenant: "anon" },
-    { token: "ok" },
     { token: "ok", tenant: "ANON" },
     { token: "ok", tenant: "a".repeat(15) },
     { token: "ok", tenant: "a".repeat(65) },

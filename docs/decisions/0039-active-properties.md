@@ -1,8 +1,8 @@
 # 0039. Active properties
 
-Status: Proposed, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
-ADR 0035 section 4 (listed under Consequences). The choices under "Choices for a maintainer" are open. It raises no
-spec escalation.
+Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
+ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
+"Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0037, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -289,6 +289,8 @@ gain one dispatched `GET`. No new dependency.
   read nor a write boundary, and that dispatch reads the verb index on every bare-path request.
 
 ## Choices for a maintainer
+
+Ruled 2026-12-05 by Nathan Byrd: the recommended option for each of 1 to 4.
 
 1. One switch for all three tokens (recommended), or a separate switch for dispatch. Cost of one switch: a host cannot
    offer explicit accessor invocation alone.

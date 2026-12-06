@@ -1,8 +1,9 @@
 # 0038. Runs as owner
 
-Status: Proposed, 2026-12-05, for #503. It amends ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 where they
-say that restact-js has no runs-as-owner (listed under Consequences). The choices under "Choices for a maintainer" and
-the two spec escalations under "Spec escalations" are open.
+Status: Accepted, 2026-12-05, for #503. It amends ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 where they
+say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byrd ruled the recommended option for each
+choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.
+restact-js builds to that text; the spec changes are still to be filed in stackumi/restact.
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0037, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), stackumi/restact#159 and stackumi/restact#155
@@ -338,6 +339,8 @@ an object its caller may not. No new dependency.
 
 ## Choices for a maintainer
 
+Ruled 2026-12-05 by Nathan Byrd: the recommended option for each of 1 to 5.
+
 1. The option: `runsAsOwner: true` (recommended), or a predicate over the deployer. Cost of the boolean: every
    principal that may deploy may opt in.
 2. Who may opt in: the owner holding ADR 0027's full-authority mark (recommended), or any credential with the owner's
@@ -351,6 +354,8 @@ an object its caller may not. No new dependency.
    `owner-changed`), or `500` `internal`.
 
 ## Spec escalations
+
+Both approved by Nathan Byrd on 2026-12-05 with the proposed text below. S1 no longer blocks R3b.
 
 S1. Stored bytes of writes made with the owner's authority. H l.1066-1068 counts "the bytes of content they store" in
 a delivery's cost, and H l.1071-1073 forbids attributing that cost to the account the owner's own requests draw on,

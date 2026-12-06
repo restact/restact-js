@@ -7,25 +7,29 @@
 //     capability option: the caller appends the command, with no "--". The probe is helperArgv plus "--version".
 //  2. A uid is a whole number from 1 to 4294967294; any other value throws an Error whose message starts "restact:".
 //     No argv ever names uid 0 or the invalid id 4294967295.
-//  3. parseIdFile returns { first, count } spans: passwd and group give count 1, subid gives its own count. Blank lines
-//     and lines starting "#" are skipped, an empty file is [], and one bad line makes the whole file undefined.
+//  3. parseIdFile returns { first, count } spans: passwd and group give count 1 per id, subid gives its own count. A
+//     passwd line gives its uid and primary gid, and a name that is a canonical decimal id gives that id too. A line's
+//     leading whitespace is dropped. Blank lines and lines starting "#" are skipped, an empty file is [], and one bad
+//     line makes the whole file undefined.
 //     A span's last id (first + count - 1) is at most 4294967295, and a count is at least 1.
 //  4. parseStatus gains capInh, capBnd, capAmb (bigint) and groups (number[]); each missing line is undefined overall.
 //     Groups is the kernel's text: "Groups:\t" then each id followed by one space.
 //  5. judgeRange(range, maps, files): range is { uidBase, slots } with the ids uidBase to uidBase + slots, the last the
-//     spare. maps is { uid, gid } as parseIdMap gives them (an id is mapped when inside <= id < inside + count). files is
+//     spare; uidBase is from 1, slots is from 0 to 1024, and any other value throws. maps is { uid, gid } as parseIdMap gives them (an id is mapped when inside <= id < inside + count). files is
 //     { passwd, group, subuid, subgid } spans. It returns one uid-range refusal per bad id, in id order, naming the
 //     first failing place of: "uid_map", "gid_map", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
 //     with an id past 4294967294 gives one refusal instead, naming the first such id with the place "past 4294967294".
 //  6. judgeProcMount takes { point, fsType, superOptions } entries: hidepid is a superblock option, which mountinfo prints
-//     after the file system type and which parseMountinfo does not keep today. Only the entry at "/proc" counts.
+//     after the file system type. Only entries at "/proc" count: the last must be a proc file system, else the option is
+//     "no /proc mount", and hidepid is judged on every proc entry there.
 //  7. judgeSlotWritable(kind, chain, hostUid): kind is "tmpdir" or "compile-cache"; chain runs from the directory up to
 //     "/" as { path, uid, mode } with mode the permission bits alone (0o1777). It names the first entry at fault: an owner
 //     that is neither hostUid nor 0 (an overflow owner, 65534, included) or a mode with a group or other write bit.
-//     The refusal's values are kind, path, owner (a number) and mode (octal digits, "1777").
+//     The refusal's values are kind, path, owner (a number) and mode (octal digits, "1777"). A chain that is empty, stops
+//     short of "/" or has a gap (an entry that is not the parent of the one before) throws.
 //  8. judgeRangeBusy(entries, ids, helperPid?): entries are { pid, uid, gid } with the four ids each, or { pid,
 //     unreadable }; ids lists the range with the spare last. The refusal's ids and pids are comma-joined, pids and ids
-//     ascending; an unreadable entry counts as busy and puts "unreadable" in ids.
+//     ascending; an unreadable entry counts as busy and puts "unreadable" in ids. An empty ids list throws.
 //  9. judgeIdState(status, want, who): want is { id, caps, ppid } with caps the value of all five capability sets
 //     (0n for a slot, HELPER_CAPS for the helper). The checks, in the order tried: uid-real, uid-effective, uid-saved,
 //     uid-fs, gid-real, gid-effective, gid-saved, gid-fs, groups, cap-inh, cap-prm, cap-eff, cap-bnd, cap-amb,
@@ -37,7 +41,6 @@ import { describe, test } from "node:test";
 import type { IdRange, Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import {
-  type ChainLink,
   HELPER_CAPS,
   helperArgv,
   type IdFiles,
@@ -61,7 +64,6 @@ import {
 type Id4 = readonly [number, number, number, number];
 type Files = IdFiles;
 type Maps = IdMaps;
-type Link = ChainLink;
 type R = Refusal | undefined;
 
 // The refusal as plain data: the values object may be frozen, and deepStrictEqual compares prototypes.
@@ -292,9 +294,15 @@ describe("6c.A04 parseIdFile over sample Debian and Ubuntu texts", () => {
   test("an account name that is a canonical decimal id gives that id too", () => {
     assert.deepStrictEqual(parseIdFile("2001:x:0:0::/root:/bin/sh\n", "passwd"), one(0, 0, 2001));
     assert.deepStrictEqual(parseIdFile("2001:x:0:\n", "group"), one(0, 2001));
-    // A name with a leading zero or a sign is not the id: getpwnam("02001") finds no id 2001.
+    // A name with a leading zero or a sign is not the id: getpwnam("2001") does not match "02001" or "+2001".
     assert.deepStrictEqual(parseIdFile("02001:x:0:0::/root:/bin/sh\n", "passwd"), one(0, 0));
     assert.deepStrictEqual(parseIdFile("+2001:x:0:\n", "group"), one(0));
+  });
+  // glibc's line reader drops a line's leading whitespace before it parses, so getpwnam("2001") finds " 2001:...".
+  test("leading whitespace on a line is dropped, as glibc's reader does", () => {
+    assert.deepStrictEqual(parseIdFile(" 2001:x:0:0::/root:/bin/sh\n", "passwd"), one(0, 0, 2001));
+    assert.deepStrictEqual(parseIdFile("\t2001:x:0:\n", "group"), one(0, 2001));
+    assert.deepStrictEqual(parseIdFile("  # note\n", "passwd"), []);
   });
   test("a passwd line with six fields, or a gid that is not decimal, is malformed", () => {
     assert.equal(parseIdFile("daemon:x:1:1:daemon:/usr/sbin\n", "passwd"), undefined);
@@ -481,6 +489,16 @@ describe("6c.A06 judgeProcMount", () => {
     const tmpfs: ProcMount = { point: "/proc", fsType: "tmpfs", superOptions: ["rw"] };
     assert.deepStrictEqual(plain(judgeProcMount([tmpfs])), want);
   });
+  // Negative: a later mount at /proc covers the proc mount, so the last entry at /proc decides the file system type.
+  test("a proc mount covered by a later mount at /proc refuses", () => {
+    const tmpfs: ProcMount = { point: "/proc", fsType: "tmpfs", superOptions: ["rw"] };
+    assert.deepStrictEqual(plain(judgeProcMount([proc("rw"), tmpfs])), refusal("no /proc mount"));
+    assert.equal(judgeProcMount([tmpfs, proc("rw")]), undefined);
+    assert.deepStrictEqual(
+      plain(judgeProcMount([proc("rw", "hidepid=2"), proc("rw")])),
+      refusal("hidepid=2"),
+    );
+  });
   test("a mount of another path with hidepid is not /proc", () => {
     const other: ProcMount = {
       point: "/mnt/procview",
@@ -595,6 +613,20 @@ describe("6c.A07 judgeSlotWritable", () => {
       { path: "/srv", uid: 0, mode: 0o755 },
     ];
     assert.throws(() => judgeSlotWritable("tmpdir", short, 1000), restactError);
+  });
+  // Negative: a chain with a gap leaves /srv unchecked, so it throws.
+  test("a chain with a gap throws", () => {
+    const gap = [
+      { path: "/srv/tmp", uid: 1000, mode: 0o700 },
+      { path: "/", uid: 0, mode: 0o755 },
+    ];
+    assert.throws(() => judgeSlotWritable("tmpdir", gap, 1000), restactError);
+    const sibling = [
+      { path: "/srv/tmp", uid: 1000, mode: 0o700 },
+      { path: "/var", uid: 0, mode: 0o755 },
+      { path: "/", uid: 0, mode: 0o755 },
+    ];
+    assert.throws(() => judgeSlotWritable("tmpdir", sibling, 1000), restactError);
   });
   test("a fault found before the chain ends short is still the refusal", () => {
     const chain = [{ path: "/d", uid: 1000, mode: 0o777 }];

@@ -495,11 +495,13 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "uid-proc-hidden": {
     cause: (v) =>
-      "the host's /proc is mounted with " +
-      val(v, "option") +
-      ", and the uid preset reads the status of every process of its range",
+      scalar(v, "option") === "no /proc mount"
+        ? "the host has no proc file system mounted at /proc, and the uid preset reads the status of every process of its range"
+        : "the host's /proc is mounted with " +
+          val(v, "option") +
+          ", and the uid preset reads the status of every process of its range",
     fix: () =>
-      "mount /proc without the hidepid option, so that the host reads every process of the range",
+      "mount proc at /proc without the hidepid option, so that the host reads every process of the range",
     optOut: "launcher",
   },
   "uid-tmp-writable": {

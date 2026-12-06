@@ -2,7 +2,7 @@
 // judgements of the host, the id range, /proc's mount options, the tmp chains, the processes of the range and a
 // process's ids. Nothing here starts a process or reads a file, and no node: module is imported, so the module loads on
 // every runtime. No argv names uid 0, and the range check also refuses an id that an account is named by (setpriv
-// reads --reuid as an account name before a number).
+// reads --reuid as an account name before a number; judgeRange refuses an id that an account is named by).
 import type { IdRange, Mount, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 
@@ -83,7 +83,9 @@ export function parseIdFile(
   kind: "passwd" | "group" | "subid",
 ): IdSpan[] | undefined {
   const out: IdSpan[] = [];
-  for (const line of text.split("\n")) {
+  for (const raw of text.split("\n")) {
+    // glibc's line reader drops a line's leading whitespace before it parses, so getpwnam("2001") finds " 2001:...".
+    const line = raw.replace(/^[ \t\n\v\f\r]+/, "");
     if (line.length === 0 || line.charCodeAt(0) === 35) continue;
     const f = line.split(":");
     if (kind === "subid") {
@@ -145,8 +147,7 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
   spans.some((s) => id >= s.first && id < s.first + s.count);
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
-// maps and named by no account file and no subordinate span. The loop runs slots + 1 times, so slots is bounded.
-// No option bounds maxProcesses yet, and 1024 keeps the loop short.
+// maps and named by no account file and no subordinate span. The loop runs slots + 1 times; 1024 bounds it.
 const MAX_RANGE_SLOTS = 1024;
 
 export function judgeRange(
@@ -187,33 +188,43 @@ export function judgeRange(
 
 export type ProcMount = Pick<Mount, "point" | "fsType"> & { superOptions: readonly string[] };
 
-// hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. With no proc
-// mount at /proc there is nothing to read the range's processes from, so that refuses too.
+// hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. A later mount at
+// /proc covers an earlier one, so the last entry there must be proc; with none, there is nothing to read the range's
+// processes from, and that refuses too. Every proc entry at /proc is checked for hidepid.
 export function judgeProcMount(mounts: readonly ProcMount[]): Refusal | undefined {
-  let found = false;
-  for (const m of mounts) {
-    if (m.point !== "/proc" || m.fsType !== "proc") continue;
-    found = true;
+  const at = mounts.filter((m) => m.point === "/proc");
+  if (at.at(-1)?.fsType !== "proc") {
+    return { code: "uid-proc-hidden", values: { option: "no /proc mount" } };
+  }
+  for (const m of at) {
+    if (m.fsType !== "proc") continue;
     for (const o of m.superOptions) {
       if (o.startsWith("hidepid=") && o !== "hidepid=0" && o !== "hidepid=off") {
         return { code: "uid-proc-hidden", values: { option: o } };
       }
     }
   }
-  return found ? undefined : { code: "uid-proc-hidden", values: { option: "no /proc mount" } };
+  return undefined;
 }
 
 export type ChainLink = { path: string; uid: number; mode: number };
 
-// The chain runs from the directory up to "/", and one that is empty or stops short of "/" throws: an unchecked ancestor
-// would pass. A slot uid must not be able to write the directory or replace any directory above it: the owner must be
+// The chain runs from the directory up to "/", each entry the parent of the one before, and one that is empty, stops
+// short of "/" or has a gap throws: an unchecked ancestor would pass. A slot uid must not be able to write the directory or replace any directory above it: the owner must be
 // the host or root (an overflow owner is neither), and no group or other write bit.
 export function judgeSlotWritable(
   kind: "tmpdir" | "compile-cache",
   chain: readonly ChainLink[],
   hostUid: number,
 ): Refusal | undefined {
-  for (const l of chain) {
+  for (const [i, l] of chain.entries()) {
+    const below = chain[i - 1];
+    if (
+      below !== undefined &&
+      l.path !== (below.path.slice(0, below.path.lastIndexOf("/")) || "/")
+    ) {
+      throw restactError("the chain of " + kind + " names each directory up to /");
+    }
     if ((l.uid !== hostUid && l.uid !== 0) || (l.mode & 0o022) !== 0) {
       return {
         code: "uid-tmp-writable",

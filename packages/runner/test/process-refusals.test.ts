@@ -1363,6 +1363,21 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     assert.ok(cause("uid-range-busy").includes("4711"));
     assert.ok(cause("uid-range-busy").includes("4712"));
   });
+  test("uid-proc-hidden's Cause for no proc mount says the host has none, and the Fix mounts proc", () => {
+    const lines = refusalText(
+      refusalOf("uid-proc-hidden", {
+        values: { option: "no /proc mount" },
+      } as unknown as Partial<Refusal>),
+    ).split("\n");
+    assert.equal(
+      lines[1],
+      "Cause: the host has no proc file system mounted at /proc, and the uid preset reads the status of every process of its range.",
+    );
+    assert.equal(
+      lines[2],
+      "Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.",
+    );
+  });
   test("uid-range's Cause says whether the id is in an account file, missing from a map, or past the ceiling", () => {
     const cause = (place: string, id = 2001) =>
       refusalText(

@@ -4,8 +4,8 @@
 // called outside a test that called needUid() first.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { HostFacts } from "../src/node/process/host.ts";
 import type { SpawnSpec } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";

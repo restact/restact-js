@@ -69,7 +69,7 @@ import type { HostFacts } from "../src/node/process/host.ts";
 import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
 import { INSIDE } from "../src/process/bubblewrap.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
-import { parseLimits, } from "../src/process/procfs.ts";
+import { parseLimits } from "../src/process/procfs.ts";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { classifyStart, type StartOutcome } from "../src/process/start.ts";
 import { judgeIdState, slotArgv } from "../src/process/uid.ts";

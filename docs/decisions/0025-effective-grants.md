@@ -679,3 +679,6 @@ again from the new run:
 
 `OBJ/READ-TIER-GET` is expected to skip on both, since it declares its property through `…:verb/props`, which the core
 does not serve. None of the three may join an expected-red list.
+
+Amendment line, 2026-12-05 (#463, #312): built instead, `OBJ/READ-TIER-GET` only, in the second pass of the existing
+run, where it skips until #186 serves a verb's `/props`; ADR 0008 has the pass.

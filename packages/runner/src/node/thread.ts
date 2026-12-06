@@ -2,6 +2,7 @@
 // the worker blocks on. The scheduler sees the Executor seam only. A worker is given no ambient authority here.
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
+import { REPLY, STOP } from "./flag.ts";
 
 const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
@@ -128,6 +129,7 @@ function thread(
     // The worker waits on the flag; a reply goes on the port first, then the flag, then the wake, so a notify that
     // arrives late or twice cannot hand it another request's reply (ADR 0003).
     reply: (id, r) => {
+      if (ending) return;
       let msg: object;
       try {
         msg = { ...(r as object), id };
@@ -140,7 +142,7 @@ function thread(
         seams.extraNext = false;
         port.postMessage(msg);
       }
-      Atomics.store(flag, 0, 1);
+      Atomics.store(flag, 0, REPLY);
       if (isLate()) {
         clearLate();
         for (const until = performance.now() + 500; performance.now() < until; ) {}
@@ -149,6 +151,10 @@ function thread(
     },
     end: () => {
       ending = true;
+      // A worker blocked in the bridge is woken to exit: terminate() alone leaves its thread on Deno. The worker takes
+      // a reply only, so a stop that lands on one still ends it at its next wait and the port is never read.
+      Atomics.store(flag, 0, STOP);
+      Atomics.notify(flag, 0);
       try {
         port.close();
       } catch {

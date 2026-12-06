@@ -1,3 +1,4 @@
+import { refusalResponse, type Slot } from "./admit.ts";
 import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
@@ -78,6 +79,7 @@ export async function artifactOf(
   rec: VerbRecord,
   until?: number,
   root = true, // false in a composed child's frame
+  slot?: Slot, // the frame's admission slot: a build it leads is charged to it
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -111,11 +113,21 @@ export async function artifactOf(
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.
   if (!flight || performance.now() - flight.at >= MAX_WALL_MS) {
+    // The leader holds the component while the build runs; a waiter holds nothing (ADR 0036 R6, R7).
+    const size = rec.code.length;
+    const over = slot?.charge(size);
+    if (over) {
+      const res = refusalResponse(over, root, slot?.cell);
+      if (root) ranOrNot.add(res);
+      return res;
+    }
     const own: Flight = { out: build(held, rec), at: performance.now() };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
     // nobody. They run even if the leader stops waiting, so a build no caller outlasts still counts.
+    // The run frame then charges the artifact itself, so the build's charge ends with the compile.
+    own.out.then(() => slot?.give(size));
     led = own.out.then((b) => store(held, rec, key, listed, b));
     led.then(() => forget(builds, key, own));
   }

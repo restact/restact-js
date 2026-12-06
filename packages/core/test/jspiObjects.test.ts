@@ -176,7 +176,13 @@ describe("the in-process runner in JSPI mode", { skip, timeout: 120_000 }, () =>
     const GETAT = verb("return String(obj.getAt('/x/y', 'n'));");
     async function rigged() {
       const h = hanging("/x/y");
-      const r = rig({ runner: runner as never, objects: h.objects, requestTimeoutMs: MS });
+      // The cap under test is the runner's, so the core's own per-caller cap is off.
+      const r = rig({
+        runner: runner as never,
+        objects: h.objects,
+        requestTimeoutMs: MS,
+        admission: false,
+      } as never);
       await seed(r.inner, "/x/y", { policy: PUB, members: { n: 1 } });
       await put(r, "a/b:v", { src: GETAT });
       await put(r, "ok:v", { src: verb("return 'up'") });

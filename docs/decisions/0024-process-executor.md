@@ -10,6 +10,9 @@ Nathan, 2026-12-04, issue #247 (sections 2 and 6). The bubblewrap preset's statu
 tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #247 (sections 7 and 8, and the
 Proposals).
 
+Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
+one caller holding the process pool, is replaced.
+
 ## Context
 
 Ruled (ruling B, Nathan, 2026-11-24): an in-repo child process with memory and time limits, an empty environment, a
@@ -584,8 +587,10 @@ Beyond the process column of ADR 0023's:
 - By reading, not run: the default preset refuses on stock Ubuntu 22.04 and 24.04, Debian 11, RHEL 9 and default Docker,
   where the uid preset with `--init` is the path, and neither starts at Kubernetes' Restricted level. Where neither
   starts, the only path is `uncontained`. #275 ranks Kubernetes first.
-- Until #248's tenant limits bound executor slots (ADR 0023 section 8), one caller can hold the process pool:
-  availability, not confidentiality.
+- Admission bounds the executor slots that one root principal's trees, and anonymous callers together, may hold at once,
+  at `calls` each, 8 by default (ADR 0036). The bound is per key, not per attacker, so `maxProcesses` is sized at
+  `calls` for each key that may run at once, plus 1. A host that turns admission off, or an open host (ADR 0036 R2),
+  keeps the gap: one caller can hold the process pool, availability, not confidentiality.
 
 ## Open questions
 

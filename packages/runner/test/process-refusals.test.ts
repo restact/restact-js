@@ -119,8 +119,8 @@ const UID_LAUNCHER = [
   "uid-range-busy",
   "uid-state",
 ];
-const UID_CODES = UID_LAUNCHER;
-// Nine codes offer the launcher opt-out: host-pid-one, the seven bwrap codes and proof-reap.
+// Eighteen codes offer the launcher opt-out: the nine of SLICE_6B_LAUNCHER (host-pid-one, the seven bwrap codes and
+// proof-reap) and the nine of UID_LAUNCHER.
 // reach-dev-null-write offers none: the limit shell ends on it before any other step, in both modes, so `uncontained`
 // cannot clear it (ADR 0024 section 4; the design note's section 10).
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
@@ -132,7 +132,7 @@ const OFFERS_UNCONTAINED = CATALOGUE.filter(
     c === "path-chars" ||
     c === "cgroup-pids" ||
     c === "task-limit" ||
-    UID_CODES.includes(c),
+    UID_LAUNCHER.includes(c),
 );
 // The four codes whose opt-out keeps the privilege floor under an operator's argv (ADR 0024 section 4, ruling 16).
 const PRIVILEGE = [
@@ -240,12 +240,12 @@ const FIX: Record<string, string[]> = {
   "uid-capabilities": ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP", "bubblewrap"],
   "setpriv-absent": ["util-linux", "/usr/bin/setpriv", "bubblewrap"],
   "setpriv-options": ["util-linux 2.31", "--ambient-caps", "bubblewrap"],
-  "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map"],
+  "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map", "4294967294"],
   "uid-proc-hidden": ["/proc", "hidepid"],
   "uid-tmp-writable": ["TMPDIR", "NODE_COMPILE_CACHE"],
   "helper-start": ["Raw"],
   "uid-range-busy": ["container", "not the host process", "range"],
-  "uid-state": ["setpriv", "NoNewPrivs"],
+  "uid-state": ["setpriv", "util-linux", "seccomp"],
 };
 const assertFrozenRefusals = (rs: readonly Refusal[]) => {
   for (const r of rs) {
@@ -1283,10 +1283,10 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     });
   }
   test("the code count moves from 60 to 69 and the codes are the nine and no other new one", () => {
-    assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_CODES].sort());
-    assert.equal(UID_CODES.length, 9);
+    assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
+    assert.equal(UID_LAUNCHER.length, 9);
     assert.equal(REFUSAL_CODES.length, 69);
-    assert.equal(REFUSAL_CODES.length - UID_CODES.length, 60);
+    assert.equal(REFUSAL_CODES.length - UID_LAUNCHER.length, 60);
     // Reach codes stay 24: none of the nine is one.
     assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   });
@@ -1320,7 +1320,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
   // Negative: no new text sends an operator to a privileged container or names the capability that grants one.
   test("no new text names --privileged or CAP_SYS_ADMIN", () => {
     const BAD = /--privileged|CAP_SYS_ADMIN/;
-    for (const code of UID_CODES) {
+    for (const code of UID_LAUNCHER) {
       for (const text of [textOf(code), (golden[code] as Golden).text]) {
         assert.doesNotMatch(text, BAD, code);
       }
@@ -1345,12 +1345,12 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.ok((optOut(c)[0] as string).endsWith(COST_NO_WRAPPER), c);
     }
     // Counts: 35 codes offered the opt-out before 6c, nine more do now, and the 25 that offer none are unchanged.
-    assert.equal(OFFERS_UNCONTAINED.length - UID_CODES.length, 35);
+    assert.equal(OFFERS_UNCONTAINED.length - UID_LAUNCHER.length, 35);
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
   });
   test("helper-start carries the helper's line last and the other eight carry none", () => {
     assert.ok(textOf("helper-start").split("\n").at(-1)?.startsWith("Raw: "));
-    for (const c of UID_CODES.filter((x) => x !== "helper-start")) {
+    for (const c of UID_LAUNCHER.filter((x) => x !== "helper-start")) {
       assert.equal((golden[c] as Golden).raw, undefined, c);
       assert.ok(!textOf(c).includes("Raw:"), c);
     }
@@ -1362,6 +1362,23 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     }
     assert.ok(cause("uid-range-busy").includes("4711"));
     assert.ok(cause("uid-range-busy").includes("4712"));
+  });
+  test("uid-range's Cause says whether the id is in an account file, missing from a map, or past the ceiling", () => {
+    const cause = (place: string, id = 2001) =>
+      refusalText(
+        refusalOf("uid-range", { values: { id, place } } as unknown as Partial<Refusal>),
+      ).split("\n")[1];
+    const head = "Cause: the id 2001 of the uid preset's range is ";
+    assert.equal(cause("uid_map"), head + 'not in "uid_map".');
+    assert.equal(cause("gid_map"), head + 'not in "gid_map".');
+    assert.equal(cause("/etc/passwd"), head + 'in "/etc/passwd".');
+    assert.equal(cause("/etc/group"), head + 'in "/etc/group".');
+    assert.equal(cause("/etc/subuid"), head + 'in "/etc/subuid".');
+    assert.equal(cause("/etc/subgid"), head + 'in "/etc/subgid".');
+    assert.equal(
+      cause("past 4294967294", 4294967295),
+      "Cause: the id 4294967295 of the uid preset's range is past 4294967294.",
+    );
   });
 });
 

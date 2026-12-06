@@ -1,7 +1,8 @@
 // The pure core of the uid preset (ADR 0024 sections 7 and 8): setpriv's argv, the parse of the account files, and the
 // judgements of the host, the id range, /proc's mount options, the tmp chains, the processes of the range and a
 // process's ids. Nothing here starts a process or reads a file, and no node: module is imported, so the module loads on
-// every runtime. No argv names uid 0.
+// every runtime. No argv names uid 0, and the range check also refuses an id that an account is named by (setpriv
+// reads --reuid as an account name before a number).
 import type { IdRange, Mount, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 
@@ -68,6 +69,13 @@ function idOf(s: string): number | undefined {
   return n <= MAX_ID ? n : undefined;
 }
 
+// An account name that setpriv reads as that id: the canonical decimal, with no leading zero.
+function nameAsId(name: string): number | undefined {
+  const n = idOf(name);
+  return n !== undefined && String(n) === name ? n : undefined;
+}
+
+// A passwd line gives its uid and primary gid, a group line its gid; a name that is a decimal id gives that id too.
 // One bad line makes the whole file undefined, so a half-read file never passes for a shorter list that hides an id.
 // Linear: one split of the text, one split of each line.
 export function parseIdFile(
@@ -78,21 +86,24 @@ export function parseIdFile(
   for (const line of text.split("\n")) {
     if (line.length === 0 || line.charCodeAt(0) === 35) continue;
     const f = line.split(":");
-    let first: number | undefined;
-    let count = 1;
     if (kind === "subid") {
       if (f.length !== 3) return undefined;
-      first = idOf(f[1] ?? "");
-      const c = idOf(f[2] ?? "");
-      if (first === undefined || c === undefined || c < 1) return undefined;
-      count = c;
-    } else {
-      if (f.length < (kind === "passwd" ? 7 : 4)) return undefined;
-      first = idOf(f[2] ?? "");
-      if (first === undefined) return undefined;
+      const first = idOf(f[1] ?? "");
+      const count = idOf(f[2] ?? "");
+      if (first === undefined || count === undefined || count < 1) return undefined;
+      if (first + count - 1 > MAX_ID) return undefined;
+      out.push({ first, count });
+      continue;
     }
-    if (first + count - 1 > MAX_ID) return undefined;
-    out.push({ first, count });
+    if (f.length < (kind === "passwd" ? 7 : 4)) return undefined;
+    const ids = [idOf(f[2] ?? "")];
+    if (kind === "passwd") ids.push(idOf(f[3] ?? ""));
+    const named = nameAsId(f[0] ?? "");
+    if (named !== undefined) ids.push(named);
+    for (const first of ids) {
+      if (first === undefined) return undefined;
+      out.push({ first, count: 1 });
+    }
   }
   return out;
 }
@@ -108,9 +119,11 @@ const CAP_NAMES: readonly (readonly [string, bigint])[] = [
   ["CAP_SETPCAP", 0x100n],
 ];
 
-// The host must hold the four capabilities in its effective set: setpriv changes the ids and drops the sets with them.
+// The host must be uid 0 (its effective uid) and hold the four capabilities in its effective set: setpriv changes the
+// ids and drops the sets with them.
 export function judgeUidHost(status: Status): Refusal | undefined {
   const missing = CAP_NAMES.filter(([, bit]) => (status.capEff & bit) === 0n).map(([n]) => n);
+  if (status.uid[1] !== 0) missing.unshift("uid 0");
   if (missing.length === 0) return undefined;
   return {
     code: "uid-capabilities",
@@ -131,17 +144,23 @@ const inMap = (maps: readonly IdRange[], id: number): boolean =>
 const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
   spans.some((s) => id >= s.first && id < s.first + s.count);
 
-// The range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both maps and named by no
-// account file and no subordinate span; the caller bounds slots (maxProcesses + 1), so the loop is short.
+// slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
+// maps and named by no account file and no subordinate span. The loop runs slots + 1 times, so slots is bounded.
+// No option bounds maxProcesses yet, and 1024 keeps the loop short.
+const MAX_RANGE_SLOTS = 1024;
+
 export function judgeRange(
   range: { uidBase: number; slots: number },
   maps: IdMaps,
   files: IdFiles,
 ): readonly Refusal[] {
   const { uidBase, slots } = range;
-  if (!Number.isSafeInteger(uidBase) || uidBase < 0 || !Number.isSafeInteger(slots) || slots < 0) {
-    throw restactError("the uid range is whole numbers");
+  if (!Number.isSafeInteger(uidBase) || uidBase < 1 || !Number.isSafeInteger(slots) || slots < 0) {
+    throw restactError(
+      "uidBase is a whole number from 1 below 2^53 and slots a whole number from 0",
+    );
   }
+  if (slots > MAX_RANGE_SLOTS) throw restactError("slots is at most " + MAX_RANGE_SLOTS);
   if (uidBase + slots > MAX_SLOT_ID) {
     const id = Math.max(uidBase, MAX_SLOT_ID + 1);
     return [{ code: "uid-range", values: { id, place: "past 4294967294" } }];
@@ -168,23 +187,27 @@ export function judgeRange(
 
 export type ProcMount = Pick<Mount, "point" | "fsType"> & { superOptions: readonly string[] };
 
-// hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host.
+// hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. With no proc
+// mount at /proc there is nothing to read the range's processes from, so that refuses too.
 export function judgeProcMount(mounts: readonly ProcMount[]): Refusal | undefined {
+  let found = false;
   for (const m of mounts) {
-    if (m.point !== "/proc") continue;
+    if (m.point !== "/proc" || m.fsType !== "proc") continue;
+    found = true;
     for (const o of m.superOptions) {
       if (o.startsWith("hidepid=") && o !== "hidepid=0" && o !== "hidepid=off") {
         return { code: "uid-proc-hidden", values: { option: o } };
       }
     }
   }
-  return undefined;
+  return found ? undefined : { code: "uid-proc-hidden", values: { option: "no /proc mount" } };
 }
 
 export type ChainLink = { path: string; uid: number; mode: number };
 
-// The chain runs from the directory up to "/". A slot uid must not be able to write the directory or replace any
-// directory above it: the owner must be the host or root (an overflow owner is neither), and no group or other write bit.
+// The chain runs from the directory up to "/", and one that is empty or stops short of "/" throws: an unchecked ancestor
+// would pass. A slot uid must not be able to write the directory or replace any directory above it: the owner must be
+// the host or root (an overflow owner is neither), and no group or other write bit.
 export function judgeSlotWritable(
   kind: "tmpdir" | "compile-cache",
   chain: readonly ChainLink[],
@@ -198,6 +221,7 @@ export function judgeSlotWritable(
       };
     }
   }
+  if (chain.at(-1)?.path !== "/") throw restactError("the chain of " + kind + " runs up to /");
   return undefined;
 }
 
@@ -212,6 +236,7 @@ export function judgeRangeBusy(
   ids: readonly number[],
   helperPid?: number,
 ): Refusal | undefined {
+  if (ids.length === 0) throw restactError("the range has ids");
   const range = new Set(ids);
   const spare = ids.at(-1);
   const heldIds = new Set<number>();

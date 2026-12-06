@@ -110,7 +110,7 @@ type ValuesByCode = {
     maxProcesses: Scalar;
     taskLimit: Scalar;
     needed: Scalar;
-    // "yes" under the uid preset, whose helper counts as one more process of maxProcesses.
+    // "yes" under the uid preset, whose helper is one process beyond maxProcesses.
     helper?: YesNo;
     fitMaxProcesses?: Scalar;
     fitTaskLimit?: Scalar;
@@ -461,7 +461,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", and its CapEff reads " +
       val(v, "capEff"),
     fix: () =>
-      "run the host as the container's root with those four capabilities, which Docker's, podman's and Kubernetes Baseline's default sets hold (CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP), or use the bubblewrap preset",
+      "run the host as the container's root with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-absent": {
@@ -483,9 +483,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "uid-range": {
     cause: (v) =>
-      "the id " + val(v, "id") + " of the uid preset's range fails the check " + val(v, "place"),
+      "the id " +
+      val(v, "id") +
+      " of the uid preset's range is " +
+      (scalar(v, "place") === "past 4294967294"
+        ? "past 4294967294"
+        : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
     fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all mapped in uid_map and gid_map and named by no account file and no subordinate range",
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
     optOut: "launcher",
   },
   "uid-proc-hidden": {
@@ -507,7 +512,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "owner") +
       " and has mode " +
       val(v, "mode") +
-      ", so a slot uid can write to it or to a directory above it",
+      ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
     fix: () =>
       "point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way",
     optOut: "launcher",
@@ -554,7 +559,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "uid-range-busy": {
     cause: (v) =>
-      "processes of the uid preset's range are running: ids " +
+      "processes hold ids of the uid preset's range: ids " +
       val(v, "ids") +
       ", pids " +
       val(v, "pids"),
@@ -900,7 +905,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "want") +
       " is wanted",
     fix: () =>
-      "start the child through the preset's setpriv options with nothing between them and the limit shell, so that its ids, groups, capability sets and NoNewPrivs are the slot's",
+      "check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
     optOut: "launcher",
   },
   "proof-end": {

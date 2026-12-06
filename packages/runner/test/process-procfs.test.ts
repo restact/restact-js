@@ -908,7 +908,8 @@ test("6a.P17 blank lines are ignored in status, limits, meminfo and memory.stat"
 
 // ---- 6c.A02: parseStatus reads the capability sets and the groups the uid preset checks --------------------------------
 
-// A status text as the kernel writes it: Groups lists each id followed by one space, and an empty list is "Groups:\t".
+// A status text as the kernel writes it: Groups lists each id followed by one space. An empty list reads "Groups:\t" or,
+// as kernels write it, "Groups:\t " (a tab and one space).
 const statusText = (groups: string): string =>
   [
     "Name:\tsleep",
@@ -935,36 +936,34 @@ const statusText = (groups: string): string =>
     "",
   ].join("\n");
 
-type StatusWithSets = NonNullable<ReturnType<typeof parseStatus>> & {
-  capInh?: bigint;
-  capBnd?: bigint;
-  capAmb?: bigint;
-  groups?: readonly number[];
-};
-
 describe("6c.A02 parseStatus reads CapInh, CapBnd, CapAmb and Groups", () => {
-  const pick = (s: StatusWithSets | undefined) =>
+  const pick = (s: ReturnType<typeof parseStatus>) =>
     s && { capInh: s.capInh, capBnd: s.capBnd, capAmb: s.capAmb, groups: s.groups };
   test("the three sets, as bigints", () => {
-    const s = parseStatus(statusText("")) as StatusWithSets | undefined;
+    const s = parseStatus(statusText(""));
     assert.ok(s, "the text parses");
     assert.equal(s.capInh, 0x80n);
     assert.equal(s.capBnd, 0x100n);
     assert.equal(s.capAmb, 0x20n);
   });
   test("Groups: none, one, several", () => {
-    assert.deepStrictEqual(pick(parseStatus(statusText("")) as StatusWithSets)?.groups, []);
+    assert.deepStrictEqual(pick(parseStatus(statusText("")))?.groups, []);
+    // The kernel's empty list is a tab and one space.
+    assert.deepStrictEqual(pick(parseStatus(statusText(" ")))?.groups, []);
+    assert.deepStrictEqual(pick(parseStatus(statusText("1000 ")))?.groups, [1000]);
     assert.deepStrictEqual(
-      pick(parseStatus(statusText("1000 ")) as StatusWithSets)?.groups,
-      [1000],
-    );
-    assert.deepStrictEqual(
-      pick(parseStatus(statusText("4 24 27 1000 ")) as StatusWithSets)?.groups,
+      pick(parseStatus(statusText("4 24 27 1000 ")))?.groups,
       [4, 24, 27, 1000],
     );
   });
+  test("a Groups line of 1000 ids over 4 KiB reads all 1000", () => {
+    const s = parseStatus(statusText("1000 ".repeat(1000)));
+    assert.ok(s, "the text parses");
+    assert.equal(s.groups.length, 1000);
+    assert.ok(s.groups.every((g) => g === 1000));
+  });
   test("the fields 6a reads are read as before", () => {
-    const s = parseStatus(statusText("")) as StatusWithSets | undefined;
+    const s = parseStatus(statusText(""));
     assert.ok(s, "the text parses");
     assert.equal(s.pid, 4243);
     assert.equal(s.ppid, 4200);

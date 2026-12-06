@@ -38,4 +38,5 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0034](0034-owned-by-caller-writers.md) ownedByCaller writers (accepted)
 - [0035](0035-write-scope.md) Invocation write scope (accepted)
 - [0036](0036-admission.md) Admission (accepted)
+- [0037](0037-presentation-verbs.md) Presentation verbs (accepted)
 - [0037](0037-native-verbs.md) Native verbs (proposed)

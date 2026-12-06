@@ -55,6 +55,7 @@ import {
   concreteRoute,
   type ObjectRoute,
   parseRoute,
+  RESERVED,
   routeKey,
 } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
@@ -240,6 +241,7 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
+const UI_TYPE = "application/vnd.restact.ui+json";
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 const entryOf = (h: Head, ctx: VerbsCtx) => {
   // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives
@@ -248,7 +250,16 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
   const eff = effectiveGrants(h, ctx.grants);
   // Copied key by key, so a throwing `httpVerb` getter is never read here (listedTo and runVerb hold such a record).
   const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
-  const taken = ["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"];
+  // `role` is only ever computed, so a stored one never passes through.
+  const taken = [
+    "httpVerb",
+    "grants",
+    "world",
+    "imports",
+    "capabilities",
+    "requiresFeatures",
+    "role",
+  ];
   const rest = Object.fromEntries(
     Object.keys(h.declarations)
       .filter((k) => !taken.includes(k))
@@ -276,11 +287,19 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
         ].sort(),
       }
     : {};
+  // A view is a stored function that produces the UI type. The name check keeps a record written around the deploy
+  // route from tagging an accessor or a lifecycle hook as a navigation entry.
+  const view =
+    h.declarations.kind === "function" &&
+    typeof h.declarations.produces === "string" &&
+    essence(h.declarations.produces) === UI_TYPE &&
+    !RESERVED.test(h.name);
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
       ...rest,
+      ...(view ? { role: "view" } : {}),
       ...req,
       // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.
       ...(eff.httpVerb && ctx.features.includes("verb-http-handler")
@@ -1081,6 +1100,15 @@ async function modules(
   const http = httpDeclaration(ctx, q, produces);
   if (http instanceof Response) return http;
   if (http) decl.httpVerb = http;
+  // Only a function may send the UI type, in produces or in any http_produces entry; essence closes case and
+  // parameter bypasses.
+  if (kind !== "function") {
+    const sends = (t: string) => essence(t) === UI_TYPE;
+    const carrier = produces && sends(produces) ? "produces" : undefined;
+    const extra = q.get("http_produces")?.split(",").some(sends) ? "http_produces" : undefined;
+    const named = carrier ?? extra;
+    if (named) return bad(named, `parameter ${named} ${UI_TYPE} needs kind=function`);
+  }
   const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
   if (hook instanceof Response) return hook;
   const description = q.get("description");

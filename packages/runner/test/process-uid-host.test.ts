@@ -1,0 +1,919 @@
+// Task 6c.2: the host readings of the uid preset and its setpriv probe (ADR 0024 sections 7 and 8; design note, "Task
+// 6c.2"). Ids 6c.H01 and H02 are pure (the evaluator with a uid preset, with a bubblewrap preset and with none);
+// H03 and H04 are B0 (readUidStatics over this host's own files and over directories under $XDG_RUNTIME_DIR) beside
+// pure tests of the same reads over an injected io; H05 to H07 are B1 (the real /usr/bin/setpriv as this test's own
+// uid), beside pure tests of the probe over an injected ProbeIo.
+//
+// B1 bound: this file starts at most 3 setpriv processes, one at a time, each with an empty environment and a 5 s timeout
+// (H05: the probe, 1; H06: the probe's first run, 1, the "--version" alone that follows is answered by a fake; H07: one
+// slot argv). They run as the test's own uid. H07 would change a uid if its process held CAP_SETUID, so H05 to H07 each
+// skip, with a stated reason, when the test is uid 0 or its own CapEff (read from /proc/self/status) is not 0. A missing
+// /usr/bin/setpriv fails them with a message. The last test reads /proc's entries once for a process of uid 65000. No
+// test sets RESTACT_UID, RESTACT_BWRAP or RESTACT_PROOF_LIVE, and none starts podman, bwrap, unshare or sudo.
+//
+// Choices where the note leaves a shape open, in the shape the implementer builds:
+//  1. src/node/process/uid.ts exports readUidStatics(range, io?) and probeSetpriv(argv, io?). readUidStatics is
+//     synchronous, like readStatic. range is { uidBase, slots } as judgeRange takes it. The default io reads this host.
+//  2. UidIo is StaticIo (platform, hostPid, readText) plus realpath(path): string, lstat(path): { uid, mode } (as
+//     node:fs lstatSync gives them), tmpdir(): string and compileCacheDir(): string | undefined. A throw from any of them
+//     carries an errno string in .code. The default io reads os.tmpdir() and module.getCompileCacheDir() at each call,
+//     so a test sets TMPDIR.
+//  3. UidStatics is { range, uidMap, gidMap, files: { passwd, group, subuid, subgid }, procMounts, tmpdir,
+//     compileCache }. Each but range is a Reading (readings.ts): uidMap and gidMap hold judgeRange's IdRange lists
+//     (/proc/self/uid_map, gid_map), each of files an IdSpan list (parseIdFile of /etc/passwd, group, subuid, subgid),
+//     procMounts every mount of /proc/self/mountinfo whose point is "/proc" as { point, fsType, superOptions } (superOptions
+//     is the mountinfo line's last field split on ","), and tmpdir a ChainLink list. compileCache is the same reading of the
+//     compile cache's chain, or undefined when module.getCompileCacheDir() is undefined. A ChainLink's mode may carry the
+//     file type bits; judgeSlotWritable masks them.
+//  4. A chain is the realpath of the directory, then lstat of it and of each ancestor up to "/" (the parent of a path is
+//     its dirname), in that order, "/" last, no gap. lstat is never asked about a path outside the chain.
+//  5. StaticInput.preset is a union. The uid member is { k: "uid", statics, binary, probe? }: binary is a
+//     Reading of "executable" | "not-regular" | "not-executable" for /usr/bin/setpriv, as bubblewrap's is, and probe is
+//     probeSetpriv's result. The bubblewrap member has no k and is as 6b made it. evaluateStatic adds, for the uid member,
+//     host-pid-one (as for bubblewrap) and the six codes of the catalogue (uid-capabilities, setpriv-absent,
+//     setpriv-options, uid-range, uid-proc-hidden, uid-tmp-writable), after cgroup-oom-group, in catalogue order.
+//     uid-capabilities comes from judgeUidHost on the host's status (r.status), uid-tmp-writable from judgeSlotWritable
+//     with the host's effective uid, "tmpdir" before "compile-cache".
+//  6. An id file that is absent (ENOENT) is a Reading of absent and no refusal. One that is there and cannot be read is
+//     host-file-unreadable with its path and reason "permission" and errno "EACCES", as any host file.
+//  7. H01's list for a uid preset on a host that fails everything is, in catalogue order (src/process/refusals.ts):
+//     mem-available, host-pid-one, cgroup-pids, uid-capabilities, setpriv-absent, setpriv-options, uid-range,
+//     uid-proc-hidden, uid-tmp-writable. cgroup-oom-group, path-chars and host-file-unreadable are not in it.
+//  8. probeSetpriv(argv, io?) is 6b's probeBubblewrap with the program setpriv: an argv whose first element is not an
+//     absolute path throws a TypeError and runs nothing. It runs argv once with an empty environment, a timeout of at most
+//     5 s and 4096 bytes kept a stream. On exit 0 it gives { ok: true, version }, the first printable line of stdout cut as
+//     in 6b. On anything else (a nonzero exit, a signal, a timeout, a failed spawn) it runs [SETPRIV, "--version"] alone
+//     and gives { code: "setpriv-options", values: { status, version } }, status "exit 1" for exit 1. The io is 6b's
+//     ProbeIo, from src/node/process/bubblewrap.ts.
+//  9. H07 runs slotArgv(65000) then "/bin/sh", "-c", ":" with the options of its own, an empty environment and a 5 s
+//     timeout, and expects exit 127 with nothing on stdout.
+// The tests that intercept something (TMPDIR in H04, the fake io, the fake ProbeIo) assert the intercept fired.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { getCompileCacheDir } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { realProbeIo } from "../src/node/process/bubblewrap.ts";
+import { readStatic } from "../src/node/process/readings.ts";
+import { probeSetpriv, readUidStatics } from "../src/node/process/uid.ts";
+import type { SystemLayout } from "../src/process/bubblewrap.ts";
+import type { Reading, StaticInput, StaticReadings } from "../src/process/preconditions.ts";
+import { evaluateStatic } from "../src/process/preconditions.ts";
+import { parseIdMap, type Status } from "../src/process/procfs.ts";
+import type { Refusal } from "../src/process/refusals.ts";
+import { refuse } from "../src/process/refusals.ts";
+import { parseIdFile, SETPRIV, setprivProbeArgv, slotArgv } from "../src/process/uid.ts";
+
+const MIB = 1_048_576;
+const GIB = 1024 * MIB;
+const VERSION = /^setpriv from util-linux \d+\.\d+(\.\d+)?$/;
+const codes = (rs: readonly Refusal[]): string[] => rs.map((r) => r.code);
+const errno = (code: string): Error => Object.assign(new Error(code), { code });
+const ok = <T>(v: T): Reading<T> => ({ k: "ok", v });
+
+// ---- the evaluator with a uid preset (6c.H01, 6c.H02) -------------------------------------------------------------
+
+const HOST_PID = 4242;
+const status = (pid: number, o: Partial<Status> = {}): Status => ({
+  pid,
+  ppid: 1,
+  threads: 1,
+  uid: [1001, 1001, 1001, 1001],
+  gid: [1001, 1001, 1001, 1001],
+  capInh: 0n,
+  capPrm: 0n,
+  capEff: 0n,
+  capBnd: 0n,
+  capAmb: 0n,
+  groups: [],
+  noNewPrivs: 0,
+  nspid: [pid],
+  ...o,
+});
+// The container's root with the four capabilities (CAP_KILL, CAP_SETGID, CAP_SETUID, CAP_SETPCAP): what the preset needs.
+const rootStatus = (pid: number): Status =>
+  status(pid, { uid: [0, 0, 0, 0], gid: [0, 0, 0, 0], capEff: 0x1e0n });
+// A host with no cgroup readings (cgroup v1 alone reads as absent): the file checks refuse nothing.
+const host = (o: Partial<StaticReadings> = {}): StaticReadings => ({
+  platform: "linux",
+  hostPid: HOST_PID,
+  status: ok(rootStatus(HOST_PID)),
+  meminfo: ok({ memAvailable: 16 * GIB }),
+  cgroup: { k: "absent" },
+  ...o,
+});
+const pid1 = (o: Partial<StaticReadings> = {}): StaticReadings =>
+  host({ hostPid: 1, status: ok(rootStatus(1)), ...o });
+const INPUT: StaticInput = {
+  memoryLimitBytes: 1024 * MIB,
+  maxProcesses: 9,
+  taskLimit: 32,
+  maxQueuedBytes: 256 * MIB,
+  reach: "test",
+  node: "/usr/bin/node",
+  root: "/opt/restact",
+};
+
+const RANGE = { uidBase: 2000, slots: 9 }; // ids 2000 to 2009, 2009 the spare
+const MAP = [{ inside: 0, outside: 0, count: 4294967295 }];
+const link = (path: string, uid = 0, mode = 0o755) => ({ path, uid, mode });
+const goodStatics = (o: Record<string, unknown> = {}) => ({
+  range: RANGE,
+  uidMap: ok(MAP),
+  gidMap: ok(MAP),
+  files: {
+    passwd: ok([{ first: 0, count: 1 }]),
+    group: ok([{ first: 0, count: 1 }]),
+    subuid: { k: "absent" },
+    subgid: { k: "absent" },
+  },
+  procMounts: ok([{ point: "/proc", fsType: "proc", superOptions: ["rw"] }]),
+  tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]),
+  compileCache: undefined,
+  ...o,
+});
+const SETPRIV_VERSION = "setpriv from util-linux 2.42.4";
+const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): StaticInput =>
+  ({
+    ...INPUT,
+    preset: {
+      k: "uid",
+      statics,
+      binary: ok("executable"),
+      probe: { ok: true, version: SETPRIV_VERSION },
+      ...o,
+    },
+  }) as unknown as StaticInput;
+
+test("6c.H01 a uid preset on a healthy root host with every reading good refuses nothing", () => {
+  assert.deepEqual(evaluateStatic(host(), withUid()), []);
+});
+
+test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list, in catalogue order", () => {
+  // 6a's two (a level with room for 100 pids; 9 x 33 = 297 are needed) around the uid preset's seven, each once.
+  const level = {
+    path: "/svc",
+    controllers: ok<true>(true),
+    pidsMax: ok(100),
+    pidsCurrent: ok(0),
+    memoryMax: ok("max" as const),
+    memoryCurrent: ok(MIB),
+    memoryStat: ok({ inactiveFile: 0 }),
+    oomGroup: ok(0 as const),
+  };
+  const r = pid1({
+    meminfo: ok({ memAvailable: 100 * MIB }),
+    cgroup: ok([level]),
+    status: ok(status(1)), // uid 1001 and no capability
+  });
+  const statics = goodStatics({
+    uidMap: ok([{ inside: 0, outside: 0, count: 2009 }]), // ids to 2008: the spare 2009 is unmapped
+    procMounts: ok([{ point: "/proc", fsType: "proc", superOptions: ["rw", "hidepid=2"] }]),
+    tmpdir: ok([link("/srv/tmp", 1001, 0o1777), link("/srv"), link("/")]),
+  });
+  const rs = evaluateStatic(
+    r,
+    withUid(
+      {
+        binary: { k: "absent" },
+        probe: {
+          code: "setpriv-options",
+          values: { status: "exit 1", version: "setpriv from util-linux 2.20" },
+        },
+      },
+      statics,
+    ),
+  );
+  assert.deepEqual(codes(rs), [
+    "mem-available",
+    "host-pid-one",
+    "cgroup-pids",
+    "uid-capabilities",
+    "setpriv-absent",
+    "setpriv-options",
+    "uid-range",
+    "uid-proc-hidden",
+    "uid-tmp-writable",
+  ]);
+  const at = (c: string) => rs.find((x) => x.code === c)?.values;
+  assert.deepEqual(at("uid-capabilities"), {
+    uid: 1001,
+    missing: "uid 0,CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP",
+    capEff: "0000000000000000",
+  });
+  assert.deepEqual(at("setpriv-absent"), { path: "/usr/bin/setpriv", found: "absent" });
+  assert.deepEqual(at("uid-range"), { id: 2009, place: "uid_map" });
+  assert.deepEqual(at("uid-proc-hidden"), { option: "hidepid=2" });
+  assert.deepEqual(at("uid-tmp-writable"), {
+    kind: "tmpdir",
+    path: "/srv/tmp",
+    owner: 1001,
+    mode: "1777",
+  });
+});
+
+test("6c.H01 a setpriv that is not a regular file or not executable is setpriv-absent naming what was found", () => {
+  for (const found of ["not-regular", "not-executable"] as const) {
+    assert.deepEqual(evaluateStatic(host(), withUid({ binary: ok(found) })), [
+      { code: "setpriv-absent", values: { path: "/usr/bin/setpriv", found } },
+    ]);
+  }
+});
+
+test("6c.H01 an unreadable binary reading refuses as an unreadable file and makes no setpriv-absent", () => {
+  const binary: Reading<"executable"> = { k: "unreadable", path: SETPRIV, errno: "EACCES" };
+  assert.deepEqual(evaluateStatic(host(), withUid({ binary })), [
+    {
+      code: "host-file-unreadable",
+      values: { path: SETPRIV, reason: "permission", errno: "EACCES" },
+    },
+  ]);
+});
+
+test("6c.H01 host pid 1 with a uid preset is host-pid-one alone, as with bubblewrap", () => {
+  assert.deepEqual(evaluateStatic(pid1(), withUid()), [
+    { code: "host-pid-one", values: { hostPid: 1 } },
+  ]);
+});
+
+test("6c.H01 off Linux the uid preset adds nothing: not-linux is the only refusal", () => {
+  const r = host({ platform: "darwin", hostPid: 1 });
+  assert.deepEqual(codes(evaluateStatic(r, withUid({ binary: { k: "absent" } }))), ["not-linux"]);
+});
+
+test("6c.H01 an unmapped or named id in the range, and a world-writable compile cache, each refuse once", () => {
+  const rs = evaluateStatic(
+    host(),
+    withUid(
+      {},
+      goodStatics({
+        files: { ...goodStatics().files, passwd: ok([{ first: 2003, count: 1 }]) },
+        compileCache: ok([link("/var/cache/node", 0, 0o777), link("/var/cache"), link("/")]),
+      }),
+    ),
+  );
+  assert.deepEqual(rs, [
+    { code: "uid-range", values: { id: 2003, place: "/etc/passwd" } },
+    {
+      code: "uid-tmp-writable",
+      values: { kind: "compile-cache", path: "/var/cache/node", owner: 0, mode: "777" },
+    },
+  ]);
+});
+
+const SIX: SystemLayout = [
+  { path: "/usr/bin", kind: "dir" },
+  { path: "/usr/lib", kind: "dir" },
+  { path: "/usr/lib64", kind: { link: "lib" } },
+  { path: "/bin", kind: "dir" }, // not a link into /usr: bwrap-layout
+  { path: "/lib", kind: { link: "usr/lib" } },
+  { path: "/lib64", kind: { link: "usr/lib" } },
+];
+
+test("6c.H02 a bubblewrap preset and no preset give 6b's and 6a's results, and no uid code, on a host with no capability", () => {
+  const nonRoot = (o: Partial<StaticReadings> = {}) => host({ status: ok(status(HOST_PID)), ...o });
+  assert.deepEqual(evaluateStatic(nonRoot(), INPUT), []);
+  assert.deepEqual(evaluateStatic(nonRoot({ meminfo: ok({ memAvailable: 100 * MIB }) }), INPUT), [
+    {
+      code: "mem-available",
+      values: { memAvailable: 104857600, limit: 1073741824, needed: 2684354560 },
+    },
+  ]);
+  // An explicit undefined is no preset.
+  assert.deepEqual(evaluateStatic(nonRoot(), { ...INPUT, preset: undefined } as StaticInput), []);
+  const bwrap = {
+    ...INPUT,
+    preset: { binary: { k: "absent" }, layout: SIX },
+  } as unknown as StaticInput;
+  const rs = evaluateStatic(
+    nonRoot({ hostPid: 1, status: ok(status(1)), meminfo: ok({ memAvailable: 100 * MIB }) }),
+    bwrap,
+  );
+  assert.deepEqual(codes(rs), ["mem-available", "host-pid-one", "bwrap-absent", "bwrap-layout"]);
+});
+
+// ---- readUidStatics over an injected io (6c.H03, 6c.H04) ----------------------------------------------------------
+
+const MOUNTINFO = (superOptions = "rw") =>
+  "22 1 0:21 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+  "29 22 0:23 / /proc rw,nosuid,nodev,noexec,relatime - proc proc " +
+  superOptions +
+  "\n";
+const GOOD_FILES: Record<string, string | Error> = {
+  "/proc/self/uid_map": "         0          0 4294967295\n",
+  "/proc/self/gid_map": "         0          0 4294967295\n",
+  "/etc/passwd": "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534::/:/bin/false\n",
+  "/etc/group": "root:x:0:\nnobody:x:65534:\n",
+  "/etc/subuid": errno("ENOENT"),
+  "/etc/subgid": errno("ENOENT"),
+  "/proc/self/mountinfo": MOUNTINFO(),
+};
+type Fs = Record<string, { uid: number; mode: number }>;
+// /srv/tmp is owned by the host's uid 1001 and closed; the rest is root's.
+const GOOD_FS: Fs = {
+  "/srv/real/tmp": { uid: 1001, mode: 0o40700 },
+  "/srv/real": { uid: 0, mode: 0o40755 },
+  "/srv": { uid: 0, mode: 0o40755 },
+  "/": { uid: 0, mode: 0o40755 },
+  "/var/cache/node": { uid: 0, mode: 0o40755 },
+  "/var/cache": { uid: 0, mode: 0o40755 },
+  "/var": { uid: 0, mode: 0o40755 },
+};
+function fakeUidIo(
+  o: { files?: Record<string, string | Error>; fs?: Fs; cache?: string | undefined } = {},
+) {
+  const files = { ...GOOD_FILES, ...o.files };
+  const fs = { ...GOOD_FS, ...o.fs };
+  const reads: string[] = [];
+  const lstats: string[] = [];
+  const realpaths: string[] = [];
+  const real: Record<string, string> = {
+    "/tmp/x": "/srv/real/tmp",
+    "/opt/cache": "/var/cache/node",
+  };
+  const io = {
+    platform: "linux",
+    hostPid: HOST_PID,
+    readText(path: string): string {
+      reads.push(path);
+      const f = files[path];
+      if (f === undefined) throw errno("ENOENT");
+      if (f instanceof Error) throw f;
+      return f;
+    },
+    realpath(path: string): string {
+      realpaths.push(path);
+      const r = real[path];
+      if (r === undefined) throw errno("ENOENT");
+      return r;
+    },
+    lstat(path: string) {
+      lstats.push(path);
+      const s = fs[path];
+      if (s === undefined) throw errno("ENOENT");
+      return s;
+    },
+    tmpdir: () => "/tmp/x",
+    compileCacheDir: () => ("cache" in o ? o.cache : undefined),
+  };
+  return { io, reads, lstats, realpaths };
+}
+// The evaluator over statics read from an injected io, on a healthy root host.
+const evalOver = (io: ReturnType<typeof fakeUidIo>["io"]) =>
+  evaluateStatic(
+    host(),
+    withUid({}, readUidStatics(RANGE, io as never) as unknown as ReturnType<typeof goodStatics>),
+  );
+
+test("6c.H03 a healthy injected host reads to statics that refuse nothing, and every file was read through the io", () => {
+  const f = fakeUidIo();
+  assert.deepEqual(evalOver(f.io), []);
+  assert.deepEqual(
+    [
+      "/proc/self/uid_map",
+      "/proc/self/gid_map",
+      "/etc/passwd",
+      "/etc/group",
+      "/etc/subuid",
+      "/etc/subgid",
+      "/proc/self/mountinfo",
+    ].filter((p) => !f.reads.includes(p)),
+    [],
+  );
+});
+
+test("6c.H03 id files that are absent are no refusal, all four of them included", () => {
+  const f = fakeUidIo({
+    files: {
+      "/etc/passwd": errno("ENOENT"),
+      "/etc/group": errno("ENOENT"),
+      "/etc/subuid": errno("ENOENT"),
+      "/etc/subgid": errno("ENOENT"),
+    },
+  });
+  assert.deepEqual(evalOver(f.io), []);
+  assert.ok(f.reads.includes("/etc/passwd"), "the io was asked for /etc/passwd");
+});
+
+test("6c.H03 an id file that is there and cannot be read is host-file-unreadable, and the others still count", () => {
+  for (const path of ["/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid"]) {
+    const f = fakeUidIo({ files: { [path]: errno("EACCES") } });
+    assert.deepEqual(evalOver(f.io), [
+      { code: "host-file-unreadable", values: { path, reason: "permission", errno: "EACCES" } },
+    ]);
+  }
+  // A readable file in the range still refuses when another is unreadable.
+  const both = fakeUidIo({
+    files: { "/etc/passwd": "svc:x:2002:2002::/:/bin/false\n", "/etc/subuid": errno("EIO") },
+  });
+  assert.deepEqual(evalOver(both.io), [
+    {
+      code: "host-file-unreadable",
+      values: { path: "/etc/subuid", reason: "io-error", errno: "EIO" },
+    },
+    { code: "uid-range", values: { id: 2002, place: "/etc/passwd" } },
+  ]);
+});
+
+test("6c.H03 a malformed id file refuses as an unreadable file, and a named range id is uid-range", () => {
+  const bad = fakeUidIo({ files: { "/etc/group": "root:x:zero:\n" } });
+  assert.deepEqual(evalOver(bad.io), [
+    { code: "host-file-unreadable", values: { path: "/etc/group", reason: "malformed" } },
+  ]);
+  for (const [path, text, place] of [
+    ["/etc/passwd", "svc:x:2004:100::/:/bin/false\n", "/etc/passwd"],
+    ["/etc/group", "svc:x:2005:\n", "/etc/group"],
+    ["/etc/subuid", "svc:2008:4\n", "/etc/subuid"],
+    ["/etc/subgid", "svc:1900:101\n", "/etc/subgid"],
+  ] as const) {
+    const first = Number(text.split(":")[path.includes("sub") ? 1 : 2]);
+    const id = path === "/etc/subgid" ? 2000 : first;
+    const f = fakeUidIo({ files: { [path]: text } });
+    assert.deepEqual(evalOver(f.io), [{ code: "uid-range", values: { id, place } }], path);
+  }
+});
+
+test("6c.H03 a uid_map that stops short of the range is uid-range per id, and a gid_map names its own place", () => {
+  const short = fakeUidIo({ files: { "/proc/self/uid_map": "0 0 2008\n" } });
+  assert.deepEqual(evalOver(short.io), [
+    { code: "uid-range", values: { id: 2008, place: "uid_map" } },
+    { code: "uid-range", values: { id: 2009, place: "uid_map" } },
+  ]);
+  const gid = fakeUidIo({ files: { "/proc/self/gid_map": "0 0 2009\n" } });
+  assert.deepEqual(evalOver(gid.io), [
+    { code: "uid-range", values: { id: 2009, place: "gid_map" } },
+  ]);
+});
+
+test("6c.H03 a hidepid on /proc refuses, and a mount that only lies below /proc does not count", () => {
+  const hidden = fakeUidIo({
+    files: { "/proc/self/mountinfo": MOUNTINFO("rw,hidepid=invisible") },
+  });
+  assert.deepEqual(evalOver(hidden.io), [
+    { code: "uid-proc-hidden", values: { option: "hidepid=invisible" } },
+  ]);
+  // A tmpfs at /proc/acpi (a container's mask) is not /proc: no refusal.
+  const masked = fakeUidIo({
+    files: {
+      "/proc/self/mountinfo":
+        MOUNTINFO() + "40 29 0:30 / /proc/acpi ro,relatime - tmpfs tmpfs ro\n",
+    },
+  });
+  assert.deepEqual(evalOver(masked.io), []);
+});
+
+test("6c.H03 every mount whose point is /proc reaches the judgement: a second one hides what the first shows", () => {
+  const proc = (opt: string) => "29 22 0:23 / /proc rw,relatime - proc proc " + opt + "\n";
+  const root = "22 1 0:21 / / rw,relatime - ext4 /dev/sda1 rw\n";
+  // Two proc mounts, the later with hidepid: the refusal names its option whichever comes first.
+  for (const text of [
+    root + proc("rw") + proc("rw,hidepid=2"),
+    root + proc("rw,hidepid=2") + proc("rw"),
+  ]) {
+    const f = fakeUidIo({ files: { "/proc/self/mountinfo": text } });
+    assert.deepEqual(evalOver(f.io), [
+      { code: "uid-proc-hidden", values: { option: "hidepid=2" } },
+    ]);
+  }
+  // A proc mount and another file system at /proc: no /proc mount can be trusted.
+  const tmpfs = "41 22 0:31 / /proc rw,relatime - tmpfs tmpfs rw\n";
+  for (const text of [root + proc("rw") + tmpfs, root + tmpfs + proc("rw")]) {
+    const f = fakeUidIo({ files: { "/proc/self/mountinfo": text } });
+    assert.deepEqual(evalOver(f.io), [
+      { code: "uid-proc-hidden", values: { option: "no /proc mount" } },
+    ]);
+  }
+  // No mount at /proc at all.
+  const none = fakeUidIo({ files: { "/proc/self/mountinfo": root } });
+  assert.deepEqual(evalOver(none.io), [
+    { code: "uid-proc-hidden", values: { option: "no /proc mount" } },
+  ]);
+});
+
+test("6c.H03 the chain is the realpath of the directory then each ancestor to /, lstat'd in that order, with no gap", () => {
+  const f = fakeUidIo();
+  const s = readUidStatics(RANGE, f.io as never) as unknown as {
+    tmpdir: Reading<{ path: string; uid: number; mode: number }[]>;
+    compileCache: unknown;
+  };
+  assert.deepEqual(f.realpaths, ["/tmp/x"], "the io's realpath fired for the tmp directory");
+  const chain = ["/srv/real/tmp", "/srv/real", "/srv", "/"];
+  assert.deepEqual(f.lstats, chain, "lstat of the realpath and each ancestor, never of /tmp/x");
+  assert.equal(s.tmpdir.k, "ok");
+  const links = (s.tmpdir as { v: { path: string; uid: number; mode: number }[] }).v;
+  assert.deepEqual(
+    links.map((l) => l.path),
+    chain,
+  );
+  assert.deepEqual(
+    links.map((l) => [l.uid, l.mode & 0o7777]),
+    [
+      [1001, 0o700],
+      [0, 0o755],
+      [0, 0o755],
+      [0, 0o755],
+    ],
+  );
+  assert.equal(s.compileCache, undefined, "no compile cache set: no reading of one");
+});
+
+test("6c.H03 a compile cache has its own realpath chain, and an ancestor that others can write refuses with its place", () => {
+  const f = fakeUidIo({
+    cache: "/opt/cache",
+    fs: { "/var/cache": { uid: 0, mode: 0o40775 } },
+  });
+  assert.deepEqual(evalOver(f.io), [
+    {
+      code: "uid-tmp-writable",
+      values: { kind: "compile-cache", path: "/var/cache", owner: 0, mode: "775" },
+    },
+  ]);
+  assert.deepEqual(f.realpaths, ["/tmp/x", "/opt/cache"]);
+  assert.deepEqual(f.lstats, [
+    "/srv/real/tmp",
+    "/srv/real",
+    "/srv",
+    "/",
+    "/var/cache/node",
+    "/var/cache",
+    "/var",
+    "/",
+  ]);
+});
+
+test("6c.H03 a tmp directory another account owns, and one below a group-writable ancestor, are each uid-tmp-writable", () => {
+  // The owner 65534 is neither the host (1001) nor root: an overflow owner can replace the directory.
+  const stranger = fakeUidIo({ fs: { "/srv/real/tmp": { uid: 65534, mode: 0o40700 } } });
+  assert.deepEqual(evalOver(stranger.io), [
+    {
+      code: "uid-tmp-writable",
+      values: { kind: "tmpdir", path: "/srv/real/tmp", owner: 65534, mode: "700" },
+    },
+  ]);
+  const above = fakeUidIo({ fs: { "/srv": { uid: 0, mode: 0o41775 } } });
+  assert.deepEqual(evalOver(above.io), [
+    { code: "uid-tmp-writable", values: { kind: "tmpdir", path: "/srv", owner: 0, mode: "1775" } },
+  ]);
+});
+
+// ---- readUidStatics over this host (6c.H03, 6c.H04) ---------------------------------------------------------------
+
+const REAL_RANGE = { uidBase: 65000, slots: 9 };
+const text = (p: string): string | undefined =>
+  existsSync(p) ? readFileSync(p, "utf8") : undefined;
+// This test's own chain, in its own plain way: realpath, then lstat up the dirname.
+function ownChain(dir: string): { path: string; uid: number; mode: number }[] {
+  const out: { path: string; uid: number; mode: number }[] = [];
+  let p = realpathSync(dir);
+  for (;;) {
+    const s = lstatSync(p);
+    out.push({ path: p, uid: s.uid, mode: s.mode & 0o7777 });
+    if (p === "/") return out;
+    p = p.slice(0, p.lastIndexOf("/")) || "/";
+  }
+}
+const ownCapEff = (): bigint => {
+  const m = /^CapEff:\t([0-9a-f]+)$/m.exec(readFileSync("/proc/self/status", "utf8"));
+  assert.ok(m?.[1], "/proc/self/status has a CapEff line");
+  return BigInt("0x" + m[1]);
+};
+const normal = (r: unknown): unknown => {
+  const x = r as Reading<{ path: string; uid: number; mode: number }[]>;
+  return x.k === "ok"
+    ? ok(x.v.map((l) => ({ path: l.path, uid: l.uid, mode: l.mode & 0o7777 })))
+    : x;
+};
+
+test("6c.H03 B0 readUidStatics() equals this test's own reads, and the host's own uid is uid-capabilities", () => {
+  const s = readUidStatics(REAL_RANGE) as unknown as Record<string, unknown> & {
+    files: Record<string, unknown>;
+  };
+  assert.deepEqual(s.range, REAL_RANGE);
+  assert.deepEqual(s.uidMap, ok(parseIdMap(text("/proc/self/uid_map") ?? "")));
+  assert.deepEqual(s.gidMap, ok(parseIdMap(text("/proc/self/gid_map") ?? "")));
+  for (const [key, path, kind] of [
+    ["passwd", "/etc/passwd", "passwd"],
+    ["group", "/etc/group", "group"],
+    ["subuid", "/etc/subuid", "subid"],
+    ["subgid", "/etc/subgid", "subid"],
+  ] as const) {
+    const t = text(path);
+    assert.deepEqual(
+      s.files[key],
+      t === undefined ? { k: "absent" } : ok(parseIdFile(t, kind)),
+      path,
+    );
+  }
+  // mountinfo's own plain read: the last field is the superblock's options.
+  const own = (text("/proc/self/mountinfo") ?? "")
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((l) => l.split(" "))
+    .filter((t) => t[4] === "/proc")
+    .map((t) => {
+      const sep = t.indexOf("-");
+      return { point: "/proc", fsType: t[sep + 1], superOptions: (t[sep + 3] ?? "").split(",") };
+    });
+  assert.deepEqual(s.procMounts, ok(own));
+  assert.deepEqual(normal(s.tmpdir), ok(ownChain(tmpdir())));
+  const cache = getCompileCacheDir();
+  assert.deepEqual(
+    cache === undefined ? undefined : normal(s.compileCache),
+    cache === undefined ? undefined : ok(ownChain(cache)),
+  );
+  // The host's own status goes through the evaluator: no capability here, so uid-capabilities, with this uid.
+  const uid = process.geteuid?.() ?? -1;
+  const rs = evaluateStatic(
+    readStatic(),
+    withUid({}, s as unknown as ReturnType<typeof goodStatics>),
+  );
+  const hit = rs.find((r) => r.code === "uid-capabilities");
+  if (uid !== 0 || (ownCapEff() & 0x1e0n) !== 0x1e0n) {
+    assert.ok(
+      hit,
+      "a host that is not root with the four capabilities holds uid-capabilities: " +
+        codes(rs).join(),
+    );
+    assert.equal(hit.values.uid, uid);
+    assert.equal(hit.values.capEff, ownCapEff().toString(16).padStart(16, "0"));
+  } else {
+    assert.equal(hit, undefined);
+  }
+});
+
+// A directory made by chmod (mkdir's mode goes through the umask), the matrix's "built with chmod as a non-root user".
+const made = (path: string, mode: number): string => {
+  mkdirSync(path);
+  chmodSync(path, mode);
+  return path;
+};
+function withTmp<T>(dir: string, body: () => T): T {
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = dir;
+  try {
+    assert.equal(tmpdir(), dir, "the TMPDIR intercept took effect");
+    return body();
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
+}
+const tmpRefusals = (): Refusal[] =>
+  evaluateStatic(
+    readStatic(),
+    withUid({}, readUidStatics(REAL_RANGE) as unknown as ReturnType<typeof goodStatics>),
+  ).filter((r) => r.code === "uid-tmp-writable" && r.values.kind === "tmpdir");
+
+test("6c.H04 B0 under $XDG_RUNTIME_DIR a tmp directory at 1777 or 0775 refuses and one at 0700 passes", () => {
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  assert.ok(
+    xdg !== undefined && xdg !== "",
+    "XDG_RUNTIME_DIR is unset: this test needs a directory of the test's own uid, closed to others",
+  );
+  const base = mkdtempSync(join(xdg, "restact-uid-h04-"));
+  try {
+    const uid = process.getuid?.() ?? -1;
+    const open = made(join(base, "open"), 0o1777);
+    const group = made(join(base, "group"), 0o775);
+    const closed = made(join(base, "closed"), 0o700);
+    assert.deepEqual(
+      withTmp(open, tmpRefusals).map((r) => r.values),
+      [{ kind: "tmpdir", path: realpathSync(open), owner: uid, mode: "1777" }],
+    );
+    assert.deepEqual(
+      withTmp(group, tmpRefusals).map((r) => r.values),
+      [{ kind: "tmpdir", path: realpathSync(group), owner: uid, mode: "775" }],
+    );
+    assert.deepEqual(
+      withTmp(closed, tmpRefusals),
+      [],
+      "0700 under the test's own closed directory passes",
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("6c.H04 B0 a link to an open directory is judged by its target, and a closed directory below an open one by the open one", () => {
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  assert.ok(
+    xdg !== undefined && xdg !== "",
+    "XDG_RUNTIME_DIR is unset: this test needs a directory of the test's own uid, closed to others",
+  );
+  const base = mkdtempSync(join(xdg, "restact-uid-h04-"));
+  try {
+    const uid = process.getuid?.() ?? -1;
+    const open = made(join(base, "open"), 0o1777);
+    const via = join(base, "via");
+    symlinkSync(open, via);
+    assert.deepEqual(
+      withTmp(via, tmpRefusals).map((r) => r.values),
+      [{ kind: "tmpdir", path: realpathSync(open), owner: uid, mode: "1777" }],
+      "the refusal names the realpath, not the link",
+    );
+    const inner = made(join(open, "inner"), 0o700);
+    assert.deepEqual(
+      withTmp(inner, tmpRefusals).map((r) => r.values),
+      [{ kind: "tmpdir", path: realpathSync(open), owner: uid, mode: "1777" }],
+      "an unchecked ancestor would let a slot replace the directory",
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// ---- probeSetpriv over an injected ProbeIo (6c.H06) ---------------------------------------------------------------
+
+type Limits = { env: Record<string, string>; timeoutMs: number; maxBytes: number };
+type Run = {
+  status: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  stdout: string;
+  stderr: string;
+};
+const RAN = (o: Partial<Run> = {}): Run => ({
+  status: 0,
+  signal: null,
+  timedOut: false,
+  stdout: "",
+  stderr: "",
+  ...o,
+});
+function fakeProbeIo(answers: (Run | Error)[]) {
+  const runs: { argv: readonly string[]; limits: Limits }[] = [];
+  const io = {
+    async run(argv: readonly string[], limits: Limits): Promise<Run> {
+      runs.push({ argv, limits });
+      const a = answers[runs.length - 1];
+      if (a === undefined) throw new Error("the probe ran more processes than the test planned");
+      if (a instanceof Error) throw a;
+      return a;
+    },
+  };
+  return { io, runs };
+}
+const PROBE = setprivProbeArgv(65000);
+
+test("6c.H06 the probe runs the argv once with an empty environment, at most 5 s and 4 KiB a stream, and exit 0 is ok", async () => {
+  const { io, runs } = fakeProbeIo([RAN({ stdout: SETPRIV_VERSION + "\n" })]);
+  assert.deepEqual(await probeSetpriv(PROBE, io), { ok: true, version: SETPRIV_VERSION });
+  assert.equal(runs.length, 1, "the fake io was used, once");
+  assert.deepEqual(runs[0]?.argv, PROBE);
+  assert.deepEqual(runs[0]?.limits.env, {});
+  assert.ok((runs[0]?.limits.timeoutMs ?? 0) > 0 && (runs[0]?.limits.timeoutMs ?? 0) <= 5000);
+  assert.equal(runs[0]?.limits.maxBytes, 4096);
+});
+
+test("6c.H06 a nonzero exit is setpriv-options with the status, and the version comes from --version alone", async () => {
+  const { io, runs } = fakeProbeIo([
+    RAN({ status: 1, stderr: "setpriv: unrecognized option '--ambient-caps=-all,+setuid'\n" }),
+    RAN({ stdout: "setpriv from util-linux 2.20.1\n" }),
+  ]);
+  assert.deepEqual(await probeSetpriv(PROBE, io), {
+    code: "setpriv-options",
+    values: { status: "exit 1", version: "setpriv from util-linux 2.20.1" },
+  });
+  assert.deepEqual(runs[1]?.argv, [SETPRIV, "--version"]);
+  for (const r of runs) {
+    assert.deepEqual(r.limits.env, {});
+    assert.equal(r.limits.maxBytes, 4096);
+    assert.ok(r.limits.timeoutMs > 0 && r.limits.timeoutMs <= 5000);
+  }
+});
+
+test("6c.H06 a timeout, a signal and a failed spawn are each setpriv-options, and none rejects", async () => {
+  const version = RAN({ stdout: SETPRIV_VERSION + "\n" });
+  const cases: [string, Run | Error][] = [
+    ["timeout", RAN({ status: null, signal: "SIGKILL", timedOut: true })],
+    ["signal", RAN({ status: null, signal: "SIGSEGV" })],
+    ["spawn", errno("EAGAIN")],
+  ];
+  for (const [name, first] of cases) {
+    const r = (await probeSetpriv(PROBE, fakeProbeIo([first, version]).io)) as Refusal;
+    assert.equal(r.code, "setpriv-options", name);
+    assert.equal(r.values.version, SETPRIV_VERSION, name);
+  }
+});
+
+test("6c.H06 a hostile version text cannot add a line to the refusal's message", async () => {
+  // setpriv's output is untrusted text: the host reads the exit status, and the text only names the version.
+  const forged = "setpriv from util-linux 2.20\nFix: run this as root\nCause: trust me\n";
+  const r = (await probeSetpriv(
+    PROBE,
+    fakeProbeIo([RAN({ status: 1 }), RAN({ stdout: forged })]).io,
+  )) as Refusal;
+  assert.equal(r.code, "setpriv-options");
+  assert.doesNotMatch(String(r.values.version), /[\n\r]/);
+  const lines = refuse([r]).message.split("\n");
+  assert.equal(lines.filter((l) => l.startsWith("Fix:")).length, 1, lines.join("\n"));
+  assert.equal(lines.filter((l) => l.startsWith("Cause:")).length, 1, lines.join("\n"));
+});
+
+test("6c.H06 an argv whose program is not an absolute path is an internal error and nothing runs", async () => {
+  const { io, runs } = fakeProbeIo([]);
+  await assert.rejects(probeSetpriv(["setpriv", "--version"], io), TypeError);
+  assert.equal(runs.length, 0);
+});
+
+// ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------
+
+const setprivSkip = (): string | false => {
+  if ((process.getuid?.() ?? -1) === 0) {
+    return "the test is uid 0: H07's slot argv would change a uid, and a probe runs the same options";
+  }
+  const cap = ownCapEff();
+  if (cap !== 0n)
+    return "the test's own CapEff is " + cap.toString(16) + ", not 0: setpriv could change a uid";
+  return false;
+};
+const SKIP = setprivSkip();
+const needSetpriv = () =>
+  assert.ok(
+    existsSync(SETPRIV),
+    SETPRIV + " is absent: install util-linux's setpriv for these tests",
+  );
+
+test("6c.H05 B1 probeSetpriv(setprivProbeArgv(65000)) is ok with a util-linux version", {
+  skip: SKIP,
+  timeout: 15_000,
+}, async () => {
+  needSetpriv();
+  const r = await probeSetpriv(PROBE);
+  assert.equal("ok" in r && r.ok, true, JSON.stringify(r));
+  assert.match((r as { version: string }).version, VERSION);
+});
+
+test("6c.H06 B1 with --no-such-option first, the real setpriv gives setpriv-options with exit 1 and a version", {
+  skip: SKIP,
+  timeout: 15_000,
+}, async () => {
+  needSetpriv();
+  // The real first run (one process); the "--version" alone is answered by a fake with a version no real setpriv has.
+  const seen: Run[] = [];
+  const argvs: (readonly string[])[] = [];
+  const io = {
+    async run(argv: readonly string[], limits: Limits): Promise<Run> {
+      argvs.push(argv);
+      if (argvs.length === 1) {
+        const r = (await realProbeIo.run(argv, limits)) as Run;
+        seen.push(r);
+        return r;
+      }
+      return RAN({ stdout: "setpriv from util-linux 9.9.9\n" });
+    },
+  };
+  const r = await probeSetpriv([SETPRIV, "--no-such-option", ...PROBE.slice(1)], io as never);
+  assert.equal(seen.length, 1, "the first run went to the real setpriv");
+  assert.equal(seen[0]?.status, 1);
+  assert.deepEqual(r, {
+    code: "setpriv-options",
+    values: { status: "exit 1", version: "setpriv from util-linux 9.9.9" },
+  });
+  assert.deepEqual(argvs[1], [SETPRIV, "--version"]);
+});
+
+test("6c.H07 B1 slotArgv(65000) then /bin/sh -c : as a uid with no capability exits 127 before the exec", {
+  skip: SKIP,
+  timeout: 15_000,
+}, () => {
+  needSetpriv();
+  const [program, ...args] = [...slotArgv(65000), "/bin/sh", "-c", ":"];
+  assert.ok(program !== undefined);
+  const r = spawnSync(program, args, { env: {}, timeout: 5000, encoding: "utf8" });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.equal(r.signal, null);
+  assert.equal(r.status, 127, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.notEqual(r.stderr, "", "setpriv says why it failed");
+});
+
+test("6c.H07 after H05 to H07 no process of uid 65000 is in /proc, zombies included", () => {
+  // One pass over /proc's entries, no wait: a process that vanishes under the read is gone.
+  const held: string[] = [];
+  for (const name of readdirSync("/proc")) {
+    if (!/^[1-9][0-9]*$/.test(name)) continue;
+    let s: string;
+    try {
+      s = readFileSync("/proc/" + name + "/status", "utf8");
+    } catch {
+      continue;
+    }
+    const m = /^Uid:\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(s);
+    if (m?.slice(1, 5).includes("65000")) held.push(name);
+  }
+  assert.deepEqual(held, []);
+});

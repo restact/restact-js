@@ -440,10 +440,15 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       "OPT/FNCOND-ACCESSOR-01",
       "OPT/QINPUT-ACCESSOR-01",
     ]);
-    const failing = p.results.filter((r) => r.outcome === "FAIL").map((r) => r.id).sort();
+    const failing = p.results
+      .filter((r) => r.outcome === "FAIL")
+      .map((r) => r.id)
+      .sort();
     assert.deepEqual(failing, ["OPT/ACCESSOR-GET", "OPT/ACCESSOR-LIST"]);
     assert.deepEqual(failing, ACCESSOR_EXPECTED.map((e) => e.id).sort());
-    assert.ok(ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "stackumi/restactd#1976"));
+    assert.ok(
+      ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "stackumi/restactd#1976"),
+    );
     assert.equal(ACCESSOR_PASSES, 6);
     assert.equal(ACCESSOR_SKIPS, 0);
   });

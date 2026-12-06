@@ -1,11 +1,22 @@
 // The host side of the bubblewrap preset (ADR 0024 sections 7 and 8, slice 6b): the system layout, the user-namespace
 // sysctls, the launcher binary's kind and the option probe. Node-only, so it lives under src/node/ (ADR 0001).
 import { spawn } from "node:child_process";
-import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import type { HostUserns } from "../../process/bubblewrap.ts";
 import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { Reading } from "../../process/preconditions.ts";
+import { parseStat } from "../../process/procfs.ts";
+import {
+  END_EXIT_GRACE_MS,
+  END_POLL_MS,
+  END_WAIT_MS,
+  goneFrom,
+  judgeEnd,
+  type ProcEntry,
+  planEnd,
+} from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
+import type { LiveCanary } from "./proof.ts";
 import { read, realIo, type StaticIo } from "./readings.ts";
 
 const errnoOf = (e: unknown): string => {
@@ -286,4 +297,126 @@ export async function probeBubblewrap(
     code: "bwrap-options",
     values: { status, version: version === "" ? "unknown" : version },
   };
+}
+
+// ---- the end, init first -------------------------------------------------------------------------------------------
+
+type Found = Readonly<{ pid: number; startTime: bigint }>;
+
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+// The value of p, or undefined after ms; the timer is cleared on every path so it never outlives the call.
+async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<undefined>((r) => {
+        timer = setTimeout(() => r(undefined), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export type EndIo = Readonly<{ readStat?: (pid: number) => string }>;
+
+const readStatFile = (pid: number): string =>
+  readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+
+// The pid's entry as the stat text gives it: undefined when the entry is absent (ENOENT, ESRCH), an entry without a
+// start time for any other failed read or an unparseable text, which goneFrom does not take as absence.
+function statEntry(
+  pid: number,
+  read: (pid: number) => string,
+): { entry: ProcEntry | undefined; state?: string } {
+  try {
+    const st = parseStat(read(pid));
+    return st === undefined
+      ? { entry: { pid } }
+      : { entry: { pid, startTime: st.startTime }, state: st.state };
+  } catch (e) {
+    const code = errnoOf(e);
+    return code === "ENOENT" || code === "ESRCH" ? { entry: undefined } : { entry: { pid } };
+  }
+}
+
+// Resolves with the time the pid was seen gone (absent, or holding another start time), or undefined at the deadline.
+async function goneBy(
+  f: Found,
+  deadline: number,
+  read: (pid: number) => string,
+): Promise<number | undefined> {
+  for (;;) {
+    const { entry } = statEntry(f.pid, read);
+    if (goneFrom(entry === undefined ? [] : [entry], f.pid, f.startTime)) return Date.now();
+    if (Date.now() >= deadline) return undefined;
+    await sleepMs(END_POLL_MS);
+  }
+}
+
+/**
+ * Ends a bubblewrap sandbox by its init: SIGKILL to the init, whose death takes the pid namespace (Node included)
+ * with it and the outer after it. Then the outer's exit, the init gone and Node gone are each needed within
+ * END_WAIT_MS, by start time; past it the group is killed at END_WAIT_MS (ruling 7 of ADR 0024) and the end fails
+ * proof-end, with fallback true when that kill sent a signal. An outer that exited or was reaped first gets no signal
+ * at all: a pid read earlier may belong to someone else now.
+ */
+export async function endBubblewrap(
+  c: LiveCanary,
+  f: Readonly<{ node: Found; init: Found }>,
+  io: EndIo = {},
+): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
+  const read = io.readStat ?? readStatFile;
+  // The start time is read and the SIGKILL sent with no await between them. The outer can still reap the init in that
+  // gap; a pid reused there is the residual ADR 0024 section 8 names. The outer's exit promise settles up to 200 ms
+  // after its 'exit', so liveness is read from the reaped flag and the outer's own state, never from that promise.
+  const outer = statEntry(c.spawned.pid, read);
+  const outerAlive =
+    !c.spawned.reaped() &&
+    outer.entry !== undefined &&
+    outer.state !== undefined &&
+    outer.state !== "Z";
+  const init = statEntry(f.init.pid, read).entry;
+  const plan = planEnd({
+    outerExited: !outerAlive,
+    initStart: f.init.startTime,
+    ...(init?.startTime === undefined ? {} : { initStartNow: init.startTime }),
+  });
+  const sent = plan === "kill-init";
+  if (sent) {
+    try {
+      process.kill(f.init.pid, "SIGKILL");
+    } catch {
+      // Gone since the read; the waits below prove it.
+    }
+  }
+  const killedAtMs = Date.now();
+  const deadline = killedAtMs + END_WAIT_MS;
+  const exitSeen = c.spawned.exited.then((x) => x.atMs);
+  const [exitedByDeadline, goneAtMs, initGoneAtMs] = await Promise.all([
+    within(exitSeen, deadline - Date.now()),
+    goneBy(f.node, deadline, read),
+    goneBy(f.init, deadline, read),
+  ]);
+  // Anything not seen by END_WAIT_MS gets the group kill now; the grace below only waits longer for the exit's report.
+  const late =
+    exitedByDeadline === undefined || goneAtMs === undefined || initGoneAtMs === undefined;
+  const fallback = late ? c.spawned.killGroup() : false;
+  const exitedAtMs = exitedByDeadline ?? (await within(exitSeen, END_EXIT_GRACE_MS));
+  const refusal = judgeEnd({
+    killedAtMs,
+    ...(exitedAtMs === undefined ? {} : { exitedAtMs }),
+    ...(goneAtMs === undefined ? {} : { goneAtMs }),
+    pid: f.node.pid,
+    initPid: f.init.pid,
+    ...(initGoneAtMs === undefined ? {} : { initGoneAtMs }),
+    sent,
+  });
+  const taken = [exitedAtMs, goneAtMs, initGoneAtMs].map((t) =>
+    t === undefined ? END_WAIT_MS : Math.max(0, t - killedAtMs),
+  );
+  const ms = Math.max(0, ...taken);
+  return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
 }

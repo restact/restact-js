@@ -17,6 +17,9 @@ export const CANARY_HEADROOM_BYTES = 32 * MIB;
 export const CANARY_STEP_COST_BYTES = CANARY_STEP_BYTES + 4096;
 // How long a process has to exit, and to leave the host's /proc, after its group is killed.
 export const END_WAIT_MS = 1000;
+// The sandbox end's poll step and how long the outer's exit is awaited past END_WAIT_MS, for the report only.
+export const END_POLL_MS = 10;
+export const END_EXIT_GRACE_MS = 250;
 // Waits for a ping or report answer, and for a grow.
 export const ANSWER_MS = 10_000;
 export const GROW_MS = 30_000;
@@ -283,22 +286,43 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
 
 // Times are differences from the kill, on the host's own clock. An exit before the kill is a canary that ended by
 // itself, unless the process found for it outlives the kill: that one is a survivor, and the end check says so.
+//
+// With initPid (a bubblewrap sandbox) the init must also be gone within END_WAIT_MS of the kill: Node's exit alone
+// does not prove the sandbox's namespace is empty.
+//
+// sent false means no signal reached the sandbox, so the times are read against the call's own time: an end whose parts
+// all fall inside the window is a canary that ended by itself, and anything missing is judged by the order below.
+// sent absent is 6a's group kill.
 export function judgeEnd(e: {
   killedAtMs: number;
   exitedAtMs?: number;
   goneAtMs?: number;
   pid: number;
+  initPid?: number;
+  initGoneAtMs?: number;
+  sent?: boolean;
 }): Refusal | undefined {
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
+  const initEnd = (): Refusal | undefined =>
+    e.initPid !== undefined && !within(e.initGoneAtMs)
+      ? { code: "proof-end", values: { pid: e.initPid, waitMs: END_WAIT_MS, check: "init" } }
+      : undefined;
+  const lost: Refusal = {
+    code: "proof-canary-lost",
+    values: { canary: "end", status: "exited before the kill" },
+  };
+  if (e.sent === false && within(e.exitedAtMs) && within(e.goneAtMs) && initEnd() === undefined) {
+    return lost;
+  }
   if (e.exitedAtMs !== undefined && e.exitedAtMs < e.killedAtMs) {
     if (!within(e.goneAtMs)) {
       return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
     }
-    return {
-      code: "proof-canary-lost",
-      values: { canary: "end", status: "exited before the kill" },
-    };
+    // Something that outlives the end is the worse fact; a lost canary is one where everything is gone.
+    const init = initEnd();
+    if (init !== undefined) return init;
+    return lost;
   }
   if (!within(e.exitedAtMs)) {
     return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "exit" } };
@@ -306,7 +330,17 @@ export function judgeEnd(e: {
   if (!within(e.goneAtMs)) {
     return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
   }
-  return undefined;
+  return initEnd();
+}
+
+// The sandbox's end starts with the init's SIGKILL, and only for the init that was identified: the outer still running
+// and the init's start time unchanged. Anything else waits and signals nothing, since a reused pid is not ours to kill.
+export function planEnd(e: {
+  outerExited: boolean;
+  initStartNow?: bigint;
+  initStart: bigint;
+}): "kill-init" | "wait" {
+  return !e.outerExited && e.initStartNow === e.initStart ? "kill-init" : "wait";
 }
 
 const CPU_SECONDS = 300n;

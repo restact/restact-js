@@ -7,6 +7,7 @@ import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.
 import { putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY, outOk } from "./helpers.ts";
 import { put, putFn, putRaw } from "./invoke.helpers.ts";
+import { fRig, members, OWNER_WRITE, verbAt } from "./runsAsFrame.helpers.ts";
 
 const MCP = `${BASE}/mcp`;
 const PUBLIC = { read: ["public"] };
@@ -666,5 +667,25 @@ describe("mcp tools: the request deadline (#240)", () => {
       "verbs.list",
       rpc(r, "tools/call", { name: "list_verbs", arguments: {} }),
     );
+  });
+});
+
+describe("mcp tools: invoke_verb of a verb that runs as its owner (ADR 0038 section 11)", () => {
+  it("switches as an HTTP call does: bob's call writes what only alice may write", async () => {
+    const r = fRig({ mcp: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await verbAt(r, "a/b:v", [["set", "n", "x"]], { runs: true });
+    const out = await tool(r, "invoke_verb", { route: "a/b:v" }, "bob");
+    assert.equal(r.calls.length, 1, "the verb ran (the intercept fired)");
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    assert.equal((await members(r))?.n, "x");
+  });
+  it("control: without the opt-in the same call is refused bob's write", async () => {
+    const r = fRig({ mcp: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await verbAt(r, "a/b:v", [["set", "n", "x"]]);
+    await tool(r, "invoke_verb", { route: "a/b:v" }, "bob");
+    assert.equal(r.calls.length, 1);
+    assert.deepEqual(await members(r), {});
   });
 });

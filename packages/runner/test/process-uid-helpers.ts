@@ -1,4 +1,4 @@
-// Shared by the K2 tests of process-uid-helper.test.ts: the gate, the test's own reads of /proc and its own end.
+// Shared by the K tests of process-uid-helper.test.ts and process-uid-start.test.ts: the gate, the test's own reads of /proc and its own end.
 // The leftover check uses no code under test (its own /proc scan, read through parseStatus), so a broken helper cannot
 // hide a leftover process. Nothing here starts a process unless RESTACT_UID=1 is set, and no function here is ever
 // called outside a test that called needUid() first.

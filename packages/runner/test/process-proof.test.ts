@@ -879,7 +879,7 @@ describe("6b.R00 mergePpid takes the parent pid from the two files and trusts ne
 //    an absent time is an init still there at the deadline.
 //  - StaticInput.preset gains probe?: { ok: true; version: string } | Refusal, probeBubblewrap's result, which
 //    evaluateStatic adds to its list when it is a refusal.
-const planWith = (o: { size: number; maxProcesses: number; preset?: boolean }): ProofPlan =>
+const planWith = (o: { size: number; maxProcesses: number; preset?: "bubblewrap" }): ProofPlan =>
   planProof({ memoryLimitBytes: L, ...o });
 const allCanaries = (p: ProofPlan): readonly CanaryPlan[] => [
   p.control,
@@ -889,7 +889,7 @@ const allCanaries = (p: ProofPlan): readonly CanaryPlan[] => [
 ];
 
 describe("6b.R06 planProof with a preset adds one idle reap canary after the end canaries", () => {
-  const plan = planWith({ size: 2, maxProcesses: 3, preset: true });
+  const plan = planWith({ size: 2, maxProcesses: 3, preset: "bubblewrap" });
   test("size 2 and maxProcesses 3 plan 1 + 2 + 3 + 1 = 7 canaries, the last one the reap canary", () => {
     const all = allCanaries(plan);
     assert.equal(all.length, 7);
@@ -910,17 +910,15 @@ describe("6b.R06 planProof with a preset adds one idle reap canary after the end
     );
   });
   test("maxProcesses 4 at size 2 plans 1 + 2 + 4 + 1 = 8 canaries with one reap canary", () => {
-    const four = planWith({ size: 2, maxProcesses: 4, preset: true });
+    const four = planWith({ size: 2, maxProcesses: 4, preset: "bubblewrap" });
     assert.equal(allCanaries(four).length, 8);
     assert.equal(allCanaries(four).filter((c) => c.role === "reap").length, 1);
   });
   // Negative: a plan with no preset starts no reap canary, since step 5 needs an init.
-  test("preset false and an absent preset plan 1 + 2 + 3 = 6 canaries and no reap canary", () => {
-    for (const preset of [false, undefined]) {
-      const p = planWith({ size: 2, maxProcesses: 3, ...(preset === undefined ? {} : { preset }) });
-      assert.equal(p.reap, undefined);
-      assert.equal(allCanaries(p).length, 6);
-    }
+  test("an absent preset plans 1 + 2 + 3 = 6 canaries and no reap canary", () => {
+    const p = planWith({ size: 2, maxProcesses: 3 });
+    assert.equal(p.reap, undefined);
+    assert.equal(allCanaries(p).length, 6);
   });
 });
 

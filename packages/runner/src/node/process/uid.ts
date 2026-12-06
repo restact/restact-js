@@ -27,14 +27,12 @@ import {
 } from "../../process/uid.ts";
 import {
   type BinaryIo,
-  goneBy,
   type ProbeIo,
   probeRun,
   readBwrapBinary,
   realProbeIo,
-  sleepMs,
-  within as withinMs,
 } from "./bubblewrap.ts";
+import { goneBy, readStatFile, sleepMs, TIMED_OUT, within, withinOrUndefined } from "./end.ts";
 import type { LiveCanary } from "./proof.ts";
 import { errnoOf, read, realIo, type StaticIo } from "./readings.ts";
 import type { Spawned } from "./spawn.ts";
@@ -288,6 +286,9 @@ export function helperChild(
     throw new Error("restact: the helper did not start");
   }
   const group: number = pid;
+  // A write to an ended or destroyed stdin does not throw: Node emits 'error' on the stream, and with no listener that is an
+  // uncaught exception in the host. The kill's reply wait then ends with the helper's exit and becomes the kill's refusal.
+  stdin.on("error", () => {});
   // The first line only, cut at the bound; stderr is still drained after it so the child never blocks on a full pipe.
   let errLine = "";
   let errDone = false;
@@ -334,14 +335,8 @@ export function helperChild(
   return {
     pid,
     stdin: {
-      // A write to a helper that has died must not raise an unhandled stream error: the kill's reply wait then ends
-      // with the helper's exit and becomes the kill's refusal.
       write: (text) => {
-        try {
-          stdin.write(text);
-        } catch {
-          // The reply wait reports the dead helper.
-        }
+        stdin.write(text);
       },
       end: () => {
         stdin.end();
@@ -371,7 +366,7 @@ export function realHelperIo(): HelperIo {
       // A failed spawn (ENOENT, EACCES, EAGAIN, EMFILE) emits 'error' on the next tick; with no listener that is an
       // uncaught exception in the host. The listeners come before anything that can throw.
       proc.on("error", () => {});
-      for (const stream of [proc.stdin, proc.stdout, proc.stderr]) stream.on("error", () => {});
+      for (const stream of [proc.stdout, proc.stderr]) stream.on("error", () => {});
       return helperChild(proc, (pid, signal) => {
         process.kill(pid, signal);
       });
@@ -418,24 +413,6 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
     String(o.range.slots),
     o.id,
   ];
-}
-
-const TIMED_OUT = Symbol("timed out");
-// The value of p, or TIMED_OUT after ms; the timer is cleared either way so none outlives the call.
-async function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      p,
-      new Promise<typeof TIMED_OUT>((resolve) => {
-        timer = setTimeout(() => {
-          resolve(TIMED_OUT);
-        }, ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**
@@ -586,16 +563,20 @@ export async function startHelper(
 
 // ---- the end by the helper ----------------------------------------------------------------------------------------
 
-const readStatFile = (pid: number): string =>
-  readFileSync("/proc/" + String(pid) + "/stat", "utf8");
-
 // The pids in /proc holding an id from lo to hi in any of the eight uid and gid fields, zombies included. The host's own
 // reads decide absence, so a status that cannot be read and is not gone counts as a holder, and a /proc that cannot be
-// listed gives pid 0: both fail closed.
-export function holdersOfIds(lo: number, hi: number): readonly number[] {
-  let names: string[];
+// listed gives pid 0: both fail closed. The listing and the reads are seams for the tests.
+export type HoldersIo = Readonly<{
+  list?: () => readonly string[];
+  read?: (name: string) => string;
+}>;
+export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readonly number[] {
+  const list = io.list ?? (() => readdirSync("/proc"));
+  const readStatus =
+    io.read ?? ((name: string) => readFileSync("/proc/" + name + "/status", "utf8"));
+  let names: readonly string[];
   try {
-    names = readdirSync("/proc");
+    names = list();
   } catch {
     return [0];
   }
@@ -605,7 +586,7 @@ export function holdersOfIds(lo: number, hi: number): readonly number[] {
     const pid = Number(name);
     let status: Status | undefined;
     try {
-      status = parseStatus(readFileSync("/proc/" + name + "/status", "utf8"));
+      status = parseStatus(readStatus(name));
     } catch (e) {
       const code = errnoOf(e);
       if (code !== "ENOENT" && code !== "ESRCH") out.push(pid);
@@ -658,18 +639,26 @@ export async function endUid(
   const holders = io.holders ?? ((uid: number) => holdersOfIds(uid, uid));
   const killedAtMs = Date.now();
   const deadline = killedAtMs + END_WAIT_MS;
-  // The request goes out first and is not awaited: a slow or refusing helper must not move the window. It settles on its
-  // own bound inside the helper.
-  f.helper.kill(f.slot).then(
-    () => undefined,
-    () => undefined,
+  // The request goes out first and is not awaited here: a slow or refusing helper must not move the window. It settles on
+  // its own bound inside the helper.
+  const answered = f.helper.kill(f.slot).then(
+    (r) => !("code" in r),
+    () => false,
   );
   const exitSeen = c.spawned.exited.then(
     (x) => x.atMs,
     () => undefined,
   );
   let left: number | undefined;
+  // The id counts as clear only from a scan begun after the kill answered ok: a fork chain can outrun a scan taken before
+  // the helper's kill(-1) runs, and none outruns one taken after it. A refusal, a throw or no answer by the deadline leaves
+  // it unset, so the end fails after the group SIGKILL, whatever /proc shows; the answer alone passes nothing, the scan does.
   const clearBy = async (): Promise<number | undefined> => {
+    const ok = await withinOrUndefined(answered, deadline - Date.now());
+    if (ok !== true) {
+      await sleepMs(Math.max(0, deadline - Date.now()));
+      return undefined;
+    }
     for (;;) {
       const now = holdersNow(() => holders(f.uid));
       if (now.length === 0) return Date.now();
@@ -679,14 +668,15 @@ export async function endUid(
     }
   };
   const [exitedByDeadline, goneAtMs, uidClearAtMs] = await Promise.all([
-    withinMs(exitSeen, deadline - Date.now()),
+    withinOrUndefined(exitSeen, deadline - Date.now()),
     goneBy(f.node, deadline, read),
     clearBy(),
   ]);
   const late =
     exitedByDeadline === undefined || goneAtMs === undefined || uidClearAtMs === undefined;
-  if (late) c.spawned.killGroup();
-  const exitedAtMs = exitedByDeadline ?? (await withinMs(exitSeen, END_EXIT_GRACE_MS));
+  // True only when the group SIGKILL was sent: a canary already reaped is not signalled.
+  const fallback = late ? c.spawned.killGroup() : false;
+  const exitedAtMs = exitedByDeadline ?? (await withinOrUndefined(exitSeen, END_EXIT_GRACE_MS));
   const refusal = judgeEnd({
     killedAtMs,
     ...(exitedAtMs === undefined ? {} : { exitedAtMs }),
@@ -700,7 +690,7 @@ export async function endUid(
     t === undefined ? END_WAIT_MS : Math.max(0, t - killedAtMs),
   );
   const ms = Math.max(0, ...taken);
-  return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback: late };
+  return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
 }
 
 /**

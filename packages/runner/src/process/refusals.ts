@@ -967,13 +967,15 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "proof-end": {
     cause: (v) =>
-      "the process " +
-      val(v, "pid") +
-      " was not ended within " +
-      val(v, "waitMs") +
-      " ms: the check " +
-      val(v, "check") +
-      " failed",
+      v.check === "uid" && String(v.pid) === "0"
+        ? "the host could not list /proc, so it cannot show that no process holds the slot's id"
+        : "the process " +
+          val(v, "pid") +
+          " was not ended within " +
+          val(v, "waitMs") +
+          " ms: the check " +
+          val(v, "check") +
+          " failed",
     fix: () =>
       "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
     optOut: "none",

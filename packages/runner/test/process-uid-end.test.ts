@@ -1,5 +1,5 @@
 // Task 6c.5: the end by the helper (ADR 0024 sections 4 and 8, slice 6c). Ids 6c.E01 to 6c.E07 name the cases of the
-// design note; 6c.E08 to 6c.E18 are added here for what review of task 3 handed to this task. Each test name starts with
+// design note; 6c.E08 to 6c.E24 are added here. Each test name starts with
 // its id and class.
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
@@ -16,7 +16,7 @@
 //   reapUid(o: { helper; slots; range: { uidBase; slots }; spawned }, io?): Promise<{ refusal?; holders }>
 //                                                                                    (src/node/process/uid.ts)
 //
-// Ungated: 6c.E01 and 6c.E02 are pure; 6c.E08 to 6c.E18 call endUid and reapUid with stand-ins (a fake canary, a fake
+// Ungated: 6c.E01 and 6c.E02 are pure; 6c.E08 to 6c.E24 call endUid, reapUid and holdersOfIds with stand-ins (a fake canary, a fake
 // helper, a fake /proc reader) and start no process. The stand-in pid, 4194306, is above Linux's largest pid_max, and every
 // test here installs a recorder on process.kill that passes nothing through and asserts that it is in place, so no signal
 // leaves the test and a code path that signals by pid shows in the record. The longest stand-in test waits about 1.3 s.
@@ -35,12 +35,16 @@
 //  - judgeEnd's uid check runs only when uid is true, so 6a's and 6b's calls are unchanged. With uid true, a uidClearAtMs
 //    absent or more than END_WAIT_MS (1,000 ms) after the kill is proof-end with check "uid", waitMs 1000, and pid uidPid
 //    (the pid left) when given, else pid. The order of the checks is exit, gone, then uid: the first to fail names itself.
-//  - The helper's answer is not the verdict (note section 8). endUid waits for the spawned process's exit, the process gone
-//    by start time and the id clear of /proc, each within 1 s of the helper's kill line, whatever kill returned. A kill that
-//    returns ok while the canary stays is proof-end (6c.E08). A kill that returns a refusal while everything ends anyway is
-//    no refusal (6c.E10): the end is a fact the host read. A kill that returns a refusal while the canary stays is
-//    proof-end, never the helper's helper-start refusal, and the group SIGKILL (ruling 7) is sent at the 1 s mark, once
-//    (6c.E09 and K3's 6c.E07). The helper's refusal is the helper's own report: reapUid shows it (6c.E14 to 6c.E16).
+//  - The helper's answer never passes an end, and a missing or refusing answer fails it (note section 8). endUid waits for
+//    the spawned process's exit, the process gone by start time and the id clear of /proc, each within 1 s of the request.
+//    The id counts as clear only from a scan begun after the helper's kill answered ok: a fork chain can outrun a scan taken
+//    before the kill(-1) runs, and none outruns one taken after it. A refusal, a throw or no answer by the deadline leaves
+//    the id unset, which is proof-end (uid) after the group SIGKILL at 1 s, even when the canary ended and /proc is empty
+//    (6c.E10, 6c.E20). A kill that returns ok while the canary stays is proof-end (6c.E08). Holders empty from the start and
+//    a kill that answers ok at 300 ms is no refusal and takes at least 300 ms (6c.E19). A kill that returns a refusal while
+//    the canary stays is proof-end, never the helper's helper-start refusal, and the group SIGKILL (ruling 7) is sent at the
+//    1 s mark, once (6c.E09 and K3's 6c.E07). The helper's refusal is the helper's own report: reapUid shows it (6c.E14 to
+//    6c.E16). fallback is true only when that group SIGKILL was sent to a process not yet reaped.
 //  - endUid never closes the helper: one helper ends every slot of a pool and its close is reapAll's (6c.E09 counts 0).
 //  - endUid without a helper rejects with an Error whose message starts "restact: internal error: " and names the helper,
 //    and sends no signal (6c.E02): a uid canary that reaches its end without one is the proof's own fault, as a canary
@@ -389,7 +393,13 @@ test(
     const reap = await reapUidX();
     const a = world();
     const b = world();
-    const { helper, log } = standHelper({});
+    let closedAt = Infinity;
+    const { helper, log } = standHelper({
+      close: () => {
+        closedAt = Date.now();
+        return { ok: true };
+      },
+    });
     let asked: [number, number] | undefined;
     const { r, sent } = await recorded(() =>
       reap(
@@ -421,6 +431,10 @@ test(
       ["b", b],
     ] as const) {
       assert.ok(x.groupKillsAt.length >= 1, "the unreaped canary " + name + " got its group kill");
+      assert.ok(
+        (x.groupKillsAt[0] ?? 0) >= closedAt,
+        "the group kill of " + name + " comes after the close",
+      );
     }
     for (const k of sent)
       assert.ok(k.pid !== FAKE.pid, "no signal by the canary's own pid: " + show(sent));
@@ -471,7 +485,7 @@ test(
 );
 
 test(
-  "6c.E10 stand-in: the helper refuses the kill but the canary ends within 1 s anyway: no refusal, no group kill",
+  "6c.E10 stand-in: the helper refuses the kill, the canary ends and /proc is empty: proof-end (uid) after the group kill at 1 s",
   STAND_IN,
   async () => {
     const w = world();
@@ -481,16 +495,19 @@ test(
         return REFUSED;
       },
     });
-    const { r, ms } = await endWith(w, helper);
-    assert.equal(r.refusal, undefined, "the host read the end itself: " + show(r));
-    assert.equal(r.fallback, false);
-    assert.deepEqual(w.groupKillsAt, [], "no group kill");
-    assert.ok(ms < 900, "it did not wait for the window: " + String(ms) + " ms");
+    const t0 = Date.now();
+    const { r } = await endWith(w, helper);
+    assert.equal(r.refusal?.code, "proof-end", "a refused kill never passes an end: " + show(r));
+    assert.equal(valuesOf(r.refusal)["check"], "uid");
+    assert.equal(r.fallback, false, "the canary was reaped, so the group kill sent nothing");
+    assert.equal(w.groupKillsAt.length, 1, "the group kill is sent once");
+    const at = (w.groupKillsAt[0] ?? 0) - t0;
+    assert.ok(at >= 950 && at <= 1_200, "the group kill comes at about 1 s: " + String(at) + " ms");
   },
 );
 
 test(
-  "6c.E11 stand-in: exit and gone are seen, but a process still holds the slot's id after 1 s: proof-end (uid) naming it, group SIGKILL sent",
+  "6c.E11 stand-in: exit and gone are seen, but a process still holds the slot's id after 1 s: proof-end (uid) naming it, group kill called",
   STAND_IN,
   async () => {
     const w = world();
@@ -505,8 +522,8 @@ test(
     assert.equal(r.refusal?.code, "proof-end", show(r));
     assert.equal(valuesOf(r.refusal)["check"], "uid");
     assert.equal(String(valuesOf(r.refusal)["pid"]), "9001", "the pid left is named");
-    assert.equal(r.fallback, true);
-    assert.equal(w.groupKillsAt.length, 1);
+    assert.equal(r.fallback, false, "the canary was reaped, so the group kill sent nothing");
+    assert.equal(w.groupKillsAt.length, 1, "the group kill is called once");
   },
 );
 
@@ -560,7 +577,212 @@ test(
   },
 );
 
-// ---- 6c.E14 to 6c.E16: reapUid with a refusing helper (review of task 3) -----------------------------------------------------
+// ---- 6c.E19 to 6c.E24: the id is counted clear only after the kill answered; the readers' seams ----------------------------
+
+test(
+  "6c.E19 stand-in: /proc is empty from the start and the kill answers ok at 300 ms: no refusal, and the end took at least 300 ms",
+  STAND_IN,
+  async () => {
+    const w = world();
+    const { helper } = standHelper({
+      kill: async () => {
+        w.die();
+        await sleep(300);
+        return { ok: true };
+      },
+    });
+    const { r } = await endWith(w, helper);
+    assert.equal(r.refusal, undefined, show(r));
+    assert.equal(r.fallback, false);
+    assert.ok(r.ms >= 290, "no scan before the kill answered counts: " + String(r.ms) + " ms");
+    assert.deepEqual(w.groupKillsAt, []);
+  },
+);
+
+test(
+  "6c.E20 stand-in: the kill never answers, the canary ends and /proc is empty: proof-end (uid) after the group kill at 1 s",
+  STAND_IN,
+  async () => {
+    const w = world();
+    const { helper } = standHelper({
+      kill: () => {
+        w.die();
+        return NEVER;
+      },
+    });
+    const t0 = Date.now();
+    const { r } = await endWith(w, helper);
+    assert.equal(r.refusal?.code, "proof-end", "no answer fails the end: " + show(r));
+    assert.equal(valuesOf(r.refusal)["check"], "uid");
+    assert.equal(w.groupKillsAt.length, 1);
+    const at = (w.groupKillsAt[0] ?? 0) - t0;
+    assert.ok(at >= 950 && at <= 1_200, "the group kill comes at about 1 s: " + String(at) + " ms");
+  },
+);
+
+test(
+  "6c.E21 stand-in: the default holders read the real /proc, which holds this process's own uid: proof-end (uid)",
+  STAND_IN,
+  async () => {
+    const w = world();
+    const { helper } = standHelper({
+      kill: () => {
+        w.die();
+        return { ok: true };
+      },
+    });
+    const end = await endUidX();
+    const { r } = await recorded(() =>
+      end(
+        w.c,
+        { node: FAKE, slot: SLOT, uid: process.getuid?.() ?? 0, helper },
+        {
+          readStat: w.io.readStat,
+        },
+      ),
+    );
+    assert.equal(r.refusal?.code, "proof-end", show(r));
+    assert.equal(valuesOf(r.refusal)["check"], "uid");
+    assert.ok(Number(valuesOf(r.refusal)["pid"]) > 0, "a pid of the uid is named");
+  },
+);
+
+// A status text as the kernel writes it, with the given real, effective, saved and filesystem ids in each of Uid and Gid.
+const statusWith = (uids: string, gids: string): string =>
+  [
+    "Name:\tx",
+    "Pid:\t4243",
+    "PPid:\t1",
+    "Uid:\t" + uids,
+    "Gid:\t" + gids,
+    "Groups:\t ",
+    "NSpid:\t4243",
+    "Threads:\t1",
+    "CapInh:\t0000000000000000",
+    "CapPrm:\t0000000000000000",
+    "CapEff:\t0000000000000000",
+    "CapBnd:\t0000000000000000",
+    "CapAmb:\t0000000000000000",
+    "NoNewPrivs:\t0",
+    "",
+  ].join("\n");
+const errno = (code: string): never => {
+  throw Object.assign(new Error(code), { code });
+};
+
+test(
+  "6c.E22 pure: holdersOfIds counts an unreadable or unparseable status and an id in any of the eight fields, not a gone one",
+  UNGATED,
+  async () => {
+    const m = (await loadUid()) as unknown as {
+      holdersOfIds?: (
+        lo: number,
+        hi: number,
+        io?: { list?: () => readonly string[]; read?: (name: string) => string },
+      ) => readonly number[];
+    };
+    const holders = m.holdersOfIds;
+    if (typeof holders !== "function") assert.fail("holdersOfIds is not exported");
+    const OTHER = "1000\t1000\t1000\t1000";
+    const texts: Record<string, () => string> = {
+      "10": () => statusWith(OTHER, OTHER), // not in the range
+      "11": () => statusWith("1000\t1000\t1000\t5000", OTHER), // the filesystem uid
+      "12": () => statusWith(OTHER, "1000\t1000\t5000\t1000"), // the saved gid only
+      "13": () => errno("EACCES"), // cannot be read, not gone: a holder
+      "14": () => "garbage", // unparseable: a holder
+      "15": () => errno("ENOENT"), // gone
+      "16": () => errno("ESRCH"), // gone
+      "17": () => statusWith("4999\t4999\t4999\t4999", OTHER), // just below
+      "18": () => statusWith("5001\t5001\t5001\t5001", OTHER), // just above
+    };
+    const list = () => [...Object.keys(texts), "self", "0", "01", "x1"];
+    const read = (name: string) => {
+      const f = texts[name];
+      if (f === undefined) throw new Error("read of " + name);
+      return f();
+    };
+    assert.deepEqual(plain(holders(5000, 5000, { list, read })), [11, 12, 13, 14]);
+    assert.deepEqual(
+      plain(
+        holders(4999, 5001, {
+          list,
+          read,
+        }),
+      ),
+      [11, 12, 13, 14, 17, 18],
+    );
+    // A /proc that cannot be listed cannot show that nothing holds the id.
+    assert.deepEqual(
+      plain(
+        holders(5000, 5000, {
+          list: () => errno("EACCES"),
+          read,
+        }),
+      ),
+      [0],
+    );
+  },
+);
+
+test(
+  "6c.E23 pure: a proof-end (uid) naming pid 0 says the host could not list /proc, and one naming a pid keeps its text",
+  UNGATED,
+  async () => {
+    const { refusalText } = await import("../src/process/refusals.ts");
+    const none = refusalText({
+      code: "proof-end",
+      values: { pid: 0, waitMs: 1000, check: "uid" },
+    });
+    assert.ok(
+      none
+        .split("\n")
+        .includes(
+          "Cause: the host could not list /proc, so it cannot show that no process holds the slot's id.",
+        ),
+      none,
+    );
+    assert.ok(!none.includes("process 0"), none);
+    const some = refusalText({
+      code: "proof-end",
+      values: { pid: 9001, waitMs: 1000, check: "uid" },
+    });
+    assert.ok(some.includes("the process 9001 was not ended within 1000 ms"), some);
+    const gone = refusalText({
+      code: "proof-end",
+      values: { pid: 0, waitMs: 1000, check: "gone" },
+    });
+    assert.ok(
+      gone.includes("the process 0 was not ended"),
+      "only the uid check has the pid-0 reading: " + gone,
+    );
+  },
+);
+
+test(
+  "6c.E24 stand-in: a /proc that cannot be listed ends proof-end (uid) naming pid 0",
+  STAND_IN,
+  async () => {
+    const w = world();
+    const { helper } = standHelper({
+      kill: () => {
+        w.die();
+        return { ok: true };
+      },
+    });
+    const io: UidEndIo = {
+      readStat: w.io.readStat,
+      holders: () => {
+        throw new Error("EACCES");
+      },
+    };
+    const { r } = await endWith(w, helper, io);
+    assert.equal(r.refusal?.code, "proof-end", show(r));
+    assert.equal(valuesOf(r.refusal)["check"], "uid");
+    assert.equal(String(valuesOf(r.refusal)["pid"]), "0");
+  },
+);
+
+// ---- 6c.E14 to 6c.E16: reapUid with a refusing helper -----------------------------------------------------
 
 test(
   "6c.E14 stand-in: close refuses: the refusal is reported as the helper gave it, the range's holders are checked, the group SIGKILL still goes",

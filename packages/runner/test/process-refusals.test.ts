@@ -105,9 +105,10 @@ const textOf = (code: string) => refusalText(refusalOf(code));
 // A value as the Cause line shows it: a string through escapeAndCut (quotes or not), a number as decimal digits.
 const shown = (v: string | number | bigint) =>
   typeof v === "string" ? escapeAndCut(v).line.slice(1, -1) : String(v);
-// The nine codes of slice 6c (design note section 4). Eight carry the general opt-out line and uid-state the launcher
-// form, as the note's table has it.
-const UID_GENERAL = [
+// The nine codes of slice 6c (design note section 4). All nine carry the launcher form of the opt-out: the preset is a
+// launcher, `{ launcher: "uid", uncontained: true }` keeps it, so each code still fires there and its text names the
+// opt-out that clears the cause (the reason slice 6b decided for its own codes).
+const UID_LAUNCHER = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-options",
@@ -116,9 +117,9 @@ const UID_GENERAL = [
   "uid-tmp-writable",
   "helper-start",
   "uid-range-busy",
+  "uid-state",
 ];
-const UID_LAUNCHER = ["uid-state"];
-const UID_CODES = [...UID_GENERAL, ...UID_LAUNCHER];
+const UID_CODES = UID_LAUNCHER;
 // Nine codes offer the launcher opt-out: host-pid-one, the seven bwrap codes and proof-reap.
 // reach-dev-null-write offers none: the limit shell ends on it before any other step, in both modes, so `uncontained`
 // cannot clear it (ADR 0024 section 4; the design note's section 10).
@@ -1328,15 +1329,11 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     assert.match("Fix: run with --privileged.", BAD);
     assert.match("Fix: add CAP_SYS_ADMIN.", BAD);
   });
-  test("the opt-outs: eight carry the general line and uid-state the launcher form", () => {
+  test("the opt-outs: all nine carry the launcher form", () => {
     const optOut = (c: string) =>
       textOf(c)
         .split("\n")
         .filter((l) => l.startsWith("Opt-out: "));
-    for (const c of UID_GENERAL) {
-      assert.deepEqual(optOut(c), [expectedOptOut(c)], c);
-      assert.ok((optOut(c)[0] as string).startsWith("Opt-out: `uncontained: true`. Its cost: "), c);
-    }
     for (const c of UID_LAUNCHER) {
       assert.deepEqual(optOut(c), [expectedOptOut(c)], c);
       assert.ok(

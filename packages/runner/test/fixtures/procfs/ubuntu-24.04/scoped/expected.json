@@ -57,7 +57,17 @@
         "$big": "0"
       },
       "noNewPrivs": 0,
-      "nspid": [2200]
+      "nspid": [2200],
+      "groups": [0],
+      "capInh": {
+        "$big": "0"
+      },
+      "capBnd": {
+        "$big": "2199023255551"
+      },
+      "capAmb": {
+        "$big": "0"
+      }
     },
     "pid1": {
       "pid": 1,
@@ -72,7 +82,17 @@
         "$big": "2199023255551"
       },
       "noNewPrivs": 0,
-      "nspid": [1]
+      "nspid": [1],
+      "groups": [],
+      "capInh": {
+        "$big": "0"
+      },
+      "capBnd": {
+        "$big": "2199023255551"
+      },
+      "capAmb": {
+        "$big": "0"
+      }
     }
   },
   "stat": {

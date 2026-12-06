@@ -616,8 +616,9 @@ const samples: Sample[] = [
     nul: `${rec(same, "self-status")}Junk:\t\0x\n`,
     cr: rec(same, "self-status").replace(/^Pid:\t(\d+)/m, "Pid:\t$1\r"),
     crlf: true,
+    longUnread: rec(same, "self-status") + junkLine("Junk:\t", 5000),
     // The shape of a user with 1,000 supplementary groups.
-    longUnread: `${rec(same, "self-status")}Groups:\t${"1000 ".repeat(1000)}\n`,
+    longRead: rec(same, "self-status").replace(/^Groups:.*$/m, `Groups:\t${"1000 ".repeat(1000)}`),
   },
   {
     name: "parseStat",
@@ -758,9 +759,13 @@ test("6a.P18 keys named like Object.prototype members in the text change nothing
   );
   assert.ok(status);
   assert.deepStrictEqual(Object.keys(status).sort(), [
+    "capAmb",
+    "capBnd",
     "capEff",
+    "capInh",
     "capPrm",
     "gid",
+    "groups",
     "noNewPrivs",
     "nspid",
     "pid",

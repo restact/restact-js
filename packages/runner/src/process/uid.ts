@@ -2,7 +2,7 @@
 // judgements of the host, the id range, /proc's mount options, the tmp chains, the processes of the range and a
 // process's ids. Nothing here starts a process or reads a file, and no node: module is imported, so the module loads on
 // every runtime. No argv names uid 0, and the range check also refuses an id that an account is named by (setpriv
-// reads --reuid as an account name before a number; judgeRange refuses an id that an account is named by).
+// reads --reuid as an account name before a number).
 import type { IdRange, Mount, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 
@@ -18,7 +18,8 @@ const MAX_SLOT_ID = MAX_ID - 1;
 
 const restactError = (msg: string): TypeError => new TypeError("restact: " + msg);
 
-// A uid is a whole number from 1 to 4294967294, so that no argv names root or the invalid id.
+// A uid is a whole number from 1 to 4294967294, so that no argv names root or the invalid id; judgeRange refuses an id
+// that an account is named by.
 function checkUid(uid: unknown): number {
   if (typeof uid !== "number" || !Number.isInteger(uid) || uid < 1 || uid > MAX_SLOT_ID) {
     throw restactError("a slot or helper uid is a whole number from 1 to 4294967294");
@@ -188,12 +189,12 @@ export function judgeRange(
 
 export type ProcMount = Pick<Mount, "point" | "fsType"> & { superOptions: readonly string[] };
 
-// hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. A later mount at
-// /proc covers an earlier one, so the last entry there must be proc; with none, there is nothing to read the range's
-// processes from, and that refuses too. Every proc entry at /proc is checked for hidepid.
+// hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. Every mount at
+// /proc is a proc file system, because the list's order does not say which one is on top; with none, there is nothing
+// to read the range's processes from, and that refuses too. Every proc entry at /proc is checked for hidepid.
 export function judgeProcMount(mounts: readonly ProcMount[]): Refusal | undefined {
   const at = mounts.filter((m) => m.point === "/proc");
-  if (at.at(-1)?.fsType !== "proc") {
+  if (at.length === 0 || at.some((m) => m.fsType !== "proc")) {
     return { code: "uid-proc-hidden", values: { option: "no /proc mount" } };
   }
   for (const m of at) {
@@ -210,13 +211,17 @@ export function judgeProcMount(mounts: readonly ProcMount[]): Refusal | undefine
 export type ChainLink = { path: string; uid: number; mode: number };
 
 // The chain runs from the directory up to "/", each entry the parent of the one before, and one that is empty, stops
-// short of "/" or has a gap throws: an unchecked ancestor would pass. A slot uid must not be able to write the directory or replace any directory above it: the owner must be
-// the host or root (an overflow owner is neither), and no group or other write bit.
+// short of "/", starts at a relative path or has a gap throws: an unchecked ancestor would pass. A slot uid must not be
+// able to write the directory or replace any directory above it: the owner must be the host or root (an overflow owner
+// is neither), and no group or other write bit.
 export function judgeSlotWritable(
   kind: "tmpdir" | "compile-cache",
   chain: readonly ChainLink[],
   hostUid: number,
 ): Refusal | undefined {
+  if (chain[0] !== undefined && !chain[0].path.startsWith("/")) {
+    throw restactError("the chain of " + kind + " names each directory up to /");
+  }
   for (const [i, l] of chain.entries()) {
     const below = chain[i - 1];
     if (

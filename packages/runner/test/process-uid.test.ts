@@ -15,18 +15,18 @@
 //  4. parseStatus gains capInh, capBnd, capAmb (bigint) and groups (number[]); each missing line is undefined overall.
 //     Groups is the kernel's text: "Groups:\t" then each id followed by one space.
 //  5. judgeRange(range, maps, files): range is { uidBase, slots } with the ids uidBase to uidBase + slots, the last the
-//     spare; uidBase is from 1, slots is from 0 to 1024, and any other value throws. maps is { uid, gid } as parseIdMap gives them (an id is mapped when inside <= id < inside + count). files is
-//     { passwd, group, subuid, subgid } spans. It returns one uid-range refusal per bad id, in id order, naming the
-//     first failing place of: "uid_map", "gid_map", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
+//     spare; uidBase is from 1, slots is from 0 to 1024, and any other value throws. maps is { uid, gid } as parseIdMap
+//     gives them (an id is mapped when inside <= id < inside + count). files is { passwd, group, subuid, subgid } spans.
+//     It returns one uid-range refusal per bad id, in id order, naming the first failing place of: "uid_map", "gid_map", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
 //     with an id past 4294967294 gives one refusal instead, naming the first such id with the place "past 4294967294".
-//  6. judgeProcMount takes { point, fsType, superOptions } entries: hidepid is a superblock option, which mountinfo prints
-//     after the file system type. Only entries at "/proc" count: the last must be a proc file system, else the option is
-//     "no /proc mount", and hidepid is judged on every proc entry there.
+//  6. judgeProcMount takes { point, fsType, superOptions } entries: hidepid is a superblock option, which
+//     mountinfo prints after the file system type. Only entries at "/proc" count: every one must be a proc file
+//     system, else the option is "no /proc mount", and hidepid is judged on every proc entry there.
 //  7. judgeSlotWritable(kind, chain, hostUid): kind is "tmpdir" or "compile-cache"; chain runs from the directory up to
 //     "/" as { path, uid, mode } with mode the permission bits alone (0o1777). It names the first entry at fault: an owner
 //     that is neither hostUid nor 0 (an overflow owner, 65534, included) or a mode with a group or other write bit.
 //     The refusal's values are kind, path, owner (a number) and mode (octal digits, "1777"). A chain that is empty, stops
-//     short of "/" or has a gap (an entry that is not the parent of the one before) throws.
+//     short of "/", starts at a relative path or has a gap (an entry that is not the parent of the one before) throws.
 //  8. judgeRangeBusy(entries, ids, helperPid?): entries are { pid, uid, gid } with the four ids each, or { pid,
 //     unreadable }; ids lists the range with the spare last. The refusal's ids and pids are comma-joined, pids and ids
 //     ascending; an unreadable entry counts as busy and puts "unreadable" in ids. An empty ids list throws.
@@ -303,6 +303,13 @@ describe("6c.A04 parseIdFile over sample Debian and Ubuntu texts", () => {
     assert.deepStrictEqual(parseIdFile(" 2001:x:0:0::/root:/bin/sh\n", "passwd"), one(0, 0, 2001));
     assert.deepStrictEqual(parseIdFile("\t2001:x:0:\n", "group"), one(0, 2001));
     assert.deepStrictEqual(parseIdFile("  # note\n", "passwd"), []);
+    for (const ws of ["\v", "\f", "\r"]) {
+      assert.deepStrictEqual(
+        parseIdFile(ws + "2001:x:0:0::/root:/bin/sh\n", "passwd"),
+        one(0, 0, 2001),
+        JSON.stringify(ws),
+      );
+    }
   });
   test("a passwd line with six fields, or a gid that is not decimal, is malformed", () => {
     assert.equal(parseIdFile("daemon:x:1:1:daemon:/usr/sbin\n", "passwd"), undefined);
@@ -489,11 +496,13 @@ describe("6c.A06 judgeProcMount", () => {
     const tmpfs: ProcMount = { point: "/proc", fsType: "tmpfs", superOptions: ["rw"] };
     assert.deepStrictEqual(plain(judgeProcMount([tmpfs])), want);
   });
-  // Negative: a later mount at /proc covers the proc mount, so the last entry at /proc decides the file system type.
-  test("a proc mount covered by a later mount at /proc refuses", () => {
+  // Negative: the list's order does not say which mount is on top, so every mount at /proc must be proc.
+  test("a mount at /proc of another file system type refuses in either order", () => {
     const tmpfs: ProcMount = { point: "/proc", fsType: "tmpfs", superOptions: ["rw"] };
     assert.deepStrictEqual(plain(judgeProcMount([proc("rw"), tmpfs])), refusal("no /proc mount"));
-    assert.equal(judgeProcMount([tmpfs, proc("rw")]), undefined);
+    assert.deepStrictEqual(plain(judgeProcMount([tmpfs, proc("rw")])), refusal("no /proc mount"));
+    assert.equal(judgeProcMount([proc("rw")]), undefined);
+    assert.equal(judgeProcMount([proc("rw"), proc("rw")]), undefined);
     assert.deepStrictEqual(
       plain(judgeProcMount([proc("rw", "hidepid=2"), proc("rw")])),
       refusal("hidepid=2"),
@@ -627,6 +636,14 @@ describe("6c.A07 judgeSlotWritable", () => {
       { path: "/", uid: 0, mode: 0o755 },
     ];
     assert.throws(() => judgeSlotWritable("tmpdir", sibling, 1000), restactError);
+  });
+  // Negative: a relative first path has no parent chain to check, so it throws.
+  test("a chain that starts at a relative path throws", () => {
+    const relative = [
+      { path: "a", uid: 1000, mode: 0o700 },
+      { path: "/", uid: 0, mode: 0o755 },
+    ];
+    assert.throws(() => judgeSlotWritable("tmpdir", relative, 1000), restactError);
   });
   test("a fault found before the chain ends short is still the refusal", () => {
     const chain = [{ path: "/d", uid: 1000, mode: 0o777 }];

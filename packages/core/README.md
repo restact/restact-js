@@ -25,7 +25,8 @@ bind, and `object-data-access`, `object-cas` and `object-remove` under the full 
 granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
-option; `invocation-write-scope` always (see [Write scope](#write-scope)); `caller-identity`, `identity-subject-kind`
+option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see
+[Presentation verbs](#presentation-verbs)); `caller-identity`, `identity-subject-kind`
 and `caller-groups` with the [`identity`](#caller-identity) option, `identity-real` with `discloseRealIdentity`, and
 `object-set-subject` with the `identity` option under the full tier; `secrets-management` with the `secrets` option;
 nothing the core refuses),
@@ -50,9 +51,11 @@ A discovery entry for a verb the caller wholly owns, with the token advertised:
 
 `ownedByCaller` is `true` when the caller owns the verb, the owner made the latest code write, and the owner made the
 latest declarations write. A code or declarations write by another principal, or an anonymous write, makes it `false`.
-A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only. A policy write
-does not count, and the anonymous caller always reads `false`. The writers are recorded on create and deploy, and a
-code-only PUT records the code writer alone; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
+A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only, and a code
+PUT by anyone else that changes a derived declaration (a component's imports, a script's dropped memory limit) leaves
+the declarations writer unset. A policy write does not count, and the anonymous caller always reads `false`. The
+writers are recorded on create and deploy, and a code-only PUT records the code writer and keeps the declarations writer
+unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
 With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry carries the member beside `route` and
 `verb`. Without it, the member is absent.
 
@@ -116,6 +119,77 @@ Once the deadline has passed the core makes no further store write for the reque
 back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called
 `core.fetch`, such as Express's `express.raw`, is read outside the deadline.
 
+## Admission
+
+The core bounds how many verb calls, and how many bytes they hold, each caller may have at once. Without a bound one
+caller could hold every executor while every other caller's calls queued until their deadlines. The option is on by
+default and `false` turns it off:
+
+```ts
+createCore({
+  // ...
+  admission: {
+    maxBytes: 268435456, // the server's total, 256 MiB
+    caller: { calls: 8, bytes: 67108864 }, // one verified caller, 64 MiB
+    anonymous: { calls: 8, bytes: 134217728 }, // all anonymous callers together, 128 MiB
+  },
+});
+```
+
+`calls` is the verb calls a caller holds at once, composed calls included; `bytes` is what they hold; `maxBytes` is
+the server's total. A member left out takes the figure above. Every figure is a whole number, `calls` is at least 1 and
+each byte figure at least 16 MiB. A wrong type throws a `TypeError` and a number out of range a `RangeError`, and so
+does a `caller.bytes` or `anonymous.bytes` above `maxBytes`.
+
+A call is charged to its root caller's verified subject, whoever owns the verb and however deep the call sits in a tree;
+anonymous callers share one bucket. The bucket applies only when a principal provider is configured: on an open host
+there are no callers to tell apart, so only `maxBytes` counts. A call holds one slot from the moment it is admitted until
+it settles. It also holds its input, and a component its artifact too. Outputs, object values and log lines are not
+counted, and object reads and writes are not admitted.
+
+A signed webhook delivery is charged twice. Its body read is charged to the sender, which is the anonymous bucket since
+providers send no credential, and the read is admitted before its first byte, after the `Content-Length` bound of
+step 1. Once the signature verifies, its run is charged to the verb owner's webhook account, a key apart from the
+owner's own with a share of a caller's size, in a tree of its own, which the verified bytes enter before the replay
+claim, and the read's slot is then released. A delivery refused before that holds a slot of the bucket only until its
+answer and spends nothing of the owner's. A refusal at the webhook account's limit is `429` `quota` naming that account,
+or `503` when the server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a
+resend later runs. The delivery's composed calls charge the webhook account as any tree's charge its key, and the run
+keeps the anonymous principal's authority. The owner's own calls and its deliveries' runs count against separate shares,
+so a burst of deliveries is refused `429` at the webhook share and never refuses the owner's own calls at the owner's
+share. Both still draw on the shared `maxBytes` and the executor queue. The owner writes the signing key, so an
+identified principal that deploys a verify-gated verb can hold both shares at once, twice a caller's calls and bytes.
+
+A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
+is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component
+is charged to the call that leads it, for the component's size while the build runs, and to no call that waits on it.
+
+| Situation                                                      | Answer                                                                    |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| a caller is at its `calls` or `bytes`                          | `429` `quota`, "nothing ran", `Retry-After: 1`                            |
+| the server is at `maxBytes`                                    | `503` `unavailable`, "nothing ran", `Retry-After: 1`                      |
+| a call that cannot fit its share or `maxBytes`, even when idle | `413` `payload-too-large`, "nothing ran", no `Retry-After`                |
+| a composed call past the limit                                 | the parent gets `quota` or `unavailable`; see [Composition](#composition) |
+
+The refusal comes at once, with no queue, before the request body is read, and after the refusals that run nothing
+(`404`, `403`, `405`, `501` and the anonymous `401`). A declared `Content-Length` that cannot fit is refused unread;
+a body with none is charged as it arrives and the read stops at the first chunk that does not fit. A caller over both
+limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
+`detail` is the signal. The details name no principal and no figure.
+
+**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each key that may
+run at once, plus 1. The anonymous bucket and a `w:` webhook account each count as a key on a host with a principal
+provider, and an owner that signs its own deliveries holds both its own key and one. At the defaults that is 17 for one
+identified caller beside anonymous callers, and 25 for two or for one that also receives deliveries. `maxWorkers`, or
+`maxProcesses` for the process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds
+what a caller may hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold
+every running place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A
+host with `admission: false` sizes at about 8 per concurrent tree.
+
+The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
+bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core
+frees each slot itself when its frame settles, and as a backstop 2 s after the request deadline, whatever a runner does.
+
 ## Trusted verbs
 
 A runner that does not report `preempts: true` cannot end a verb that is inside a native builtin call when the deadline
@@ -142,9 +216,10 @@ and frame buffers come on top); the [runner README](../runner/README.md#the-memo
 and ADR 0015 section 5 the reasoning.
 
 The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. A Dynamic Workers driver that preempts on hosted Cloudflare is planned
-([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
-[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. The
+control. The Dynamic Workers driver for hosted Cloudflare
+([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md),
+[#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
+`preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`. The
 rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
 `trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
@@ -263,6 +338,8 @@ A stored record can come from another host, so every rule fails closed. A `grant
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
 value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
 `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
+Setting `webhooks` accepts the `verify` deploy parameters, but a verify-gated verb stays `501` and out of discovery
+until the delivery pipeline is advertised (see [Webhook verification](#webhook-verification)).
 A record whose `declarations` is null or not an object is malformed: `500` `internal` for a caller with authority, before
 the two `501` holds; one whose `lang` and `imports` disagree is `500` after them. A record whose header getter throws is
 a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them
@@ -270,7 +347,7 @@ answers `500` or `503`, and a deploy whose `calls` names one is refused with the
 does not reject on either. Invocation and a write-policy change on a record with a throwing getter answer `503`.
 
 A redeploy (`POST /v1/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
-carries `verify` is `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
+carries `verify` is, on a core without `webhooks`, `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
 every authority decision (write policy, strict binding), so a caller refused earlier learns nothing of the record. A
 record whose declarations cannot be read answers `503` `unavailable`. A redeploy or code replacement over a record whose
 `declarations` is null or not an object proceeds, since it cannot carry `verify`. The redeploy writes the new
@@ -809,6 +886,16 @@ new verb, which is born with `read: public`, `execute: public`, `write: owner`. 
 existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
 `exec` from anyone else is `400`.
 
+### Presentation verbs
+
+A verb whose declared `produces` has the essence `application/vnd.restact.ui+json` (case and parameters ignored), whose
+stored kind is `function` and whose name is not an accessor or lifecycle-hook name, carries `"role": "view"` in its
+discovery entry, which `meta` and the MCP verb listing share. The role is computed; a stored `role` is never shown. A
+stored `kind=action` record with that `produces`, however it came to be stored, gets no role. The core serves the
+verb's output as any other `produces` and ships no renderer. A deploy of kind `action`, named or by default, whose
+`produces` or any `http_produces` entry has that essence is `400` `invalid-input` naming the parameter that carried
+it, and nothing is stored. An HTTP verb keeps its deployed kind, so an HTTP action is refused too.
+
 ### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
@@ -832,7 +919,7 @@ at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel, or a memory limit below 1 MiB, or below 24 MiB on a runner without `heapCap`: that is `501`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
-carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`; source
+carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
 the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed
@@ -1168,8 +1255,12 @@ own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server 
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
 stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
-receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
-concurrent tree.
+receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size the pool's `size` and `maxWorkers` as [Admission](#admission) says.
+
+Every frame of a tree counts as one call against its root caller's `calls` limit, so a `calls` below 8 caps the depth
+of a chain: with `calls: 4`, a chain whose fifth frame is called gets `429` (`quota`) at that frame, where the depth
+limit of 8 would answer `508` only at a ninth. The refusal reaches the parent as a catchable `quota`; a parent that
+passes it up answers `429` with "the verb may have written" and no `Retry-After`.
 
 `core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
 
@@ -1220,8 +1311,8 @@ curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
 
 Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
 below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is
-a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; the core never advertises it, and
-a redeploy or code replacement of such a record is `501` too. `httpVerb` in discovery and `meta` is what the frame
+a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; a core without `webhooks` never advertises it, and
+a redeploy or code replacement of such a record is `501` too (while `webhooks` is unset). `httpVerb` in discovery and `meta` is what the frame
 enforces: a stored redirect grant that is not one of the three shows `none`. On a host without `httpVerbs`, `meta` omits
 `httpVerb`.
 `createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
@@ -1420,6 +1511,132 @@ which the host's backend sweeps. So can a store write that throws or runs past t
 in the backend): the request answers `503` or `504` while the write may still land. The rules are in
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
+## Webhook verification
+
+```ts
+const core = createCore({
+  // ...
+  httpVerbs: {},
+  secrets: { mounts: ["ws/{id}/secrets/{id}"], backend },
+  webhooks: { ledger: store.ledger }, // a durable RequestLedger
+});
+```
+
+`webhooks` turns on the deploy parameters `verify` and `verify_secret`, which declare a verb as a signed-delivery receiver.
+The core then advertises `webhook-verification` and `service.httpVerbs.webhookSchemes` (the four schemes, sorted), lists
+a gated verb in discovery and `list_verbs` with `verify: { scheme }`, and serves deliveries. Without the option a gated
+verb answers `501` and is not listed.
+
+Options:
+
+- `ledger`: a [request ledger](#the-request-ledger) whose `durable` is `true`. `memoryLedger()` is refused, since a
+  replay record a restart forgets would run a captured delivery again.
+- `maxBytes`: an integer from 1 to 12 MiB (the default) for the content a delivery may carry.
+- `deliveriesPerDay`: a safe integer of at least 1 (default 65536), the owner's account of deliveries per UTC day.
+- `caps`: the caps of a delivery's ledger claim, checked like `idempotency.caps` (a plain object; members `ownerCount`,
+  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 1048576 and
+  256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
+  and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
+  refuse one.
+- `audit`: a function that receives the record of each refusal that carries a listed reason (see [Audit](#audit)).
+- A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
+
+A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
+read of a key stays `503`.
+
+`createCore` throws a `TypeError` naming the cause when `webhooks` is not an object, `httpVerbs` or `secrets` is absent,
+the ledger is missing or not durable, or a member is out of range.
+
+Deploy parameters, recognized only while `webhooks` is set (otherwise they are `400` unrecognized parameters):
+`verify=<github|slack|standard-webhooks|stripe>` with `verify_secret=<reference>`, or `verify=none` to clear the gate.
+The reference may be written with or without its leading `/`; it is stored with it.
+A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
+
+1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
+   route, `redirects` is `none`, `exec` is `public` (the signature check is the sender's authentication), the deployer is
+   not anonymous, and the scheme is one the core implements.
+2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
+3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
+   `verify=none`.
+4. `403` with the first that applies: `secret-not-mount` (the reference is not under a mount), `secret-denied` (the
+   deployer may not read it, or it does not exist), `secret-not-bound` (the reference's `verifiers` member does not list
+   this route and the deployer) or `secret-too-short` (the key is under 16 bytes, or a `standard-webhooks` key that does
+   not decode). A secrets backend that fails is `503` and nothing deploys, and so does a reference whose stored `$policy`
+   does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
+
+A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration and checks items 1 and 4 again,
+so an owner who removes the route from `verifiers` stops the next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
+When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
+The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
+declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.
+A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside visible ASCII, space and tab
+(`0x20` to `0x7e` and `0x09`) is `malformed-header`, wherever it appears, ignored elements included.
+`meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
+while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
+
+### Deliveries
+
+A `POST` to a gated verb's own route passes these steps in order, after the method checks, and a refusal at one step
+reaches none after it. Under [admission](#admission) the body read is charged to the sender's bucket from after
+step 1's length check, and the run to the verb owner from after step 6:
+
+1. Size: a `Content-Length` over `maxBytes`, or a body that passes it while read, is `413`.
+2. Route: a path other than the record's own pattern is `403` `forbidden`, "this verb accepts only signed deliveries at
+   its own route".
+3. The execute policy and the checks that follow authority on any verb (`500`, `501`). A scheme field the verb declares in
+   `request_headers` is judged by name here but its value at step 4, so a bad byte is `malformed-header`, not `400`.
+4. The scheme's fields: `403` `signature-invalid` with `missing-header`, `malformed-header`, `stale-timestamp` or
+   `future-timestamp`.
+5. The key: one `503` `unavailable` for every cause on the receiver's side.
+6. The signature: `403` `signature-invalid`, "does not match".
+7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
+   the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
+   `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+   Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim taken.
+8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
+9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes.
+   `Idempotency-Key` is never read.
+
+The claim is accepted when the verb answered below `400` and its writes committed, and released when no write can have
+landed (an error return, a status of `400` or more, a trap, a limit, or a commit refused before its first store write), so
+the sender's retry runs again. Where a write may have landed and the commit did not complete, it is accepted, and a
+redelivery is answered as a replay. A verified delivery runs as the anonymous caller and relaxes nothing, so on a host
+with authentication configured its verb may not write objects: the write is refused `401` `unauthorized`, as an
+anonymous caller's is, and the claim is released. Where no authentication is configured, the object's `$policy` decides
+what the anonymous principal may write.
+
+A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
+`invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
+an earlier step refuses first.
+
+### Audit
+
+A refusal that carries one of the reasons below produces one record, `{ route, scheme, reason }`: the verb's route as
+stored (`<pattern>:<verb>`), its scheme (`unknown` when the stored `verify` member cannot be read) and one reason:
+
+- `too-large`, `wrong-route`, `missing-header`, `malformed-header`, `stale-timestamp`, `future-timestamp`: steps 1, 2
+  and 4.
+- `owner-changed`, `not-bound`, `secret-denied`, `secret-unavailable`, `key-too-short`: the key at step 5. A `not-bound`
+  for a verb whose stored `verify` member cannot be read has scheme `unknown` and comes before step 1.
+- `mismatch`, or `rate-limited` for a mismatch within 10 seconds of a key refresh, or of a mismatch under a key just
+  read (a first load whose own delivery verified starts no window): step 6.
+- `replay`, `in-flight`, `guard-full`, `quota`: steps 7 and 8.
+
+An accepted delivery is not audited. Nor are the answers that have no listed reason, among them an admission refusal, a
+body that could not be read, a request timeout, a ledger or charge store failure, a wrong method, step 3's refusals (the
+execute policy and the `400`, `500`, `501` and `503` checks that follow it) and the `403` of a composed call or
+`core.invoke`. An operator who alerts on the hook has to watch those elsewhere. The record never holds a key, a
+signature, the key's length or a body, and neither does a response or a console line.
+
+With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
+is caught and the record goes to the console as if there were no function. The core calls the function synchronously, so
+a slow synchronous one delays the answer; it does not wait for a returned promise.
+
+Without `audit`, the core prints `restact: webhook delivery refused: route=<route> scheme=<scheme> reason=<reason>` with
+`console.warn`. The first line for a route and reason goes out at once. Later ones in the same second are held, and the
+newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
+deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
+
 ## Verbs: resolution and invocation
 
 `GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
@@ -1452,7 +1669,9 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
 
 Nothing ran, so the request can be retried: the core refused the call before the runner was handed the verb, or the
-runner refused it for want of an executor.
+runner refused it for want of an executor. An [admission](#admission) refusal is the same: `429` for the caller's own
+limit and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent
+passed up is "the verb may have written", since the root had begun.
 
 ```http
 HTTP/1.1 503 Service Unavailable
@@ -1515,7 +1734,8 @@ Content-Type: application/json
 
 The first request runs the verb. A repeat of it within the retention window gets the stored answer, with the same
 status, header fields and body, and the verb does not run. [ADR 0029](../../docs/decisions/0029-request-ledger.md) is the
-reasoning. Without `idempotency` the core ignores the header.
+reasoning. With `idempotency`, discovery advertises the feature `idempotency-key`; without it the core ignores the
+header and does not advertise the feature.
 
 Options, each checked by `createCore`, which throws a `TypeError` that names the member:
 
@@ -1527,10 +1747,11 @@ Options, each checked by `createCore`, which throws a `TypeError` that names the
 | `caps`           | `ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`                                        | 1024; 16 MiB; 65536; 256 MiB | positive safe integers         |
 
 `caps` is a plain object. A name other than the four, including one inherited from a prototype, throws. Every claim
-reserves `maxResultBytes` against the byte caps until its result is stored, so the caps bound the ledger whatever the
-answers turn out to be. A ledger that sets its own `maxResultBytes` caps the option: `createCore` throws when the
-option, the default included, is above it. The D1 store's ledger sets one (see
-[`@restact/store-sql`](../store-sql#the-request-ledger)).
+reserves `maxResultBytes` against its owner's byte cap until its result is stored, and counts one entry against the
+total; `totalBytes` counts stored results at their real size, a claim is refused while less than `maxResultBytes` of it
+is free, and a result that no longer fits is not stored, so a retry of that request runs again. A ledger that sets its
+own `maxResultBytes` caps the option: `createCore` throws when the option, the default included, is above it. The D1
+store's ledger sets one (see [`@restact/store-sql`](../store-sql#the-request-ledger)).
 
 **Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
 or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or
@@ -1646,7 +1867,9 @@ bound; verbs do not publish events or call connectors here, so nothing else need
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
-runner gets the `compose`, `object`, `request` and `response` imports and nothing else.
+runner gets the `compose`, `object`, `request` and `response` imports and nothing else. The call is admitted as an
+HTTP call is, charged to `principal`, and refused `{ ok: false, status: 429, code: "quota", detail }` (or `503`) with no
+`Retry-After`.
 
 `core.invoke` fixes its own request deadline at entry, from the same `requestTimeoutMs`, so host code that calls a
 verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
@@ -1710,11 +1933,20 @@ curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Beare
 ```
 
 The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
-`initialize`, `ping` and `tools/list` need no credential. Each `tools/call` is authenticated on its own, with the
-same provider and policy as the equivalent HTTP request, and a refusal comes back as a tool error (`isError: true`)
-whose structured content is the Problem Details object HTTP would have sent. The principal provider sees the
-`POST <base>/mcp` request for every tool call, so a provider that scopes authority by path or method must refuse at
-`/mcp` (for instance, a credential carrying less than full authority is refused); `bearerProvider` is not affected.
+Every `POST` is authenticated once, from its header fields, before its body is read, with the same provider as the
+equivalent HTTP request. A request with no credential is the anonymous caller, so `initialize`, `ping` and `tools/list`
+need none. A credential the provider refuses is an HTTP `401` with the provider's challenge, for every message and
+before any byte of the body is read, and not a tool error. Once authenticated, a refusal of a tool call comes back as a
+tool error (`isError: true`) whose structured content is the Problem Details object HTTP would have sent. The
+principal provider sees the `POST <base>/mcp` request for every message, so a provider that scopes authority by path
+or method must refuse at `/mcp` (for instance, a credential carrying less than full authority is refused);
+`bearerProvider` is not affected.
+
+Every message is [admitted](#admission) before its body is read and holds one call and its body's bytes, charged to the
+caller's share (the anonymous bucket for a request with no credential), until it is answered. A full share is an HTTP
+`429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. An `invoke_verb` runs in
+that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and `get_object` too, which
+HTTP serves.
 
 The four tools are the same for every caller:
 
@@ -1741,10 +1973,11 @@ newest. An `MCP-Protocol-Version` header naming another revision is `400`; a req
 
 `invoke_verb` honors `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers `400` to it.
 
-`maxRequestBytes` caps the request body, 4 MiB by default. The body is read before authentication, so a body over
-the cap is `413` (`payload-too-large`) as an HTTP response, not a tool error. This leaves a gap: verb input between
-4 MiB and the 12 MiB HTTP limit works over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it, which
-also raises what the core reads before it knows the caller.
+`maxRequestBytes` caps the request body, 4 MiB by default. A declared length over the cap is `413`
+(`payload-too-large`) as an HTTP response after authentication and before any byte is read, and so is a body without
+one that reaches the cap, not a tool error. This leaves a gap: verb input between 4 MiB and the 12 MiB HTTP limit works
+over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it; the bytes are charged to the caller's share as
+they arrive.
 
 Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included, unless its origin is in
 `origins`. A browser MCP client served from
@@ -1803,22 +2036,27 @@ replay guard.
   if any), `mismatch` (both fingerprints present and different) or `full`. An entry past `retainUntil`, and a claim past
   `leaseUntil`, is absent. A refused claim records and discards nothing.
 - `accept` turns a claim into a done entry with an optional result (`status`, `headers`, `body`); `release` removes a
-  claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. A result larger than
-  the claim's `reserveBytes` can take the owner and the total past their byte caps, so the caller keeps a result within
-  its reservation.
+  claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. `accept` also takes
+  the `caps` (the same object the claim carried) and answers `false`, and removes the claim, when the result would take
+  the stored total past `caps.totalBytes`. A result larger than the claim's `reserveBytes` can take the owner past its
+  byte cap, so the caller keeps a result within its reservation.
 - `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound` and the owner has no two
   windows newer than `window`; a closed window answers `false` and counts nothing. The window is an integer from the
   caller's own clock, never from a request.
-- `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose
-  `charge` can run beside a sweep keeps one more window, as store-sql does
-  ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so correctness never depends on it.
+- `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose `charge`
+  can run beside a sweep keeps one more window, as store-sql does
+  ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge`
+  answers, so correctness never depends on it.
 - `maxResultBytes` is optional: the largest result, counted as the core's option counts it (the body plus the
   headers as JSON text, escapes included), that one entry can store. A ledger on a
   backend with a row limit sets it, so a host learns at `createCore` and not from a failed `accept`, which would hold
   the key until its lease ends.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
-  (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
-  `accept` replaces it with the result's size.
+  (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, with one difference: a claim reserves
+  `reserveBytes` against the owner's byte cap until `accept` replaces it with the result's size, but counts only one
+  entry against the total, and `totalBytes` counts stored results at their real size. A claim is refused while the
+  stored total has less than `reserveBytes` free. A claim with `reserveBytes` 0 is decided by the count caps alone,
+  so a caller that stores a result must reserve for it.
 
 `memoryLedger()` is a ledger in process memory with `durable: false`; it drops dead entries as claims and charges arrive, so
 its size follows the live set. It copies result bytes on the way in and out. The

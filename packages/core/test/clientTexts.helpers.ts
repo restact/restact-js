@@ -20,6 +20,10 @@ export const OPERATOR_MESSAGE = "operator: every executor slot is lost; restart 
 // Planted in driver messages; it must never reach a client.
 export const MARK = "DRIVER-TEXT-MARKER-7f3a";
 
+// Admission's causes (ADR 0036): the caller's own share, and the webhook account's, which the draft requires to say so.
+export const CALLER_FULL = "the caller is holding as many verb calls or bytes as the server allows";
+export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries in flight";
+
 export const detailOf = (cause: string, clause: string) => `${cause}; ${clause}`;
 
 export type Answer = {

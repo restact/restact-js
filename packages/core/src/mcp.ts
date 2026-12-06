@@ -1,3 +1,4 @@
+import { chargedRead, enter, openCell, refusalResponse, type Slot } from "./admit.ts";
 import { contentTypeOf, facetInvoke, handOver, outputHeaders, tagged, verbTag } from "./invoke.ts";
 import { parseJson } from "./json.ts";
 import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
@@ -95,8 +96,9 @@ async function callTool(
   name: string,
   args: Record<string, Json>,
   version: string,
-  authenticate: () => Promise<Principal | Response>,
+  p: Principal,
   scope: WriteScope | undefined,
+  slot: Slot | undefined,
 ): Promise<CallToolResult | undefined> {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return undefined;
@@ -110,8 +112,6 @@ async function callTool(
   const r = raw === undefined || none ? undefined : splitObjectPath(rest, v.maxPathBytes);
   const refusal = grammarRefusal(r ?? null);
   if (refusal) return refused(refusal, version);
-  const p = await authenticate();
-  if (p instanceof Response) return refused(p, version);
   if (name === "list_objects") return refused(problem(501, "unsupported-feature"), version);
   if (name === "list_verbs") {
     const verbs = await verbEntries(v, p);
@@ -138,6 +138,7 @@ async function callTool(
     r,
     handOver(new TextEncoder().encode(args.input === undefined ? "" : JSON.stringify(args.input))),
     p,
+    slot,
   );
   if (d instanceof Response) return refused(d, version);
   // The type the HTTP answer carries: the verb's own, else its `produces` (H§http-content-type).
@@ -163,7 +164,8 @@ const reply = (id: Json, body: Record<string, unknown>, status = 200) =>
 const fail = (id: Json, code: number, message: string, status = 200) =>
   reply(id, { error: { code, message } }, status);
 
-// Stateless JSON-RPC over POST (ADR 0017 section 2). Only tools/call authenticates.
+// Stateless JSON-RPC over POST (ADR 0017 section 2). The request authenticates once, from its header fields, before
+// its body is read; the body is then charged to that caller's share (ADR 0036 R10).
 export async function serveMcp(
   ctx: McpCtx,
   request: Request,
@@ -176,10 +178,36 @@ export async function serveMcp(
   if (request.method !== "POST") return problem(405, "method-not-allowed", { allow: "POST" });
   const header = request.headers.get("mcp-protocol-version");
   if (header !== null && !VERSIONS.some((v) => v === header)) return problem(400, "invalid-input");
-  // Bounded before the caller is known, and refused before reading when the length is declared.
-  const len = request.headers.get("content-length");
-  if (len !== null && Number(len) > ctx.maxRequestBytes) return problem(413, "payload-too-large");
-  const bytes = await readBytes(request, ctx.maxRequestBytes, ctx.verbs.dl);
+  // A failed credential is an HTTP 401 for every message, before any byte is read.
+  const who = await authenticate();
+  if (who instanceof Response) return who;
+  // Refused before reading when the length is declared.
+  const len = request.headers.get("content-length")?.trim();
+  if (len !== undefined && Number(len) > ctx.maxRequestBytes)
+    return problem(413, "payload-too-large");
+  let slot: Slot | undefined;
+  const cell = openCell(ctx.verbs.admission, who, ctx.verbs.dl.at);
+  if (cell) {
+    const s = enter(cell, len !== undefined && /^\d{1,15}$/.test(len) ? Number(len) : 0);
+    if (typeof s === "string") return refusalResponse(s, true);
+    slot = s;
+  }
+  // The frame is held until the message is answered, and its tree's other frames settle on their own.
+  try {
+    return await answerMessage(ctx, request, who, slot, header);
+  } finally {
+    slot?.release();
+  }
+}
+
+async function answerMessage(
+  ctx: McpCtx,
+  request: Request,
+  who: Principal,
+  slot: Slot | undefined,
+  header: string | null,
+): Promise<Response> {
+  const bytes = await readBytes(request, ctx.maxRequestBytes, ctx.verbs.dl, chargedRead(slot));
   if (bytes instanceof Response) return bytes;
   if (!bytes) return problem(413, "payload-too-large");
 
@@ -241,7 +269,7 @@ export async function serveMcp(
       ) {
         return fail(id, -32602, "Invalid params");
       }
-      // Decided before authentication and before the schema check, as HTTP decides it before its 401.
+      // Decided after authentication, which came before the body was read, and before the schema check.
       let scope: WriteScope | undefined;
       if (ctx.scopeField !== null) {
         const detail = params.name === "invoke_verb" ? undefined : SCOPE_DETAIL.mcpTool;
@@ -261,8 +289,9 @@ export async function serveMcp(
         params.name,
         args as Record<string, Json>,
         version,
-        authenticate,
+        who,
         scope,
+        slot,
       );
       return out ? reply(id, { result: out }) : fail(id, -32602, "Unknown tool");
     }

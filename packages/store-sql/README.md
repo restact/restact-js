@@ -372,11 +372,16 @@ the exported schema as a migration before it uses `ledger`; until then every led
 `@restact/store-sql: schema 2 is not installed under prefix <prefix>; run the exported schema`.
 
 `claim` is one insert-or-update statement with the cap checks as subqueries, so it needs no interactive transaction.
-SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing for
-the last free place can each pass the count and exceed a cap by the number of racers. `accept` and `release` take `now` and
-match only a live claim held by `holder`. A host on more than one instance gives every instance the same database.
+SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing
+for the last free place can each pass the count and exceed a cap by the number of racers; results racing for the last
+room of `totalBytes` in `accept` can overshoot it the same way. `accept` and `release` take `now` and match only a live
+claim held by `holder`. A claim counts one entry against the total count and its `reserveBytes` against the owner's byte
+cap only; a claim that reserves 0 bytes skips the byte caps and the byte subqueries. The total byte cap sums done rows. `accept` takes the caps and is one update conditioned on the stored total
+plus the result fitting `caps.totalBytes`. A result that does not fit deletes the claim and answers `false`. A host on
+more than one instance gives every instance the same database.
 
-- The total caps count live rows per namespace, and `memoryLedger` has no namespaces.
+- The total count cap counts live rows per namespace, the total byte cap only done rows, and `memoryLedger` has no
+  namespaces.
 - Nothing in the store removes a row once it expires. A core with `idempotency` set starts `ledger.sweep(now, 1000)` from a
   keyed request at most once per 60 s, without waiting for it, and ignores its errors
   ([core README](../core/README.md#idempotency-key)). A host that wants a bound whatever its traffic calls
@@ -387,7 +392,7 @@ match only a live claim held by `holder`. A host on more than one instance gives
   reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
   index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
   (#373).
-- A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the byte caps.
+- A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the owner's byte cap.
 - On D1 a row is limited to 2,000,000 bytes (see above). The D1 store's `ledger.maxResultBytes` is 1,868,928, which
   leaves 131,072 bytes for the row's other columns (the core counts the headers in the result, as JSON), so
   `createCore` refuses an `idempotency.maxResultBytes` above it. The default of 1 MiB fits. The owner column holds the

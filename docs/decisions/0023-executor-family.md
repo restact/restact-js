@@ -78,7 +78,7 @@ since it can fail a custom driver that passed before.
 
 ### 3. The import bridge
 
-A thread blocks in `Atomics.wait` (`worker.ts:51`), a process in `readSync` on stdin, and a Dynamic Worker would
+A thread blocks in `Atomics.wait` (`worker.ts:61`), a process in `readSync` on stdin, and a Dynamic Worker would
 suspend by JSPI on one RPC method. ADR 0003's rules hold on each, from one dispatch module without `node:` imports
 (today `pool.ts:328-369`):
 
@@ -231,11 +231,29 @@ that comment.
 
 ### 7. Deno and Bun
 
-The pool is the driver, exported and tested as it is: `createPool` ran unchanged on Deno 2.9.7 and Bun 1.4.4 and ended a
-loop, a builtin and a hung import, with no thread or CPU use left. It needs no opt-out there or on Node, being the only
-planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
-composition on them, once slice 12 passes. If load shows a `terminate()` that does not stop the thread, the fallback is
-a Web Worker driver on the same scheduler.
+The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
+needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts`
+there already; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
+`terminate()` that does not stop the thread, the fallback is a Web Worker driver on the same scheduler.
+
+On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always
+reclaim the worker (#487). Measured through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the
+kill); the slice 12 smokes hold each leak as an expected failure:
+
+| Case                                                         | Deno 2.9.7                                                                          | Bun 1.4.4                                                               | Node 22 |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------- |
+| Wasm loop                                                    | `timeout`, then the thread spins at about 0.6 of a core                             | the same, and the executor counts as lost                               | clean   |
+| JS verb that keeps QuickJS from reaching its interrupt check | `timeout`, then the thread spins at 0.6 to 0.7 of a core                            | `timeout`, then 0.9 of a core spins on, and the executor counts as lost | clean   |
+| Hung import                                                  | clean: the pool wakes the worker parked in `Atomics.wait` before it ends it (below) | clean                                                                   | clean   |
+| Memory bomb                                                  | clean                                                                               | clean                                                                   | clean   |
+
+On Deno, `terminate()` stops no code that does not yield; on Bun it does not stop a wasm loop
+([oven-sh/bun#44886](https://github.com/oven-sh/bun/issues/44886)), and the JS runner is itself wasm. Outside the pool,
+a Web Worker's `terminate()` does not stop a looping wasm module on either runtime. The options are on #263.
+
+Deno's `terminate()` also does not end a worker blocked in `Atomics.wait`, which is where a hung import parks it. So
+the thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
+exits without reading the port (#494).
 
 ### 8. Where ADR 0022 and #248 attach
 
@@ -267,6 +285,7 @@ a Web Worker driver on the same scheduler.
   request may land on another one, so it is advisory there. The tenant bound is held by the executors: a slot is named
   for the root principal, S per tenant (2, and 4 for the anonymous bucket), one tree per slot, and a Durable Object name
   is a global singleton, so the bound holds across isolates and locations. #301 gains a Workers half (#316).
+- Admission, the core half of #248 with #301, is [ADR 0036](0036-admission.md), accepted 2026-12-04.
 
 ### 9. Approaches
 
@@ -393,7 +412,7 @@ this section says what holds now and where the code is.
   executor behind the internal seam. "Today `pool.ts:328-369`", `pool.ts:217-223` (blocked executors) and `pool.ts:228`
   (the failed start) describe the code before slice 2: the id and message checks are in `dispatch.ts`, blocked executors
   and `maxWorkers` in `scheduler.ts` (`occupied`), and the failed start in `scheduler.ts` (`start-failed`, then the
-  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:58`. The `pool.ts` lines in section 8 (`:413`,
+  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:61`. The `pool.ts` lines in section 8 (`:413`,
   `:455`, `:465`, `:506`, `:546`) describe the code before slice 3: the reservations are in `scheduler.ts` (`reserve`,
   `wouldWait`) and the copies follow them in `pool.ts` (`submit`).
 - Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in
@@ -443,8 +462,8 @@ Slices 5 to 9 are in ADR 0024.
 11. The Dynamic Workers driver over `runner.ts`'s `Call`, built in the slices W1 to W9 of ADR 0026 (tracking #314),
     reporting `preempts: false` until its hosted contract job passes and spec question S2 is accepted (rulings 25 and
     28; ruling 19 is replaced), its refusal without `externallyContained` or `uncontained`, the second `gen/` build's
-    integrity entry, and the `./workerd` export, with no module-level `cloudflare:` import, since the smoke imports every
-    entry on Node. CHANGELOG.
+    integrity entry, and the `./workerd` export (built in W5e, 2026-12-04, with `./workerd/executor` and the three child
+    subpaths), with no module-level `cloudflare:` import, since the smoke imports every entry on Node. CHANGELOG.
 12. Deno and Bun: the suite in each smoke, composition included, the least Deno permissions, `createCore` without
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
     server) before the docs list composition there, or this record says that composition is advertised there without a

@@ -3,6 +3,12 @@
 Status: Accepted, 2026-12-04, for #323, with the four rulings of section "Rulings". It amends ADRs 0011, 0017, 0018 and
 0029. PR #442 holds 0034; if it lands second, it renumbers.
 
+Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248: section 7's answers that depend on the message, the
+HTTP `400` on a message that is not a `tools/call` and the `400` tool error on a tool other than `invoke_verb`, come
+after authentication, since a `/mcp` `POST` is now authenticated before its body is read; with a failed credential the
+answer is the HTTP `401`. The `400` on a request that is not a `POST` still comes before authentication, and over HTTP
+the field's `400` does too (section 2).
+
 References: #323, stackumi/restact#227 (the draft text), stackumi/restactd#1849 (restactd's ADR-0187 as amended),
 stackumi/restactd#1853 (restactd's implementation and the `OPT/WSCOPE-` cells), ADR 0008 (conformance), ADR 0011 (HTTP
 verbs), ADR 0013 (object imports), ADR 0017 (MCP facet), ADR 0018 (data properties), ADR 0029 (request ledger).

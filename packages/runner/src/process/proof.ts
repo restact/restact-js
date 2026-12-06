@@ -327,7 +327,14 @@ export function judgeEnd(e: {
       : undefined;
   const uidEnd = (): Refusal | undefined =>
     e.uid === true && !within(e.uidClearAtMs)
-      ? { code: "proof-end", values: { pid: e.uidPid ?? e.pid, waitMs: END_WAIT_MS, check: "uid" } }
+      ? {
+          code: "proof-end",
+          values: {
+            pid: e.uidPid ?? (e.uidClearAtMs === undefined ? "none" : e.pid),
+            waitMs: END_WAIT_MS,
+            check: "uid",
+          },
+        }
       : undefined;
   const lost: Refusal = {
     code: "proof-canary-lost",

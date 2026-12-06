@@ -1360,6 +1360,14 @@ test("6c.P03 B2: helperChild handles an error event of stdin, so a write to a de
   assert.deepEqual(await child.exited, { code: 1, signal: null });
 });
 
+test("6c.P03 B2: helperChild handles an error event of stdin before it can throw on a missing pipe", async () => {
+  const { helperChild } = await uidMod();
+  const proc = fakeProc();
+  Object.assign(proc, { pid: undefined });
+  assert.throws(() => helperChild(proc as unknown as ChildProcess, () => {}), /did not start/);
+  assert.ok(proc.stdin.listenerCount("error") > 0, "an error listener is on stdin");
+});
+
 test("6c.P03 B2: a failed write of hello ends the program with exit 2 and no kill", async () => {
   const { runHelper } = await program();
   const f = fakeSys({ real: SPARE, input: ["1"], writeFails: (text) => text.startsWith("hello") });

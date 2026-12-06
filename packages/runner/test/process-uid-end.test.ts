@@ -39,11 +39,11 @@
 //    the spawned process's exit, the process gone by start time and the id clear of /proc, each within 1 s of the request.
 //    The id counts as clear only from a scan begun after the helper's kill answered ok: a fork chain can outrun a scan taken
 //    before the kill(-1) runs, and none outruns one taken after it. A refusal, a throw or no answer by the deadline leaves
-//    the id unset, which is proof-end (uid) after the group SIGKILL at 1 s, even when the canary ended and /proc is empty
-//    (6c.E10, 6c.E20). A kill that returns ok while the canary stays is proof-end (6c.E08). Holders empty from the start and
+//    the id unset, which is proof-end (uid), even when the canary ended and /proc is empty (6c.E10, 6c.E20). A refusal or a
+//    rejected kill sends the group SIGKILL at once (6c.E09, 6c.E10 and K3's 6c.E07); no answer sends it at the 1 s mark (6c.E20). A kill that returns ok while the canary stays is proof-end (6c.E08). Holders empty from the start and
 //    a kill that answers ok at 300 ms is no refusal and takes at least 300 ms (6c.E19). A kill that returns a refusal while
-//    the canary stays is proof-end, never the helper's helper-start refusal, and the group SIGKILL (ruling 7) is sent at the
-//    1 s mark, once (6c.E09 and K3's 6c.E07). The helper's refusal is the helper's own report: reapUid shows it (6c.E14 to
+//    the canary stays is proof-end, never the helper's helper-start refusal, and the group SIGKILL (ruling 7) is sent once,
+//    at once (6c.E09 and K3's 6c.E07). The helper's refusal is the helper's own report: reapUid shows it (6c.E14 to
 //    6c.E16). fallback is true only when that group SIGKILL was sent to a process not yet reaped.
 //  - endUid never closes the helper: one helper ends every slot of a pool and its close is reapAll's (6c.E09 counts 0).
 //  - endUid without a helper rejects with an Error whose message starts "restact: internal error: " and names the helper,
@@ -476,16 +476,19 @@ test(
   async () => {
     const w = world();
     const { helper, log } = standHelper({ kill: () => REFUSED });
+    const t0 = Date.now();
     const { r } = await endWith(w, helper);
     assert.deepEqual(log, ["kill " + String(SLOT)], "one kill and no close: " + show(log));
     assert.equal(r.refusal?.code, "proof-end", "the verdict is the host's own: " + show(r));
     assert.equal(r.fallback, true);
     assert.equal(w.groupKillsAt.length, 1);
+    const at = (w.groupKillsAt[0] ?? 0) - t0;
+    assert.ok(at < 100, "a refused kill sends the group kill at once: " + String(at) + " ms");
   },
 );
 
 test(
-  "6c.E10 stand-in: the helper refuses the kill, the canary ends and /proc is empty: proof-end (uid) after the group kill at 1 s",
+  "6c.E10 stand-in: the helper refuses the kill, the canary ends and /proc is empty: proof-end (uid) with the group kill sent at once",
   STAND_IN,
   async () => {
     const w = world();
@@ -502,7 +505,7 @@ test(
     assert.equal(r.fallback, false, "the canary was reaped, so the group kill sent nothing");
     assert.equal(w.groupKillsAt.length, 1, "the group kill is sent once");
     const at = (w.groupKillsAt[0] ?? 0) - t0;
-    assert.ok(at >= 950 && at <= 1_200, "the group kill comes at about 1 s: " + String(at) + " ms");
+    assert.ok(at < 100, "the group kill is sent at once: " + String(at) + " ms");
   },
 );
 
@@ -742,6 +745,14 @@ test(
       none,
     );
     assert.ok(!none.includes("process 0"), none);
+    assert.ok(
+      none
+        .split("\n")
+        .includes(
+          "Fix: run the host where it can list /proc and read every /proc/<pid>/status in it.",
+        ),
+      "the Fix names /proc, not a launcher: " + none,
+    );
     const some = refusalText({
       code: "proof-end",
       values: { pid: 9001, waitMs: 1000, check: "uid" },
@@ -755,6 +766,76 @@ test(
       gone.includes("the process 0 was not ended"),
       "only the uid check has the pid-0 reading: " + gone,
     );
+  },
+);
+
+test(
+  "6c.E25 stand-in: a scan taken before the kill answered is not counted: the id is held only after the answer, so proof-end (uid) names it",
+  STAND_IN,
+  async () => {
+    const w = world();
+    let answered = false;
+    const { helper } = standHelper({
+      kill: async () => {
+        w.die();
+        await sleep(100);
+        answered = true;
+        return { ok: true };
+      },
+    });
+    const io: UidEndIo = {
+      readStat: w.io.readStat,
+      holders: () => (answered ? [9001] : []),
+    };
+    const { r } = await endWith(w, helper, io);
+    assert.equal(r.refusal?.code, "proof-end", show(r));
+    assert.equal(valuesOf(r.refusal)["check"], "uid");
+    assert.equal(
+      String(valuesOf(r.refusal)["pid"]),
+      "9001",
+      "the holder seen after the answer is named",
+    );
+  },
+);
+
+test(
+  "6c.E26 pure: a uid check with no clear time and no holder seen says the helper did not confirm its kill; with a holder it names the process",
+  UNGATED,
+  async () => {
+    const { refusalText } = await import("../src/process/refusals.ts");
+    const r = await judgeEndX({ ...base, exitedAtMs: K + 400, goneAtMs: K + 420 });
+    assert.equal(r?.code, "proof-end", show(r));
+    const text = refusalText(r as Refusal);
+    const lines = text.split("\n");
+    assert.ok(
+      lines.includes(
+        "Cause: the helper did not confirm its kill of the slot, so the host cannot show that no process holds the slot's id.",
+      ),
+      text,
+    );
+    assert.ok(
+      lines.includes("Fix: check the helper's refusal above this one, and start the host again."),
+      text,
+    );
+    assert.ok(!text.includes("was not ended"), text);
+    const held = refusalText(
+      (await judgeEndX({
+        ...base,
+        exitedAtMs: K + 400,
+        goneAtMs: K + 420,
+        uidPid: 9001,
+      })) as Refusal,
+    );
+    assert.ok(held.includes("the process 9001 was not ended within 1000 ms"), held);
+    const late = refusalText(
+      (await judgeEndX({
+        ...base,
+        exitedAtMs: K + 400,
+        goneAtMs: K + 420,
+        uidClearAtMs: K + 1001,
+      })) as Refusal,
+    );
+    assert.ok(late.includes("was not ended within 1000 ms"), late);
   },
 );
 
@@ -1087,7 +1168,7 @@ test(
 );
 
 test(
-  "6c.E07 K3: the test kills the helper, then ends a canary: the group SIGKILL at 1 s, proof-end, the canary gone",
+  "6c.E07 K3: the test kills the helper, then ends a canary: the group fallback at once, proof-end, the canary gone",
   K3,
   async () => {
     await inRange(async (r) => {
@@ -1131,10 +1212,7 @@ test(
       );
       assert.equal(res.refusal?.code, "proof-end", show(res));
       assert.equal(res.fallback, true);
-      assert.ok(
-        took >= 950 && took < 2_500,
-        "the group kill came at the 1 s mark: " + String(took) + " ms",
-      );
+      assert.ok(took < 500, "the group kill came at once: " + String(took) + " ms");
       const groups = spy.sent.filter((k) => k.signal !== 0);
       assert.deepEqual(
         plain(groups),

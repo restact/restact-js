@@ -1310,7 +1310,8 @@ resolves the request is served from storage as it is with the option off.
 - The accessor runs as the caller and answers as an explicit invocation does: the `execute` check (`401` with the
   challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission
   charged to the caller, the deadline. `path()` reads the requested object. A verify-gated accessor answers `403`.
-- `GET` takes `?input=` or content, not both. `If-None-Match` and `If-Match` are evaluated against the output's
+- `GET` and `HEAD` take their input from `?input=` only. A request that announces content (a `Content-Length` other
+  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. `If-None-Match` and `If-Match` are evaluated against the output's
   tag. `HEAD` runs the function and sends `GET`'s header fields without a body.
 - `PUT`, `PATCH`, `POST` and `DELETE` pass the content as it arrived, with its media type. `If-Match` or
   `If-None-Match` is `400` before the body is read. The stored `PUT`'s rules do not run. `Idempotency-Key` is
@@ -1321,11 +1322,14 @@ resolves the request is served from storage as it is with the option off.
   OPTIONS`. It lists storage's methods and adds `PUT` when `update` resolves, `PATCH` when `set` or `update` does,
   `POST` when `create` does and `DELETE` when `delete` does. It reads definitions only, so every caller gets the same
   value, and a store failure is `503`.
+- Dispatch reads the verb index on every bare-path request, once or twice, and keeps no resolution between requests. A
+  verb deployed or removed changes the next request's answer.
 - A stored record at an accessor name whose kind is not the name's kind is `500` and does not run. A path under a
   secrets mount is never dispatched.
 - An accessor is neither a read boundary nor a write boundary. The object's `read` policy governs the MCP facet's
   `get_object`, `query` and other verbs' object imports whatever `get` returns, and another verb's object import
-  writes the object under the object policy whatever `update` validates.
+  writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs only
+  the request that dispatches it ([ADR 0039](../../docs/decisions/0039-active-properties.md) section 12).
 
 ## HTTP verbs
 

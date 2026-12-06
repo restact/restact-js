@@ -4,6 +4,8 @@ Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its acc
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
 Amended 2026-12-05, for #532: section 2, a code write that would create `get` or `list`.
+Amended 2026-12-06, for #532: section 5, a `GET` or `HEAD` accessor takes `?input=` only; and the known reds under
+Consequences.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0037, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -157,8 +159,10 @@ definition (O l.1037-1040); the holds; the entry gate's `403` for a verify-gated
   requested object (O l.520-523).
 - A stored accessor whose kind does not match its name, which another writer wrote, is `500` `internal` and does not
   run. A `GET` never reaches an action.
-- `GET` and `HEAD` (`get`, `list`): the input is `?input=` or the content, and both is `400` `invalid-input` before
-  the frame (P l.795-805). Preconditions are evaluated against the output's tag, `304` or `412`, as for a function
+- `GET` and `HEAD` (`get`, `list`): the input is `?input=` only. A request that announces content (a `Content-Length`
+  other than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame (P l.794-805). Amended 2026-12-06,
+  for #532: this record first said "`?input=` or the content". A Fetch `GET` carries no body on any runtime, so the
+  content form could not be honored, and the draft allows the refusal. Preconditions are evaluated against the output's tag, `304` or `412`, as for a function
   invocation (`invoke.ts:1207-1280`, O l.1036-1037). `HEAD` runs the function and sends `GET`'s header fields without
   content. Cache headers are those of a function `GET`.
 - `PUT`, `PATCH`, `POST` and `DELETE` (`update`, `set`, `create`, `delete`): `If-Match` or `If-None-Match` is `400`
@@ -286,6 +290,9 @@ gain one dispatched `GET`. No new dependency.
   -PATCH-FALLTHROUGH and -KIND, OPT/QINPUT-ACCESSOR-01 and OPT/FNCOND-ACCESSOR-01. The core pass and the HTTP-verbs pass
   are unchanged. OPT/WSCOPE-PATCH arrives with #463.
 - A bare-path request reads the verb index once or twice before it is served (section 4).
+- Amended 2026-12-06, for #532: OPT/ACCESSOR-GET and OPT/ACCESSOR-LIST are known reds in the third pass, so the pass
+  expects six PASS and two FAIL, not eight PASS. The conformance binary sends content on its `GET` (stackumi/restactd#1976),
+  which section 5 of this record, as amended, refuses. They go green when that issue is fixed and the pin is bumped.
 - Amendment lines, added when this record is accepted: ADR 0011 section 9 (line 350) and its accessor notes (lines 140
   and 152), ADR 0029 section 2 (a dispatched request is a bare-path request), ADR 0035 section 4 (`PATCH` and `POST`),
   and ADR 0037 section 1 when both are accepted.

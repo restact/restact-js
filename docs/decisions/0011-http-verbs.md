@@ -10,6 +10,10 @@ Amended 2026-11-15: stackumi/restact#131, #134 and #142 were answered (restact#1
 the non-HTTP part of N11 and N12. Sections 4, 5 and 11, the rulings and the tests below describe the answered state; the
 rulings keep their words and are marked. See "Amendment, 2026-11-15" before the tests.
 
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: with the `accessors` option on, accessor names
+can be deployed and bare object paths dispatch to them. Section 9's "accessor dispatch is not served" and the accessor
+notes in the deploy section hold only with the option off.
+
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
@@ -347,7 +351,8 @@ H§http-entries, H§http-request, H§http-features.
 - A stored HTTP verb on a core that does not advertise the token, as in a store shared with another host, is `501`
   `unsupported-feature` naming `verb-http-handler` on every entry, at the `requires` step, and is left out of
   discovery (H§http-features). Amended by ADR 0025 (2026-11-25): the hold comes after authority and before the `requires` check, and a null-`declarations` `500` comes before it.
-- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served. Each gives an HTTP verb the
+- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served (accessor dispatch is served with the
+  `accessors` option, ADR 0039, amended 2026-12-06). Each gives an HTTP verb the
   synthetic view and the table's code for `400` or more when it arrives.
 - Amended 2026-11-19 for #107: the MCP facet now serves an HTTP verb through `invoke_verb`, with the result form of
   ADR 0017 section 6.

@@ -26,7 +26,7 @@ describe("execute governs a dispatched request (O l.1037-1040)", () => {
     const r = await world();
     await acc(r, "pets/fido:get", { exec: "owner" });
     const res = await ask(r, "GET", OBJ, { as: null });
-    await assertProblem(res, 401, "unauthenticated");
+    await assertProblem(res, 401, "unauthorized");
     assert.ok(res.headers.get("www-authenticate"), "the provider's challenge");
     none(r);
   });

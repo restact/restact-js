@@ -203,7 +203,7 @@ Native verbs (ADR 0040, proposed). A native handler composed below a switch rece
 attenuated owner, never the request's; ADR 0040 section 2 calls it the tree's principal, which this record makes the
 calling frame's. A native registration takes no `runs_as`, so a native frame never switches. A native frame breaks the
 own chain (ADR 0040 section 12), and a frame below it that runs as its owner is off the chain by section 5's rule. ADR
-0037 gains a line saying so when both are accepted.
+0040 gains a line saying so when both are accepted.
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as
 its owner.

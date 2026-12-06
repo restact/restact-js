@@ -16,7 +16,7 @@ that review of Q7 raised, listed under "Rulings" and written into sections 1 to 
 listed under "Not a ruling". The caps ruling amends ADR 0029 sections 1, 5 and 7.
 
 Amended 2026-12-05, for #537: the defaults `webhooks.caps.totalCount` 65,536 and `webhooks.caps.ownerCount` 16,384,
-written into sections 1 and 6 (Rulings).
+written into sections 1 and 6, the Threat model and Alternatives (Rulings).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R11): section 7's sentence that the webhook
 account is "the only compute account, drawing on nothing of the owner's". Admission charges a delivery's run to the verb
@@ -265,13 +265,13 @@ Step 7 calls ADR 0029's `claim` with kind `webhook`, owner = the verb's owner, n
 `github` entry lives 72 hours, so at an `ownerCount` of 16,384 an owner's sustained `github` deliveries are held to
 about 5,461 a day (16,384 over three days), under the account's `deliveriesPerDay` (65,536); the owner's deliveries past
 that get `503` until its entries expire. An entry of a scheme with a timestamp lives 360 seconds, so `deliveriesPerDay`
-bounds an owner first: at its full account it holds about 65,536 / 240 = 273 live entries at once. ADR 0029's
+bounds an owner first: at a steady full account it holds about 65,536 / 240 = 273 live entries. ADR 0029's
 `ownerCount` of 1024 would hold an owner's `github` routes to about 341 deliveries a day (1024 over three days), the
 bound Q7 was raised for; for a scheme with a timestamp it allows about 245,760 a day. A `totalCount` of 65,536 is one
 owner's account for a single day, the size the index of #373 is planned for, and a claim on it costs 13 to 23 ms where a
 million rows cost about 300 ms (Rulings, 2026-12-05). A `github` entry lives 72 hours, so at 65,536 the total holds the
 whole host's `github` traffic to about 21,845 deliveries a day (65,536 over three days), a third of one owner's account;
-a scheme with a timestamp (360 seconds) is barely affected. Four owners at a full `github` account (4 × 16,384 = 65,536
+a scheme with a timestamp (360 seconds) is barely affected. Four owners each at `ownerCount` (4 × 16,384 = 65,536
 live entries) fill the total, and every owner's deliveries then get `503` until entries expire, up to 72 hours (Threat
 model); one owner cannot. A host with more traffic, or that wants more replay history, raises `webhooks.caps.totalCount`
 and `webhooks.caps.ownerCount` together.
@@ -423,9 +423,10 @@ The options the rulings of 2026-12-04 did not take:
   deliveries (64 × 1024 = 65,536) would refuse every principal's keyed requests for up to 72 hours. It needed no store
   change. Lost to counting each kind apart.
 - The caps, counted with keyed requests and sized up as section 1 sizes them: an owner's ordinary `github` traffic
-  past 1024 live entries, about 341 deliveries a day, would refuse its own keyed requests, and one owner's full account
-  (262,144 live entries) would pass `idempotency.caps.totalCount` and refuse everyone's, unless a host raised
-  `idempotency.caps` with it, the coupling Q7 (c) was refused for. Lost to counting each kind apart.
+  past 1024 live entries, about 341 deliveries a day, would refuse its own keyed requests, and four owners at
+  `webhooks.caps.ownerCount` (4 × 16,384 = 65,536 live entries) would reach `idempotency.caps.totalCount` and refuse
+  everyone's, unless a host raised `idempotency.caps` with it, the coupling Q7 (c) was refused for. Lost to counting
+  each kind apart.
 - A `totalCount` of 16,777,216, which keeps ADR 0029's ratio of 64 owners: about 16 million rows of ledger, each
   counted by a claim on store-sql. Lost to the default of 65,536 and the host's choice to raise it.
 - An `ownerCount` of 262,144, four days of one owner's full account, which never refuses a delivery the account would
@@ -494,8 +495,8 @@ Christopher Byrd, 2026-12-04, on #76. Each is written into the section named, wh
   with one owner, and 149 to 170 ms with 1,000 owners; at 65,536 entries a claim costs about 13 to 23 ms.
   `idempotency.caps.totalCount` is already 65,536 and is unchanged.
 - Q7 (b), `ownerCount` (Christopher Byrd, 2026-12-05, #537, option A). The default `webhooks.caps.ownerCount` is 16,384,
-  a quarter of the new `totalCount`, so no single principal can fill the shared webhook total and four owners at a full
-  account are needed; it was 262,144. It is written into sections 1 and 6, the Threat model and Alternatives.
+  a quarter of the new `totalCount`, so no single principal can fill the shared webhook total and four owners each at
+  `ownerCount` are needed; it was 262,144. It is written into sections 1 and 6, the Threat model and Alternatives.
 - Q8 (a). `kept: ["http", "verify", "verify_secret"]` (section 4). One exception, which Christopher Byrd confirmed:
   a replacement that restates `http=true` names `["verify", "verify_secret"]`, because its `http` was replaced, not
   kept.

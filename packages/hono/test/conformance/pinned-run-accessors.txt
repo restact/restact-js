@@ -1,13 +1,13 @@
-target: http://127.0.0.1:1/restact
-advertised features: active-properties, bare-path-accessor-dispatch, set-list-accessors
+target: http://127.0.0.1:37043/restact
+advertised features: active-properties, atomic-conditional, bare-path-accessor-dispatch, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, idempotency-key, identity-subject-kind, invocation-write-scope, mcp-facet, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, property-inheritance, put-null-removes, query-input, set-list-accessors, source-languages, typed-values, verb-object-query, verb-owned-by-caller, verb-reference-deployment
 
-  PASS OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/ACCESSOR-CREATE objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/ACCESSOR-FALLBACK objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/ACCESSOR-PATCH-FALLTHROUGH objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/ACCESSOR-KIND objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/QINPUT-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [10 ms]
-  PASS OPT/FNCOND-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/QINPUT-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [995 ms]
+  PASS OPT/FNCOND-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [1321 ms]
+  FAIL OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) — status 400 (wanted 200); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a GET or HEAD carries no content; send the input as ?input="… [1078 ms]
+  PASS OPT/ACCESSOR-CREATE objects §Active Properties (Accessor Verbs) [1182 ms]
+  PASS OPT/ACCESSOR-FALLBACK objects §Active Properties (Accessor Verbs) [1087 ms]
+  FAIL OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) — status 400 (wanted 200); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a GET or HEAD carries no content; send the input as ?input="… [921 ms]
+  PASS OPT/ACCESSOR-PATCH-FALLTHROUGH objects §Active Properties (Accessor Verbs) [808 ms]
+  PASS OPT/ACCESSOR-KIND objects §Active Properties (Accessor Verbs) [8 ms]
 
-8 passed, 0 failed, 0 warned, 0 skipped
+6 passed, 2 failed, 0 warned, 0 skipped

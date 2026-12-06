@@ -51,8 +51,7 @@ import { problemCode } from "./harness.ts";
 const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
-// The third pass's table as a green run prints it: no core with accessors on has run yet, so it is written from the eight
-// cell ids of nightly-20261125 and is replaced by the binary's real output once the harness enables accessors.
+// The third pass's table as the binary printed it against the core: six PASS and the two listed FAILs (restactd#1976).
 const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
 // The exit of a run with no FAIL line, which is the second pass's pinned run.
@@ -428,7 +427,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
 });
 
 describe("the third pass: accessor checks (ADR 0039)", () => {
-  test("the pinned third run parses to the eight accessor cells, all passing", () => {
+  test("the pinned third run parses to the eight accessor cells, the two listed ones failing", () => {
     const p = parseOutput(pinnedAccessors);
     assert.equal(p.results.length, ACCESSOR_EXPECTED.length + ACCESSOR_PASSES + ACCESSOR_SKIPS);
     assert.deepEqual(p.results.map((r) => r.id).sort(), [
@@ -441,15 +440,17 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       "OPT/FNCOND-ACCESSOR-01",
       "OPT/QINPUT-ACCESSOR-01",
     ]);
-    assert.ok(p.results.every((r) => r.outcome === "PASS"));
-    assert.equal(ACCESSOR_PASSES, 8);
+    const failing = p.results.filter((r) => r.outcome === "FAIL").map((r) => r.id).sort();
+    assert.deepEqual(failing, ["OPT/ACCESSOR-GET", "OPT/ACCESSOR-LIST"]);
+    assert.deepEqual(failing, ACCESSOR_EXPECTED.map((e) => e.id).sort());
+    assert.ok(ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "stackumi/restactd#1976"));
+    assert.equal(ACCESSOR_PASSES, 6);
     assert.equal(ACCESSOR_SKIPS, 0);
-    assert.equal(ACCESSOR_EXPECTED.length, 0);
   });
 
   test("the third list judges the pinned third run clean and the others' runs not", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedAccessors), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),
+      judge(parseOutput(pinnedAccessors), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),
       [],
     );
     assert.ok(
@@ -461,10 +462,10 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
   // Negative: a cell that skips because the option is off must not read as a pass of the pass.
   test("a skipped cell is a problem, so a core without accessors cannot satisfy the pass", () => {
     const skipped = pinnedAccessors
-      .replace("PASS OPT/ACCESSOR-GET", "SKIP OPT/ACCESSOR-GET")
+      .replace("PASS OPT/ACCESSOR-CREATE", "SKIP OPT/ACCESSOR-CREATE")
       .replace(
-        "8 passed, 0 failed, 0 warned, 0 skipped",
-        "7 passed, 0 failed, 0 warned, 1 skipped",
+        "6 passed, 2 failed, 0 warned, 0 skipped",
+        "5 passed, 2 failed, 0 warned, 1 skipped",
       );
     const out = judge(
       parseOutput(skipped),
@@ -473,7 +474,7 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       ACCESSOR_PASSES,
       ACCESSOR_SKIPS,
     ).join("\n");
-    assert.match(out, /7 checks passed, expected 8/);
+    assert.match(out, /5 checks passed, expected 6/);
     assert.match(out, /1 checks skipped, expected 0/);
   });
 
@@ -936,7 +937,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13e: main.ts exits non-zero when only the third pass is off, and still runs all three", () => {
-    const off = pinnedAccessors.replace(/PASS (OPT\/ACCESSOR-GET) /, "FAIL $1 ");
+    const off = pinnedAccessors.replace(/PASS (OPT\/ACCESSOR-CREATE) /, "FAIL $1 ");
     const file = join(fakeCheckout(false), "off.txt");
     writeFileSync(file, off);
     const r = runMain(bothPasses(pinnedFile, pinnedHttpFile, file));
@@ -944,7 +945,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stdout, /conformance: core: as expected/);
     assert.match(r.stdout, /conformance: http-verbs: as expected/);
     assert.match(r.stdout, /conformance: accessors: \d+ problem/);
-    assert.match(r.stderr, /OPT\/ACCESSOR-GET/);
+    assert.match(r.stderr, /OPT\/ACCESSOR-CREATE/);
   });
 
   test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {

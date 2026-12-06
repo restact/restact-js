@@ -74,10 +74,15 @@ export const ACCESSOR_ONLY: string[] = [
   "OPT/FNCOND-ACCESSOR-01",
 ];
 
-export const ACCESSOR_EXPECTED: Expected[] = [];
+// Both send the function input as GET content, which the core refuses with 400: the draft makes ?input= the rule and
+// GET content a MAY (P l.794-805). A restactd conformance bug; the cells leave the list when it is fixed and re-pinned.
+export const ACCESSOR_EXPECTED: Expected[] = [
+  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "stackumi/restactd#1976" },
+  { id: "OPT/ACCESSOR-LIST", outcome: "FAIL", issue: "stackumi/restactd#1976" },
+];
 
-// PASS lines of the third pass: the eight accessor cells of nightly-20261125.
-export const ACCESSOR_PASSES = 8;
+// PASS lines of the third pass: six of the eight accessor cells of nightly-20261125; the other two are listed above.
+export const ACCESSOR_PASSES = 6;
 
 // SKIP lines of the third pass: none, since every cell's feature is advertised.
 export const ACCESSOR_SKIPS = 0;

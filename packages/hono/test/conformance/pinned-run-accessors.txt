@@ -1,0 +1,13 @@
+target: http://127.0.0.1:1/restact
+advertised features: active-properties, bare-path-accessor-dispatch, set-list-accessors
+
+  PASS OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/ACCESSOR-CREATE objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/ACCESSOR-FALLBACK objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/ACCESSOR-PATCH-FALLTHROUGH objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/ACCESSOR-KIND objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/QINPUT-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [10 ms]
+  PASS OPT/FNCOND-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [10 ms]
+
+8 passed, 0 failed, 0 warned, 0 skipped

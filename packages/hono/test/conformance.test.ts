@@ -16,6 +16,11 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { bearerProvider } from "../../core/src/bearer.ts";
 import {
+  ACCESSOR_EXPECTED,
+  ACCESSOR_ONLY,
+  ACCESSOR_PASSES,
+  ACCESSOR_REQUIRED_FEATURES,
+  ACCESSOR_SKIPS,
   EXPECTED,
   type Expected,
   HTTPV_EXPECTED,
@@ -46,6 +51,9 @@ import { problemCode } from "./harness.ts";
 const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
+// The third pass's table as a green run prints it: no core with accessors on has run yet, so it is written from the eight
+// cell ids of nightly-20261125 and is replaced by the binary's real output once the harness enables accessors.
+const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
 // The exit of a run with no FAIL line, which is the second pass's pinned run.
 const pass = { code: 0, signal: null } as const;
@@ -416,6 +424,94 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       [...HTTPV_REQUIRED_FEATURES].sort(),
       [...FEATURES, "verb-http-handler"].sort(),
     );
+  });
+});
+
+describe("the third pass: accessor checks (ADR 0039)", () => {
+  test("the pinned third run parses to the eight accessor cells, all passing", () => {
+    const p = parseOutput(pinnedAccessors);
+    assert.equal(p.results.length, ACCESSOR_EXPECTED.length + ACCESSOR_PASSES + ACCESSOR_SKIPS);
+    assert.deepEqual(p.results.map((r) => r.id).sort(), [
+      "OPT/ACCESSOR-CREATE",
+      "OPT/ACCESSOR-FALLBACK",
+      "OPT/ACCESSOR-GET",
+      "OPT/ACCESSOR-KIND",
+      "OPT/ACCESSOR-LIST",
+      "OPT/ACCESSOR-PATCH-FALLTHROUGH",
+      "OPT/FNCOND-ACCESSOR-01",
+      "OPT/QINPUT-ACCESSOR-01",
+    ]);
+    assert.ok(p.results.every((r) => r.outcome === "PASS"));
+    assert.equal(ACCESSOR_PASSES, 8);
+    assert.equal(ACCESSOR_SKIPS, 0);
+    assert.equal(ACCESSOR_EXPECTED.length, 0);
+  });
+
+  test("the third list judges the pinned third run clean and the others' runs not", () => {
+    assert.deepEqual(
+      judge(parseOutput(pinnedAccessors), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),
+      [],
+    );
+    assert.ok(
+      judge(parseOutput(pinnedHttp), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS)
+        .length > 0,
+    );
+  });
+
+  // Negative: a cell that skips because the option is off must not read as a pass of the pass.
+  test("a skipped cell is a problem, so a core without accessors cannot satisfy the pass", () => {
+    const skipped = pinnedAccessors
+      .replace("PASS OPT/ACCESSOR-GET", "SKIP OPT/ACCESSOR-GET")
+      .replace(
+        "8 passed, 0 failed, 0 warned, 0 skipped",
+        "7 passed, 0 failed, 0 warned, 1 skipped",
+      );
+    const out = judge(
+      parseOutput(skipped),
+      pass,
+      ACCESSOR_EXPECTED,
+      ACCESSOR_PASSES,
+      ACCESSOR_SKIPS,
+    ).join("\n");
+    assert.match(out, /7 checks passed, expected 8/);
+    assert.match(out, /1 checks skipped, expected 0/);
+  });
+
+  test("the selection names the three prefixes, and the features add the three accessor tokens", () => {
+    assert.deepEqual(ACCESSOR_ONLY, [
+      "OPT/ACCESSOR-",
+      "OPT/QINPUT-ACCESSOR-01",
+      "OPT/FNCOND-ACCESSOR-01",
+    ]);
+    assert.deepEqual(
+      [...ACCESSOR_REQUIRED_FEATURES].sort(),
+      [
+        ...FEATURES,
+        "active-properties",
+        "bare-path-accessor-dispatch",
+        "set-list-accessors",
+      ].sort(),
+    );
+  });
+
+  test("12c: the third pass's environment selects its cells and requires its features", async () => {
+    const tokens = await mintTokens(newSecret());
+    const env = binaryEnv({
+      parent: { PATH: "/usr/bin" },
+      baseUrl: "http://127.0.0.1:1/restact",
+      tokens,
+      fixtures: {
+        demo: "/f/demo.wasm",
+        wc: "/f/word_count.wasm",
+        net: "/f/netizen.wasm",
+        counter: "/r/counter.js",
+        http: "/f/http_probe.wasm",
+      },
+      only: ACCESSOR_ONLY,
+      requireFeatures: ACCESSOR_REQUIRED_FEATURES,
+    });
+    assert.equal(env.RESTACT_CONFORMANCE_ONLY, ACCESSOR_ONLY.join(","));
+    assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, ACCESSOR_REQUIRED_FEATURES.join(","));
   });
 });
 
@@ -790,15 +886,18 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   };
   const pinnedFile = `${here}conformance/pinned-run.txt`;
   const pinnedHttpFile = `${here}conformance/pinned-run-http-verbs.txt`;
-  // The stand-in answers each pass with its own pinned table; the second pass is the one run without `--profile`.
-  const bothPasses = (core = pinnedFile, http = pinnedHttpFile) =>
-    `if [ "$1" = "--profile" ]; then cat '${core}'; grep -q '^  FAIL ' '${core}' && exit 1; exit 0; else cat '${http}'; grep -q '^  FAIL ' '${http}' && exit 1; exit 0; fi`;
+  const pinnedAccessorsFile = `${here}conformance/pinned-run-accessors.txt`;
+  // The stand-in answers each pass with its own pinned table: the first runs with `--profile`, the other two are told
+  // apart by their check selection.
+  const bothPasses = (core = pinnedFile, http = pinnedHttpFile, accessors = pinnedAccessorsFile) =>
+    `if [ "$1" = "--profile" ]; then f='${core}'; elif [ "$RESTACT_CONFORMANCE_ONLY" = "OPT/HTTPV-" ]; then f='${http}'; else f='${accessors}'; fi; cat "$f"; grep -q '^  FAIL ' "$f" && exit 1; exit 0`;
 
   test("13: main.ts exits 0 when both passes' runs are exactly the expected ones", () => {
     const r = runMain(bothPasses());
     assert.equal(r.status, 0, r.stdout.slice(-500) + r.stderr);
     assert.match(r.stdout, /conformance: core: as expected/);
     assert.match(r.stdout, /conformance: http-verbs: as expected/);
+    assert.match(r.stdout, /conformance: accessors: as expected/);
   });
 
   test("13b: main.ts exits non-zero when only the second pass is off, and still runs both", () => {
@@ -827,9 +926,25 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP]"; exit 0',
     );
     const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
-    assert.equal(runs.length, 2);
+    assert.equal(runs.length, 3);
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\]$/);
     assert.match(runs[1] ?? "", /^ARGS=\[\] ONLY=\[OPT\/HTTPV-\] HTTP=\[\/.*\/http_probe\.wasm\]$/);
+    assert.match(
+      runs[2] ?? "",
+      /^ARGS=\[\] ONLY=\[OPT\/ACCESSOR-,OPT\/QINPUT-ACCESSOR-01,OPT\/FNCOND-ACCESSOR-01\] HTTP=\[/,
+    );
+  });
+
+  test("13e: main.ts exits non-zero when only the third pass is off, and still runs all three", () => {
+    const off = pinnedAccessors.replace(/PASS (OPT\/ACCESSOR-GET) /, "FAIL $1 ");
+    const file = join(fakeCheckout(false), "off.txt");
+    writeFileSync(file, off);
+    const r = runMain(bothPasses(pinnedFile, pinnedHttpFile, file));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /conformance: core: as expected/);
+    assert.match(r.stdout, /conformance: http-verbs: as expected/);
+    assert.match(r.stdout, /conformance: accessors: \d+ problem/);
+    assert.match(r.stderr, /OPT\/ACCESSOR-GET/);
   });
 
   test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {
@@ -946,6 +1061,23 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const doc = (await res.json()) as { service: { features: string[] } };
       assert.deepEqual([...doc.service.features].sort(), [...REQUIRED_FEATURES].sort());
       assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
+    } finally {
+      await s.close();
+    }
+  });
+
+  // The harness core is what the third pass runs against; the option must reach createCore and show in discovery.
+  test("15b: with accessors on, discovery advertises the three accessor features and accessorDispatch", async () => {
+    const s = await startServer({ accessors: { implicitBinding: "allow" } });
+    try {
+      const res = await fetch(`${s.baseUrl}/.well-known/restact`, {
+        headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
+      });
+      const doc = (await res.json()) as {
+        service: { features: string[]; accessorDispatch?: boolean };
+      };
+      assert.deepEqual([...doc.service.features].sort(), [...ACCESSOR_REQUIRED_FEATURES].sort());
+      assert.equal(doc.service.accessorDispatch, true);
     } finally {
       await s.close();
     }

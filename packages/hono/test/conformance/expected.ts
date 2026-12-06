@@ -64,3 +64,28 @@ export const HTTPV_SKIPS = 1;
 
 // The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [...REQUIRED_FEATURES, "verb-http-handler"];
+
+// The third pass (ADR 0039): the full profile narrowed to the accessor checks, against a core with
+// `accessors: { implicitBinding: "allow" }`. The harness runs implicit binding, which accessors refuse unless allowed.
+// A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const ACCESSOR_ONLY: string[] = [
+  "OPT/ACCESSOR-",
+  "OPT/QINPUT-ACCESSOR-01",
+  "OPT/FNCOND-ACCESSOR-01",
+];
+
+export const ACCESSOR_EXPECTED: Expected[] = [];
+
+// PASS lines of the third pass: the eight accessor cells of nightly-20261125.
+export const ACCESSOR_PASSES = 8;
+
+// SKIP lines of the third pass: none, since every cell's feature is advertised.
+export const ACCESSOR_SKIPS = 0;
+
+// The first pass's features and the three the accessor option adds, so a core that loses one fails instead of skipping.
+export const ACCESSOR_REQUIRED_FEATURES: string[] = [
+  ...REQUIRED_FEATURES,
+  "active-properties",
+  "bare-path-accessor-dispatch",
+  "set-list-accessors",
+];

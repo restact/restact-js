@@ -316,10 +316,10 @@ export async function probeRun(
 
 type Found = Readonly<{ pid: number; startTime: bigint }>;
 
-const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+export const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // The value of p, or undefined after ms; the timer is cleared on every path so it never outlives the call.
-async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+export async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -340,7 +340,7 @@ const readStatFile = (pid: number): string =>
 
 // The pid's entry as the stat text gives it: undefined when the entry is absent (ENOENT, ESRCH), an entry without a
 // start time for any other failed read or an unparseable text, which goneFrom does not take as absence.
-function statEntry(
+export function statEntry(
   pid: number,
   read: (pid: number) => string,
 ): { entry: ProcEntry | undefined; state?: string } {
@@ -356,7 +356,7 @@ function statEntry(
 }
 
 // Resolves with the time the pid was seen gone (absent, or holding another start time), or undefined at the deadline.
-async function goneBy(
+export async function goneBy(
   f: Found,
   deadline: number,
   read: (pid: number) => string,

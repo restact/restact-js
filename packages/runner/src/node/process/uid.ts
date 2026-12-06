@@ -1,7 +1,7 @@
 // The host side of the uid preset (ADR 0024 sections 7 and 8, slice 6c): the account, id-map, mount and tmp readings the
 // pure judges take, the setpriv binary's kind and the option probe. Node-only, so it lives under src/node/ (ADR 0001).
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { getCompileCacheDir } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import {
   parseStatus,
   type Status,
 } from "../../process/procfs.ts";
+import { END_EXIT_GRACE_MS, END_POLL_MS, END_WAIT_MS, judgeEnd } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import {
   type ChainLink,
@@ -26,12 +27,17 @@ import {
 } from "../../process/uid.ts";
 import {
   type BinaryIo,
+  goneBy,
   type ProbeIo,
   probeRun,
   readBwrapBinary,
   realProbeIo,
+  sleepMs,
+  within as withinMs,
 } from "./bubblewrap.ts";
+import type { LiveCanary } from "./proof.ts";
 import { errnoOf, read, realIo, type StaticIo } from "./readings.ts";
+import type { Spawned } from "./spawn.ts";
 
 /** The files, the directories' owners and modes, and the two directories the readings start from. */
 export type UidIo = StaticIo &
@@ -328,8 +334,14 @@ export function helperChild(
   return {
     pid,
     stdin: {
+      // A write to a helper that has died must not raise an unhandled stream error: the kill's reply wait then ends
+      // with the helper's exit and becomes the kill's refusal.
       write: (text) => {
-        stdin.write(text);
+        try {
+          stdin.write(text);
+        } catch {
+          // The reply wait reports the dead helper.
+        }
       },
       end: () => {
         stdin.end();
@@ -570,4 +582,174 @@ export async function startHelper(
       return closing;
     },
   };
+}
+
+// ---- the end by the helper ----------------------------------------------------------------------------------------
+
+const readStatFile = (pid: number): string =>
+  readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+
+// The pids in /proc holding an id from lo to hi in any of the eight uid and gid fields, zombies included. The host's own
+// reads decide absence, so a status that cannot be read and is not gone counts as a holder, and a /proc that cannot be
+// listed gives pid 0: both fail closed.
+export function holdersOfIds(lo: number, hi: number): readonly number[] {
+  let names: string[];
+  try {
+    names = readdirSync("/proc");
+  } catch {
+    return [0];
+  }
+  const out: number[] = [];
+  for (const name of names) {
+    if (!/^[1-9][0-9]*$/.test(name)) continue;
+    const pid = Number(name);
+    let status: Status | undefined;
+    try {
+      status = parseStatus(readFileSync("/proc/" + name + "/status", "utf8"));
+    } catch (e) {
+      const code = errnoOf(e);
+      if (code !== "ENOENT" && code !== "ESRCH") out.push(pid);
+      continue;
+    }
+    if (status === undefined) {
+      out.push(pid);
+      continue;
+    }
+    if ([...status.uid, ...status.gid].some((id) => id >= lo && id <= hi)) out.push(pid);
+  }
+  return out;
+}
+
+const holdersNow = (read: () => readonly number[]): readonly number[] => {
+  try {
+    return read();
+  } catch {
+    return [0];
+  }
+};
+
+export type UidEndIo = Readonly<{
+  readStat?: (pid: number) => string;
+  holders?: (uid: number) => readonly number[];
+}>;
+
+/**
+ * Ends one slot by the helper: the helper is asked to kill the slot's uid, and the host reads the result itself. The
+ * helper's answer is not the verdict. Within END_WAIT_MS of the request the spawned process must have exited, the process
+ * found for it must be gone by start time, and no process in /proc may hold the slot's id; past it the group SIGKILL of
+ * the spawned process goes out (ruling 7 of ADR 0024) and the end fails proof-end. The helper is never closed here: one
+ * helper ends every slot of a pool, and reapUid closes it.
+ */
+export async function endUid(
+  c: LiveCanary,
+  f: Readonly<{
+    node: { pid: number; startTime: bigint };
+    slot: number;
+    uid: number;
+    helper: Helper;
+  }>,
+  io: UidEndIo = {},
+): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
+  // A uid canary reaching its end without its helper is the proof's own fault, as one without its init is under 6b.
+  if ((f.helper as Helper | undefined) === undefined) {
+    throw new Error("restact: internal error: a uid canary reached its end without its helper");
+  }
+  const read = io.readStat ?? readStatFile;
+  const holders = io.holders ?? ((uid: number) => holdersOfIds(uid, uid));
+  const killedAtMs = Date.now();
+  const deadline = killedAtMs + END_WAIT_MS;
+  // The request goes out first and is not awaited: a slow or refusing helper must not move the window. It settles on its
+  // own bound inside the helper.
+  f.helper.kill(f.slot).then(
+    () => undefined,
+    () => undefined,
+  );
+  const exitSeen = c.spawned.exited.then(
+    (x) => x.atMs,
+    () => undefined,
+  );
+  let left: number | undefined;
+  const clearBy = async (): Promise<number | undefined> => {
+    for (;;) {
+      const now = holdersNow(() => holders(f.uid));
+      if (now.length === 0) return Date.now();
+      left = now[0];
+      if (Date.now() >= deadline) return undefined;
+      await sleepMs(END_POLL_MS);
+    }
+  };
+  const [exitedByDeadline, goneAtMs, uidClearAtMs] = await Promise.all([
+    withinMs(exitSeen, deadline - Date.now()),
+    goneBy(f.node, deadline, read),
+    clearBy(),
+  ]);
+  const late =
+    exitedByDeadline === undefined || goneAtMs === undefined || uidClearAtMs === undefined;
+  if (late) c.spawned.killGroup();
+  const exitedAtMs = exitedByDeadline ?? (await withinMs(exitSeen, END_EXIT_GRACE_MS));
+  const refusal = judgeEnd({
+    killedAtMs,
+    ...(exitedAtMs === undefined ? {} : { exitedAtMs }),
+    ...(goneAtMs === undefined ? {} : { goneAtMs }),
+    pid: f.node.pid,
+    uid: true,
+    ...(uidClearAtMs === undefined ? {} : { uidClearAtMs }),
+    ...(left === undefined ? {} : { uidPid: left }),
+  });
+  const taken = [exitedAtMs, goneAtMs, uidClearAtMs].map((t) =>
+    t === undefined ? END_WAIT_MS : Math.max(0, t - killedAtMs),
+  );
+  const ms = Math.max(0, ...taken);
+  return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback: late };
+}
+
+/**
+ * Ends a pool's range: the helper kills each slot in the order given and is closed, then each spawned process still
+ * unreaped gets its group SIGKILL, then the range (the slots and the spare) is read for holders for at most END_WAIT_MS.
+ * No kill is asked after the first refusal, whose reason, or the close's, is reported as the helper gave it; with none, a
+ * holder left after the wait is proof-end naming its pid.
+ */
+export async function reapUid(
+  o: Readonly<{
+    helper: Helper;
+    slots: readonly number[];
+    range: { uidBase: number; slots: number };
+    spawned: readonly Spawned[];
+  }>,
+  io: Readonly<{ holders?: (base: number, count: number) => readonly number[] }> = {},
+): Promise<{ refusal?: Refusal; holders: readonly number[] }> {
+  const holders =
+    io.holders ?? ((base: number, count: number) => holdersOfIds(base, base + count - 1));
+  let refusal: Refusal | undefined;
+  let thrown: unknown;
+  try {
+    for (const slot of o.slots) {
+      const r = await o.helper.kill(slot);
+      if ("code" in r) {
+        refusal = r;
+        break;
+      }
+    }
+  } catch (e) {
+    // A slot the helper cannot be asked for: the close and the group kills below still run.
+    thrown = e;
+  }
+  const closed = await o.helper.close();
+  if ("code" in closed) refusal ??= closed;
+  for (const s of o.spawned) if (!s.reaped()) s.killGroup();
+  const count = o.range.slots + 1;
+  const deadline = Date.now() + END_WAIT_MS;
+  let last = holdersNow(() => holders(o.range.uidBase, count));
+  while (last.length > 0 && Date.now() < deadline) {
+    await sleepMs(END_POLL_MS);
+    last = holdersNow(() => holders(o.range.uidBase, count));
+  }
+  if (thrown !== undefined) throw thrown;
+  if (refusal === undefined && last.length > 0) {
+    refusal = {
+      code: "proof-end",
+      values: { pid: last[0] ?? 0, waitMs: END_WAIT_MS, check: "uid" },
+    };
+  }
+  return refusal === undefined ? { holders: last } : { refusal, holders: last };
 }

@@ -20,7 +20,8 @@
 //  - 6c.L09: a sleep in slot 0 (10 s), then 2 shells one at a time, reach mode and skip mode, each with its command (8 s each).
 //  - Each ends in a finally: the helper's kill of each slot used, its close, the group SIGKILL of each spawned process still
 //    unreaped, a wait of at most 1 s, and the test's own scan (holdersOfRange) finding no process of the range, zombies
-//    included. 6c.L04 writes no kill line to the helper before the shell has run.
+//    included. 6c.L04 writes no kill line to the helper before the shell has run. 6c.L04 and L05 also track their shells by
+//    pid and start time and assert them gone.
 //
 // Choices where the note leaves room (an implementer follows them, or changes the test with a reason):
 //  - The expectation comes from two reads. What depends on the kernel and the container (NoNewPrivs, CapPrm, signal 0 and
@@ -30,15 +31,15 @@
 //    probe: their file facts are computed from modes, ids and mounts (jsAccess), and the note fixes their ids.
 //  - Besides the equality with the computed set, each test asserts the ids the note names, and the ones it excludes.
 //  - 6c.L06 needs the slot to reach a copy on the tmpfs at TMPDIR. That mount is 0700 in section 5's line, so the test sets
-//    the mount's root to 0711 for its duration and restores the mode in the finally. It refuses (a failure) to touch a
-//    directory that is not a tmpfs mount point. The copy is at most 4 package files and the reporter; it fails with a
+//    the mount's root to 0711 for its duration and restores the mode in the finally. It accepts a tmpfs mount root, or a root-owned
+//    0700 directory on a tmpfs, and fails on any other directory. The copy is at most 4 package files and the reporter; it fails with a
 //    message if the files exceed 12 MiB or the tmpfs has less than that free.
 //  - 6c.L07 creates /run/secrets/restact-test (and /run/secrets if missing) and removes what it made. Under --read-only
 //    podman mounts a tmpfs on /run. If the directory cannot be made, the test FAILS with the mount it needs, never skips.
 //  - The shell compares its pid namespace with the host's, so the reporter runs in the host's namespace as in 6c.C06.
 //  - 6c.L03's edit adds ,+kill to --bounding-set and --inh-caps and the option --ambient-caps=-all,+kill after them.
-//  - 6c.L08 asserts signal 0 within slot 0 and the two refusals across slots; it records, and does not assert, environ
-//    within slot 0.
+//  - 6c.L08 asserts signal 0 within slot 0 and the two refusals across slots, and asserts env-same=1 (environ within slot 0
+//    is readable) as its control.
 //  - 6c.L09 runs the real launcherFor for the options {launcher: "uid", uncontained: true} and takes its slot prefix.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -64,12 +65,11 @@ import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { HostFacts } from "../src/node/process/host.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
-import { parseIdMap } from "../src/process/procfs.ts";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { SETPRIV, slotArgv } from "../src/process/uid.ts";
 import { limitShell, loadLaunchers } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
-import { hostFacts, LINUX, show } from "./process-proof-helpers.ts";
+import { LINUX, show } from "./process-proof-helpers.ts";
 import {
   above,
   byPair,
@@ -81,14 +81,27 @@ import {
   snapshot,
   swap,
 } from "./process-reach-helpers.ts";
-import { type Ctx, inRange, K1, killGroup, needUid, SLOTS, until } from "./process-uid-helpers.ts";
+import {
+  type Ctx,
+  inRange,
+  isIdentityMap,
+  K1,
+  killGroup,
+  needUid,
+  SLOTS,
+  until,
+} from "./process-uid-helpers.ts";
 
 const UNGATED = { skip: LINUX };
 const MIB = 1024 * 1024;
 
-// An outer timeout that covers the test's own stated waits, the helper's start (10 s), and the finally (kills, close and
-// the 1 s scan, taken as 6 s). No inner wait is longer than the one it states.
-const outer = (waitsMs: number) => ({ ...K1, timeout: 10_000 + waitsMs + 6_000 });
+// An outer timeout that covers the helper's start (10 s), the test's own stated waits, and the finally: per used slot the
+// helper's kill (up to 10 s), then the close (up to 10.04 s plus 1 s), the 1 s scan and 1 s for the tracked check.
+// No inner wait is longer than the one it states.
+const outer = (waitsMs: number, slots = 1) => ({
+  ...K1,
+  timeout: 10_000 + waitsMs + slots * 10_000 + 11_040 + 2_000,
+});
 
 // ---- argv edits ---------------------------------------------------------------------------------------------------------
 
@@ -352,10 +365,7 @@ const CORE_PATTERN = "/proc/sys/kernel/core_pattern";
 // uid 0 owns core_pattern (0644) and opens it to append with no capability where the uid map is the identity map and
 // /proc/sys is not a read-only mount (CI's job as real root); in a user namespace or under a read-only /proc/sys it does not.
 function opensCorePattern(uid: number, gid: number): boolean {
-  const map = parseIdMap(readFileSync("/proc/self/uid_map", "utf8"));
-  const only = map?.length === 1 ? map[0] : undefined;
-  const identity =
-    only !== undefined && only.inside === 0 && only.outside === 0 && only.count >= 4294967295 - 1;
+  const identity = isIdentityMap(readFileSync("/proc/self/uid_map", "utf8"));
   let st: ReturnType<typeof statSync>;
   try {
     st = statSync(CORE_PATTERN);
@@ -476,16 +486,21 @@ function runArgv(
   });
   return new Promise<Ran>((resolve) => {
     let timedOut = false;
+    let bound: ReturnType<typeof setTimeout> | undefined;
     const t = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
+      // A bounded wait for 'close' after the kill: resolve with what was read so far.
+      bound = setTimeout(() => resolve({ code: null, out, err, timedOut }), 1_000);
     }, ms);
     child.on("error", (e) => {
       clearTimeout(t);
+      clearTimeout(bound);
       resolve({ code: null, out, err: err + "spawn error: " + e.message, timedOut });
     });
     child.on("close", (code) => {
       clearTimeout(t);
+      clearTimeout(bound);
       resolve({ code, out, err, timedOut });
     });
   });
@@ -811,7 +826,8 @@ test(
       // other code. The test is uid 0 too, so the shell can signal the host (ids alone decide a signal). It cannot read the
       // host's environ: ptrace read access also needs the target's permitted capabilities to be a subset of the reader's,
       // and the host holds capabilities where this reader holds none. The shell also refuses what uid 0 owns (dev-null-owner,
-      // owned-mount, and core-pattern as real root with the identity uid map) where the mounts are not read-only; the test computes those from its own reads.
+      // owned-mount, and core-pattern as real root with the identity uid map) where the mounts are not read-only; the test
+      // computes those from its own reads.
       const hostCap = capPrmOf(r.host.pid);
       assert.ok(
         hostCap !== undefined && !/^0+$/.test(hostCap),
@@ -1041,7 +1057,7 @@ async function holder(r: Ctx, slot: number): Promise<{ child: ChildProcess; pid:
 
 test(
   "6c.L08 K1: a shell in slot 0 cannot signal or read the environ of slot 1's shell, and can signal its own slot's",
-  outer(10_000 + 10_000 + 10_000),
+  outer(10_000 + 10_000 + 10_000, 2),
   async (t) => {
     await inRange(async (r) => {
       // 3 slot processes: a sleep in slot 1, a sleep in slot 0, and the attacking shell in slot 0, each under 16 MiB.

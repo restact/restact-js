@@ -33,7 +33,7 @@ export const K1 = { skip: KSKIP, timeout: 20_000 };
 // K3: the helper and canaries that never grow, at most 4 at once, about 100 MiB each; every wait inside is at most 30 s.
 export const K3 = { skip: KSKIP, timeout: 30_000 };
 
-const isIdentityMap = (text: string): boolean => {
+export const isIdentityMap = (text: string): boolean => {
   const maps = parseIdMap(text);
   const only = maps?.length === 1 ? maps[0] : undefined;
   return (

@@ -120,7 +120,7 @@ type NativeVerb = {
   wallMs?: number;
   calls?: readonly { route: string; kind: "function" | "action" }[];
   shadow?: "deny" | "allow"; // section 10; default "deny"
-  maxLateHandlers?: number; // section 5; default 16
+  maxConcurrent?: number; // section 5; default 64
   handler: (ctx: NativeContext) => Uint8Array | Promise<Uint8Array>;
 };
 ```
@@ -146,7 +146,7 @@ type NativeVerb = {
 - `calls` has more than 256 entries, an entry's `route` fails the parse of a `calls` entry (ADR 0010 section 1:
   concrete, no brace, no `*`), an entry's `kind` is absent or not one of the two strings, one route appears twice, or a
   function declares an `action` edge (P l.1473-1478).
-- `shadow` is not one of its two strings, `maxLateHandlers` is not an integer from 1 to 1024, or `handler` is not a
+- `shadow` is not one of its two strings, `maxConcurrent` is not an integer from 1 to 4096, or `handler` is not a
   function.
 
 A route at root scope (`:search`) and a pattern that begins with `{id}` are accepted, under strict binding too. The
@@ -290,7 +290,8 @@ the same answers, up to the driver call. `frameBody` branches where it would cal
 8. For a child, the cycle, depth and time-left checks (invoke.ts:289-294), which the frame runs through the compose
    import's `admit` hook (invoke.ts:653), after the compose import's earlier checks (section 7).
 9. A declared `Content-Length` over 12 MiB: `413`.
-10. The verb's late-handler cap (section 5): `503`, with no slot taken.
+10. A place under the verb's `maxConcurrent` cap, checked and taken in one synchronous step (section 5): `503` at the
+    cap, with no slot taken.
 11. The admission slot (ADR 0036 sections 9 to 11). Every native call holds one, as every verb call does.
 12. The input read, charged to the slot (`413` over the cap).
 13. The `Idempotency-Key` claim for a signed-in `POST` to an action (ADR 0029).
@@ -334,36 +335,56 @@ through `ctx.objects` to the bound object are buffered and dropped. A write made
 any `setAtIf`) that was already running may land, which the `504`'s detail says. A native verb never answers `200` after
 its limit, unlike stackumi/restactd#1407.
 
-A handler that never settles costs its frame nothing past the end: the frame answers, its admission slot is released
-(ADR 0036 R3), and the core keeps no reference to the pending promise. What the handler's own closures hold stays in the
-host's heap until the host's code lets go of it. The core cannot stop host JavaScript, and a handler that blocks the
-thread synchronously delays every answer on that thread, this frame's `504` included; on workerd only the platform's CPU
-limit ends it. Both are host code failing, and section 12 says what the docs tell handler authors.
+A handler that never settles costs its frame nothing past the end but its place under the verb's cap (below): the frame
+answers, its admission slot is released (ADR 0036 R3), and the core keeps no reference to the pending promise. What the
+handler's own closures hold stays in the host's heap until the host's code lets go of it. The core cannot stop host
+JavaScript, and a handler that blocks the thread synchronously delays every answer on that thread, this frame's `504`
+included; on workerd only the platform's CPU limit ends it. Both are host code failing, and section 12 says what the
+docs tell handler authors.
 
-The slot is released at the frame's end, so admission does not bound handlers that ignore their signal, and a caller
-could pile them up one wall limit at a time. Each native verb therefore counts its late handlers: a handler is late from
-the moment its frame answers while the handler has not settled, at a `504` or when the request ended, until it settles.
-While a verb's count is at its cap, a new call to it is refused at step 10 of section 4 with `503` `unavailable` and the
-fixed detail `LATE_FULL`, "the verb has too many calls still running past their limit; nothing ran". No `Retry-After` is
-sent, because the core cannot know when, or whether, a handler that ignores its signal settles. The handler is not
-called and no slot is taken. At a child the refusal reaches the parent as any refusal the server raises in the tree
-does, and a parent that passes it up gives the root's "may have written" answer with no `Retry-After` (ADR 0023 section
-5).
+The slot is released when the frame answers, so admission does not bound handlers that ignore their signal, and a caller
+could pile them up one wall limit at a time. Each native verb therefore has a fixed number of places, its
+`maxConcurrent`, and every call to it whose handler has not settled holds one, whether the handler is running in its
+frame or late, still running after its frame answered at a `504` or when the request ended:
 
-The cap is the registration's `maxLateHandlers`, an integer from 1 to 1024, and 16 when absent. The host sets it per
-native verb in its `nativeVerbs` entry; there is no core-wide value. A handler that honours its signal settles moments
-after its frame's end, so a burst of timeouts leaves its count near 0. A handler whose backend client ignores the abort
-brings the count to the cap after that many timed-out calls, and new calls are then refused.
+- A call takes a place at step 10 of section 4, after `execute` and before admission. The check and the take are one
+  synchronous step, with no `await` between them, so calls that start in one tick cannot pass the cap together.
+- At the cap the call is refused before its handler is called, with `503` `unavailable`, the fixed cause `NATIVE_FULL`,
+  "the verb is running as many calls as the server allows", and no admission slot taken. The refusal has the shape of
+  admission's own (admit.ts:190-204). A parent that composed the verb sees the cause alone. A root answers `NATIVE_FULL`
+  joined to `NOTHING_RAN`, built where it refuses and marked as answered, as admission's root refusal is
+  (invoke.ts:657-662), so `withKind`, which labels a root's `503` before a driver call (invoke.ts:337-343), adds no
+  second clause and no `Retry-After: 1`.
+- The place is given back when the handler settles: when it returns or throws, or when the promise it returned resolves
+  or rejects, however late, after its frame's `504` included. A call that took a place and whose handler is never
+  called, because steps 11 to 14 answered it or the request's signal ended it first, gives the place back when its frame
+  answers.
 
-The cap is checked when a call starts, and the count rises only when a frame ends, so the cap is not a hard bound on
-late handlers. When the count is one below the cap, N calls that start together all pass step 10, and if all of them
-stall, the count ends at `maxLateHandlers - 1 + N`. Admission bounds N to 8 per caller key, composed calls included (ADR
-0036 section 7), so one caller can take a verb's count to at most `maxLateHandlers + 7`, and each further key can add 8.
-An open host has no keys (ADR 0036 section 8): only `maxBytes` applies there, and it counts input bytes (ADR 0036
-section 12), so calls with small inputs are bounded by nothing, as with `admission: false`. Cost: the count is per verb,
-not per caller. A caller who can make a handler hang, with input that stalls its backend, denies that verb to every
-caller until the handlers settle, and a handler that never settles holds its place for the life of the core. The fix is
-in the host's code: pass `ctx.signal` to the backend.
+No `Retry-After` is sent, because the core cannot know when, or whether, a handler that ignores its signal settles. A
+parent that passes the child's refusal up gives the root `NATIVE_FULL` joined to `MAY_HAVE_WRITTEN` with no
+`Retry-After`, the join `clientAnswer` already makes for any `503` `unavailable` passed up (texts.ts:49-53, ADR 0023
+section 5). `NATIVE_FULL` is the cause alone, with no clause, so the passed-up answer never says "nothing ran" beside
+"may have written". The swap `clientAnswer` makes for `OPERATOR` (texts.ts:52) was the other way to get there, and
+section "Alternatives considered" says why it lost.
+
+The cap is the registration's `maxConcurrent`, an integer from 1 to 4096, and 64 when absent. The host sets it per
+native verb in its `nativeVerbs` entry; there is no core-wide value. A verb holds, on average, its call rate times the
+time one handler takes, so the default serves 640 calls a second at 100 ms each, or 64 a second at 1 s each, before the
+cap refuses a call. Bursts hold more than the average, so a host sets the cap above that product, and raises it for a
+busier or slower verb.
+
+The bound holds on every host: an open one, one with `admission: false`, and one with any number of accounts, since
+every call to the verb takes a place whatever its key. A verb's handlers, running and late together, hold at most
+`maxConcurrent` times one handler's footprint in the host's heap. The count lives in one core, so a host that runs
+several cores, an isolate each on workerd or a process each behind a balancer, has that bound per core. A handler that
+honours its signal gives its place back moments after its frame's `504`.
+
+Cost: the cap refuses healthy calls too. A verb whose calls arrive faster than the host sized it for answers `503` while
+every handler honours its signal, and the fix is a larger `maxConcurrent`. The count is per verb, not per caller. A
+caller who can make a handler hang, with input that stalls its backend, fills the cap one wall limit at a time, since a
+late handler keeps its place after its slot is released, and denies the verb to every caller until the handlers settle.
+A handler that never settles holds its place for the life of the core. The fix for that is in the host's code: pass
+`ctx.signal` to the backend.
 
 ### 6. Outcomes
 
@@ -618,8 +639,9 @@ The core README gains a section "Native verbs" that tells handler authors:
 3. A function has no observable side effect anywhere, the host's own state included (P l.787-792). The core refuses a
    function's `ctx.objects` writes and action edges, and nothing else.
 4. Pass `ctx.signal` to every query and fetch, and return when it aborts. The caller is answered `504` at the limit, and
-   a write to the host's state after that may still land. A handler still running after its `504` counts against its
-   verb's `maxLateHandlers`, and at the cap every new call to the verb is refused `503` (section 5).
+   a write to the host's state after that may still land. A handler holds one of its verb's `maxConcurrent` places until
+   it settles, after its `504` too, and at the cap every new call to the verb is refused `503` (section 5). Set
+   `maxConcurrent` above the verb's call rate times its handler's time.
 5. Never block the thread. A synchronous loop holds every request the runtime serves, and on the pool every composed
    call waits on the main thread.
 6. Output may reach untrusted code: a native verb's bytes go to the uploaded verb that composed it. Under pairwise
@@ -627,12 +649,12 @@ The core README gains a section "Native verbs" that tells handler authors:
    over 12 MiB is `500`.
 7. Throw `VerbError` for an outcome the caller should see, and the error `ctx.unavailable(seconds)` returns when a
    backend the handler needs cannot serve. A native function's `503` carries `Retry-After: seconds`, and tells the
-   client it may retry, while no write through the core has started in the request's tree. A native action's `503` never
-   does: the core cannot see what an action wrote to the host's state, so the client is told a write may have landed.
-   The function's hint rests on item 3, since a function that writes to the host's state would turn the client's retry
-   into a second write. A `VerbError` built with `unavailable`, `quota`, `timeout` or another code only the server
-   attests reaches the caller as `422` `invalid-input`. Any other throw is `500` with a fixed detail and is reported
-   nowhere, so catch and log it in the handler.
+   client it may retry, while no write through the core has started and no native action has run in the request's tree.
+   A native action's `503` never does: the core cannot see what an action wrote to the host's state, so the client is
+   told a write may have landed. The function's hint rests on item 3, since a function that writes to the host's state
+   would turn the client's retry into a second write. A `VerbError` built with `unavailable`, `quota`, `timeout` or
+   another code only the server attests reaches the caller as `422` `invalid-input`. Any other throw is `500` with a
+   fixed detail and is reported nowhere, so catch and log it in the handler.
 8. Use `ctx.objects` for restact objects. A direct ObjectStore write skips the ACL, the write scope, the owner quota and
    the binding rules.
 9. Choose an `owner` subject that no principal provider issues to a person, since `owner` matchers and `meta` read it.
@@ -794,12 +816,13 @@ needs, so under strict binding it covers only objects the deployer may write, an
 another principal's object runs that object's verb, as for any upload. The refusal's detail names no native route.
 
 An attacker who controls the request reaches a native verb through every check an uploaded verb has: the method,
-`execute`, the input size, admission and the deadline. It can make a handler run up to its wall limit per call while the
-call holds an admission slot. The slot is released at the `504`, so a handler that ignores its signal keeps its work
-alive outside admission. Once a verb's late handlers reach its cap, 16 by default, the verb answers `503` to every new
-call until some settle. Calls already running when the count reached the cap can still go late, so the count can pass
-the cap by up to the number of calls admission lets run at once: 8 per caller key, and no bound on an open host or with
-`admission: false` (section 5). That costs the host and the verb's other callers, and grants the caller no authority.
+`execute`, the input size, the verb's cap, admission and the deadline. It can make a handler run up to its wall limit
+per call while the call holds an admission slot. The slot is released at the `504`, so a handler that ignores its signal
+keeps its work alive outside admission, but not outside its verb's cap: the handler keeps its place until it settles,
+and a verb never has more than `maxConcurrent` handlers that have not settled, 64 by default. That holds on an open
+host, with `admission: false` and across any number of accounts, so the host's heap holds at most `maxConcurrent` times
+one handler's footprint for each native verb. At the cap the verb answers `503` to every new call, and runs nothing for
+it, until a handler settles. That costs the host and the verb's other callers, and grants the caller no authority.
 
 An attacker who controls an object value reaches a handler only as data: through `ctx.objects`, where every read is the
 caller's, or through the host's own store, which the handler reads as it chooses. A value is untrusted input to a
@@ -876,19 +899,28 @@ and workerd run one.
   limit.
 - Holding the admission slot until the handler settles, so a caller cannot pile up handlers that ignore the signal. A
   handler that never settles would hold its slot for ever, and enough of them would fill the server's total for every
-  caller; ADR 0036 R3 releases a frame on the core's own lifecycle. It lost to releasing the slot and capping late
-  handlers per verb (section 5).
-- No cap on late handlers, or one per caller key. With none, a verb whose backend ignores aborts grows the host's heap
-  without bound. Per caller, an open host has no keys (ADR 0036 section 8), and many callers each under a per-caller cap
-  still pile up host work without bound. They lost to a cap per verb. Cost: one caller can deny a verb to its other
-  callers while its handlers hang (section 5).
-- A cap that counts running calls as well as late ones, taken at step 10 and given back when the handler settles, so
-  that `maxLateHandlers` is a hard bound. It would cap how many calls of a verb run at once, a second admission limit
-  per verb that refuses callers while handlers that honour their signal run normally. It lost to a count of late
-  handlers checked when a call starts, whose overshoot admission bounds per caller key (section 5). Cost: on an open
-  host, or with `admission: false`, nothing bounds the overshoot.
-- `Retry-After` on the late-handler `503`. The core cannot know when a handler that ignores its signal settles, so any
-  value would be a guess. It lost to none.
+  caller; ADR 0036 R3 releases a frame on the core's own lifecycle. It lost to releasing the slot and a per-verb cap on
+  handlers that have not settled (section 5), under which a handler that never settles holds a place of its own verb
+  only.
+- No cap, or one per caller key. With none, a verb whose backend ignores aborts grows the host's heap without bound. Per
+  caller, an open host has no keys (ADR 0036 section 8), and many callers each under a per-caller cap still pile up host
+  work without bound. They lost to a cap per verb. Cost: one caller can deny a verb to its other callers while its
+  handlers hang (section 5).
+- A count of late handlers alone, checked when a call starts and raised when a frame answers before its handler settles.
+  Calls whose handlers honour their signal would run with no per-verb limit. But the check and the count happen apart: N
+  calls that pass the check together can all go late, so the count could pass its cap by N, and only admission bounded
+  N, to 8 per caller key at ADR 0036's default `caller.calls` (section 7), which a host can raise, and not at all on an
+  open host or with `admission: false`. A verb's share of the heap would rest on the host's admission settings and not
+  on its own cap. It lost to a hard cap on every handler that has not settled, taken in one synchronous step with its
+  check. Cost: the hard cap refuses healthy calls past it, so a host sizes `maxConcurrent` from the verb's rate and
+  latency.
+- `NATIVE_FULL` ending with "nothing ran", and `clientAnswer` swapping it for its cause when a parent passes it up, as
+  it swaps `OPERATOR` for `UNAVAILABLE` (texts.ts:52). It needs a second constant and a branch in `clientAnswer`. The
+  cause alone needs neither: admission's refusals already take that shape (admit.ts:190-204), and the passed-up join of
+  texts.ts:51-53 applies unchanged. It lost. Cost: a parent that composed the verb reads the cause without the words
+  "nothing ran".
+- `Retry-After` on the cap's `503`. The core cannot know when a handler that ignores its signal settles, so any value
+  would be a guess. It lost to none.
 - Concurrent context calls from a native frame, or a queue for `ctx.compose` alone. Concurrent compose calls would run
   several invocations of one tree at once, which rule 3's per-invocation caps rule out. Concurrent `objects` calls would
   race the object import's per-frame state: `Promise.all` over `set` calls would race the bound buffer's byte cap and
@@ -957,8 +989,8 @@ and workerd run one.
   gains `nativeVerbs`. `NativeContext.unavailable` is the only way host code raises a code only the server attests.
 - `ObjectsCtx`, and so `VerbsCtx`, carries the registry.
 - `texts.ts` gains the fixed texts `NATIVE_UNAVAILABLE`, `NOTHING_WRITTEN`, `NATIVE_FAILED`, `NATIVE_TOO_LARGE`,
-  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED` and `LATE_FULL`, and `clientAnswer` reads the tree's write
-  count.
+  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED` and `NATIVE_FULL`, and `clientAnswer` reads the tree's
+  write count.
 - ADR 0009's single invocation path gains a branch at the driver call. ADR 0010's compose import serves a native parent
   and carries a handler's retry hint, and its `Place` carries the tree's write count. ADR 0021's resolution reads a
   second source, and ADR 0027's cascade refuses at a native anchor. Each gets an amendment line (section "Slices").
@@ -1004,7 +1036,7 @@ Slice 1, construction (`nativeOption.test.ts`):
   illegal `produces`; an action whose `produces` is `application/vnd.restact.ui+json` or
   `Application/VND.restact.UI+json; charset=utf-8`; a `wallMs` of `0`, `1.5` or `"100"`; 257 `calls`; a `calls` route
   holding `{id}` or `*`; a repeated `calls` route; a function with an `action` edge; an unknown `shadow`; a
-  `maxLateHandlers` of `0`, `1.5`, `1025` or `"16"`; a `handler` that is not a function.
+  `maxConcurrent` of `0`, `-1`, `1.5`, `4097` or `"64"`; a `handler` that is not a function.
 - A function whose `produces` is the UI media type constructs.
 - A member getter that answers differently on a second read does not change the registered verb.
 - `:search` and `{id}:x` construct under strict binding with authentication.
@@ -1027,7 +1059,7 @@ Slice 1, invocation (`nativeInvoke.test.ts`, through `core.invoke` with a stub r
   `ctx.objects.setSubject` rejects `403` `forbidden` and the store sees no write, while the caller's own uploaded
   action, called the same way, writes the subject.
 
-Slice 1, the deadline (`nativeDeadline.test.ts`, with short walls):
+Slice 1, the deadline and the cap (`nativeDeadline.test.ts`, with short walls):
 
 - A handler that never settles, with `wallMs: 200`, is answered `504` `timeout` no earlier than 200 ms and within 450 ms
   of the call (a tolerance of 250 ms), and the caller's admission slot is free afterwards (a second call at a per-caller
@@ -1039,13 +1071,21 @@ Slice 1, the deadline (`nativeDeadline.test.ts`, with short walls):
 - After the `504`, `ctx.objects.set` and `ctx.objects.get` reject and a counting store sees no call, `ctx.compose`
   rejects and runs no child, and `ctx.log` delivers nothing.
 - A `set` on the bound object by a handler that then hangs stores nothing.
-- With `maxLateHandlers: 2` and handlers that ignore their signal: after two `504`s the third call answers `503`
-  `unavailable` with `LATE_FULL`, no `Retry-After` and `restact_verb`; its handler is not called and it takes no
-  admission slot. Once one late handler settles, the next call runs. Another native verb is unaffected.
-- Without the option, 16 late handlers fill the cap and the 17th call is refused.
-- With `maxLateHandlers: 2`, four calls that one caller makes at once, whose handlers ignore their signal, all run and
-  all answer `504`, and the count reaches 4, past the cap; a fifth call answers `503` with `LATE_FULL`.
-- A handler that settles when its signal aborts: 20 calls in sequence, each answered `504`, never reach a cap of 1.
+- With `maxConcurrent: 2` and two calls whose handlers hang, ignoring their signal: a third call answers `503`
+  `unavailable` with `NATIVE_FULL` joined to `NOTHING_RAN`, no `Retry-After` and `restact_verb`, both while the two
+  handlers run and after their frames answered `504`. Its handler is not called and it takes no admission slot. Another
+  native verb is unaffected.
+- With `maxConcurrent: 2`, two hanging handlers and a third call refused: once one handler settles, the next call's
+  handler is called. This holds for a handler that resolves while its frame runs, one that resolves after its frame's
+  `504`, and one that rejects after it.
+- Five calls started in one tick through `core.invoke`, with `maxConcurrent: 2` and handlers that hang: a counter the
+  handlers raise on entry reads 2, and three calls answer `503` with `NATIVE_FULL`.
+- With `maxConcurrent: 1`, a call refused after it took its place gives the place back, whether admission refused it
+  `429` (the caller's one slot at `caller.calls: 1` held by a call to another verb) or its chunked body passed 12 MiB
+  (`413`): the next call's handler is called.
+- With `admission: false` and no `maxConcurrent`, 64 calls whose handlers hang are all called, and a 65th is refused.
+- A handler that settles when its signal aborts: 20 calls in sequence at `maxConcurrent: 1`, each answered `504`, and
+  none is refused.
 
 Slice 1, outcomes (`nativeSettle.test.ts`):
 
@@ -1139,8 +1179,8 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   not at the native child's end. A native child whose running context call is a `ctx.objects.get` that the store never
   answers: its parent is answered `504` at the child's end.
 - A native parent's child is given a deadline no later than the native frame's end.
-- A native child at its late-handler cap: its parent sees `503` `unavailable` with `LATE_FULL`, and a root that passes
-  it up answers `503` with `MAY_HAVE_WRITTEN` and no `Retry-After`.
+- A native child at its cap: its parent sees `503` `unavailable` with `NATIVE_FULL` alone, and a root that passes it up
+  answers `503` with `NATIVE_FULL` joined to `MAY_HAVE_WRITTEN` and no `Retry-After`.
 - Under disclosure, a native parent that clears `ctx.principal.claims` and then composes an uploaded function that
   returns `claim("email")`: the child returns the provider's value.
 - Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns: its
@@ -1152,10 +1192,13 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
 - An uploaded action composes a native function that throws `ctx.unavailable(7)`, and nothing in the tree writes. The
   parent sees code `unavailable` with `NATIVE_UNAVAILABLE`; returning that pair, the root answers `503` `unavailable`
   with `Retry-After: 7` and `NOTHING_WRITTEN`.
-- An uploaded action that calls `setAt` and then passes up its native function child's `ctx.unavailable(7)`:
-  `MAY_HAVE_WRITTEN` and no `Retry-After`.
-- An uploaded action whose `setAtIf` the store answers as a version conflict, and which then passes up its native
-  function child's `ctx.unavailable(7)`: `Retry-After: 7` and `NOTHING_WRITTEN`.
+- An uploaded action that calls `setAt` on another path, which is not held, so its store write starts and the tree's
+  count is 1 (a `setAt` on the bound path is held, objectImport.ts:629, and leaves the count at 0), and then passes up
+  its native function child's `ctx.unavailable(7)`: `MAY_HAVE_WRITTEN` and no `Retry-After`.
+- An uploaded action whose `setAtIf` meets a stub store whose `putObject` answers `false`, a version conflict, on every
+  attempt, so the `setAtIf` is refused `409` `conflict` and the tree's count returns to 0 (objectImport.ts:676, 681,
+  382), and which then passes up its native function child's `ctx.unavailable(7)`: `Retry-After: 7` and
+  `NOTHING_WRITTEN`.
 - An uploaded action that passes up its native action child's `ctx.unavailable(7)`, with no other write in the tree:
   `MAY_HAVE_WRITTEN` and no `Retry-After`.
 - An uploaded action whose native action child returned bytes, or whose uploaded action child committed a write, and
@@ -1207,11 +1250,11 @@ Two implementer dispatches of about 150 turns each, on one branch, merged as one
 at native keys and shadowing uploads, which section 10's default refuses, so the option ships with slice 2. Each slice
 starts with test-engineer writing its tests above, failing.
 
-1. Registration, resolution, the invoke branch, the context's queue, the deadline, the late-handler cap and outcomes
+1. Registration, resolution, the invoke branch, the context's queue, the deadline, the `maxConcurrent` cap and outcomes
    with the output cap: sections 1 to 6, `ctx.unavailable` at a root with the tree's write count (ruling C3), and the
    own chain of section 12. Files: `packages/core/src/native.ts` (new: the option check, the registry and its path
-   matching, the native record, the context and its queue, `VerbError`, the late-handler count, the write count a native
-   action adds, the call and its race), `packages/core/src/types.ts`, `packages/core/src/core.ts`,
+   matching, the native record, the context and its queue, `VerbError`, each verb's count of unsettled handlers, the
+   write count a native action adds, the call and its race), `packages/core/src/types.ts`, `packages/core/src/core.ts`,
    `packages/core/src/invoke.ts` (`resolve`, `frameBody`, the write count on `Place`),
    `packages/core/src/objectImport.ts` (`put` feeding the tree's count), `packages/core/src/settle.ts` (the retry hint
    on a recorded refusal), `packages/core/src/texts.ts` (the fixed texts section "Consequences" names, and

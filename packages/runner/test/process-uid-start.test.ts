@@ -25,11 +25,11 @@
 //    process of the range. Until task 6c.5 a canary ends by that group SIGKILL (a canary does not fork) and the uid is
 //    checked clear after.
 //
-// Choices where the note leaves room (an implementer follows them, or changes the test with a reason):
+// Choices where the note leaves room:
 //  - launcherFor(o, host, layout, maxProcesses): a fourth argument, the number of slots. The options do not carry
-//    maxProcesses (slice 7 reads it), and the note makes range.slots the proof's maxProcesses. Under uid a missing or
-//    non-integer maxProcesses throws a TypeError whose message starts "restact: " and names maxProcesses; under none and
-//    bubblewrap the argument is not read.
+//    maxProcesses (slice 7 reads it), and the note makes range.slots the proof's maxProcesses. Under uid a missing,
+//    non-integer or above-MAX_RANGE_SLOTS maxProcesses throws a TypeError whose message starts "restact: " and names
+//    maxProcesses; under none and bubblewrap the argument is not read.
 //  - launcherFor with uid gives { prefix: [], node: host.node, root: host.root, preset: { k: "uid", range: { uidBase,
 //    slots }, slotPrefix } } and nothing else in preset (no layout, no statusFd). slotPrefix(uid) is the argv before
 //    "/bin/sh": slotArgv(uid) as given. Under uid the launcher's node and root are the host's own paths.
@@ -42,18 +42,15 @@
 //    descriptor 3 as a number; nothing sits at index 4 or above. Spawned.status() and statusNow() read {k: "ok"} with no
 //    child-pid or exit-code, as for no preset.
 //  - The canary is found as in 6a (command line, NSpid) with the hello's pid. The slot's ids and capability sets are read
-//    from the host's /proc/<pid>/status and judged by judgeIdState with caps 0 and ppid the spawned process's pid (the
-//    shell execs Node, so the parent is the setpriv process the host spawned, which execs the shell). The limits are the
-//    rows of /proc/<pid>/limits, soft and hard: cpu 300, core 0, processes 32 (the default task limit), data 896 MiB,
-//    stack 8 MiB.
-//  - 6c.C07 RECORDS the outcome of each task limit in a t.diagnostic line and asserts only what the note fixes: every run
-//    ends within its timeout, the outcome is ready, a hello timeout or an exit (the three outcomes 6b.C07 names), the
-//    classification matches that outcome, and no process of the range is left. The exact outcome per limit is pinned
-//    after the first run in the container, for the uid row of issue 506.
+//    from the host's /proc/<pid>/status and judged by judgeIdState with caps 0 and ppid the host's pid: setpriv, the
+//    limit shell and Node are one process by exec, so the canary is the spawned process. The limits are the rows of
+//    /proc/<pid>/limits, soft and hard: cpu 300, core 0, processes 32 (the default task limit), data 896 MiB, stack 8 MiB.
+//  - 6c.C07 pins ready at each task limit from 8 to 12, with no refusal from classifyStart (the uid row of issue 506),
+//    records each outcome in a t.diagnostic line, and checks that no process of the range is left.
 //  - Not checked here: NSS sources beyond files (issue 557) and setpriv's file chain (issue 558).
 //  - 6a.C04's uid half ("a canary under the uid preset reaches ready with the report's descriptors and environment
-//    matching /proc") is 6c.C04, which reads descriptor 3, the environment and the canary's own report. Its test.todo in
-//    process-spawn.test.ts is removed.
+//    matching /proc") is 6c.C04, which takes descriptor 3 and the environment from the canary's own report, and 6c.R08
+//    (the host's reads made as the slot, task 6c.6), which has a test.todo in process-spawn.test.ts.
 //  - The proof's kind checks in src/node/process/proof.ts (no init, no endBubblewrap under uid) are observed by task
 //    6c.6's tests, which drive prove() under the preset; here 6c.C03 covers the spawn side of the same rule.
 
@@ -78,6 +75,7 @@ import {
   type Live,
   limitShell,
   loadLaunchers,
+  loadProof,
   loadSpawn,
   readyPid,
   scan,
@@ -96,6 +94,7 @@ import {
   killGroup,
   NO_LAYOUT,
   noneOf,
+  ownCapEff,
   SLOTS,
   statusOf,
   UID_BASE,
@@ -256,6 +255,11 @@ test(
       );
       assert.equal(call.options.detached, true, "a process group of its own");
       assert.equal(call.options.cwd, "/");
+      assert.deepEqual(
+        call.options.env,
+        { NODE_V8_COVERAGE: undefined },
+        "the environment is the one key set to undefined, as the code gives it",
+      );
     });
   },
 );
@@ -317,7 +321,19 @@ test(
       /6d/,
     );
 
-    // A slot that is missing, fractional, negative or the spare's own id starts nothing: the spare is the helper's.
+    // A slot that is missing, fractional, negative or the spare's own id starts nothing: the spare is the helper's, and
+    // slotPrefix is not called for any of them.
+    const asked: number[] = [];
+    const guarded = {
+      ...l,
+      preset: {
+        ...(l.preset as object),
+        slotPrefix: (uid: number): readonly string[] => {
+          asked.push(uid);
+          return [];
+        },
+      },
+    } as unknown as typeof l;
     await intercepted(async (i) => {
       const { spawnChild } = await loadSpawn();
       const before = openFds();
@@ -330,7 +346,7 @@ test(
         ["not a number", Number.NaN],
       ];
       for (const [name, slot] of cases) {
-        const spec = uidSpec({ launcher: l, ...(slot === undefined ? {} : { slot }) });
+        const spec = uidSpec({ launcher: guarded, ...(slot === undefined ? {} : { slot }) });
         const bare = slot === undefined ? ({ ...spec, slot: undefined } as SpawnSpec) : spec;
         assert.throws(
           () => spawnChild(bare),
@@ -338,8 +354,70 @@ test(
           name,
         );
       }
+      assert.deepEqual(asked, [], "slotPrefix saw nothing for a bad slot");
       assert.equal(i.calls.length, 0, "no process was started by a refused spec");
       assert.equal(openFds(), before, "no descriptor is left open");
+    });
+  },
+);
+
+// A refused spec or proof starts nothing: no spawn call and no descriptor left open.
+test(
+  "6c.C02 pure: a launcher whose preset kind is unknown throws and starts nothing, and a range above MAX_RANGE_SLOTS is a TypeError naming maxProcesses",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    const l = launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, SLOTS);
+    const other = { ...l, preset: { k: "other" } } as unknown as typeof l;
+    await intercepted(async (i) => {
+      const { spawnChild } = await loadSpawn();
+      const before = openFds();
+      assert.throws(
+        () => spawnChild(uidSpec({ launcher: other })),
+        /unknown launcher preset/,
+        "an unknown kind never falls back to the launcher's own prefix",
+      );
+      assert.equal(i.calls.length, 0, "no process was started");
+      assert.equal(openFds(), before, "no descriptor is left open");
+    });
+    const { MAX_RANGE_SLOTS } = await import("../src/process/uid.ts");
+    assert.doesNotThrow(() => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_RANGE_SLOTS));
+    assert.throws(
+      () => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_RANGE_SLOTS + 1),
+      (e: unknown) => e instanceof TypeError && /^restact: .*maxProcesses/.test(e.message),
+    );
+  },
+);
+
+test(
+  "6c.C03 pure: prove under the uid preset rejects naming 6c, and starts nothing",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    const { prove } = await loadProof();
+    const launcher = launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, SLOTS);
+    await intercepted(async (i) => {
+      let seen = 0;
+      const err = await prove({
+        memoryLimitBytes: 1 << 30,
+        size: 1,
+        maxProcesses: SLOTS,
+        maxQueuedBytes: 1 << 20,
+        reach: "skip",
+        launcher,
+        onSpawn: () => {
+          seen++;
+        },
+      }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.ok(
+        err instanceof Error && /6c/.test(err.message),
+        "prove rejects naming 6c: " + String(err),
+      );
+      assert.equal(i.calls.length, 0, "no process was started");
+      assert.equal(seen, 0, "onSpawn was never called");
     });
   },
 );
@@ -424,19 +502,29 @@ test(
       assert.deepEqual(limits?.processes, { soft: 32n, hard: 32n });
       assert.deepEqual(limits?.stack, { soft: 8_388_608n, hard: 8_388_608n });
       assert.deepEqual(limits?.data, { soft: BigInt(CANARY_DATA), hard: BigInt(CANARY_DATA) });
-      // The host holds no capability to read another uid's descriptors or environment (the four it has are KILL,
-      // SETGID, SETUID and SETPCAP), so both reads are refused, and the canary's own report below is the evidence
-      // for descriptor 3 and the environment.
-      assert.throws(
-        () => readlinkSync(p + "/fd/3"),
-        { code: "EACCES" },
-        "the host cannot read a slot's descriptors",
-      );
-      assert.throws(
-        () => readFileSync(p + "/environ", "latin1"),
-        { code: "EACCES" },
-        "the host cannot read a slot's environment",
-      );
+      // A host without CAP_SYS_PTRACE (bit 19) is refused both reads with EACCES. A host with it (CI's job runs as
+      // full root) gets ENOENT for the descriptor link and an empty environ, as the canary has neither. The canary's
+      // own report below is the evidence for descriptor 3 and the environment either way.
+      const ptrace = (ownCapEff() & (1n << 19n)) !== 0n;
+      if (ptrace) {
+        assert.throws(
+          () => readlinkSync(p + "/fd/3"),
+          { code: "ENOENT" },
+          "descriptor 3 is not open",
+        );
+        assert.equal(readFileSync(p + "/environ", "latin1"), "", "the environment is empty");
+      } else {
+        assert.throws(
+          () => readlinkSync(p + "/fd/3"),
+          { code: "EACCES" },
+          "the host cannot read a slot's descriptors",
+        );
+        assert.throws(
+          () => readFileSync(p + "/environ", "latin1"),
+          { code: "EACCES" },
+          "the host cannot read a slot's environment",
+        );
+      }
       assert.equal(
         startOf(node.pid),
         node.startTime,
@@ -543,12 +631,12 @@ test(
 // ---- 6c.C07 -----------------------------------------------------------------------------------------------------------
 
 test(
-  "6c.C07 K3, 1 canary a run at task limits 8 to 12 (an internal spec): each outcome is recorded, the run ends in time and leaves no process of the range",
+  "6c.C07 K3, 1 canary a run at task limits 8 to 12 (an internal spec): each gives ready, and the run leaves no process of the range",
   K3,
   async (t) => {
     await inRange(async (r) => {
-      // 5 runs, one after another in slot 0; the hello wait is 2.5 s so the whole test stays under 30 s. Measured on
-      // bubblewrap (issue 506): 4 and 6 give no hello, 8 to 11 give ready, no value gives an exit.
+      // 5 runs, one after another in slot 0; the hello wait is 2.5 s so the whole test stays under 30 s. Measured under
+      // the uid preset in the container (the uid row of issue 506): 8 to 12 give ready.
       const lines: string[] = [];
       for (const limit of [8, 9, 10, 11, 12]) {
         const c = await r.start(0, { taskLimit: limit, mode: "skip", helloMs: 2_500 });
@@ -560,16 +648,8 @@ test(
         lines.push(
           "task limit " + String(limit) + ": " + show(o) + " -> " + show(rs.map((x) => x.code)),
         );
-        assert.ok(
-          ["ready", "timeout", "exited"].includes(o.k),
-          "an outcome 6b.C07 names: " + show(o),
-        );
-        if (o.k === "ready") assert.deepEqual(rs, []);
-        if (o.k === "timeout")
-          assert.deepEqual(
-            rs.map((x) => x.code),
-            ["canary-timeout"],
-          );
+        assert.equal(o.k, "ready", "task limit " + String(limit) + ": " + show(o));
+        assert.deepEqual(rs, [], "task limit " + String(limit));
         // The end of this run: the helper's kill of the slot, the group SIGKILL, and the uid clear within 1 s.
         await r.killSlot(0);
         c.spawned.killGroup();

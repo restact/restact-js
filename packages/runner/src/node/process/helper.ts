@@ -44,6 +44,7 @@ const codeOf = (e: unknown): unknown =>
 /**
  * Runs the program over sys; resolves the exit code: 0 after "end", 2 after any refuse. When the input stream fails or a
  * reply cannot be written (the host is gone) the program still ends each slot's processes, then exits 2 without "end".
+ * A failed write of hello exits 2 at once, with no kill.
  */
 export async function runHelper(argv: readonly string[], sys: HelperSys): Promise<number> {
   let hostGone = false;
@@ -94,9 +95,7 @@ export async function runHelper(argv: readonly string[], sys: HelperSys): Promis
 
   let streamFailed = false;
   try {
-    // With the host gone before the first line, nothing is read.
-    const input = hostGone ? [] : sys.lines;
-    for await (const line of input) {
+    for await (const line of sys.lines) {
       const slot = parseSlotLine(line);
       if (slot === undefined) return refuse("line");
       if (slot >= slots) return refuse("slot");

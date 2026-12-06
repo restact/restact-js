@@ -24,7 +24,7 @@ export type SpawnSpec = Readonly<{
   dataBytes: number | "unlimited";
   taskLimit?: number;
   helperPid?: number;
-  slot?: number; // the slot's index from 0; required under the uid preset
+  slot?: number; // the slot's index from 0, required under the uid preset; the caller gives a slot whose processes have all ended
   extraDescriptor: boolean; // section 6 step 4: canaries only
 }>;
 

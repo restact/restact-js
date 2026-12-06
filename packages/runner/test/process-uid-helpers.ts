@@ -169,6 +169,12 @@ export const SLOTS = 4;
 // A usr-merged host's layout is not read under uid; the argument keeps launcherFor's three-argument form.
 export const NO_LAYOUT: never[] = [];
 export const UID_BASE = 100000;
+// The test's own effective capability set, read from /proc/self/status.
+export const ownCapEff = (): bigint => {
+  const m = /^CapEff:\t([0-9a-f]+)$/m.exec(readFileSync("/proc/self/status", "utf8"));
+  assert.ok(m?.[1], "/proc/self/status has a CapEff line");
+  return BigInt("0x" + m[1]);
+};
 export const uidOptions = (extra: Record<string, unknown> = {}) =>
   checkProcessOptions({ launcher: "uid", uidBase: UID_BASE, ...extra });
 

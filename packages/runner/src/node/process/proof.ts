@@ -474,6 +474,14 @@ const helloPids = (ls: readonly Live[]): number[] =>
   ls.flatMap((l) => (l.hello === undefined ? [] : [l.hello]));
 
 export async function prove(i: ProofInput): Promise<ContainmentProof> {
+  // The proof has no uid steps yet; a uid launcher fails here, before any read or spawn, rather than by a later slot check.
+  // The kind is read as a plain string so that the checks further down still see both kinds.
+  const kind: string | undefined = i.launcher.preset?.k;
+  if (kind === "uid") {
+    throw new Error(
+      "restact: the proof under the uid preset is not implemented yet (ADR 0024 slice 6c)",
+    );
+  }
   const host = readHostFacts();
   const readings = readStatic();
   const reach: Reach = i.reach;

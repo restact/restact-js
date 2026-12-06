@@ -56,10 +56,11 @@
 //  - 6b.L04 asserts a non-zero CapPrm in the line's cap=; it does not fix the value.
 //  - 6b.L06 and 6b.L10 use a made package (see above); 6b.L01 to 6b.L05, 6b.L07 to 6b.L09 use the repository's own package
 //    under a read-only bind. 6b.L05 needs gen/ to exist, and fails with a message when it does not.
-//  - 6b.L08's command is /bin/sh -c with a short script instead of the reporter, because the reporter prints no uid. The script
-//    prints the shell's own uid (Uid: in /proc/<pid>/status) and whether test -O /dev/null holds, so that the test shows that
-//    /dev/null is owned by the shell's uid, which dev-null-owner would refuse if the uid were not overflowuid. It fails with
-//    a message when /proc/sys/kernel/overflowuid is not 65534.
+//  - 6b.L08 runs a probe sandbox first (a second sandbox, which class W1 allows) that prints the uid, the content of
+//    /proc/sys/kernel/overflowuid and whether /dev/null is owned. Under another uid the shell skips dev-null-owner only where
+//    the sandbox reads overflowuid 65534, and prints that refusal and exits 3 otherwise. The probe's output is in every
+//    assertion message and in a diagnostic line. Its command is /bin/sh -c with a short script, because the reporter prints no
+//    uid.
 //  - 6b.L09 fails with a message when the package root or its entry is not owned by the test's uid, since owned-mount would
 //    not run and the test would prove nothing.
 //  - 6b.L10's prefix is /usr/bin/unshare --user --map-current-user --pid /bin/sh -c <keeper> keeper, launcher "none" otherwise:
@@ -491,30 +492,89 @@ const UID_SCRIPT = [
   "if test -O /dev/null; then echo child-dev-null-owned=yes >&2; else echo child-dev-null-owned=no >&2; fi",
 ].join("\n");
 
+// What the sandbox itself reads, before the limit shell runs: the shell's uid, what /proc/sys/kernel/overflowuid holds
+// there (the read is the shell's own form, so an unreadable file shows as "unreadable"), and whether /dev/null is owned.
+const PROBE_SCRIPT = [
+  "while read -r k v _; do",
+  `  case $k in Uid:) printf "probe-uid=%s\\n" "$v" >&2 ;; esac`,
+  "done </proc/$$/status",
+  "overflow=",
+  "if { read -r overflow </proc/sys/kernel/overflowuid; } 2>/dev/null; then",
+  '  printf "probe-overflowuid=%s\\n" "$overflow" >&2',
+  "else",
+  "  echo probe-overflowuid=unreadable >&2",
+  "fi",
+  "if test -O /dev/null; then echo probe-dev-null-owned=yes >&2; else echo probe-dev-null-owned=no >&2; fi",
+].join("\n");
+
 test(
-  "6b.L08 W1: --uid 65534 --gid 65534: the shell's uid is overflowuid, dev-null-owner is skipped, and the start passes",
+  "6b.L08 W1: --uid 65534 --gid 65534: dev-null-owner is skipped where the sandbox reads overflowuid 65534, and refused where it cannot",
   W1,
-  async () => {
-    // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
-    const overflow = readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim();
-    assert.equal(overflow, "65534", "this test needs overflowuid 65534");
+  async (t) => {
+    // 2 sandboxes (class W1 allows 2): a probe under the edited argument list with a plain command, then the run under the
+    // limit shell. At most 4 processes each, the repository's package (read-only bind).
+    // The host's overflowuid says nothing about the sandbox's: the shell reads the file inside, so the probe decides which
+    // branch holds. Both branches are exact: the shell skips the rule only where it reads 65534, and fails closed otherwise.
     const host = await hostFacts();
+    const edit = (p: readonly string[]) =>
+      swap(p, ["--new-session"], ["--new-session", "--uid", "65534", "--gid", "65534"]);
+    needBwrap();
+    const { launcherFor } = await loadLaunchers();
+    const launcher = launcherFor(checkProcessOptions({}), host, await layoutOf());
+    assert.ok(launcher.preset, "launcherFor gives the default options a preset launcher");
+    const original = launcher.prefix;
+    const edited = edit(original);
+    assert.notDeepEqual(edited, original, "the edit changed the preset's argv");
+
+    const probeMarker = marked();
+    const probe = await execute(
+      [...edited, "/bin/sh", "-c", PROBE_SCRIPT, "sh", probeMarker],
+      probeMarker,
+      host.packageFiles,
+    );
+    const probed = "probe: " + JSON.stringify(probe.ran.stderr.slice(0, 2000)) + "; " + probe.why;
+    t.diagnostic(probed);
+    const row = (key: string): string | undefined =>
+      probe.ran.stderr
+        .split("\n")
+        .find((l) => l.startsWith(key + "="))
+        ?.slice(key.length + 1);
+    assert.equal(probe.ran.code, 0, "the probe ran: " + probed);
+    assert.equal(row("probe-uid"), "65534", "the sandbox runs as uid 65534: " + probed);
+    assert.equal(row("probe-dev-null-owned"), "yes", "/dev/null is owned by that uid: " + probed);
+    const overflow = row("probe-overflowuid");
+    assert.ok(overflow !== undefined, "the probe printed the overflow uid: " + probed);
+
     const o = await underPreset({
       host,
-      edit: (p) =>
-        swap(p, ["--new-session"], ["--new-session", "--uid", "65534", "--gid", "65534"]),
+      edit,
       command: (marker) => ["/bin/sh", "-c", UID_SCRIPT, "sh", marker],
     });
-    assertStarted(o);
-    const rows = o.ran.stderr.split("\n");
-    assert.ok(
-      rows.includes("child-uid=65534"),
-      "the shell and its child run as uid 65534: " + o.why,
-    );
-    assert.ok(
-      rows.includes("child-dev-null-owned=yes"),
-      "/dev/null is owned by that uid, which dev-null-owner skips: " + o.why,
-    );
+    if (overflow === "65534") {
+      assertStarted(o);
+      const rows = o.ran.stderr.split("\n");
+      assert.ok(
+        rows.includes("child-uid=65534"),
+        "the child runs as uid 65534: " + o.why + "; " + probed,
+      );
+      assert.ok(
+        rows.includes("child-dev-null-owned=yes"),
+        "/dev/null is owned by that uid: " + o.why + "; " + probed,
+      );
+    } else {
+      assert.deepEqual(
+        o.lines,
+        ["restact-limit/1 refuse dev-null-owner uid=65534 path=/dev/null", "restact-limit/1 end 1"],
+        "the sandbox read overflowuid " +
+          overflow +
+          ", so the shell fails closed: " +
+          o.why +
+          "; " +
+          probed,
+      );
+      assert.equal(o.ran.code, 3, o.why + "; " + probed);
+      assert.ok(!o.ran.stderr.includes("child-"), "no child line: " + o.why);
+    }
   },
 );
 

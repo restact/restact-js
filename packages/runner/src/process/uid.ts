@@ -191,11 +191,15 @@ export type ProcMount = Pick<Mount, "point" | "fsType"> & { superOptions: readon
 
 // hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. Every mount at
 // /proc is a proc file system, because the list's order does not say which one is on top; with none, there is nothing
-// to read the range's processes from, and that refuses too. Every proc entry at /proc is checked for hidepid.
+// to read the range's processes from, and that refuses too. The option names what is wrong: "no /proc mount" when
+// nothing is at /proc, "<fsType> at /proc" for the first entry that is not proc. Every proc entry at /proc is checked
+// for hidepid.
 export function judgeProcMount(mounts: readonly ProcMount[]): Refusal | undefined {
   const at = mounts.filter((m) => m.point === "/proc");
-  if (at.length === 0 || at.some((m) => m.fsType !== "proc")) {
-    return { code: "uid-proc-hidden", values: { option: "no /proc mount" } };
+  if (at.length === 0) return { code: "uid-proc-hidden", values: { option: "no /proc mount" } };
+  const other = at.find((m) => m.fsType !== "proc");
+  if (other !== undefined) {
+    return { code: "uid-proc-hidden", values: { option: other.fsType + " at /proc" } };
   }
   for (const m of at) {
     if (m.fsType !== "proc") continue;

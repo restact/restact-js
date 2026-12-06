@@ -488,19 +488,25 @@ describe("6c.A06 judgeProcMount", () => {
     }
   });
   // Negative: with no proc mount at /proc the scan has nothing to read, so it refuses.
-  test("no /proc mount refuses, as does a /proc mount of another file system type", () => {
+  test("no mount at /proc refuses as no /proc mount, and one of another file system type names its type", () => {
     const want = refusal("no /proc mount");
     assert.deepStrictEqual(plain(judgeProcMount([])), want);
     const other: ProcMount = { point: "/mnt/procview", fsType: "proc", superOptions: ["rw"] };
     assert.deepStrictEqual(plain(judgeProcMount([other])), want);
     const tmpfs: ProcMount = { point: "/proc", fsType: "tmpfs", superOptions: ["rw"] };
-    assert.deepStrictEqual(plain(judgeProcMount([tmpfs])), want);
+    assert.deepStrictEqual(plain(judgeProcMount([tmpfs])), refusal("tmpfs at /proc"));
   });
   // Negative: the list's order does not say which mount is on top, so every mount at /proc must be proc.
   test("a mount at /proc of another file system type refuses in either order", () => {
     const tmpfs: ProcMount = { point: "/proc", fsType: "tmpfs", superOptions: ["rw"] };
-    assert.deepStrictEqual(plain(judgeProcMount([proc("rw"), tmpfs])), refusal("no /proc mount"));
-    assert.deepStrictEqual(plain(judgeProcMount([tmpfs, proc("rw")])), refusal("no /proc mount"));
+    assert.deepStrictEqual(plain(judgeProcMount([proc("rw"), tmpfs])), refusal("tmpfs at /proc"));
+    assert.deepStrictEqual(plain(judgeProcMount([tmpfs, proc("rw")])), refusal("tmpfs at /proc"));
+    // The first entry of another type names the option.
+    const overlay: ProcMount = { point: "/proc", fsType: "overlay", superOptions: ["rw"] };
+    assert.deepStrictEqual(
+      plain(judgeProcMount([proc("rw"), overlay, tmpfs])),
+      refusal("overlay at /proc"),
+    );
     assert.equal(judgeProcMount([proc("rw")]), undefined);
     assert.equal(judgeProcMount([proc("rw"), proc("rw")]), undefined);
     assert.deepStrictEqual(

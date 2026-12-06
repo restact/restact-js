@@ -5,13 +5,16 @@
 // uid), beside pure tests of the probe over an injected ProbeIo.
 //
 // B1 bound: this file starts at most 3 setpriv processes, one at a time, each with an empty environment and a 5 s timeout
-// (H05: the probe, 1; H06: the probe's first run, 1, the "--version" alone that follows is answered by a fake; H07: one
-// slot argv). They run as the test's own uid. H07 would change a uid if its process held CAP_SETUID, so H05 to H07 each
-// skip, with a stated reason, when the test is uid 0 or its own CapEff (read from /proc/self/status) is not 0. A missing
+// (H05: the probe's run, 1, the "--version" alone that a failed probe would run is answered by a fake; H06: the probe's
+// first run, 1, the "--version" alone that follows is answered by a fake; H07: one slot argv). They run as the test's
+// own uid. H07 would change a uid if its process held CAP_SETUID, so H05 to H07 each skip, with a stated reason, unless
+// the test is not uid 0, its CapEff, CapPrm, CapInh and CapAmb (read from /proc/self/status) hold neither CAP_SETUID
+// nor CAP_SETGID, the effective uid is not 0, /usr/bin/setpriv has no setuid or setgid bit and getcap (not a setpriv
+// process; skipped when it is not installed) prints no file capability for it. A missing
 // /usr/bin/setpriv fails them with a message. The last test reads /proc's entries once for a process of uid 65000. No
 // test sets RESTACT_UID, RESTACT_BWRAP or RESTACT_PROOF_LIVE, and none starts podman, bwrap, unshare or sudo.
 //
-// Choices where the note leaves a shape open, in the shape the implementer builds:
+// Shapes the note leaves open:
 //  1. src/node/process/uid.ts exports readUidStatics(range, io?) and probeSetpriv(argv, io?). readUidStatics is
 //     synchronous, like readStatic. range is { uidBase, slots } as judgeRange takes it. The default io reads this host.
 //  2. UidIo is StaticIo (platform, hostPid, readText) plus realpath(path): string, lstat(path): { uid, mode } (as
@@ -229,10 +232,14 @@ test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list
 });
 
 test("6c.H01 a host whose effective uid is 1001 owns its tmp chain and is refused for its capabilities alone", () => {
-  // The host's uid is the status's effective uid: a tmp directory owned by it is writable only by it, so the tmp judge
-  // passes; the capability check is what refuses a non-root host.
+  // The host's uid is the status's effective uid (the second of the four): a tmp directory owned by it is writable only by
+  // it, so the tmp judge passes; the capability check is what refuses a non-root host. The real uid differs, so reading
+  // the first of the four would make 1001 a stranger to the chain.
   const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
-  const rs = evaluateStatic(host({ status: ok(status(HOST_PID)) }), withUid({}, own));
+  const rs = evaluateStatic(
+    host({ status: ok(status(HOST_PID, { uid: [2222, 1001, 1001, 1001] })) }),
+    withUid({}, own),
+  );
   assert.deepEqual(codes(rs), ["uid-capabilities"]);
   assert.equal(
     rs.some((r) => r.code === "uid-tmp-writable"),
@@ -289,6 +296,27 @@ test("6c.H01 an unmapped or named id in the range, and a world-writable compile 
   ]);
 });
 
+test("6c.H01 an executable setpriv with no probe result throws, so that no option check is skipped", () => {
+  assert.throws(() => evaluateStatic(host(), withUid({ probe: undefined })), TypeError);
+  // A binary that is not executable has no probe to run: the refusal for the binary is the whole answer.
+  assert.deepEqual(
+    codes(evaluateStatic(host(), withUid({ binary: { k: "absent" }, probe: undefined }))),
+    ["setpriv-absent"],
+  );
+});
+
+test("6c.H01 a range of slots that is not maxProcesses throws, in either direction", () => {
+  // maxProcesses 20 with 9 slots would leave ids 2010 to 2020 unchecked; 9 with 20 slots checks ids that no slot uses.
+  for (const maxProcesses of [20, 8]) {
+    assert.throws(
+      () => evaluateStatic(host(), { ...withUid(), maxProcesses }),
+      (e) => e instanceof TypeError && e.message.startsWith("restact: "),
+      String(maxProcesses),
+    );
+  }
+  assert.deepEqual(evaluateStatic(host(), withUid()), []);
+});
+
 const SIX: SystemLayout = [
   { path: "/usr/bin", kind: "dir" },
   { path: "/usr/lib", kind: "dir" },
@@ -317,7 +345,16 @@ test("6c.H02 a bubblewrap preset and no preset give 6b's and 6a's results, and n
     nonRoot({ hostPid: 1, status: ok(status(1)), meminfo: ok({ memAvailable: 100 * MIB }) }),
     bwrap,
   );
-  assert.deepEqual(codes(rs), ["mem-available", "host-pid-one", "bwrap-absent", "bwrap-layout"]);
+  // Slice 6b's evaluator gave exactly this list for the same input, values included.
+  assert.deepEqual(rs, [
+    {
+      code: "mem-available",
+      values: { memAvailable: 104857600, limit: 1073741824, needed: 2684354560 },
+    },
+    { code: "host-pid-one", values: { hostPid: 1 } },
+    { code: "bwrap-absent", values: { path: "/usr/bin/bwrap", found: "absent" } },
+    { code: "bwrap-layout", values: { path: "/bin", found: "dir" } },
+  ]);
 });
 
 // ---- readUidStatics over an injected io (6c.H03, 6c.H04) ----------------------------------------------------------
@@ -508,12 +545,12 @@ test("6c.H03 every mount whose point is /proc reaches the judgement: a second on
       { code: "uid-proc-hidden", values: { option: "hidepid=2" } },
     ]);
   }
-  // A proc mount and another file system at /proc: no /proc mount can be trusted.
+  // A proc mount and another file system at /proc: no /proc mount can be trusted, and the refusal names the other type.
   const tmpfs = "41 22 0:31 / /proc rw,relatime - tmpfs tmpfs rw\n";
   for (const text of [root + proc("rw") + tmpfs, root + tmpfs + proc("rw")]) {
     const f = fakeUidIo({ files: { "/proc/self/mountinfo": text } });
     assert.deepEqual(evalOver(f.io), [
-      { code: "uid-proc-hidden", values: { option: "no /proc mount" } },
+      { code: "uid-proc-hidden", values: { option: "tmpfs at /proc" } },
     ]);
   }
   // No mount at /proc at all.
@@ -589,6 +626,51 @@ test("6c.H03 a tmp directory another account owns, and one below a group-writabl
   ]);
 });
 
+test("6c.H03 an absent uid_map, gid_map or mountinfo is host-file-unreadable with reason absent, and no judge runs on it", () => {
+  for (const path of ["/proc/self/uid_map", "/proc/self/gid_map", "/proc/self/mountinfo"]) {
+    const f = fakeUidIo({ files: { [path]: errno("ENOENT") } });
+    assert.deepEqual(
+      evalOver(f.io),
+      [{ code: "host-file-unreadable", values: { path, reason: "absent" } }],
+      path,
+    );
+    assert.ok(f.reads.includes(path), "the io was asked for " + path);
+  }
+});
+
+// A directory whose realpath or lstat fails is a refusal that names the directory the host was given, and the tmp judge
+// does not run on a chain it could not read.
+test("6c.H03 a tmp or compile-cache chain that cannot be read is host-file-unreadable naming the directory, with no uid-tmp-writable", () => {
+  const cases: [string, "realpath" | "lstat", string, string, string, string][] = [
+    // name, call that fails, the path it fails on, the errno, the directory named, the reason
+    ["tmpdir realpath", "realpath", "/tmp/x", "ENOENT", "/tmp/x", "io-error"],
+    ["compile cache realpath", "realpath", "/opt/cache", "ENOENT", "/opt/cache", "io-error"],
+    ["tmpdir ancestor lstat", "lstat", "/srv/real", "EACCES", "/tmp/x", "permission"],
+    ["compile cache ancestor lstat", "lstat", "/var/cache", "EACCES", "/opt/cache", "permission"],
+  ];
+  for (const [name, call, on, code, named, reason] of cases) {
+    const f = fakeUidIo({ cache: "/opt/cache" });
+    let fired = 0;
+    const real = f.io[call].bind(f.io) as (p: string) => unknown;
+    const io = {
+      ...f.io,
+      [call]: (p: string) => {
+        if (p === on) {
+          fired++;
+          throw errno(code);
+        }
+        return real(p);
+      },
+    };
+    assert.deepEqual(
+      evalOver(io as never),
+      [{ code: "host-file-unreadable", values: { path: named, reason, errno: code } }],
+      name,
+    );
+    assert.equal(fired, 1, name + ": the failing call was made once");
+  }
+});
+
 // ---- readUidStatics over this host (6c.H03, 6c.H04) ---------------------------------------------------------------
 
 const REAL_RANGE = { uidBase: 65000, slots: 9 };
@@ -605,11 +687,15 @@ function ownChain(dir: string): { path: string; uid: number; mode: number }[] {
     p = p.slice(0, p.lastIndexOf("/")) || "/";
   }
 }
-const ownCapEff = (): bigint => {
-  const m = /^CapEff:\t([0-9a-f]+)$/m.exec(readFileSync("/proc/self/status", "utf8"));
-  assert.ok(m?.[1], "/proc/self/status has a CapEff line");
+// A capability set of /proc/self/status, by the name of its line.
+const ownCaps = (name: string): bigint => {
+  const m = new RegExp("^" + name + ":\\t([0-9a-f]+)$", "m").exec(
+    readFileSync("/proc/self/status", "utf8"),
+  );
+  assert.ok(m?.[1], "/proc/self/status has a " + name + " line");
   return BigInt("0x" + m[1]);
 };
+const ownCapEff = (): bigint => ownCaps("CapEff");
 const normal = (r: unknown): unknown => {
   const x = r as Reading<{ path: string; uid: number; mode: number }[]>;
   return x.k === "ok"
@@ -849,6 +935,26 @@ test("6c.H06 an argv whose program is not an absolute path is an internal error 
   assert.equal(runs.length, 0);
 });
 
+test("6c.H06 an argv that is not setpriv's options and --version is an internal error and nothing runs", async () => {
+  // The probe runs as root: setpriv would change the ids and then run whatever follows its options.
+  const bad: (readonly string[])[] = [
+    [...slotArgv(65000), "/bin/sh", "--version"],
+    [SETPRIV, "--version", "/bin/sh"],
+    [SETPRIV, "/bin/sh", "--version"],
+    // A bare "--" ends setpriv's options, and the next word would run as a program.
+    [...setprivProbeArgv(65000).slice(0, -1), "--", "--version"],
+    [SETPRIV, "--", "--version"],
+    ["/bin/sh", "--version"],
+    [SETPRIV],
+    [],
+  ];
+  for (const argv of bad) {
+    const { io, runs } = fakeProbeIo([]);
+    await assert.rejects(probeSetpriv(argv, io), TypeError, argv.join(" "));
+    assert.equal(runs.length, 0, argv.join(" "));
+  }
+});
+
 // ---- readSetprivBinary: bubblewrap's binary reading with the program setpriv ---------------------------------------
 
 test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and access of /usr/bin/setpriv", () => {
@@ -884,12 +990,37 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
 // ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------
 
 const setprivSkip = (): string | false => {
-  if ((process.getuid?.() ?? -1) === 0) {
+  if ((process.getuid?.() ?? -1) === 0 || process.geteuid?.() === 0) {
     return "the test is uid 0: H07's slot argv would change a uid, and a probe runs the same options";
   }
-  const cap = ownCapEff();
-  if (cap !== 0n)
-    return "the test's own CapEff is " + cap.toString(16) + ", not 0: setpriv could change a uid";
+  for (const name of ["CapEff", "CapPrm", "CapInh", "CapAmb"]) {
+    const cap = ownCaps(name);
+    // 0xc0 is CAP_SETGID and CAP_SETUID. A desktop session may hold an unrelated inheritable capability.
+    if ((cap & 0xc0n) !== 0n) {
+      return (
+        "the test's own " +
+        name +
+        " is " +
+        cap.toString(16) +
+        ", with CAP_SETUID or CAP_SETGID: setpriv could change a uid"
+      );
+    }
+  }
+  // A setuid or setgid setpriv would give its process more than this test's own ids.
+  try {
+    const mode = statSync(SETPRIV).mode;
+    if ((mode & 0o6000) !== 0) {
+      return SETPRIV + " has mode " + (mode & 0o7777).toString(8) + ": a setuid or setgid bit";
+    }
+  } catch {
+    // Absent: needSetpriv fails the test with its message.
+  }
+  // File capabilities (cap_setuid) on setpriv would give its process more than this test's own ids. A host without
+  // getcap (ENOENT) does not skip; the mode check above stands.
+  const caps = spawnSync("getcap", [SETPRIV], { timeout: 5000, encoding: "utf8" });
+  if (caps.error === undefined && caps.stdout.trim() !== "") {
+    return SETPRIV + " has file capabilities: " + caps.stdout.trim();
+  }
   return false;
 };
 const SKIP = setprivSkip();
@@ -904,9 +1035,20 @@ test("6c.H05 B1 probeSetpriv(setprivProbeArgv(65000)) is ok with a util-linux ve
   timeout: 15_000,
 }, async () => {
   needSetpriv();
-  const r = await probeSetpriv(PROBE);
+  // One real process: the "--version" alone that a failed probe would run is answered by a fake, so the file keeps to
+  // the three setpriv processes it states.
+  let real = 0;
+  const io = {
+    async run(argv: readonly string[], limits: Limits): Promise<Run> {
+      real++;
+      if (real === 1) return (await realProbeIo.run(argv, limits)) as Run;
+      return RAN({ stdout: "setpriv from util-linux 9.9.9\n" });
+    },
+  };
+  const r = await probeSetpriv(PROBE, io as never);
   assert.equal("ok" in r && r.ok, true, JSON.stringify(r));
   assert.match((r as { version: string }).version, VERSION);
+  assert.equal(real, 1, "the probe ran once");
 });
 
 test("6c.H06 B1 with --no-such-option first, the real setpriv gives setpriv-options with exit 1 and a version", {

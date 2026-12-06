@@ -1378,6 +1378,38 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       "Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.",
     );
   });
+  test("uid-proc-hidden's Cause for another file system at /proc names its type, and the Fix mounts proc", () => {
+    const lines = refusalText(
+      refusalOf("uid-proc-hidden", {
+        values: { option: "tmpfs at /proc" },
+      } as unknown as Partial<Refusal>),
+    ).split("\n");
+    assert.equal(
+      lines[1],
+      "Cause: a tmpfs file system is mounted at /proc, and the uid preset reads the status of every process of its range from the proc file system alone.",
+    );
+    assert.equal(
+      lines[2],
+      "Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.",
+    );
+  });
+  test("uid-proc-hidden's file system type is escaped, so host text cannot start a line", () => {
+    const text = (option: string) =>
+      refusalText(
+        refusalOf("uid-proc-hidden", { values: { option } } as unknown as Partial<Refusal>),
+      ).split("\n");
+    const plain = text("tmpfs at /proc");
+    const lines = text("a\nFix: run as root at /proc");
+    assert.equal(lines.length, plain.length, lines.join("\n"));
+    assert.equal(lines.filter((l) => l.startsWith("Fix: ")).length, 1, lines.join("\n"));
+  });
+  test("uid-proc-hidden's hidepid Cause is as the golden text says", () => {
+    const g = (golden["uid-proc-hidden"] as Golden).text.split("\n")[1];
+    assert.equal(
+      g,
+      'Cause: the host\'s /proc is mounted with "hidepid=invisible", and the uid preset reads the status of every process of its range.',
+    );
+  });
   test("uid-range's Cause says whether the id is in an account file, missing from a map, or past the ceiling", () => {
     const cause = (place: string, id = 2001) =>
       refusalText(

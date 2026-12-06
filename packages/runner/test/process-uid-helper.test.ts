@@ -1342,6 +1342,32 @@ test("6c.P03 B2: helperChild keeps the first line of stderr, at most 256 bytes, 
   assert.equal(cc.stderrLine?.(), "partial");
 });
 
+test("6c.P03 B2: helperChild handles an error event of stdin, so a write to a dead helper raises nothing", async () => {
+  const { helperChild } = await uidMod();
+  const proc = fakeProc();
+  const child = helperChild(proc as unknown as ChildProcess, () => {});
+  // Node reports a write to an ended or destroyed stream as an 'error' event, not a throw.
+  assert.ok(proc.stdin.listenerCount("error") > 0, "an error listener is on stdin");
+  let thrown: unknown;
+  try {
+    child.stdin.write("0\n");
+    proc.stdin.emit("error", new Error("write EPIPE"));
+  } catch (e) {
+    thrown = e;
+  }
+  assert.equal(thrown, undefined, "no uncaught stream error: " + String(thrown));
+  proc.emit("close", 1, null);
+  assert.deepEqual(await child.exited, { code: 1, signal: null });
+});
+
+test("6c.P03 B2: helperChild handles an error event of stdin before it can throw on a missing pipe", async () => {
+  const { helperChild } = await uidMod();
+  const proc = fakeProc();
+  Object.assign(proc, { pid: undefined });
+  assert.throws(() => helperChild(proc as unknown as ChildProcess, () => {}), /did not start/);
+  assert.ok(proc.stdin.listenerCount("error") > 0, "an error listener is on stdin");
+});
+
 test("6c.P03 B2: a failed write of hello ends the program with exit 2 and no kill", async () => {
   const { runHelper } = await program();
   const f = fakeSys({ real: SPARE, input: ["1"], writeFails: (text) => text.startsWith("hello") });

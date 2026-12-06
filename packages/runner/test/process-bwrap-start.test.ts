@@ -57,7 +57,7 @@
 //
 // 6a's two todos naming this slice are replaced here: 6a.C03 "a contained start under bubblewrap reaches ready with every
 // reach attempt failing" by 6b.C03 (mode test), and 6a.C04 "a canary under bubblewrap reaches ready with the report's
-// descriptors and environment matching /proc" by 6b.C04. The uid preset's half of 6a.C04 is 6c.C04 in process-uid-start.test.ts.
+// descriptors and environment matching /proc" by 6b.C04. The uid preset's half of 6a.C04 is 6c.C04 (the report) and 6c.R08 (the host's reads made as the slot).
 //
 // launchers.ts, spawn.ts, start.ts and proof.ts are loaded inside each test, so a missing export fails that test and not
 // the file.

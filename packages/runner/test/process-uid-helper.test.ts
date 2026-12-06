@@ -838,6 +838,16 @@ test("6c.P03 B2: no hello within helloMs is helper-start and the helper is ended
   assert.deepEqual(f.writes(), []);
 });
 
+test("6c.P03 B2: a hello timeout carries the helper's first stderr line as raw", async () => {
+  const { startHelper } = await uidMod();
+  const f = fakeIo({ hello: false, stderr: "boom" });
+  const r = await startHelper({ ...START, helloMs: 50 }, f.io);
+  assert.ok(isRefusal(r), show(r));
+  assert.equal(r.values.status, "timeout");
+  assert.equal(r.values.step, "hello");
+  assert.equal(r.raw, "boom");
+});
+
 test("6c.P03 B2: a first line that is not hello is helper-start and the helper is ended before its status is read", async () => {
   const { startHelper } = await uidMod();
   for (const first of ["hello!", "killed 0", "refuse self", "end", "\u{0}", "hello extra"]) {

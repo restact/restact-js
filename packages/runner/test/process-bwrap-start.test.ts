@@ -57,7 +57,7 @@
 //
 // 6a's two todos naming this slice are replaced here: 6a.C03 "a contained start under bubblewrap reaches ready with every
 // reach attempt failing" by 6b.C03 (mode test), and 6a.C04 "a canary under bubblewrap reaches ready with the report's
-// descriptors and environment matching /proc" by 6b.C04. The uid preset's half of 6a.C04 is slice 6c's.
+// descriptors and environment matching /proc" by 6b.C04. The uid preset's half of 6a.C04 is 6c.C04 in process-uid-start.test.ts.
 //
 // launchers.ts, spawn.ts, start.ts and proof.ts are loaded inside each test, so a missing export fails that test and not
 // the file.
@@ -163,7 +163,7 @@ const FAKE_HOST: HostFacts = {
 // ---- 6b.C01: launcherFor and the argv a preset spawn gives its launcher -----------------------------------------
 
 test(
-  "6b.C01 pure: launcherFor gives none the host's paths, bubblewrap the inside paths and a preset, and uid and operator throw",
+  "6b.C01 pure: launcherFor gives none the host's paths, bubblewrap the inside paths and a preset, and operator throws",
   UNGATED,
   async () => {
     const { launcherFor } = await loadLaunchers();
@@ -180,11 +180,6 @@ test(
     assert.deepEqual(plain(bw.preset), { k: "bubblewrap", statusFd: 4, layout: plain(LAYOUT) });
     assert.equal(bw.prefix[0], BWRAP);
 
-    assert.throws(
-      () =>
-        launcherFor(checkProcessOptions({ launcher: "uid", uidBase: 100000 }), FAKE_HOST, LAYOUT),
-      /6c/,
-    );
     assert.throws(
       () =>
         launcherFor(

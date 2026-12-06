@@ -20,6 +20,10 @@ export const KSKIP =
       : "set RESTACT_UID=1: this test starts the uid preset's helper, whose program calls kill(-1); it runs only in the container lines of the design note's section 5, by the orchestrator";
 // K2: the helper alone or with at most 4 slot shells; every wait inside is at most 10 s.
 export const K2 = { skip: KSKIP, timeout: 20_000 };
+// K1: the helper and at most 4 slot shells, no canary, each under 16 MiB; every wait inside is at most 10 s.
+export const K1 = { skip: KSKIP, timeout: 20_000 };
+// K3: the helper and canaries that never grow, at most 4 at once, about 100 MiB each; every wait inside is at most 30 s.
+export const K3 = { skip: KSKIP, timeout: 30_000 };
 
 const isIdentityMap = (text: string): boolean => {
   const maps = parseIdMap(text);

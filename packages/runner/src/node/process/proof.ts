@@ -556,11 +556,14 @@ const killIfSame = (pid: number, startTime: bigint): void => {
 // signals only what it verified, and the group only after 1 s); every other canary has the group kill and a signal to
 // the process found for it when its start time still matches. A canary that said hello but was never identified is
 // looked for by its spawned argv, which carries its random id.
+// Under the uid preset the result is reapUid's: a refusal or a holder left in the range means the proof rejects and the
+// range is not reused (the caller's part, task 6c.6).
 async function reapAll(
   lives: readonly Live[],
   uid?: { helper: Helper | undefined; range: { uidBase: number; slots: number } },
-): Promise<void> {
+): Promise<{ refusal?: Refusal; holders: readonly number[] } | undefined> {
   const viaInit: Promise<unknown>[] = [];
+  let reaped: { refusal?: Refusal; holders: readonly number[] } | undefined;
   let missingHelper = false;
   if (uid !== undefined) {
     // Under the uid preset the helper kills each slot and is closed; no process is signalled by a pid read from /proc, and
@@ -572,8 +575,9 @@ async function reapAll(
       missingHelper = true;
     } else {
       const slots = lives.flatMap((l) => (l.slot === undefined ? [] : [l.slot]));
-      await reapUid({ helper: uid.helper, slots, range: uid.range, spawned }).catch(() => {
+      reaped = await reapUid({ helper: uid.helper, slots, range: uid.range, spawned }).catch(() => {
         for (const s of spawned) if (!s.reaped()) s.killGroup();
+        return undefined;
       });
     }
   }
@@ -622,6 +626,7 @@ async function reapAll(
   if (missingHelper) {
     throw new Error("restact: internal error: a uid canary reached its reap without its helper");
   }
+  return reaped;
 }
 
 async function steps(

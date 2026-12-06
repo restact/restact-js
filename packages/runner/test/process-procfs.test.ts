@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { IdRange, Mount } from "../src/process/procfs.ts";
 import {
@@ -899,4 +899,99 @@ test("6a.P17 blank lines are ignored in status, limits, meminfo and memory.stat"
     assert.notEqual(want, undefined);
     assert.deepStrictEqual(parse(blank(text)), want, parse.name);
   }
+});
+
+// ---- 6c.A02: parseStatus reads the capability sets and the groups the uid preset checks --------------------------------
+
+// A status text as the kernel writes it: Groups lists each id followed by one space, and an empty list is "Groups:\t".
+const statusText = (groups: string): string =>
+  [
+    "Name:\tsleep",
+    "Umask:\t0022",
+    "State:\tS (sleeping)",
+    "Tgid:\t4243",
+    "Ngid:\t0",
+    "Pid:\t4243",
+    "PPid:\t4200",
+    "TracerPid:\t0",
+    "Uid:\t2001\t2001\t2001\t2001",
+    "Gid:\t2001\t2001\t2001\t2001",
+    "FDSize:\t64",
+    "Groups:\t" + groups,
+    "NStgid:\t4243",
+    "NSpid:\t4243",
+    "Threads:\t1",
+    "CapInh:\t0000000000000080",
+    "CapPrm:\t00000000000001e0",
+    "CapEff:\t00000000000000e0",
+    "CapBnd:\t0000000000000100",
+    "CapAmb:\t0000000000000020",
+    "NoNewPrivs:\t1",
+    "",
+  ].join("\n");
+
+type StatusWithSets = NonNullable<ReturnType<typeof parseStatus>> & {
+  capInh?: bigint;
+  capBnd?: bigint;
+  capAmb?: bigint;
+  groups?: readonly number[];
+};
+
+describe("6c.A02 parseStatus reads CapInh, CapBnd, CapAmb and Groups", () => {
+  const pick = (s: StatusWithSets | undefined) =>
+    s && { capInh: s.capInh, capBnd: s.capBnd, capAmb: s.capAmb, groups: s.groups };
+  test("the three sets, as bigints", () => {
+    const s = parseStatus(statusText("")) as StatusWithSets | undefined;
+    assert.ok(s, "the text parses");
+    assert.equal(s.capInh, 0x80n);
+    assert.equal(s.capBnd, 0x100n);
+    assert.equal(s.capAmb, 0x20n);
+  });
+  test("Groups: none, one, several", () => {
+    assert.deepStrictEqual(pick(parseStatus(statusText("")) as StatusWithSets)?.groups, []);
+    assert.deepStrictEqual(
+      pick(parseStatus(statusText("1000 ")) as StatusWithSets)?.groups,
+      [1000],
+    );
+    assert.deepStrictEqual(
+      pick(parseStatus(statusText("4 24 27 1000 ")) as StatusWithSets)?.groups,
+      [4, 24, 27, 1000],
+    );
+  });
+  test("the fields 6a reads are read as before", () => {
+    const s = parseStatus(statusText("")) as StatusWithSets | undefined;
+    assert.ok(s, "the text parses");
+    assert.equal(s.pid, 4243);
+    assert.equal(s.ppid, 4200);
+    assert.deepStrictEqual(s.uid, [2001, 2001, 2001, 2001]);
+    assert.equal(s.capPrm, 0x1e0n);
+    assert.equal(s.capEff, 0xe0n);
+    assert.equal(s.noNewPrivs, 1);
+  });
+  test("the text parses whole, so a missing line below is the cause of the undefined", () => {
+    assert.notEqual(parseStatus(statusText("")), undefined);
+  });
+  test("a missing CapInh, CapBnd, CapAmb or Groups line is undefined", () => {
+    for (const key of ["CapInh", "CapBnd", "CapAmb", "Groups"]) {
+      assert.equal(parseStatus(dropLine(statusText(""), key + ":")), undefined, key);
+    }
+  });
+  // Negative: a status the kernel did not write must not read as a process with no groups or empty sets.
+  test("a duplicated or malformed line is undefined", () => {
+    const base = statusText("");
+    assert.equal(
+      parseStatus(base.replace("NoNewPrivs:", "CapAmb:\t0000000000000000\nNoNewPrivs:")),
+      undefined,
+    );
+    assert.equal(parseStatus(base.replace("CapBnd:\t0000000000000100", "CapBnd:\t100")), undefined);
+    assert.equal(
+      parseStatus(base.replace("CapInh:\t0000000000000080", "CapInh:\t000000000000008G")),
+      undefined,
+    );
+    assert.equal(parseStatus(statusText("1000 abc ")), undefined);
+    assert.equal(parseStatus(statusText("-1 ")), undefined);
+    assert.equal(parseStatus(statusText("01000 ")), undefined);
+    assert.equal(parseStatus(statusText("4294967296 ")), undefined);
+    assert.equal(parseStatus(base.replace("Groups:\t", "Groups:\t1000 \nGroups:\t")), undefined);
+  });
 });

@@ -1,0 +1,5 @@
+root:x:0:0:root:/root:/bin/bash
+systemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin
+sshd:x:105:65534::/run/sshd:/usr/sbin/nologin
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+devuser2:x:1001:1001:Dev User Two:/home/devuser2:/bin/bash

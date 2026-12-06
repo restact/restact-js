@@ -28,9 +28,17 @@ const CATALOGUE: readonly string[] = [
   "bwrap-absent",
   "bwrap-options",
   "bwrap-layout",
+  "uid-capabilities",
+  "setpriv-absent",
+  "setpriv-options",
+  "uid-range",
+  "uid-proc-hidden",
+  "uid-tmp-writable",
   "bwrap-userns",
   "bwrap-apparmor",
   "bwrap-setup",
+  "helper-start",
+  "uid-range-busy",
   "reach-self-signal",
   "reach-self-environ",
   "reach-dev-null-write",
@@ -72,6 +80,7 @@ const CATALOGUE: readonly string[] = [
   "proof-canary-lost",
   "proof-identity",
   "bwrap-init",
+  "uid-state",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
@@ -96,6 +105,20 @@ const textOf = (code: string) => refusalText(refusalOf(code));
 // A value as the Cause line shows it: a string through escapeAndCut (quotes or not), a number as decimal digits.
 const shown = (v: string | number | bigint) =>
   typeof v === "string" ? escapeAndCut(v).line.slice(1, -1) : String(v);
+// The nine codes of slice 6c (design note section 4). Eight carry the general opt-out line and uid-state the launcher
+// form, as the note's table has it.
+const UID_GENERAL = [
+  "uid-capabilities",
+  "setpriv-absent",
+  "setpriv-options",
+  "uid-range",
+  "uid-proc-hidden",
+  "uid-tmp-writable",
+  "helper-start",
+  "uid-range-busy",
+];
+const UID_LAUNCHER = ["uid-state"];
+const UID_CODES = [...UID_GENERAL, ...UID_LAUNCHER];
 // Nine codes offer the launcher opt-out: host-pid-one, the seven bwrap codes and proof-reap.
 // reach-dev-null-write offers none: the limit shell ends on it before any other step, in both modes, so `uncontained`
 // cannot clear it (ADR 0024 section 4; the design note's section 10).
@@ -107,7 +130,8 @@ const OFFERS_UNCONTAINED = CATALOGUE.filter(
     c === "proof-reap" ||
     c === "path-chars" ||
     c === "cgroup-pids" ||
-    c === "task-limit",
+    c === "task-limit" ||
+    UID_CODES.includes(c),
 );
 // The four codes whose opt-out keeps the privilege floor under an operator's argv (ADR 0024 section 4, ruling 16).
 const PRIVILEGE = [
@@ -130,7 +154,7 @@ const SLICE_6B_LAUNCHER = [
   "bwrap-init",
   "proof-reap",
 ];
-const NO_WRAPPER = ["cgroup-pids", "task-limit", ...SLICE_6B_LAUNCHER];
+const NO_WRAPPER = ["cgroup-pids", "task-limit", ...SLICE_6B_LAUNCHER, ...UID_LAUNCHER];
 // One base cost, plus one sentence on the codes below.
 const COST_BASE =
   "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
@@ -212,6 +236,15 @@ const FIX: Record<string, string[]> = {
   "proof-descriptors": ["descriptor"],
   "proof-environment": ["env -i"],
   "proof-limits": ["launcher", "limits", "stack"],
+  "uid-capabilities": ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP", "bubblewrap"],
+  "setpriv-absent": ["util-linux", "/usr/bin/setpriv", "bubblewrap"],
+  "setpriv-options": ["util-linux 2.31", "--ambient-caps", "bubblewrap"],
+  "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map"],
+  "uid-proc-hidden": ["/proc", "hidepid"],
+  "uid-tmp-writable": ["TMPDIR", "NODE_COMPILE_CACHE"],
+  "helper-start": ["Raw"],
+  "uid-range-busy": ["container", "not the host process", "range"],
+  "uid-state": ["setpriv", "NoNewPrivs"],
 };
 const assertFrozenRefusals = (rs: readonly Refusal[]) => {
   for (const r of rs) {
@@ -236,7 +269,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 60);
+  assert.equal(CATALOGUE.length, 69);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -364,8 +397,8 @@ describe("6a.O13 the opt-outs", () => {
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
-    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit and the nine of 6b: 35.
-    assert.equal(OFFERS_UNCONTAINED.length, 35);
+    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b and the nine of 6c: 44.
+    assert.equal(OFFERS_UNCONTAINED.length, 44);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -390,7 +423,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 60 codes less the 35 that offer uncontained
+    assert.equal(rest.length, 25); // 69 codes less the 44 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -929,7 +962,7 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
     ["bwrap-absent", "cgroup-oom-group"],
     ["bwrap-options", "bwrap-absent"],
     ["bwrap-layout", "bwrap-options"],
-    ["bwrap-userns", "bwrap-layout"],
+    ["bwrap-userns", "uid-tmp-writable"],
     ["bwrap-apparmor", "bwrap-userns"],
     ["bwrap-setup", "bwrap-apparmor"],
     ["bwrap-init", "proof-identity"],
@@ -948,7 +981,8 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
     for (const c of ["bwrap-userns", "bwrap-apparmor", "bwrap-setup"]) {
       assert.ok(REFUSAL_CODES.indexOf(c as RefusalCode) < first, c);
     }
-    assert.equal(REFUSAL_CODES[first - 1], "bwrap-setup");
+    // helper-start and uid-range-busy (6c) sit between bwrap-setup and the first reach code.
+    assert.equal(REFUSAL_CODES[first - 1], "uid-range-busy");
   });
   // The keys are what the classifier and the judges put in values; a rename shows here.
   const KEYS: Record<string, string[]> = {
@@ -1223,5 +1257,148 @@ describe("6b.O04 bwrap-init with check status names no process and no /proc chec
       assert.ok(text.includes(`the process 4243, which bubblewrap's status names`), text);
       assert.ok(text.includes(`the host's check "${check}" in its own /proc`), text);
     }
+  });
+});
+
+describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden sample each", () => {
+  // Choices where the note leaves the place open: the six statics follow bwrap-layout in one run, in the table's order,
+  // and uid-state follows bwrap-init. Each code follows the one named.
+  const PLACE: [string, string][] = [
+    ["uid-capabilities", "bwrap-layout"],
+    ["setpriv-absent", "uid-capabilities"],
+    ["setpriv-options", "setpriv-absent"],
+    ["uid-range", "setpriv-options"],
+    ["uid-proc-hidden", "uid-range"],
+    ["uid-tmp-writable", "uid-proc-hidden"],
+    ["helper-start", "bwrap-setup"],
+    ["uid-range-busy", "helper-start"],
+    ["uid-state", "bwrap-init"],
+  ];
+  for (const [code, after] of PLACE) {
+    test(`${code} follows ${after}`, () => {
+      const at = REFUSAL_CODES.indexOf(code as RefusalCode);
+      assert.ok(at > 0, `${code} is in the catalogue`);
+      assert.equal(REFUSAL_CODES[at - 1], after);
+    });
+  }
+  test("the code count moves from 60 to 69 and the codes are the nine and no other new one", () => {
+    assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_CODES].sort());
+    assert.equal(UID_CODES.length, 9);
+    assert.equal(REFUSAL_CODES.length, 69);
+    assert.equal(REFUSAL_CODES.length - UID_CODES.length, 60);
+    // Reach codes stay 24: none of the nine is one.
+    assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
+  });
+  test("the helper's start and the range scan come before the first reach code, uid-state after proof-identity", () => {
+    const first = REFUSAL_CODES.indexOf("reach-self-signal");
+    for (const c of ["helper-start", "uid-range-busy"]) {
+      assert.ok(REFUSAL_CODES.indexOf(c as RefusalCode) < first, c);
+    }
+    assert.ok(
+      REFUSAL_CODES.indexOf("uid-state" as RefusalCode) >
+        REFUSAL_CODES.indexOf("proof-identity" as RefusalCode),
+    );
+  });
+  // The keys are what the judges put in values; a rename shows here.
+  const KEYS: Record<string, string[]> = {
+    "uid-capabilities": ["capEff", "missing", "uid"],
+    "setpriv-absent": ["found", "path"],
+    "setpriv-options": ["status", "version"],
+    "uid-range": ["id", "place"],
+    "uid-proc-hidden": ["option"],
+    "uid-tmp-writable": ["kind", "mode", "owner", "path"],
+    "helper-start": ["status", "step"],
+    "uid-range-busy": ["ids", "pids"],
+    "uid-state": ["check", "got", "pid", "process", "want"],
+  };
+  for (const [code, keys] of Object.entries(KEYS)) {
+    test(`${code} has the values ${keys.join(", ")}`, () => {
+      assert.deepEqual(Object.keys((golden[code] as Golden).values).sort(), keys);
+    });
+  }
+  // Negative: no new text sends an operator to a privileged container or names the capability that grants one.
+  test("no new text names --privileged or CAP_SYS_ADMIN", () => {
+    const BAD = /--privileged|CAP_SYS_ADMIN/;
+    for (const code of UID_CODES) {
+      for (const text of [textOf(code), (golden[code] as Golden).text]) {
+        assert.doesNotMatch(text, BAD, code);
+      }
+    }
+    // The check can fail.
+    assert.match("Fix: run with --privileged.", BAD);
+    assert.match("Fix: add CAP_SYS_ADMIN.", BAD);
+  });
+  test("the opt-outs: eight carry the general line and uid-state the launcher form", () => {
+    const optOut = (c: string) =>
+      textOf(c)
+        .split("\n")
+        .filter((l) => l.startsWith("Opt-out: "));
+    for (const c of UID_GENERAL) {
+      assert.deepEqual(optOut(c), [expectedOptOut(c)], c);
+      assert.ok((optOut(c)[0] as string).startsWith("Opt-out: `uncontained: true`. Its cost: "), c);
+    }
+    for (const c of UID_LAUNCHER) {
+      assert.deepEqual(optOut(c), [expectedOptOut(c)], c);
+      assert.ok(
+        (optOut(c)[0] as string).startsWith(
+          "Opt-out: `uncontained: true` with no `launcher`. Its cost: ",
+        ),
+        c,
+      );
+      assert.ok((optOut(c)[0] as string).endsWith(COST_NO_WRAPPER), c);
+    }
+    // Counts: 35 codes offered the opt-out before 6c, nine more do now, and the 25 that offer none are unchanged.
+    assert.equal(OFFERS_UNCONTAINED.length - UID_CODES.length, 35);
+    assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
+  });
+  test("helper-start carries the helper's line last and the other eight carry none", () => {
+    assert.ok(textOf("helper-start").split("\n").at(-1)?.startsWith("Raw: "));
+    for (const c of UID_CODES.filter((x) => x !== "helper-start")) {
+      assert.equal((golden[c] as Golden).raw, undefined, c);
+      assert.ok(!textOf(c).includes("Raw:"), c);
+    }
+  });
+  test("uid-capabilities names the four capabilities in its Cause, and uid-range-busy names the pids", () => {
+    const cause = (c: string) => textOf(c).split("\n")[1] as string;
+    for (const cap of ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP"]) {
+      assert.ok(cause("uid-capabilities").includes(cap), cap);
+    }
+    assert.ok(cause("uid-range-busy").includes("4711"));
+    assert.ok(cause("uid-range-busy").includes("4712"));
+  });
+});
+
+describe("6c.O02 cgroup-pids under the uid preset names the helper", () => {
+  // The golden sample is the bubblewrap case. Under the uid preset the caller adds helper: "yes" and the larger need:
+  // (9 + 1) times (32 + 1) is 330.
+  const base = (golden["cgroup-pids"] as Golden).values;
+  const causeOf = (over: Record<string, string | number>) =>
+    refusalText(
+      refusalOf("cgroup-pids", { values: { ...base, ...over } } as unknown as Partial<Refusal>),
+    ).split("\n")[1];
+  test("helper yes names maxProcesses + 1 and the helper, and the larger need", () => {
+    assert.equal(
+      causeOf({ helper: "yes", needed: 330 }),
+      'Cause: the cgroup "/system.slice/restact.service" allows 256 pids and holds 7, and (maxProcesses 9 + 1 for the uid preset\'s helper) times (taskLimit 32 + 1) needs 330.',
+    );
+  });
+  test("helper no, or no helper value, leaves the golden Cause", () => {
+    const golden0 = (golden["cgroup-pids"] as Golden).text.split("\n")[1];
+    assert.equal(causeOf({ helper: "no" }), golden0);
+    assert.equal(causeOf({}), golden0);
+    assert.ok(!(golden0 as string).includes("helper"));
+  });
+  test("the Fix and the opt-out are the same with the helper", () => {
+    const lines = (over: Record<string, string | number>) =>
+      refusalText(
+        refusalOf("cgroup-pids", { values: { ...base, ...over } } as unknown as Partial<Refusal>),
+      ).split("\n");
+    // The first assertion makes the test fail while the helper is ignored, so the second compares a real variant.
+    assert.ok((lines({ helper: "yes", needed: 330 })[1] as string).includes("helper"));
+    assert.deepEqual(lines({ helper: "yes", needed: 330 }).slice(2), lines({}).slice(2));
+  });
+  test("a helper value that is neither yes nor no is an error", () => {
+    assert.throws(() => causeOf({ helper: "maybe" }), restactTypeError);
+    assert.throws(() => causeOf({ helper: 1 }), restactTypeError);
   });
 });

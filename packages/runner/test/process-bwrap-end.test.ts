@@ -85,7 +85,9 @@ import {
   type Live,
   loadBwrapHost,
   readyPid,
+  type Sent,
   scan,
+  spyKills,
   startOf,
   startOne,
   until,
@@ -219,36 +221,6 @@ test(
 
 // ---- the W tests ---------------------------------------------------------------------------------------
 
-type Sent = { pid: number; signal: string | number | undefined };
-
-// Wraps process.kill and passes every call through. The self-check proves the wrapper is the one in place.
-function spyKills(): { sent: Sent[]; restore: () => void } {
-  const real = process.kill;
-  const sent: Sent[] = [];
-  process.kill = ((pid: number, signal?: string | number) => {
-    sent.push({ pid, signal });
-    return real.call(process, pid, signal);
-  }) as typeof process.kill;
-  const restore = () => {
-    process.kill = real;
-  };
-  // A failed self-check must not leave the wrapper installed.
-  try {
-    process.kill(process.pid, 0);
-    assert.deepEqual(
-      sent,
-      [{ pid: process.pid, signal: 0 }],
-      "the wrapper on process.kill records calls",
-    );
-  } catch (e) {
-    restore();
-    throw e;
-  }
-  sent.length = 0;
-  return { sent, restore };
-}
-
-// The signals that can end something; signal 0 only asks whether a process is there.
 const kills = (sent: readonly Sent[]) => sent.filter((s) => s.signal !== 0);
 
 // One canary that reached ready: Node's entry and the init's, from one scan of the host's own /proc.

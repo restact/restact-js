@@ -1,9 +1,11 @@
 // The startup proof's steps (ADR 0024 section 6, slice 6a): they start canaries through the limit shell, ask each for
-// its state, grow the control and two growers, and end every canary by a group SIGKILL. The decisions are the pure
+// its state, grow the control and two growers, and end every canary: by a group SIGKILL, or under a preset launcher by
+// its init first and the group after 1 s, with step 5 killing one idle canary's outer alone. The decisions are the pure
 // functions of src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the
 // pid it found by identity and compares. Every canary this module starts is ended in the finally of prove, on every
 // path.
 import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { type HostUserns, judgeInit } from "../../process/bubblewrap.ts";
 import type { FromCanary } from "../../process/channel.ts";
 import type { Probe, Report } from "../../process/frames.ts";
 import type { Reach } from "../../process/options.ts";
@@ -34,6 +36,8 @@ import {
   judgeHeld,
   judgeHold,
   judgeLoopEnd,
+  judgeReap,
+  judgeStatusStream,
   mergePpid,
   type ProcEntry,
   type ProofPlan,
@@ -42,9 +46,10 @@ import {
   startProof,
 } from "../../process/proof.ts";
 import { type Refusal, refuse } from "../../process/refusals.ts";
+import { parseFdList } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import type { CodecBreach } from "../../process/wire.ts";
-import { endBubblewrap } from "./bubblewrap.ts";
+import { endBubblewrap, probeBubblewrap, readBwrapBinary, readHostUserns } from "./bubblewrap.ts";
 import { type HostFacts, readHostFacts } from "./host.ts";
 import type { Launcher } from "./launchers.ts";
 import { readBounded, readStatic } from "./readings.ts";
@@ -95,8 +100,8 @@ function statusOf(x: Exit): string {
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
 
 // One process's entry (NSpid, start time and parent pid), or undefined when both files are gone. A file that is there
-// but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is read apart, for
-// the pids that can match.
+// but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is
+// read apart, for the pids that can match.
 function readEntry(pid: number): ProcEntry | undefined {
   const base = "/proc/" + String(pid) + "/";
   let gone = 0;
@@ -261,6 +266,119 @@ export function awaitAnswer(c: LiveCanary, probe: Probe, ms: number): Promise<An
   });
 }
 
+// ---- the status stream's holders (step 4 under a preset) ------------------------------------------------------------
+
+// No sandbox process holds anywhere near this many descriptors; a longer directory is refused unread.
+const MAX_FD_ENTRIES = 4096;
+
+type FdLinksIo = {
+  readdir(path: string): string[];
+  readlink(path: string): string;
+  startTime(pid: number): bigint | undefined;
+};
+const REAL_FD_IO: FdLinksIo = {
+  readdir: (p) => readdirSync(p),
+  readlink: (p) => readlinkSync(p),
+  startTime: (pid) => readEntry(pid)?.startTime,
+};
+
+// The link texts of a process's descriptors: "gone" when the process has left or its start time no longer matches the
+// one found (the reads would then be of a reused pid), a denial when its directory cannot be read, "too-large" above
+// MAX_FD_ENTRIES. A descriptor that closes between the listing and its read is not there. The start time is read last.
+export function fdLinks(
+  pid: number,
+  startTime: bigint,
+  io: FdLinksIo = REAL_FD_IO,
+): readonly string[] | { denied: string } | "gone" | "too-large" {
+  const dir = "/proc/" + String(pid) + "/fd";
+  let names: string[];
+  try {
+    names = io.readdir(dir);
+  } catch (e) {
+    return errnoOf(e) === "ENOENT" ? "gone" : { denied: errnoOf(e) ?? "EIO" };
+  }
+  if (names.length > MAX_FD_ENTRIES) return "too-large";
+  const out: string[] = [];
+  for (const name of names) {
+    try {
+      out.push(io.readlink(dir + "/" + name));
+    } catch (e) {
+      if (!vanished(e)) return { denied: errnoOf(e) ?? "EIO" };
+    }
+  }
+  return io.startTime(pid) === startTime ? out : "gone";
+}
+
+// The descriptor list the limit shell passed Node, from the last argument of its command line. A failed read keeps its
+// errno; a process with no command line (gone or a zombie), a last argument that is not --restact-fds= and a list
+// that fails the limit shell's own rule are "malformed".
+export function listedFds(pid: number): readonly number[] | { denied: string } | "malformed" {
+  let argv: readonly string[] | undefined;
+  try {
+    argv = parseCmdline(readFileSync("/proc/" + String(pid) + "/cmdline"));
+  } catch (e) {
+    return { denied: errnoOf(e) ?? "EIO" };
+  }
+  const last = argv?.at(-1);
+  const prefix = "--restact-fds=";
+  if (last === undefined || !last.startsWith(prefix)) return "malformed";
+  return parseFdList(last.slice(prefix.length)) ?? "malformed";
+}
+
+function readStatusStreamHolders(
+  l: Live,
+  node: { pid: number; startTime: bigint },
+  init: { pid: number; startTime: bigint },
+): Refusal | undefined {
+  const nodePid = node.pid;
+  const outerPid = l.c.spawned.pid;
+  let outer: string | { denied: string };
+  try {
+    outer = readlinkSync("/proc/" + String(outerPid) + "/fd/4");
+  } catch (e) {
+    outer = { denied: errnoOf(e) ?? "EIO" };
+  }
+  return judgeStatusStream({
+    outerPid,
+    nodePid,
+    outer,
+    holders: [node, init].map((h) => ({ pid: h.pid, links: fdLinks(h.pid, h.startTime) })),
+    listed: listedFds(nodePid),
+  });
+}
+
+// ---- step 5: the outer's death under a preset ----------------------------------------------------------------------
+
+/**
+ * Kills the canary's outer alone (its group holds nothing else: --new-session) and waits at most END_WAIT_MS for the
+ * init to be gone from the host's /proc by start time, a zombie not counting as gone. The init and Node are never
+ * signalled by pid: their end is the kernel's, through the outer's death, and a pid that stays means a pid 1 above that
+ * does not reap.
+ */
+export async function reapCanary(
+  c: LiveCanary,
+  f: Readonly<{ init: { pid: number; startTime: bigint } }>,
+): Promise<Refusal | undefined> {
+  c.spawned.killGroup();
+  const killedAtMs = Date.now();
+  const deadline = killedAtMs + END_WAIT_MS;
+  let initGoneAtMs: number | undefined;
+  for (;;) {
+    const e = readEntry(f.init.pid);
+    if (goneFrom(e === undefined ? [] : [e], f.init.pid, f.init.startTime)) {
+      initGoneAtMs = Date.now();
+      break;
+    }
+    if (Date.now() >= deadline) break;
+    await sleep(POLL_MS);
+  }
+  return judgeReap({
+    killedAtMs,
+    ...(initGoneAtMs === undefined ? {} : { initGoneAtMs }),
+    pid: f.init.pid,
+  });
+}
+
 // ---- ending a canary ------------------------------------------------------------------------------------------------
 
 // The group kill, then the two checks of judgeEnd on the host's own clock: the spawned process has exited, and the
@@ -316,6 +434,8 @@ type Live = {
   plan: CanaryPlan;
   hello?: number;
   found?: { pid: number; startTime: bigint };
+  // A preset canary's init, verified by judgeInit; every end of a preset canary goes through it.
+  init?: { pid: number; startTime: bigint };
   held: number;
   // The event count when the loop probe was sent; set only for a looping canary.
   loopFrom?: number;
@@ -343,6 +463,21 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   const host = readHostFacts();
   const readings = readStatic();
   const reach: Reach = i.reach;
+  const preset = i.launcher.preset;
+  // The preset's statics: the binary's kind, the layout the argv was built from (what is judged is what is bound) and
+  // the option probe, run once before any canary. A binary that is not there or not executable makes the probe's run
+  // meaningless, so it is left to bwrap-absent.
+  let presetInput: StaticInput["preset"];
+  let version: string | undefined;
+  if (preset !== undefined) {
+    const binary = readBwrapBinary();
+    let probe: NonNullable<StaticInput["preset"]>["probe"];
+    if (binary.k === "ok" && binary.v === "executable") {
+      probe = await probeBubblewrap(i.launcher.prefix);
+      if ("ok" in probe) version = probe.version;
+    }
+    presetInput = { binary, layout: preset.layout, ...(probe === undefined ? {} : { probe }) };
+  }
   const staticInput: StaticInput = {
     memoryLimitBytes: i.memoryLimitBytes,
     maxProcesses: i.maxProcesses,
@@ -351,8 +486,10 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     reach,
     node: i.launcher.node,
     root: i.launcher.root,
+    ...(presetInput === undefined ? {} : { preset: presetInput }),
   };
   const plan = startProof({
+    ...(preset === undefined ? {} : { preset: true }),
     memoryLimitBytes: i.memoryLimitBytes,
     size: i.size,
     maxProcesses: i.maxProcesses,
@@ -360,7 +497,17 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   });
   const lives: Live[] = [];
   try {
-    return await steps(i, host, plan, lives, readings);
+    const proof = await steps(
+      i,
+      host,
+      plan,
+      lives,
+      readings,
+      preset === undefined ? undefined : readHostUserns(),
+    );
+    return preset === undefined
+      ? proof
+      : { ...proof, preset: { name: "bubblewrap", version: version ?? "unknown" } };
   } finally {
     await reapAll(lives);
   }
@@ -376,13 +523,23 @@ const killIfSame = (pid: number, startTime: bigint): void => {
   }
 };
 
-// Group-kills every canary, closes its stdin (an idle child that left the group exits at end of file), signals the
-// process found for it when its start time still matches, and waits at most END_WAIT_MS for all of them. A canary
-// that said hello but was never identified is looked for by its spawned argv, which carries its random id.
+// Ends every canary still alive and waits at most END_WAIT_MS for all of them. Each one has its stdin closed (an idle
+// child that left the group exits at end of file). A preset canary with a verified init is ended by it (endBubblewrap
+// signals only what it verified, and the group only after 1 s); every other canary has the group kill and a signal to
+// the process found for it when its start time still matches. A canary that said hello but was never identified is
+// looked for by its spawned argv, which carries its random id.
 async function reapAll(lives: readonly Live[]): Promise<void> {
+  const viaInit: Promise<unknown>[] = [];
   for (const l of lives) {
-    l.c.spawned.killGroup();
     l.c.spawned.closeStdin();
+    if (l.found !== undefined && l.init !== undefined) {
+      // An end that fails leaves the group kill as the only signal left.
+      viaInit.push(
+        endBubblewrap(l.c, { node: l.found, init: l.init }).catch(() => l.c.spawned.killGroup()),
+      );
+      continue;
+    }
+    l.c.spawned.killGroup();
     if (l.found !== undefined) killIfSame(l.found.pid, l.found.startTime);
   }
   const unidentified = lives.filter((l) => l.found === undefined && l.hello !== undefined);
@@ -396,6 +553,7 @@ async function reapAll(lives: readonly Live[]): Promise<void> {
       // The scan failed; the group kill above is what remains.
     }
   }
+  await Promise.all(viaInit);
   await Promise.all(
     lives.map(async (l) => {
       const f = l.found;
@@ -420,8 +578,11 @@ async function steps(
   plan: ProofPlan,
   lives: Live[],
   readings: ReturnType<typeof readStatic>,
+  // The host's user-namespace readings, present under a preset: they classify a first start that never ran.
+  userns: HostUserns | undefined,
 ): Promise<ContainmentProof> {
   const limit = i.memoryLimitBytes;
+  const preset = i.launcher.preset !== undefined;
   const ended = { count: 0, slowestMs: 0 };
 
   const begin = (p: CanaryPlan): Live => {
@@ -455,9 +616,13 @@ async function steps(
       l.hello = o.pid;
       return;
     }
+    // The status is read after the outer's exit (status(), never statusNow()): only then is the stream complete.
     const refusals = classifyStart(o, {
       shell: shellInputOf(l.spec),
       userNamespace: host.userNamespace,
+      ...(userns !== undefined && o.k === "exited"
+        ? { preset: { status: await l.c.spawned.status(), host: userns } }
+        : {}),
     });
     if (refusals.length === 0) {
       throw new Error("restact: internal error: a start that failed gave no refusal");
@@ -467,10 +632,11 @@ async function steps(
 
   // The child is the one process of the host's /proc with the spawned command line and an NSpid ending in the hello's
   // pid.
-  const identify = (entries: readonly ProcEntry[], l: Live): void => {
+  const identify = async (entries: readonly ProcEntry[], l: Live): Promise<void> => {
     const f = findChild(entries, l.c.spawned.argv, l.hello ?? 0);
     if (f.k === "one") {
       l.found = { pid: f.pid, startTime: f.startTime };
+      if (preset) await identifyInit(entries, l, f.pid);
       return;
     }
     throw refuse([
@@ -483,6 +649,30 @@ async function steps(
         },
       },
     ]);
+  };
+
+  // The init the outer's status names, judged against the same scan: the outer is its parent, its innermost NSpid is 1
+  // and Node's parent is it. A child-pid that names another process never reaches a signal.
+  const identifyInit = async (
+    entries: readonly ProcEntry[],
+    l: Live,
+    nodePid: number,
+  ): Promise<void> => {
+    // The outer writes child-pid before the child runs, but the hello and the status come on two pipes: the status may
+    // be read a moment later. At most 200 polls of 10 ms.
+    let childPid: number | undefined;
+    for (let n = 0; n < 200; n++) {
+      const s = l.c.spawned.statusNow();
+      childPid = s.k === "ok" ? s.childPid : undefined;
+      if (childPid !== undefined) break;
+      await sleep(POLL_MS);
+    }
+    if (childPid === undefined) {
+      throw refuse([{ code: "bwrap-init", values: { childPid: 0, check: "status" } }]);
+    }
+    const init = judgeInit(entries, l.c.spawned.pid, childPid, nodePid);
+    if ("code" in init) throw refuse([init]);
+    l.init = init;
   };
 
   // A report that the canary was asked for, or the refusal for what else happened.
@@ -532,12 +722,28 @@ async function steps(
         readHostState(f),
       ),
     );
+    if (preset) {
+      if (l.init === undefined) {
+        throw new Error(
+          "restact: internal error: a preset canary reached its state check without its init",
+        );
+      }
+      check(readStatusStreamHolders(l, f, l.init));
+    }
+  };
+
+  // A preset canary is ended by its verified init, never by the group alone.
+  const endOf = (l: Live, f: { pid: number; startTime: bigint }): ReturnType<typeof endTimed> => {
+    if (preset && l.init === undefined) {
+      throw new Error("restact: internal error: a preset canary reached its end without its init");
+    }
+    return endTimed(l.c, f, l.init);
   };
 
   const end = async (l: Live): Promise<void> => {
     const f = l.found;
     if (f === undefined) throw new Error("restact: internal error: an end before the identity");
-    const e = await endTimed(l.c, f);
+    const e = await endOf(l, f);
     ended.count++;
     ended.slowestMs = Math.max(ended.slowestMs, e.ms);
     check(e.refusal);
@@ -567,7 +773,7 @@ async function steps(
   // Step 1: the control, with no data limit, has to reach 1.25 times the limit.
   const control = begin(plan.control);
   await ready(control);
-  identify(readProcEntries(helloPids([control])), control);
+  await identify(readProcEntries(helloPids([control])), control);
   await state(control);
   const reachedControl = await grow(control, plan.control.stopBytes ?? 0);
   check(judgeControl(reachedControl, limit));
@@ -587,7 +793,7 @@ async function steps(
   const growers = plan.growers.map((p) => begin(p));
   await all(growers.map(ready));
   const scan = readProcEntries(helloPids(growers));
-  for (const g of growers) identify(scan, g);
+  for (const g of growers) await identify(scan, g);
   await all(growers.map(state));
   // Each stop comes from the host's own read of the canary's VmData, never from its report.
   for (const g of growers) {
@@ -639,7 +845,7 @@ async function steps(
     await all(started.map(ready));
   }
   const entries = readProcEntries(helloPids(ends));
-  for (const l of ends) identify(entries, l);
+  for (const l of ends) await identify(entries, l);
   await all(ends.map(state));
   for (const l of ends) if (l.plan.loops) loop(l);
   const results = await all(
@@ -647,7 +853,7 @@ async function steps(
       const f = l.found;
       if (f === undefined)
         throw new Error("restact: internal error: an end canary has no identity");
-      return endTimed(l.c, f);
+      return endOf(l, f);
     }),
   );
   for (const r of results) {
@@ -657,6 +863,18 @@ async function steps(
   for (const r of results) check(r.refusal);
   for (const l of ends) {
     if (l.loopFrom !== undefined) check(judgeLoopEnd(sinceLoop(l, l.loopFrom)));
+  }
+
+  // Step 5, under a preset only: one idle canary whose outer is killed alone.
+  if (plan.reap !== undefined) {
+    const idle = begin(plan.reap);
+    await ready(idle);
+    await identify(readProcEntries(helloPids([idle])), idle);
+    if (idle.init === undefined) {
+      throw new Error("restact: internal error: the reap canary has no init");
+    }
+    await state(idle);
+    check(await reapCanary(idle.c, { init: idle.init }));
   }
 
   const level = readings.cgroup.k === "ok" ? readings.cgroup.v[0] : undefined;

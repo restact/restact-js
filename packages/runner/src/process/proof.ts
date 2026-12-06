@@ -27,7 +27,7 @@ export const GROW_MS = 30_000;
 // Every figure below is a whole number of bytes below 2^53: the limit is at most 2688 MiB, so 5 * limit is under
 // 1.5e10 and a reached figure that the host has checked against its own read is under the limit plus one step.
 export type CanaryPlan = Readonly<{
-  role: "control" | "grower" | "end";
+  role: "control" | "grower" | "end" | "reap";
   dataBytes: number | "unlimited";
   stopBytes?: number;
   loops: boolean;
@@ -36,6 +36,8 @@ export type ProofPlan = Readonly<{
   control: CanaryPlan;
   growers: readonly [CanaryPlan, CanaryPlan];
   batches: readonly (readonly CanaryPlan[])[];
+  // A preset's step 5 canary: idle, started after step 3, outside the batches.
+  reap?: CanaryPlan;
 }>;
 
 // The control's stop and pass mark: ceil(5 * limit / 4), in integers so no rounding enters.
@@ -54,6 +56,7 @@ export function planProof(i: {
   memoryLimitBytes: number;
   size: number;
   maxProcesses: number;
+  preset?: boolean;
 }): ProofPlan {
   const limit = i.memoryLimitBytes;
   const grower = (): CanaryPlan => ({
@@ -77,6 +80,9 @@ export function planProof(i: {
     },
     growers: [grower(), grower()],
     batches,
+    ...(i.preset === true
+      ? { reap: { role: "reap", dataBytes: limit, loops: false } as CanaryPlan }
+      : {}),
   };
 }
 
@@ -85,6 +91,7 @@ export function startProof(i: {
   memoryLimitBytes: number;
   size: number;
   maxProcesses: number;
+  preset?: boolean;
   staticRefusals: readonly Refusal[];
 }): ProofPlan {
   if (i.staticRefusals.length > 0) throw refuse(i.staticRefusals);
@@ -333,6 +340,18 @@ export function judgeEnd(e: {
   return initEnd();
 }
 
+// Step 5: the outer alone was killed, and the init has to leave the host's /proc (a zombie is still there) within
+// END_WAIT_MS. An absent time is an init still there at the deadline.
+export function judgeReap(e: {
+  killedAtMs: number;
+  initGoneAtMs?: number;
+  pid: number;
+}): Refusal | undefined {
+  if (e.initGoneAtMs !== undefined && e.initGoneAtMs - e.killedAtMs <= END_WAIT_MS)
+    return undefined;
+  return { code: "proof-reap", values: { pid: e.pid, waitMs: END_WAIT_MS } };
+}
+
 // The sandbox's end starts with the init's SIGKILL, and only for the init that was identified: the outer still running
 // and the init's start time unchanged. Anything else waits and signals nothing, since a reused pid is not ours to kill.
 export function planEnd(e: {
@@ -463,6 +482,60 @@ export function judgeCanaryState(
   return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host);
 }
 
+// Descriptor 4 of a preset's canary is the status stream, which nothing in the sandbox may hold. The host shows it
+// from its own reads: the outer's descriptor 4 names the stream by identity (a descriptor inherited from it links to
+// the same inode), neither Node's nor the init's descriptors link to it, and the descriptor list the limit shell
+// passed Node does not name 4. A number alone proves nothing, since Node opens its own handles at the lowest free
+// numbers.
+export function judgeStatusStream(h: {
+  outerPid: number;
+  nodePid: number;
+  outer: string | { denied: string };
+  holders: readonly {
+    pid: number;
+    links: readonly string[] | { denied: string } | "gone" | "too-large";
+  }[];
+  listed: readonly number[] | { denied: string } | "malformed";
+}): Refusal | undefined {
+  const unreadable = (path: string, errno: string): Refusal => ({
+    code: "host-file-unreadable",
+    values: {
+      path,
+      reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
+      errno,
+    },
+  });
+  const outerPath = "/proc/" + String(h.outerPid) + "/fd/4";
+  if (typeof h.outer === "object") return unreadable(outerPath, h.outer.denied);
+  if (!/^(pipe|socket):\[\d+\]$/.test(h.outer)) {
+    return { code: "host-file-unreadable", values: { path: outerPath, reason: "malformed" } };
+  }
+  for (const holder of h.holders) {
+    if (holder.links === "gone") {
+      return { code: "proof-canary-lost", values: { canary: "canary", status: "gone" } };
+    }
+    if (holder.links === "too-large") {
+      return {
+        code: "host-file-unreadable",
+        values: { path: "/proc/" + String(holder.pid) + "/fd", reason: "too-large" },
+      };
+    }
+    if ("denied" in holder.links) {
+      return unreadable("/proc/" + String(holder.pid) + "/fd", holder.links.denied);
+    }
+    if (holder.links.includes(h.outer)) {
+      return { code: "proof-descriptors", values: { descriptor: 4 } };
+    }
+  }
+  const listPath = "/proc/" + String(h.nodePid) + "/cmdline";
+  if (h.listed === "malformed") {
+    return { code: "host-file-unreadable", values: { path: listPath, reason: "malformed" } };
+  }
+  if ("denied" in h.listed) return unreadable(listPath, h.listed.denied);
+  if (h.listed.includes(4)) return { code: "proof-descriptors", values: { descriptor: 4 } };
+  return undefined;
+}
+
 // What the proof reports to the containment report of slice 7.
 export type ContainmentProof = Readonly<{
   reach: "tested" | "skipped";
@@ -472,4 +545,6 @@ export type ContainmentProof = Readonly<{
   growers: readonly [{ reachedBytes: number }, { reachedBytes: number }];
   ended: { count: number; slowestMs: number };
   host: { pid: number; pidNamespace: string; cgroupV2?: string; oomGroup: boolean };
+  // Present under a preset launcher; version is the first line of the launcher's --version.
+  preset?: { name: "bubblewrap"; version: string };
 }>;

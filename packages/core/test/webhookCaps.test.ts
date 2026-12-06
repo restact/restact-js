@@ -44,12 +44,12 @@ describe("webhooks.caps is checked like idempotency.caps", () => {
 });
 
 describe("what a delivery's claim carries as caps", () => {
-  it("the defaults: ownerCount sized to the retention windows, totalCount to a claim's cost", async () => {
+  it("the defaults: totalCount sized to a claim's cost, ownerCount a quarter of it", async () => {
     const r = pipeRig();
     await ready(r);
     assert.equal((await send(r)).status, 200);
     assert.deepEqual(r.rec.claims[0]?.caps, {
-      ownerCount: 262_144,
+      ownerCount: 16_384,
       ownerBytes: 16 * MIB,
       totalCount: 65_536,
       totalBytes: 256 * MIB,

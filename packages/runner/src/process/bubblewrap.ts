@@ -263,9 +263,9 @@ export function parseStatusStream(text: string): BwrapStatus {
 }
 
 export type HostUserns = Readonly<{
-  apparmorRestrict: 0 | 1 | "absent";
-  maxUserNamespaces: number | "absent";
-  // "ubuntu 24.04" from /etc/os-release ID and VERSION_ID, else "other".
+  apparmorRestrict: 0 | 1 | "absent" | "unreadable";
+  maxUserNamespaces: number | "absent" | "unreadable";
+  // "ubuntu 24.04" from the os-release ID and VERSION_ID, else "other".
   release: "ubuntu 24.04" | "other";
 }>;
 
@@ -277,8 +277,9 @@ export function classifyPresetStart(s: BwrapStatus, h: HostUserns, raw: string):
   const exitCode = s.k === "ok" ? s.exitCode : undefined;
   if (exitCode !== undefined) return "ran";
   const childPid = s.k === "ok" ? s.childPid : undefined;
-  if (h.apparmorRestrict === 1) {
-    return { code: "bwrap-apparmor", values: { sysctl: 1, release: h.release } };
+  // A setting that cannot be read is taken as a restriction, so the refusal is never weaker than the host's own file.
+  if (h.apparmorRestrict === 1 || h.apparmorRestrict === "unreadable") {
+    return { code: "bwrap-apparmor", values: { sysctl: h.apparmorRestrict, release: h.release } };
   }
   if (childPid === undefined) {
     return {

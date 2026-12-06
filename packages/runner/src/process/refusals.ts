@@ -435,8 +435,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "bwrap-apparmor": {
     cause: (v) =>
-      "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is " +
-      val(v, "sysctl") +
+      "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces " +
+      (scalar(v, "sysctl") === "unreadable" ? "could not be read" : "is " + val(v, "sysctl")) +
       (scalar(v, "release") === "other" ? "" : " on " + val(v, "release")),
     // Ubuntu 26.04 is named only where the release is 24.04; no profile is advised.
     fix: (v) =>

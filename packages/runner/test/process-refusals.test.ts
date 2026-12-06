@@ -1132,3 +1132,41 @@ describe("6b.O02 task-limit names a limit too low for Node's threads as one poss
     assert.ok(!t.includes("Raw:"));
   });
 });
+
+// A sysctl the host could not read is told as such: the Cause says so and does not claim the host wrote a 1. The full
+// texts are in their own file, because the main golden file holds one sample a code.
+describe("6b.O03 an unreadable AppArmor or user-namespace setting is told as unreadable", () => {
+  const variants = JSON.parse(
+    readFileSync(
+      new URL("./fixtures/process/refusal-texts-unreadable.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Record<string, { code: string; values: Record<string, string | number>; text: string }>;
+  test("the file holds the three samples", () => {
+    assert.equal(Object.keys(variants).length, 3);
+  });
+  for (const [name, v] of Object.entries(variants)) {
+    test(`${name}: the text is the one refusalText gives, and only the Cause differs from the code's sample`, () => {
+      const text = refusalText({ code: v.code, values: v.values } as unknown as Refusal);
+      assert.equal(text, v.text);
+      const have = text.split("\n");
+      const base = (golden[v.code] as Golden).text.split("\n");
+      assert.equal(have.length, base.length);
+      assert.notEqual(have[1], base[1]);
+      assert.ok(!(have[1] as string).includes(" is 1"), "the Cause does not claim a 1");
+      // Fix, Opt-out and Docs lines: the Fix of the other release differs by its Ubuntu 26.04 clause alone.
+      for (const at of [0, 3, 4, 5]) {
+        if (at === 3 && v.values.release === "other") continue;
+        assert.equal(have[at], base[at], `line ${at}`);
+      }
+    });
+  }
+  test("the Cause of an unreadable setting never reads like a value the host wrote", () => {
+    for (const v of Object.values(variants)) {
+      const cause = refusalText({ code: v.code, values: v.values } as unknown as Refusal).split(
+        "\n",
+      )[1] as string;
+      assert.doesNotMatch(cause, /\b(is|are) \d/, cause);
+    }
+  });
+});

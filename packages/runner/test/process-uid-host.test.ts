@@ -8,8 +8,8 @@
 // (H05: the probe's run, 1, the "--version" alone that a failed probe would run is answered by a fake; H06: the probe's
 // first run, 1, the "--version" alone that follows is answered by a fake; H07: one slot argv). They run as the test's
 // own uid. H07 would change a uid if its process held CAP_SETUID, so H05 to H07 each skip, with a stated reason, unless
-// the test is not uid 0, its CapEff, CapPrm, CapInh and CapAmb (read from /proc/self/status) are all 0 and
-// /usr/bin/setpriv has no setuid or setgid bit. A missing
+// the test is not uid 0, its CapEff, CapPrm, CapInh and CapAmb (read from /proc/self/status) hold neither CAP_SETUID
+// nor CAP_SETGID and /usr/bin/setpriv has no setuid or setgid bit. A missing
 // /usr/bin/setpriv fails them with a message. The last test reads /proc's entries once for a process of uid 65000. No
 // test sets RESTACT_UID, RESTACT_BWRAP or RESTACT_PROOF_LIVE, and none starts podman, bwrap, unshare or sudo.
 //
@@ -991,9 +991,14 @@ const setprivSkip = (): string | false => {
   }
   for (const name of ["CapEff", "CapPrm", "CapInh", "CapAmb"]) {
     const cap = ownCaps(name);
-    if (cap !== 0n) {
+    // 0xc0 is CAP_SETGID and CAP_SETUID. A desktop session may hold an unrelated inheritable capability.
+    if ((cap & 0xc0n) !== 0n) {
       return (
-        "the test's own " + name + " is " + cap.toString(16) + ", not 0: setpriv could change a uid"
+        "the test's own " +
+        name +
+        " is " +
+        cap.toString(16) +
+        ", with CAP_SETUID or CAP_SETGID: setpriv could change a uid"
       );
     }
   }

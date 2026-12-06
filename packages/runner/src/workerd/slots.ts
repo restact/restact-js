@@ -31,18 +31,21 @@ export function checkSlots(v: unknown): SlotCounts {
   };
 }
 
-/** L1 only on a frozen clock, for every tenant: L1's retire ends a local workerd, which an advancing clock means.
- * On a frozen clock the anonymous bucket is L1; an identified tenant is L1 only under freshIsolatePerCall. */
+/** L1 only on a frozen clock, for every tenant: L1's retire ends a local workerd, which an advancing clock means, and
+ * only trusted verbs run at L2 there. On a frozen clock the anonymous bucket and every deploy are L1; an identified
+ * tenant's invoke is L1 only under freshIsolatePerCall. */
 export const levelFor = (
   tenant: string,
   freshIsolatePerCall: boolean,
   clockIsFrozen: boolean,
-): Level => (clockIsFrozen && (tenant === ANON || freshIsolatePerCall) ? "L1" : "L2");
+  deploy = false,
+): Level => (clockIsFrozen && (deploy || tenant === ANON || freshIsolatePerCall) ? "L1" : "L2");
 
 /** The level is in the name, so changing freshIsolatePerCall moves a tenant to other objects instead of changing the
- * level of one whose isolates hold state. */
-export const slotName = (tenant: string, level: Level, i: number): string =>
-  `${tenant}:${level}:${i}`;
+ * level of one whose isolates hold state. A deploy's slots carry a d marker, so a deploy never shares an object with
+ * the tenant's invoke slots. */
+export const slotName = (tenant: string, level: Level, i: number, deploy = false): string =>
+  `${tenant}:${level}:${deploy ? "d" : ""}${i}`;
 
 /** A random first slot, so callers spread over the bucket and every slot is a start slot. */
 export const startSlot = (count: number): number => Math.floor(Math.random() * count);
@@ -103,12 +106,20 @@ export function tenantNamer(key: Uint8Array<ArrayBuffer>): (tenant: string) => P
   return async (tenant) => {
     const hit = memo.get(tenant);
     if (hit !== undefined) return hit;
-    imported ??= crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, [
-      "sign",
-    ]);
+    let p = imported;
+    if (p === undefined) {
+      const fresh = crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, [
+        "sign",
+      ]);
+      imported = p = fresh;
+      // A failed import is dropped so the next call retries it.
+      fresh.catch(() => {
+        if (imported === fresh) imported = undefined;
+      });
+    }
     const mac = await crypto.subtle.sign(
       "HMAC",
-      await imported,
+      await p,
       new TextEncoder().encode(`${SLOT_DOMAIN}\0${tenant}`),
     );
     const name = hex(new Uint8Array(mac)).slice(0, 32);

@@ -48,7 +48,7 @@ identified tenant; on an advancing clock every tenant is L2. Section 8: a slot i
 part is the first 32 hex characters of HMAC-SHA-256 over the tenant under the new `tenantKey` driver option (a string or
 `Uint8Array` of at least 32 bytes, required with `externallyContained`), so names reveal nothing of the tenant and a
 rotated key moves tenants to new objects. `validate` and `compile` with an identified tree are admitted in that tenant's
-own slots, at L1 on a frozen clock, and without one in the anonymous bucket. Slices: W6a is the front's half of W6. The
+own slots, at L1 on a frozen clock and L2 otherwise, and without one in the anonymous bucket. Deploys use their own slots, `${tenantHmac}:${level}:d${i}`, which are never the tenant's invoke slots. Slices: W6a is the front's half of W6. The
 fenced core half and the flip to a required tree are W6b.
 
 ## Context

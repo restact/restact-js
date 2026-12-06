@@ -354,6 +354,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   async function admitRoot(
     tenant: string,
     level: Level,
+    deploy: boolean,
     correlationId: string | undefined,
     gone: Promise<void>,
     isGone: () => boolean,
@@ -385,7 +386,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       const label = nameOf === undefined ? tenant : await nameOf(tenant);
       for (let k = 0; k < count; k++) {
         if (isGone()) return undefined;
-        const name = slotName(label, level, (start + k) % count);
+        const name = slotName(label, level, (start + k) % count, deploy);
         const r = await raceGone(
           stubOf(name).tryAdmit({ slot: name, level, wire: WIRE_VERSION }),
           gone,
@@ -396,7 +397,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (a.status !== "busy") return refused(a);
       }
       if (isGone()) return undefined;
-      const name = slotName(label, level, start);
+      const name = slotName(label, level, start, deploy);
       const stub = stubOf(name);
       const ticket = newTicket();
       const r = await raceGone(stub.admit({ ticket, slot: name, level, wire: WIRE_VERSION }), gone);
@@ -488,7 +489,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (owner) {
           r.sessionP = admitRoot(
             tenant,
-            req.deploy === undefined ? levelFor(tenant, fresh, frozen) : frozen ? "L1" : "L2",
+            levelFor(tenant, fresh, frozen, req.deploy !== undefined),
+            req.deploy !== undefined,
             req.correlationId,
             gone,
             () => settled,
@@ -603,8 +605,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     });
   }
 
-  // The tenant a validate or a compile is admitted for: the tree's, or the anonymous bucket. The token is not used.
-  const deployOf = (tree: Tree): { tenant: string } => ({ tenant: tree.tenant ?? ANON });
+  // The tenant a validate or a compile is admitted for: the tree's, or the anonymous bucket (also with no tree). The token is not used.
+  const deployOf = (tree: Tree | undefined): { tenant: string } => ({
+    tenant: tree?.tenant ?? ANON,
+  });
 
   function validate(
     source: string,
@@ -633,7 +637,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return start({
         kind: "js",
         validate: true,
-        ...(tree === undefined ? {} : { deploy: deployOf(tree) }),
+        deploy: deployOf(tree),
         frame,
         deadlineAt: performance.now() + VALIDATE_MS,
         signal,
@@ -721,7 +725,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "cc",
-          ...(tree === undefined ? {} : { deploy: deployOf(tree) }),
+          deploy: deployOf(tree),
           frame,
           deadlineAt: performance.now() + VALIDATE_MS,
           signal,

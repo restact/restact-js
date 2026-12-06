@@ -298,6 +298,8 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
+   - a listed FAIL or WARN that carries a `detail` comes out with a reason that does not contain it (amended
+     2026-12-06, for #532);
    - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (91 at the nightly-20261123 runner pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;

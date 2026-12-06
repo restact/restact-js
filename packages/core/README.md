@@ -1322,14 +1322,14 @@ resolves the request is served from storage as it is with the option off.
   OPTIONS`. It lists storage's methods and adds `PUT` when `update` resolves, `PATCH` when `set` or `update` does,
   `POST` when `create` does and `DELETE` when `delete` does. It reads definitions only, so every caller gets the same
   value, and a store failure is `503`.
-- Dispatch reads the verb index on every bare-path request, once or twice, and keeps no resolution between requests. A
+- Dispatch reads the verb index on every bare-path request, up to six reads for a `PATCH` with no accessor on a read-only store (the option off makes none), and keeps no resolution between requests. A
   verb deployed or removed changes the next request's answer.
 - A stored record at an accessor name whose kind is not the name's kind is `500` and does not run. A path under a
   secrets mount is never dispatched.
 - An accessor is neither a read boundary nor a write boundary. The object's `read` policy governs the MCP facet's
   `get_object`, `query` and other verbs' object imports whatever `get` returns, and another verb's object import
-  writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs only
-  the request that dispatches it ([ADR 0039](../../docs/decisions/0039-active-properties.md) section 12).
+  writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs every invocation of the accessor, whether dispatched from the bare path, called
+  as `GET /x:get` or composed; it does not govern the stored object, which the object policy still governs ([ADR 0039](../../docs/decisions/0039-active-properties.md) section 12).
 
 ## HTTP verbs
 

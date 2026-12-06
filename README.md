@@ -94,9 +94,9 @@ What exists: the runner (Node in process and pool; Deno, Bun and workerd in proc
 on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
 verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner has
 `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, including as HTTP verbs, in mode `0x03`), an MCP endpoint
-(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, the `Restact-Write-Scope` request field (`invocation-write-scope`, always advertised), which bounds the object writes of one verb invocation ([write scope](packages/core/README.md#write-scope)), the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
+(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, active properties (accessor verbs that serve an object path) when it gets `accessors` ([ADR 0039](docs/decisions/0039-active-properties.md)), the `Restact-Write-Scope` request field (`invocation-write-scope`, always advertised), which bounds the object writes of one verb invocation ([write scope](packages/core/README.md#write-scope)), the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
 artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
-`restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
+`restact-conformance` against the core in CI, in three passes: `--profile core`, the HTTP Verbs checks, and the accessor checks ([ADR 0039](docs/decisions/0039-active-properties.md)).
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 While verbs are writable, each discovery entry carries `ownedByCaller` (token `verb-owned-by-caller`); the rule is in the
 [core README](packages/core/README.md#ownedbycaller) and [ADR 0034](docs/decisions/0034-owned-by-caller-writers.md).

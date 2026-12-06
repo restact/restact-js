@@ -12,7 +12,9 @@ rulings keep their words and are marked. See "Amendment, 2026-11-15" before the 
 
 Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: with the `accessors` option on, accessor names
 can be deployed and bare object paths dispatch to them. Section 9's "accessor dispatch is not served" and the accessor
-notes in the deploy section hold only with the option off.
+notes in the deploy section hold only with the option off, except the status rule: the frame checks a status against the
+verb's name whatever the option (ADR 0039 section 5), so "cannot arise" in the accessor rules is false with the option
+off too, for a record another writer stored at an accessor name.
 
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 

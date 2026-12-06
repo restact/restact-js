@@ -144,7 +144,9 @@ path, from its `403` or the Allow; the same holds for every verb route, whose `4
 resolves.
 
 Cost: with the option on, each bare-path request makes one resolution read, or two for `GET`, `HEAD` and `PATCH` when
-the first name does not resolve, before it is served. `OPTIONS` and a `405` make up to four. A store that indexes
+the first name does not resolve, before it is served. `OPTIONS` makes up to four. A request that ends in `405` makes the
+reads of its row and then up to four more for the `Allow`, so a `PATCH` with no accessor on a read-only store makes six;
+the option off makes none. A store that indexes
 definitions by name answers each in one call (ADR 0009 section 1).
 
 ### 5. The dispatched invocation
@@ -286,10 +288,11 @@ gain one dispatched `GET`. No new dependency.
 - With it on, the three tokens and `accessorDispatch` are advertised. The conformance harness gains a third pass: the
   full profile narrowed to `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`, all present at the
   pinned nightly-20261125, against a core with `accessors: { implicitBinding: "allow" }`, since the harness runs
-  implicit binding until #312. Eight PASS and no SKIP are expected: OPT/ACCESSOR-GET, -CREATE, -FALLBACK, -LIST,
+  implicit binding until #312. Eight PASS and no SKIP were expected (amended below, 2026-12-06: six PASS and two FAIL): OPT/ACCESSOR-GET, -CREATE, -FALLBACK, -LIST,
   -PATCH-FALLTHROUGH and -KIND, OPT/QINPUT-ACCESSOR-01 and OPT/FNCOND-ACCESSOR-01. The core pass and the HTTP-verbs pass
   are unchanged. OPT/WSCOPE-PATCH arrives with #463.
-- A bare-path request reads the verb index once or twice before it is served (section 4).
+- A bare-path request reads the verb index up to six times (a `PATCH` that ends in `405` on a read-only store) before it is
+  answered (section 4).
 - Amended 2026-12-06, for #532: OPT/ACCESSOR-GET and OPT/ACCESSOR-LIST are known reds in the third pass, so the pass
   expects six PASS and two FAIL, not eight PASS. The conformance binary sends content on its `GET` (stackumi/restactd#1976),
   which section 5 of this record, as amended, refuses. They go green when that issue is fixed and the pin is bumped.

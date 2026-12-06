@@ -1,0 +1,132 @@
+// The uid preset's helper (ADR 0024 section 8, slice 6c): a Node program that holds CAP_SETUID and nothing else. For a slot
+// line it takes the slot's uid as its effective uid, ends every process of that uid with kill(-1, SIGKILL), and takes the
+// spare uid back. Its real system calls are built in the main-module entry below and nowhere else; runHelper has no
+// default for them, so importing this file starts nothing. Wire and guards: parseHelperLine, planKill in process/uid.ts.
+import { writeSync } from "node:fs";
+import { parseSlotLine, planKill } from "../../process/uid.ts";
+
+export type HelperSys = {
+  getuid(): number;
+  geteuid(): number;
+  seteuid(id: number): void;
+  /** Throws an error with a `code` on failure. */
+  kill(pid: number, signal: string): void;
+  /** One value a line without its "\n", each at most 128 bytes or malformed. */
+  lines: AsyncIterable<string>;
+  /** The whole line with its "\n". */
+  write(text: string): void;
+};
+
+const WIRE_VERSION = "1";
+const CANONICAL = /^[1-9][0-9]{0,9}$/;
+const MAX_ID = 4294967294;
+
+type Args = { uidBase: number; slots: number; spare: number };
+
+// argv is the program's own words: restact-helper 1 <uidBase> <slots> <id>. The spare is the id after the last slot.
+function parseArgs(argv: readonly string[]): Args | undefined {
+  const [name, version, base, count, id, ...extra] = argv;
+  if (name !== "restact-helper" || version !== WIRE_VERSION || extra.length > 0) return undefined;
+  if (base === undefined || count === undefined || !CANONICAL.test(base) || !CANONICAL.test(count))
+    return undefined;
+  if (id === undefined || !/^[0-9A-Za-z-]{1,64}$/.test(id)) return undefined;
+  const uidBase = Number(base);
+  const slots = Number(count);
+  const spare = uidBase + slots;
+  if (spare > MAX_ID) return undefined;
+  return { uidBase, slots, spare };
+}
+
+const codeOf = (e: unknown): unknown =>
+  typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
+
+/** Runs the program over sys; resolves the exit code: 0 after "end", 2 after any refuse. */
+export async function runHelper(argv: readonly string[], sys: HelperSys): Promise<number> {
+  const refuse = (why: string): number => {
+    sys.write("refuse " + why + "\n");
+    return 2;
+  };
+  const args = parseArgs(argv);
+  if (args === undefined) return refuse("args");
+  const { uidBase, slots, spare } = args;
+  // Before any byte is read: a helper that is not the spare in both ids must not take any other id's authority.
+  if (sys.getuid() !== spare || sys.geteuid() !== spare) return refuse("self");
+  sys.write("hello\n");
+
+  // The one place that calls kill(-1): the euid is read back and planKill must accept it first.
+  const killSlot = (slot: number): string | undefined => {
+    try {
+      sys.seteuid(uidBase + slot);
+    } catch {
+      return "euid";
+    }
+    const plan = planKill({ slot, slots, uidBase, real: sys.getuid(), euid: sys.geteuid() });
+    if (plan.k === "refuse") return plan.why === "slot" ? "slot" : "euid";
+    try {
+      sys.kill(-1, "SIGKILL");
+    } catch (e) {
+      // ESRCH: nothing of the slot's uid was left.
+      if (codeOf(e) !== "ESRCH") return "kill";
+    }
+    try {
+      sys.seteuid(spare);
+    } catch {
+      return "euid";
+    }
+    return sys.geteuid() === spare ? undefined : "euid";
+  };
+
+  for await (const line of sys.lines) {
+    const slot = parseSlotLine(line);
+    if (slot === undefined) return refuse("line");
+    if (slot >= slots) return refuse("slot");
+    const why = killSlot(slot);
+    if (why !== undefined) return refuse(why);
+    sys.write("killed " + slot + "\n");
+  }
+  for (let slot = 0; slot < slots; slot++) {
+    const why = killSlot(slot);
+    if (why !== undefined) return refuse(why);
+  }
+  sys.write("end\n");
+  return 0;
+}
+
+// Lines from a byte stream. A line past 128 bytes is yielded cut, so the parse refuses it, and nothing more is buffered.
+async function* linesOf(stream: AsyncIterable<Buffer>): AsyncGenerator<string> {
+  let buf = "";
+  for await (const chunk of stream) {
+    buf += chunk.toString("latin1");
+    for (;;) {
+      const at = buf.indexOf("\n");
+      if (at < 0) break;
+      yield buf.slice(0, at);
+      buf = buf.slice(at + 1);
+    }
+    if (buf.length > 128) {
+      yield buf.slice(0, 129);
+      return;
+    }
+  }
+}
+
+if (import.meta.main) {
+  const { getuid, geteuid, seteuid } = process;
+  if (getuid === undefined || geteuid === undefined || seteuid === undefined) {
+    writeSync(1, "refuse self\n");
+    process.exit(2);
+  }
+  const sys: HelperSys = {
+    getuid: () => getuid.call(process),
+    geteuid: () => geteuid.call(process),
+    seteuid: (id) => seteuid.call(process, id),
+    kill: (pid, signal) => {
+      process.kill(pid, signal);
+    },
+    lines: linesOf(process.stdin),
+    write: (text) => {
+      writeSync(1, text);
+    },
+  };
+  process.exit(await runHelper(process.argv.slice(2), sys));
+}

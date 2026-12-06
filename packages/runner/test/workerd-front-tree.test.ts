@@ -281,7 +281,7 @@ test("on an advancing clock freshIsolatePerCall puts an identified tenant at L2,
   }
 });
 
-// ---- review: validate and compile at L2 in deploy slots, on an advancing clock ----
+// ---- validate and compile at L2 in deploy slots, on an advancing clock ----
 
 test("on an advancing clock validate and compile with an identified tree are admitted at L2 in deploy slots that are not the tenant's invoke slots", async () => {
   const cases: [string, string][] = [

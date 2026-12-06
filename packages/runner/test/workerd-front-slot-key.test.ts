@@ -356,7 +356,8 @@ test("a deployer whose own slots are all busy queues behind itself only", async 
   );
   const mine = validateAs({ token: "d", tenant: TENANT })(driver);
   await until(() => fake.ops("admit").length === 1, "the deployer's queued admit", 500);
-  assert.ok(fake.ops("admit")[0]?.slot.startsWith(prefix + ":L1:"));
+  // A deploy waits on a deploy slot, never on an invoke slot of its tenant.
+  assert.match(fake.ops("admit")[0]?.slot ?? "", new RegExp(`^${prefix}:L1:d\\d+$`));
   // Everyone else is admitted at once while the deployer waits.
   assert.equal((await validateAs({ token: "o", tenant: OTHER })(driver)).ok, true);
   assert.equal((await validateAs()(driver)).ok, true);
@@ -377,7 +378,31 @@ test("on a frozen clock freshIsolatePerCall puts an identified tenant at L1 in k
   assert.deepEqual(plain.seen, want(prefix, "L2", 2));
 });
 
-// ---- review: deploy slots never share an object with the tenant's invoke slots ----
+test("on a frozen clock with freshIsolatePerCall a deploy whose d slots are all busy queues on a d slot, never an invoke name", async () => {
+  const queuedOn: string[] = [];
+  const { driver, fake } = await mk(
+    {
+      // Every d slot is busy, invoke slots are free: a queue on an invoke name would be admitted at once.
+      tryAdmit: (slot) => (/:d\d+$/.test(slot) ? BUSY : GRANT),
+      admit: async (slot) => {
+        queuedOn.push(slot);
+        return GRANT;
+      },
+    },
+    { freshIsolatePerCall: true },
+  );
+  assert.equal((await validateAs({ token: "q", tenant: TENANT })(driver)).ok, true);
+  assert.equal(
+    fake.ops("admit").length,
+    1,
+    "the deploy never queued, so the intercept did not fire",
+  );
+  assert.equal(queuedOn.length, 1);
+  assert.match(queuedOn[0] ?? "", /^.+:L1:d\d+$/);
+  assert.ok(queuedOn[0]?.startsWith(TENANT + ":L1:"));
+});
+
+// ---- deploy slots never share an object with the tenant's invoke slots ----
 
 test("on a frozen clock a tenant's deploy slot names are disjoint from its invoke names, in the plain and the keyed form", async () => {
   for (const extra of [{}, { tenantKey: TENANT_KEY }, { freshIsolatePerCall: true }]) {

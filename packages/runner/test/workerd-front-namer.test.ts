@@ -1,4 +1,4 @@
-// W6a review (#314): the keyed tenant namer's failure and memo behaviour, seen through the driver with Web Crypto
+// The keyed tenant namer's failure and memo behaviour, seen through the driver with Web Crypto
 // intercepted. The clock advances here (Node).
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";

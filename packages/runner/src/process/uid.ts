@@ -149,7 +149,7 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
 // maps and named by no account file and no subordinate span. The loop runs slots + 1 times; 1024 bounds it.
-const MAX_RANGE_SLOTS = 1024;
+export const MAX_RANGE_SLOTS = 1024;
 
 export function judgeRange(
   range: { uidBase: number; slots: number },

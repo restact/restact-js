@@ -3,7 +3,7 @@
 // spare uid back. Its real system calls are built in the main-module entry below and nowhere else; runHelper has no
 // default for them, so importing this file starts nothing. Wire and guards: parseHelperLine, planKill in process/uid.ts.
 import { writeSync } from "node:fs";
-import { parseSlotLine, planKill } from "../../process/uid.ts";
+import { MAX_RANGE_SLOTS, parseSlotLine, planKill } from "../../process/uid.ts";
 
 export type HelperSys = {
   getuid(): number;
@@ -33,17 +33,30 @@ function parseArgs(argv: readonly string[]): Args | undefined {
   const uidBase = Number(base);
   const slots = Number(count);
   const spare = uidBase + slots;
-  if (spare > MAX_ID) return undefined;
+  // The host bounds the range the same way, so the end-of-file sweep below runs at most MAX_RANGE_SLOTS kills.
+  if (spare > MAX_ID || slots > MAX_RANGE_SLOTS) return undefined;
   return { uidBase, slots, spare };
 }
 
 const codeOf = (e: unknown): unknown =>
   typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
 
-/** Runs the program over sys; resolves the exit code: 0 after "end", 2 after any refuse. */
+/**
+ * Runs the program over sys; resolves the exit code: 0 after "end", 2 after any refuse. When the input stream fails or a
+ * reply cannot be written (the host is gone) the program still ends each slot's processes, then exits 2 without "end".
+ */
 export async function runHelper(argv: readonly string[], sys: HelperSys): Promise<number> {
+  let hostGone = false;
+  // A failed write means nobody reads the replies; the program carries on to its sweep rather than leave a slot running.
+  const say = (text: string): void => {
+    try {
+      sys.write(text);
+    } catch {
+      hostGone = true;
+    }
+  };
   const refuse = (why: string): number => {
-    sys.write("refuse " + why + "\n");
+    say("refuse " + why + "\n");
     return 2;
   };
   const args = parseArgs(argv);
@@ -51,7 +64,7 @@ export async function runHelper(argv: readonly string[], sys: HelperSys): Promis
   const { uidBase, slots, spare } = args;
   // Before any byte is read: a helper that is not the spare in both ids must not take any other id's authority.
   if (sys.getuid() !== spare || sys.geteuid() !== spare) return refuse("self");
-  sys.write("hello\n");
+  say("hello\n");
 
   // The one place that calls kill(-1): the euid is read back and planKill must accept it first.
   const killSlot = (slot: number): string | undefined => {
@@ -65,7 +78,8 @@ export async function runHelper(argv: readonly string[], sys: HelperSys): Promis
     try {
       sys.kill(-1, "SIGKILL");
     } catch (e) {
-      // ESRCH: nothing of the slot's uid was left.
+      // kill(-1) gives ESRCH only when no other process is visible in the namespace, and returns 0 when every target
+      // refuses with EPERM; so ESRCH means none is left, and any other error is a failed kill.
       if (codeOf(e) !== "ESRCH") return "kill";
     }
     try {
@@ -76,24 +90,34 @@ export async function runHelper(argv: readonly string[], sys: HelperSys): Promis
     return sys.geteuid() === spare ? undefined : "euid";
   };
 
-  for await (const line of sys.lines) {
-    const slot = parseSlotLine(line);
-    if (slot === undefined) return refuse("line");
-    if (slot >= slots) return refuse("slot");
-    const why = killSlot(slot);
-    if (why !== undefined) return refuse(why);
-    sys.write("killed " + slot + "\n");
+  let streamFailed = false;
+  try {
+    // With the host gone before the first line, nothing is read.
+    const input = hostGone ? [] : sys.lines;
+    for await (const line of input) {
+      const slot = parseSlotLine(line);
+      if (slot === undefined) return refuse("line");
+      if (slot >= slots) return refuse("slot");
+      const why = killSlot(slot);
+      if (why !== undefined) return refuse(why);
+      say("killed " + slot + "\n");
+      if (hostGone) break;
+    }
+  } catch {
+    streamFailed = true;
   }
   for (let slot = 0; slot < slots; slot++) {
     const why = killSlot(slot);
     if (why !== undefined) return refuse(why);
   }
-  sys.write("end\n");
-  return 0;
+  if (streamFailed || hostGone) return 2;
+  say("end\n");
+  return hostGone ? 2 : 0;
 }
 
 // Lines from a byte stream. A line past 128 bytes is yielded cut, so the parse refuses it, and nothing more is buffered.
-async function* linesOf(stream: AsyncIterable<Buffer>): AsyncGenerator<string> {
+// A last line with no "\n" is not a line and is not yielded.
+export async function* linesOf(stream: AsyncIterable<Buffer>): AsyncGenerator<string> {
   let buf = "";
   for await (const chunk of stream) {
     buf += chunk.toString("latin1");

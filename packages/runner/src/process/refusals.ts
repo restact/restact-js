@@ -563,14 +563,45 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset",
     optOut: "launcher",
   },
+  // The step says how far the helper got: spawn and hello are a helper that never ran its program, status and start-time a
+  // helper whose /proc entry the host could not trust, kill and close a helper that ran and failed on a slot.
   "helper-start": {
-    cause: (v) =>
-      "the uid preset's helper did not start: it ended with " +
-      val(v, "status") +
-      " at the step " +
-      val(v, "step"),
-    fix: () =>
-      "read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold",
+    cause: (v) => {
+      const step = scalar(v, "step");
+      if (step === "kill" || step === "close") {
+        return (
+          "the uid preset's helper started and failed at the step " +
+          val(v, "step") +
+          " (" +
+          val(v, "status") +
+          "); the processes of the slot it was ending, or of its slots, may still run"
+        );
+      }
+      if (step === "status" || step === "start-time") {
+        return (
+          "the uid preset's helper said hello and the host's read of its /proc entry failed (" +
+          val(v, "status") +
+          ") at the step " +
+          val(v, "step")
+        );
+      }
+      return (
+        "the uid preset's helper did not start: it ended with " +
+        val(v, "status") +
+        " at the step " +
+        val(v, "step")
+      );
+    },
+    fix: (v) => {
+      const step = scalar(v, "step");
+      if (step === "kill" || step === "close") {
+        return "restart the container, not the host process, so that no process of the range is left, and report this text if it recurs";
+      }
+      if (step === "status" || step === "start-time") {
+        return "check that the host's /proc shows the host's own children to it (hidepid, a /proc of another namespace), and report this text if it does";
+      }
+      return "read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold";
+    },
     optOut: "launcher",
   },
   "uid-range-busy": {

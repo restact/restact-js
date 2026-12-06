@@ -1355,6 +1355,31 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.ok(!textOf(c).includes("Raw:"), c);
     }
   });
+  // The step says what happened: a helper that failed at a slot kill had started, and its slot may still hold processes.
+  test("helper-start's Cause and Fix follow its step", () => {
+    // The Cause line: the first line says the pool did not start whatever the step.
+    const text = (status: string, step: string) =>
+      refusalText({ code: "helper-start", values: { status, step } } as Refusal)
+        .split("\n")
+        .slice(1, 3)
+        .join("\n");
+    const killed = text("refuse slot", "kill");
+    assert.doesNotMatch(killed, /did not start/);
+    assert.ok(killed.includes('"refuse slot"') && killed.includes('"kill"'), killed);
+    assert.match(killed, /Fix: restart the container/);
+    assert.doesNotMatch(killed, /Fix: read the Raw line, check that the last id/);
+    for (const step of ["status", "start-time"]) {
+      const t = text("unreadable", step);
+      assert.doesNotMatch(t, /did not start/, step);
+      assert.ok(t.includes("said hello"), t);
+    }
+    const closed = text("no exit", "close");
+    assert.doesNotMatch(closed, /did not start/);
+    assert.match(closed, /Fix: restart the container/);
+    for (const step of ["spawn", "hello"]) {
+      assert.match(text("not hello", step), /Cause: the uid preset's helper did not start: /, step);
+    }
+  });
   test("uid-capabilities names the four capabilities in its Cause, and uid-range-busy names the pids", () => {
     const cause = (c: string) => textOf(c).split("\n")[1] as string;
     for (const cap of ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP"]) {

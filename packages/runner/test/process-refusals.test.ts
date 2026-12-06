@@ -1222,6 +1222,33 @@ describe("6b.O03 an unreadable AppArmor or user-namespace setting is told as unr
   });
 });
 
+// helper-start's text follows its step: a helper that ran and failed at a kill, and a helper whose start time changed
+// between the two reads. The main golden file holds one sample a code, so these two are in their own file.
+describe("6c.O05 helper-start at the step kill and at a changed start time", () => {
+  const variants = JSON.parse(
+    readFileSync(new URL("./fixtures/process/refusal-texts-helper.json", import.meta.url), "utf8"),
+  ) as Record<string, { code: string; values: Record<string, string | number>; text: string }>;
+  test("the file holds the two samples", () => {
+    assert.equal(Object.keys(variants).length, 2);
+  });
+  for (const [name, v] of Object.entries(variants)) {
+    test(`${name}: the text is the one refusalText gives, with the code's Opt-out and Docs lines`, () => {
+      const text = refusalText({ code: v.code, values: v.values } as unknown as Refusal);
+      assert.equal(text, v.text);
+      const have = text.split("\n");
+      const base = (golden["helper-start"] as Golden).text.split("\n");
+      for (const at of [0, 3, 4]) assert.equal(have[at], base[at], `line ${at}`);
+      assert.ok(!text.includes("Raw:"), "no raw line");
+    });
+  }
+  test("a changed start time is not told as a failed read, and its Fix does not send the operator to hidepid", () => {
+    const text = (
+      variants["helper-start at the step start-time with a changed value"] as { text: string }
+    ).text;
+    assert.doesNotMatch(text, /hidepid|failed/);
+  });
+});
+
 describe("6b.O04 bwrap-init with check status names no process and no /proc check", () => {
   // The status stream named no child-pid: the Cause says so and the Fix does not send the operator to /proc. The
   // golden holds the full text, so a Cause that names the process 0 or a /proc check fails here.

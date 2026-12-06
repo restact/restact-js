@@ -65,6 +65,8 @@ export async function runHelper(argv: readonly string[], sys: HelperSys): Promis
   // Before any byte is read: a helper that is not the spare in both ids must not take any other id's authority.
   if (sys.getuid() !== spare || sys.geteuid() !== spare) return refuse("self");
   say("hello\n");
+  // The host starts no slot process before it has read hello, so with no host to read it there is nothing to sweep.
+  if (hostGone) return 2;
 
   // The one place that calls kill(-1): the euid is read back and planKill must accept it first.
   const killSlot = (slot: number): string | undefined => {

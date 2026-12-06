@@ -111,6 +111,8 @@ import {
   status as ownStatus,
   type Pair,
   shellLines,
+  snapshot,
+  swap,
 } from "./process-reach-helpers.ts";
 
 const W1 = { skip: WSKIP, timeout: 10_000 };
@@ -131,20 +133,6 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 // ---- helpers --------------------------------------------------------------------------------------------------------------
 
-// The host's walk stops at this many entries (src/node/process/host.ts), so a package list is at most this long.
-const MAX_FILES = 4096;
-
-// Size and mtime, to the nanosecond, of each file and link as it is (no link is followed).
-function snapshot(files: readonly string[]): Map<string, string> {
-  assert.ok(files.length <= MAX_FILES, "the package list has " + String(files.length) + " entries");
-  const out = new Map<string, string>();
-  for (const f of files) {
-    const st = lstatSync(f, { bigint: true });
-    out.set(f, String(st.size) + ":" + String(st.mtimeNs));
-  }
-  return out;
-}
-
 // A package of 3 files and the reporter (4 files in all) under scratch, for a run where an attempt may reach a writable
 // file: the files are the test's own, so nothing outside scratch can be written.
 function madePackage(name: string, host: HostFacts): HostFacts {
@@ -158,25 +146,6 @@ function madePackage(name: string, host: HostFacts): HostFacts {
   mkdirSync(dirname(reporter), { recursive: true });
   copyFileSync(REPORTER_HOST, reporter);
   return { ...host, root, entry: join(root, "src/node/process/child.ts"), packageFiles: files };
-}
-
-// Swaps a run of argv elements that occurs exactly once, so a rename in the argv breaks the test loudly.
-function swap(
-  argv: readonly string[],
-  find: readonly string[],
-  put: readonly string[],
-): readonly string[] {
-  const at: number[] = [];
-  for (let i = 0; i + find.length <= argv.length; i++) {
-    if (find.every((x, j) => argv[i + j] === x)) at.push(i);
-  }
-  assert.equal(
-    at.length,
-    1,
-    "the preset's argv holds " + JSON.stringify(find) + " once: " + String(at.length),
-  );
-  const i = at[0] as number;
-  return [...argv.slice(0, i), ...put, ...argv.slice(i + find.length)];
 }
 
 const marked = (): string => "restact-b66-" + randomBytes(5).toString("hex");

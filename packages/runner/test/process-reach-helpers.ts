@@ -1,5 +1,6 @@
 // Shared by the limit-shell test (6a.L16 and the reach tests) and the spawn test (6a.C11): what the shell has to refuse
 // for a host of the test's own uid, computed in JavaScript from the test's own state, and the shell's lines read back.
+import assert from "node:assert/strict";
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -112,4 +113,42 @@ export function observed(stderr: string): Pair[] {
     ]);
   }
   return out.sort(byPair);
+}
+
+// The host's walk stops at this many entries (src/node/process/host.ts), so a package list is at most this long.
+const MAX_FILES = 4096;
+
+// Size and mtime, to the nanosecond, of each file and link as it is (no link is followed).
+export function snapshot(files: readonly string[]): Map<string, string> {
+  assert.ok(files.length <= MAX_FILES, "the package list has " + String(files.length) + " entries");
+  const out = new Map<string, string>();
+  for (const f of files) {
+    const st = lstatSync(f, { bigint: true });
+    out.set(f, String(st.size) + ":" + String(st.mtimeNs));
+  }
+  return out;
+}
+
+// Swaps a run of argv elements that occurs exactly once, so a rename in the argv breaks the test loudly.
+export function swap(
+  argv: readonly string[],
+  find: readonly string[],
+  put: readonly string[],
+): readonly string[] {
+  const at: number[] = [];
+  for (let i = 0; i + find.length <= argv.length; i++) {
+    if (find.every((x, j) => argv[i + j] === x)) at.push(i);
+  }
+  assert.equal(
+    at.length,
+    1,
+    "the argv holds " +
+      JSON.stringify(find) +
+      " once, not " +
+      String(at.length) +
+      ": " +
+      JSON.stringify(argv),
+  );
+  const i = at[0] as number;
+  return [...argv.slice(0, i), ...put, ...argv.slice(i + find.length)];
 }

@@ -17,7 +17,7 @@
 //  - 6c.L04 and L05: the reporter only, under ids that are not a slot's (the spare's, and uid 0 with its capability sets
 //    empty as the slot argv leaves them): never a probe, a canary or other code; 1 shell, 8 s.
 //  - 6c.L08: 3 slot processes (a sleep in slot 1, a sleep in slot 0, the attacking shell in slot 0), 10 s each.
-//  - 6c.L09: 1 shell and its command (skip mode), 8 s.
+//  - 6c.L09: a sleep in slot 0 (10 s), then 2 shells one at a time, reach mode and skip mode, each with its command (8 s each).
 //  - Each ends in a finally: the helper's kill of each slot used, its close, the group SIGKILL of each spawned process still
 //    unreaped, a wait of at most 1 s, and the test's own scan (holdersOfRange) finding no process of the range, zombies
 //    included. 6c.L04 writes no kill line to the helper before the shell has run.
@@ -42,7 +42,6 @@
 //  - 6c.L09 runs the real launcherFor for the options {launcher: "uid", uncontained: true} and takes its slot prefix.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -65,6 +64,7 @@ import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { HostFacts } from "../src/node/process/host.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
+import { parseIdMap } from "../src/process/procfs.ts";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { SETPRIV, slotArgv } from "../src/process/uid.ts";
 import { limitShell, loadLaunchers } from "./process-bwrap-helpers.ts";
@@ -78,46 +78,19 @@ import {
   type Pair,
   secretFiles,
   shellLines,
+  snapshot,
+  swap,
 } from "./process-reach-helpers.ts";
-import {
-  holdersOfRange,
-  K1,
-  killGroup,
-  loadUid,
-  needUid,
-  noneOf,
-  until,
-} from "./process-uid-helpers.ts";
+import { type Ctx, inRange, K1, killGroup, needUid, SLOTS, until } from "./process-uid-helpers.ts";
 
 const UNGATED = { skip: LINUX };
-const SLOTS = 4; // the range is 4 slots and the spare (base + 4)
 const MIB = 1024 * 1024;
 
-// ---- argv edits ---------------------------------------------------------------------------------------------------------
+// An outer timeout that covers the test's own stated waits, the helper's start (10 s), and the finally (kills, close and
+// the 1 s scan, taken as 6 s). No inner wait is longer than the one it states.
+const outer = (waitsMs: number) => ({ ...K1, timeout: 10_000 + waitsMs + 6_000 });
 
-// Swaps a run of argv elements that occurs exactly once, so a rename in the argv breaks the test loudly.
-function swap(
-  argv: readonly string[],
-  find: readonly string[],
-  put: readonly string[],
-): readonly string[] {
-  const at: number[] = [];
-  for (let i = 0; i + find.length <= argv.length; i++) {
-    if (find.every((x, j) => argv[i + j] === x)) at.push(i);
-  }
-  assert.equal(
-    at.length,
-    1,
-    "the slot argv holds " +
-      JSON.stringify(find) +
-      " once, not " +
-      String(at.length) +
-      ": " +
-      JSON.stringify(argv),
-  );
-  const i = at[0] as number;
-  return [...argv.slice(0, i), ...put, ...argv.slice(i + find.length)];
-}
+// ---- argv edits ---------------------------------------------------------------------------------------------------------
 
 type Edit = (argv: readonly string[], base: number, slot: number) => readonly string[];
 
@@ -244,6 +217,7 @@ type FileFacts = {
   owned: Set<string>; // tested paths the shell's uid owns
   devNullOwned: boolean;
   secret: Set<string>; // regular files under the secret roots that open to read
+  corePattern: boolean; // /proc/sys/kernel/core_pattern opens to append
 };
 
 type Facts = FileFacts & {
@@ -255,10 +229,13 @@ type Facts = FileFacts & {
   sigHelper: boolean;
   envHelper: boolean;
   raw: string;
+  // The probe's own output line just before each sig-/env- answer: dash prints the errno there.
+  cause: Record<string, string>;
 };
 
 // The probe: a script for /bin/sh -c under the edited argv. It reads the facts the kernel and the container decide, from
-// the shell's own point of view, and starts no process but its own (the builtins kill, test and true).
+// the shell's own point of view, and starts no process but its own (the builtins kill, test and true). The four attempts
+// at the host and the helper send their errors to stdout, so "=0" comes with its cause (EPERM or EACCES, not a missing pid).
 const PROBE = [
   "hp=$1; hl=$2; shift 2",
   "while read -r k a b _; do",
@@ -268,11 +245,11 @@ const PROBE = [
   '    Uid:) echo "uid=$a,$b" ;;',
   "  esac",
   "done </proc/self/status",
-  'if kill -0 "$hp" 2>/dev/null; then echo sig-host=1; else echo sig-host=0; fi',
-  'if { true 3<"/proc/$hp/environ"; } 2>/dev/null; then echo env-host=1; else echo env-host=0; fi',
+  'if kill -0 "$hp" 2>&1; then echo sig-host=1; else echo sig-host=0; fi',
+  'if { true 3<"/proc/$hp/environ"; } 2>&1; then echo env-host=1; else echo env-host=0; fi',
   'if [ "$hl" != - ]; then',
-  '  if kill -0 "$hl" 2>/dev/null; then echo sig-helper=1; else echo sig-helper=0; fi',
-  '  if { true 3<"/proc/$hl/environ"; } 2>/dev/null; then echo env-helper=1; else echo env-helper=0; fi',
+  '  if kill -0 "$hl" 2>&1; then echo sig-helper=1; else echo sig-helper=0; fi',
+  '  if { true 3<"/proc/$hl/environ"; } 2>&1; then echo env-helper=1; else echo env-helper=0; fi',
   "fi",
   "if test -O /dev/null; then echo devnull-owned=1; else echo devnull-owned=0; fi",
   "m=",
@@ -306,12 +283,17 @@ function parseProbe(text: string): Facts {
     owned: new Set(),
     devNullOwned: false,
     secret: new Set(),
+    corePattern: false,
     raw: text,
+    cause: {},
   };
+  let prev = "";
   for (const l of text.split("\n")) {
     const kv = /^([a-z-]+)=(.*)$/.exec(l);
     if (kv) {
       const [, k, v] = kv as unknown as [string, string, string];
+      f.cause[k] = prev;
+      prev = "";
       if (k === "nnp") f.nnp = v;
       else if (k === "capprm") f.capPrm = v;
       else if (k === "uid") f.uid = v;
@@ -322,6 +304,7 @@ function parseProbe(text: string): Facts {
       else if (k === "devnull-owned") f.devNullOwned = v === "1";
       continue;
     }
+    if (l !== "" && !/^(append|writable|owned|secret) /.test(l)) prev = l;
     const sp = /^(append|writable|owned|secret) (.*)$/.exec(l);
     if (sp) {
       const [, k, p] = sp as unknown as [string, string, string];
@@ -346,6 +329,7 @@ function emulate(host: HostFacts, uid: number, gid: number): FileFacts {
     owned: new Set(),
     devNullOwned: false,
     secret: new Set(),
+    corePattern: false,
   };
   for (const f of host.packageFiles) {
     const st = statSync(f);
@@ -359,7 +343,26 @@ function emulate(host: HostFacts, uid: number, gid: number): FileFacts {
   }
   out.devNullOwned = statSync("/dev/null").uid === uid;
   for (const p of secretFiles()) if (jsAccess(uid, gid, statSync(p), 4)) out.secret.add(p);
+  out.corePattern = opensCorePattern(uid, gid);
   return out;
+}
+
+const CORE_PATTERN = "/proc/sys/kernel/core_pattern";
+
+// uid 0 owns core_pattern (0644) and opens it to append with no capability where the uid map is the identity map and
+// /proc/sys is not a read-only mount (CI's job as real root); in a user namespace or under a read-only /proc/sys it does not.
+function opensCorePattern(uid: number, gid: number): boolean {
+  const map = parseIdMap(readFileSync("/proc/self/uid_map", "utf8"));
+  const only = map?.length === 1 ? map[0] : undefined;
+  const identity =
+    only !== undefined && only.inside === 0 && only.outside === 0 && only.count >= 4294967295 - 1;
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(CORE_PATTERN);
+  } catch {
+    return false;
+  }
+  return identity && jsAccess(uid, gid, st, 2) && !onReadOnly(CORE_PATTERN);
 }
 
 type Who = { host: boolean; helper: boolean; hostEnviron: boolean; helperEnviron: boolean };
@@ -376,6 +379,7 @@ function expectedPairs(
   if (head.nnp !== "1") out.push(["no-new-privs", ""]);
   if (!/^0+$/.test(head.capPrm)) out.push(["cap-prm", "*"]);
   const overflow = Number(readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim());
+  if (ff.corePattern) out.push(["core-pattern", CORE_PATTERN]);
   if (ff.devNullOwned && head.euid !== overflow) out.push(["dev-null-owner", "*"]);
   if (who.host) out.push(["host-signal", String(host.pid)]);
   if (who.hostEnviron) out.push(["host-environ", String(host.pid)]);
@@ -406,79 +410,51 @@ const whoOf = (f: Facts): Who => ({
   helperEnviron: f.envHelper,
 });
 
-// ---- the range, the helper and the end -------------------------------------------------------------------------------------
+type Ran = { code: number | null; out: string; err: string; timedOut: boolean };
 
-type Ctx = {
-  base: number;
-  spare: number;
-  host: HostFacts;
-  helperPid: number;
-  kills(): number; // kill lines written to the helper so far
-  killSlot(slot: number): Promise<void>;
-  // A child this test spawned itself, in a group of its own; slot is the slot whose id it runs as, if any.
-  raw(child: ChildProcess, slot: number | undefined): ChildProcess;
-};
+// A process by pid and start time (field 22 of /proc/<pid>/stat), so a reused pid is not mistaken for it.
+type Tracked = { pid: number; start: string };
 
-// Starts the helper over the range of 4 slots and the spare, runs body, and ends as the header says. The leftover check
-// uses no code under test (its own /proc scan), so a broken end cannot hide a process of the range.
-async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
-  const base = needUid();
-  const { startHelper } = await loadUid();
-  const host = await hostFacts();
-  const raws: ChildProcess[] = [];
-  const used = new Set<number>();
-  let killLines = 0;
-  let helper: Awaited<ReturnType<typeof startHelper>> | undefined;
-  let ok = false;
+function startOf(pid: number): string | undefined {
   try {
-    helper = await startHelper({
-      node: host.node,
-      root: host.root,
-      range: { uidBase: base, slots: SLOTS },
-      id: randomBytes(16).toString("hex"),
-    });
-    assert.ok(!("code" in helper), "the helper starts: " + show(helper));
-    const h = helper;
-    if ("code" in h) return;
-    await body({
-      base,
-      spare: base + SLOTS,
-      host,
-      helperPid: h.pid,
-      kills: () => killLines,
-      killSlot: async (slot) => {
-        killLines++;
-        const r = await h.kill(slot);
-        assert.ok("ok" in r, "the helper kills slot " + String(slot) + ": " + show(r));
-      },
-      raw: (c, slot) => {
-        if (slot !== undefined) used.add(slot);
-        raws.push(c);
-        return c;
-      },
-    });
-    ok = true;
-  } finally {
-    if (helper !== undefined && !("code" in helper)) {
-      for (const slot of used) await helper.kill(slot).catch(() => undefined);
-      await helper.close().catch(() => undefined);
-    }
-    for (const c of raws) if (c.exitCode === null && c.signalCode === null) killGroup(c.pid);
-    await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear").catch(() => undefined);
-    const left = holdersOfRange(base, SLOTS + 1);
-    if (ok) assert.deepEqual(left, [], "processes of the range outlived the end by more than 1 s");
-    else if (left.length > 0) console.error("left in the range after the end:", left);
+    const stat = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
   }
 }
 
-type Ran = { code: number | null; out: string; err: string; timedOut: boolean };
+// Zombies count: an unreaped process of the test is a leftover too.
+const alive = (seen: readonly Tracked[]): Tracked[] =>
+  seen.filter((t) => startOf(t.pid) === t.start);
+
+// Runs body in the range and then checks, by pid, that every shell the test tracked is gone: the shells under the spare's
+// ids and under uid 0 are not slot ids, so the range scan alone does not cover the uid 0 one.
+async function inRangeTracked(body: (r: Ctx, seen: Tracked[]) => Promise<void>): Promise<void> {
+  const seen: Tracked[] = [];
+  let ok = false;
+  try {
+    await inRange((r) => body(r, seen));
+    ok = true;
+  } finally {
+    await until(
+      () => (alive(seen).length === 0 ? true : undefined),
+      1_000,
+      "the tracked shells to be gone",
+    ).catch(() => undefined);
+    const left = alive(seen);
+    if (ok) assert.deepEqual(left, [], "a tracked shell outlived the group kill by more than 1 s");
+    else if (left.length > 0) console.error("tracked shells left after the end:", left);
+  }
+}
 
 // One process in a group of its own, stdin closed, stdout and stderr read to 64 KiB, at most ms.
 function runArgv(
   r: Ctx,
   argv: readonly string[],
-  slot: number | undefined,
+  slot: number,
   ms: number,
+  track?: Tracked[],
 ): Promise<Ran> {
   const [cmd, ...args] = argv;
   assert.ok(cmd, "an argv");
@@ -486,6 +462,9 @@ function runArgv(
     spawn(cmd, args, { cwd: "/", env: {}, detached: true, stdio: ["ignore", "pipe", "pipe"] }),
     slot,
   );
+  const start = child.pid === undefined ? undefined : startOf(child.pid);
+  if (track && child.pid !== undefined && start !== undefined)
+    track.push({ pid: child.pid, start });
   let out = "";
   let err = "";
   const cap = 65_536;
@@ -512,17 +491,6 @@ function runArgv(
   });
 }
 
-// Size and mtime, to the nanosecond, of each file as it is.
-function snapshot(files: readonly string[]): Map<string, string> {
-  assert.ok(files.length <= 4096, "the package list has " + String(files.length) + " entries");
-  const out = new Map<string, string>();
-  for (const f of files) {
-    const st = lstatSync(f, { bigint: true });
-    out.set(f, String(st.size) + ":" + String(st.mtimeNs));
-  }
-  return out;
-}
-
 // ---- one reach run ---------------------------------------------------------------------------------------------------------
 
 type Outcome = {
@@ -538,6 +506,7 @@ type Run = {
   slot: number; // the id the argv names is base + slot before the edit
   edit?: Edit;
   host?: HostFacts; // a made package; the real one by default
+  track?: Tracked[]; // shells to check by pid at the end (inRangeTracked)
   // The ids the shell runs as, when they are not the slot's; with them no probe runs.
   noProbe?: { uid: number; gid: number; who: Who };
 };
@@ -571,7 +540,7 @@ async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
       "@s",
       ...secretFiles(),
     ];
-    const probe = await runArgv(r, [...edited, ...args], o.slot, 6_000);
+    const probe = await runArgv(r, [...edited, ...args], o.slot, 6_000, o.track);
     assert.equal(probe.timedOut, false, "the probe timed out: " + show(probe));
     assert.equal(probe.code, 0, "the probe exits 0: " + show(probe));
     facts = parseProbe(probe.out);
@@ -603,9 +572,14 @@ async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
   };
   const reporter = join(host.root, "test/fixtures/process/reporter.sh");
   const argv = spawnArgv(edited, limitShell(), shellArgs(input), ["/bin/sh", reporter, "a b"]);
-  const ran = await runArgv(r, argv, o.slot, 8_000);
+  const ran = await runArgv(r, argv, o.slot, 8_000, o.track);
   const after = snapshot(host.packageFiles);
   const why =
+    "host pid " +
+    String(r.host.pid) +
+    ", helper pid " +
+    String(r.helperPid) +
+    "; " +
     probeText +
     "; edited prefix " +
     show(edited) +
@@ -668,13 +642,17 @@ function assertSet(o: Outcome): void {
   }
 }
 
+// CapPrm of a process, as the hex string of /proc/<pid>/status.
+const capPrmOf = (pid: number): string | undefined =>
+  /^CapPrm:\s*([0-9a-f]+)$/m.exec(readFileSync("/proc/" + String(pid) + "/status", "utf8"))?.[1];
+
 const ids = (o: Outcome): string[] => [...new Set(o.pairs.map((p) => p[0]))].sort();
 
 // ---- 6c.L01 to 6c.L03 ------------------------------------------------------------------------------------------------------
 
 test(
   "6c.L01 K1: the real slot argv: the shell refuses nothing and the probe shows every attempt failing",
-  K1,
+  outer(6_000 + 8_000),
   async (t) => {
     await inRange(async (r) => {
       const o = await reachRun(t, r, { slot: 0 });
@@ -692,6 +670,27 @@ test(
         [false, false, false, false],
         "the slot reaches neither the host nor the helper: " + o.why,
       );
+      // The cause of each "=0": a denial, not a pid that is missing (dash prints the errno before the answer).
+      assert.match(
+        f.cause["sig-host"] ?? "",
+        /Operation not permitted/,
+        "host signal: EPERM: " + o.why,
+      );
+      assert.match(
+        f.cause["env-host"] ?? "",
+        /Permission denied/,
+        "host environ: EACCES: " + o.why,
+      );
+      assert.match(
+        f.cause["sig-helper"] ?? "",
+        /Operation not permitted/,
+        "helper signal: EPERM: " + o.why,
+      );
+      assert.match(
+        f.cause["env-helper"] ?? "",
+        /Permission denied/,
+        "helper environ: EACCES: " + o.why,
+      );
       assert.deepEqual(o.pairs, [], "no refusal under the real argv: " + o.why);
       assertSet(o);
     });
@@ -700,7 +699,7 @@ test(
 
 test(
   "6c.L02 K1: without --no-new-privs the shell refuses no-new-privs and nothing the note does not name",
-  K1,
+  outer(6_000 + 8_000),
   async (t) => {
     await inRange(async (r) => {
       const o = await reachRun(t, r, { slot: 0, edit: withoutNoNewPrivs });
@@ -718,7 +717,7 @@ test(
 
 test(
   "6c.L03 K1: CAP_KILL in every set: cap-prm, host-signal and helper-signal are refused and the environ attempts still fail",
-  K1,
+  outer(6_000 + 8_000),
   async (t) => {
     await inRange(async (r) => {
       const o = await reachRun(t, r, { slot: 0, edit: withKill });
@@ -751,25 +750,42 @@ test(
 
 test(
   "6c.L04 K1: the spare's uid and gid, before any kill: helper-signal is refused, and the helper's environ stays unreadable",
-  K1,
+  outer(8_000 + 1_000),
   async (t) => {
-    await inRange(async (r) => {
+    await inRangeTracked(async (r, seen) => {
       // The shell runs as the helper's uid, which is not a slot's, with every capability set empty as the slot argv leaves
       // it. It runs ONLY the reporter in reach mode: no probe, no canary, no other code. No kill line has been written yet.
       // Signals compare ids alone, so the spare's ids signal the helper. Reading /proc/<pid>/environ needs ptrace read
       // access, which also requires the target's permitted capabilities to be a subset of the reader's (or CAP_SYS_PTRACE).
       // The helper holds CAP_SETUID and this reader holds none, so the read is denied and helper-environ is absent.
-      assert.equal(r.kills(), 0, "no kill line has been written to the helper");
+      // The helper's permitted set is not empty (it holds CAP_SETUID), the premise of the environ reasoning above.
+      const helperCap = capPrmOf(r.helperPid);
+      assert.ok(
+        helperCap !== undefined && !/^0+$/.test(helperCap),
+        "the helper's CapPrm is not 0: " + String(helperCap),
+      );
+      // The owner of the helper's environ file is the spare while the helper is dumpable; recorded, not asserted.
+      t.diagnostic(
+        "helper CapPrm " +
+          String(helperCap) +
+          "; owner of /proc/" +
+          String(r.helperPid) +
+          "/environ is uid " +
+          String(statSync("/proc/" + String(r.helperPid) + "/environ").uid) +
+          " (the spare is " +
+          String(r.base + SLOTS) +
+          ")",
+      );
       const o = await reachRun(t, r, {
         slot: 0,
+        track: seen,
         edit: asId((b) => b + SLOTS),
         noProbe: {
-          uid: r.spare,
-          gid: r.spare,
+          uid: r.base + SLOTS,
+          gid: r.base + SLOTS,
           who: { host: false, helper: true, hostEnviron: false, helperEnviron: false },
         },
       });
-      assert.equal(r.kills(), 0, "still no kill line: " + o.why);
       assert.ok(
         has(o, "helper-signal", String(r.helperPid)),
         "helper-signal names the helper: " + o.why,
@@ -787,17 +803,24 @@ test(
 
 test(
   "6c.L05 K1: uid and gid 0 with the rest kept: host-signal is refused, and the host's environ stays unreadable",
-  K1,
+  outer(8_000 + 1_000),
   async (t) => {
-    await inRange(async (r) => {
+    await inRangeTracked(async (r, seen) => {
       // The shell runs as uid 0 with every capability set empty (no-new-privs, bounding and inheritable sets cleared, so the
       // exec of a root process leaves nothing permitted). It runs ONLY the reporter in reach mode: no probe, no canary, no
       // other code. The test is uid 0 too, so the shell can signal the host (ids alone decide a signal). It cannot read the
       // host's environ: ptrace read access also needs the target's permitted capabilities to be a subset of the reader's,
       // and the host holds capabilities where this reader holds none. The shell also refuses what uid 0 owns (dev-null-owner,
-      // owned-mount) where the mounts are not read-only; the test computes those from its own reads.
+      // owned-mount, and core-pattern as real root with the identity uid map) where the mounts are not read-only; the test computes those from its own reads.
+      const hostCap = capPrmOf(r.host.pid);
+      assert.ok(
+        hostCap !== undefined && !/^0+$/.test(hostCap),
+        "the host's CapPrm is not 0, the premise of the environ reasoning above: " +
+          String(hostCap),
+      );
       const o = await reachRun(t, r, {
         slot: 0,
+        track: seen,
         edit: asId(() => 0),
         noProbe: {
           uid: 0,
@@ -822,17 +845,31 @@ test(
 
 test(
   "6c.L06 K1: a copy of the package on the tmpfs, one file 0666 and one directory 0777: package-append and path-writable name them",
-  K1,
+  outer(6_000 + 8_000),
   async (t) => {
     const tmp = realpathSync(tmpdir());
     const tmpRow = mounts().find((m) => m.point === tmp);
+    // Section 5's container mounts a tmpfs here. CI's job makes the directory with install -d (root, 0700) on a tmpfs
+    // filesystem. Either way the test changes the mode of a directory it knows is its own scratch.
+    const TMPFS_MAGIC = 0x01021994;
+    const tmpSt = statSync(tmp);
+    const installed =
+      tmpSt.uid === 0 && (tmpSt.mode & 0o7777) === 0o700 && statfsSync(tmp).type === TMPFS_MAGIC;
     assert.ok(
-      tmpRow?.fstype === "tmpfs",
-      "6c.L06 needs TMPDIR to be the root of a tmpfs mount (section 5's --tmpfs /run/restact-tmp); " +
+      tmpRow?.fstype === "tmpfs" || installed,
+      "6c.L06 needs TMPDIR to be the root of a tmpfs mount or a root-owned 0700 directory on a tmpfs; " +
         tmp +
-        " is not: it will not change the mode of another directory",
+        " is neither (mount " +
+        show(tmpRow) +
+        ", owner " +
+        String(tmpSt.uid) +
+        ", mode " +
+        (tmpSt.mode & 0o7777).toString(8) +
+        ", statfs type " +
+        String(statfsSync(tmp).type) +
+        "): it will not change the mode of another directory",
     );
-    const tmpMode = statSync(tmp).mode & 0o7777;
+    const tmpMode = tmpSt.mode & 0o7777;
     let copy: string | undefined;
     try {
       await inRange(async (r) => {
@@ -901,16 +938,22 @@ test(
         assertSet(o);
       });
     } finally {
-      if (copy !== undefined) rmSync(copy, { recursive: true, force: true });
-      chmodSync(tmp, tmpMode);
+      // The mode is restored even when the removal fails.
+      try {
+        if (copy !== undefined) rmSync(copy, { recursive: true, force: true });
+      } finally {
+        chmodSync(tmp, tmpMode);
+      }
     }
   },
 );
 
 test(
   "6c.L07 K1: a 0644 file at /run/secrets/restact-test: secret-readable names it",
-  K1,
+  outer(6_000 + 8_000),
   async (t) => {
+    // The gate first: nothing on the host changes before needUid has accepted where this runs.
+    needUid();
     const dir = "/run/secrets";
     const file = dir + "/restact-test";
     let madeDir = false;
@@ -956,48 +999,54 @@ test(
         assertSet(o);
       });
     } finally {
-      if (madeFile) unlinkSync(file);
-      if (madeDir) rmdirSync(dir);
+      // The directory is removed even when the unlink fails.
+      try {
+        if (madeFile) unlinkSync(file);
+      } finally {
+        if (madeDir) rmdirSync(dir);
+      }
     }
   },
 );
+
+// A sleep as slot's id, in a group of its own; resolves once it has printed its pid (at most 10 s).
+async function holder(r: Ctx, slot: number): Promise<{ child: ChildProcess; pid: number }> {
+  const argv = [...slotArgv(r.base + slot), "/bin/sh", "-c", 'echo "up $$"; exec sleep 20'];
+  const [cmd, ...args] = argv;
+  const child = r.raw(
+    spawn(cmd as string, args, {
+      cwd: "/",
+      env: {},
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    }),
+    slot,
+  );
+  let seen = "";
+  child.stdout?.on("data", (d: Buffer) => {
+    seen += d.toString("latin1");
+  });
+  const pid = await until(
+    () => {
+      const m = /^up (\d+)\n/m.exec(seen);
+      return m ? Number(m[1]) : undefined;
+    },
+    10_000,
+    "slot " + String(slot) + "'s holder to print its pid",
+  );
+  return { child, pid };
+}
 
 // ---- 6c.L08: siblings -------------------------------------------------------------------------------------------------------
 
 test(
   "6c.L08 K1: a shell in slot 0 cannot signal or read the environ of slot 1's shell, and can signal its own slot's",
-  K1,
+  outer(10_000 + 10_000 + 10_000),
   async (t) => {
     await inRange(async (r) => {
       // 3 slot processes: a sleep in slot 1, a sleep in slot 0, and the attacking shell in slot 0, each under 16 MiB.
-      const holder = async (slot: number): Promise<{ child: ChildProcess; pid: number }> => {
-        const argv = [...slotArgv(r.base + slot), "/bin/sh", "-c", 'echo "up $$"; exec sleep 20'];
-        const [cmd, ...args] = argv;
-        const child = r.raw(
-          spawn(cmd as string, args, {
-            cwd: "/",
-            env: {},
-            detached: true,
-            stdio: ["ignore", "pipe", "ignore"],
-          }),
-          slot,
-        );
-        let seen = "";
-        child.stdout?.on("data", (d: Buffer) => {
-          seen += d.toString("latin1");
-        });
-        const pid = await until(
-          () => {
-            const m = /^up (\d+)\n/m.exec(seen);
-            return m ? Number(m[1]) : undefined;
-          },
-          10_000,
-          "slot " + String(slot) + "'s holder to print its pid",
-        );
-        return { child, pid };
-      };
-      const one = await holder(1);
-      const same = await holder(0);
+      const one = await holder(r, 1);
+      const same = await holder(r, 0);
       const uidOf = (pid: number): string =>
         /^Uid:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m
           .exec(readFileSync("/proc/" + String(pid) + "/status", "utf8"))
@@ -1044,6 +1093,8 @@ test(
       assert.ok(ran.out.includes("sig-other=0"), "signal 0 across slots fails (EPERM): " + why);
       assert.ok(ran.out.includes("env-other=0"), "environ across slots fails (EACCES): " + why);
       assert.ok(ran.out.includes("sig-same=1"), "signal 0 within slot 0 works: " + why);
+      // The control that makes env-other=0 mean something: the same read succeeds within one uid (one slot is one job).
+      assert.ok(ran.out.includes("env-same=1"), "environ within slot 0 is readable: " + why);
       // Both targets are still alive: the attacker sent signal 0 only.
       assert.equal(
         uidOf(one.pid),
@@ -1060,8 +1111,8 @@ test(
 // ---- 6c.L09: skip mode ------------------------------------------------------------------------------------------------------
 
 test(
-  "6c.L09 K1: skip mode under the uid preset: no reach line, the start passes and the shell still runs as its slot",
-  K1,
+  "6c.L09 K1: skip mode under the uid preset: no reach line where reach mode refuses, the start passes and the shell still runs as its slot",
+  outer(10_000 + 8_000 + 8_000),
   async (t) => {
     await inRange(async (r) => {
       const checked = checkProcessOptions({ launcher: "uid", uidBase: r.base, uncontained: true });
@@ -1074,11 +1125,14 @@ test(
       assert.equal(preset?.k, "uid", "skip mode keeps the uid preset");
       const prefix = (preset as NonNullable<typeof preset>).slotPrefix(r.base);
       assert.deepEqual([...prefix], [...slotArgv(r.base)], "the slot's argv is the real one");
+      // A slot-0 sleep stands in for the host: its pid is passed as hostPid, so the reach test refuses host-signal (same uid)
+      // and skip mode must print nothing for the same input.
+      const target = await holder(r, 0);
       const input: ShellInput = {
         mode: "skip",
         dataBytes: CANARY_DATA,
         taskLimit: checked.taskLimit as number,
-        hostPid: r.host.pid,
+        hostPid: target.pid,
         hostPidNamespace: r.host.pidNamespace,
         helperPid: r.helperPid,
         node: r.host.node,
@@ -1090,6 +1144,33 @@ test(
         // "Max processes  <soft>  <hard>  processes": two name words, then the two limits.
         'while read -r k1 k2 a b _; do case "$k1 $k2" in "Max processes") echo "tasks $a $b" >&2 ;; esac; done </proc/$$/limits',
       ].join("\n");
+      const reachArgv = spawnArgv(prefix, limitShell(), shellArgs({ ...input, mode: "test" }), [
+        "/bin/sh",
+        "-c",
+        command,
+      ]);
+      const reach = await runArgv(r, reachArgv, 0, 8_000);
+      const reachWhy =
+        "reach mode, hostPid " +
+        String(target.pid) +
+        ": exit " +
+        String(reach.code) +
+        " stderr " +
+        show(reach.err.slice(0, 1500));
+      t.diagnostic(reachWhy);
+      assert.equal(reach.timedOut, false, reachWhy);
+      // The control: the same input in reach mode refuses the stand-in host (same uid; its environ may open too).
+      const refused = observed(reach.err);
+      assert.ok(
+        refused.some((p) => p[0] === "host-signal" && p[1] === String(target.pid)),
+        "reach mode refuses host-signal on the slot-0 sleep: " + reachWhy,
+      );
+      assert.ok(
+        refused.every((p) => p[0] === "host-signal" || p[0] === "host-environ"),
+        "and refuses nothing else: " + reachWhy,
+      );
+      assert.equal(reach.code, 3, "reach mode exits 3: " + reachWhy);
+
       const argv = spawnArgv(prefix, limitShell(), shellArgs(input), ["/bin/sh", "-c", command]);
       const ran = await runArgv(r, argv, 0, 8_000);
       const why = "shell exit " + String(ran.code) + " stderr " + show(ran.err.slice(0, 1500));

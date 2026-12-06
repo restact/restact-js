@@ -94,17 +94,24 @@ export function readSetprivBinary(
 
 /**
  * Runs the argv (setpriv's options with --version, so setpriv checks them and exits before any id changes) once.
- * Exit 0 gives the version; any other end is setpriv-options. Never rejects, except for an argv that does not start
- * with an absolute path (a TypeError).
+ * Exit 0 gives the version; any other end is setpriv-options. Never rejects, except for an argv that is not SETPRIV,
+ * options that start with "--" and a final "--version" (a TypeError).
  */
 export async function probeSetpriv(
   argv: readonly string[],
   io: ProbeIo = realProbeIo,
 ): Promise<{ ok: true; version: string } | Refusal> {
-  const program = argv[0] ?? "";
-  // A relative program would resolve against the host's working directory; it is a caller's bug, not a probe result.
-  if (!program.startsWith("/")) {
-    throw new TypeError("restact: the setpriv argv starts with an absolute path");
+  // The probe runs as root. Setpriv runs the command after its options, so an argv that ends in anything but
+  // --version, or holds a word that is not an option, would run that command with the ids the options set.
+  const last = argv.length - 1;
+  if (
+    argv[0] !== SETPRIV ||
+    argv[last] !== "--version" ||
+    !argv.slice(1, last).every((a) => a.startsWith("--"))
+  ) {
+    throw new TypeError(
+      "restact: the setpriv argv is SETPRIV, options that start with --, and --version",
+    );
   }
-  return probeRun(argv, program, "setpriv-options", io);
+  return probeRun(argv, SETPRIV, "setpriv-options", io);
 }

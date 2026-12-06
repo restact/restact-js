@@ -1295,20 +1295,9 @@ test("6a.F15 a list over the item cap is over-cap from the name count", () => {
   assert.deepEqual(res(decodeReport(f, "state", { maxItems: 2 })), { k: "over-cap" });
 });
 
-test("6a.F15 a Limits above the cap is clamped on the proof channel: 1 MiB still refuses a 40,000-byte frame", () => {
-  const frame = (type: number) => frameBytes(type, 0, "00".repeat(40_000 - HEADER_BYTES));
-  const hello = proof({ maxFrameBytes: 1 << 20 });
-  hello.push(frame(0x01));
-  assert.deepEqual(res(hello.next()), { k: "not-started", why: "over-cap" }, "before the hello");
-  const after = readyFor("state", { maxFrameBytes: 1 << 20 });
-  after.push(frame(0x22));
-  assert.deepEqual(res(after.next()), breach("bad-frame"), "after the hello");
-  const huge = readyFor("state", { maxFrameBytes: 0xffffffff });
-  huge.push(declared(1_024_277, 0x22, 100));
-  assert.deepEqual(res(huge.next()), breach("bad-frame"), "the largest limit");
-  const nan = proof({ maxFrameBytes: Number.NaN });
-  nan.push(frame(0x01));
-  assert.deepEqual(res(nan.next()), { k: "not-started", why: "over-cap" }, "NaN keeps the cap");
+test("6a.F15 a Limits above the cap throws on the proof channel: no caller raises the proof cap", () => {
+  for (const v of [1 << 20, 0xffffffff, Number.NaN])
+    assert.throws(() => proof({ maxFrameBytes: v }), RangeError, String(v));
   // A lower limit still lowers it.
   const low = proof({ maxFrameBytes: 16 });
   low.push(helloFrame());

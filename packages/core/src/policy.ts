@@ -115,6 +115,11 @@ export function parseAcl(acl: unknown): { read: Matcher[]; write: Matcher[] } | 
 export const admits = (rules: Matcher[], p: Principal, owner: string | null) =>
   rules.some((m) => m(p, owner));
 
+// The owner's own read (ADR 0032 section 5): a principal holding the subject alone, so a grant that reaches the owner
+// only through a role, group, scope or claim does not count.
+export const admitsSubjectOnly = (rules: Matcher[], subject: string | null, owner: string | null) =>
+  admits(rules, { sub: subject, roles: [], groups: [], scopes: [], claims: new Map() }, owner);
+
 // A verb's policy has its own actions (§simple-profile); it carries no `inherit`, and `owner` is not a member
 // of it here either: ownership is the record's.
 const VERB_ACTIONS = ["read", "execute", "write"] as const;

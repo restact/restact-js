@@ -28,7 +28,7 @@
     "typecheck": "node scripts/ensure-gen.ts && tsc --noEmit",
     "test": "node scripts/ensure-gen.ts && node scripts/run-tests.ts",
     "test:coverage": "node scripts/ensure-gen.ts && node scripts/run-tests.ts --experimental-test-coverage --test-coverage-include=\"src/**\"",
-    "smoke:deno": "node scripts/ensure-gen.ts && deno run --allow-read=gen,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts",
+    "smoke:deno": "node scripts/ensure-gen.ts && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts proto-chain && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts wasm-loop",
     "smoke:bun": "node scripts/ensure-gen.ts && bun test/smoke/bun.ts",
     "smoke:workerd": "node scripts/ensure-gen.ts && node --disable-warning=ExperimentalWarning test/smoke/workerd.ts",
     "bench": "node --expose-gc test/bench/instantiate.ts",
@@ -56,6 +56,26 @@
     "./contract": {
       "types": "./dist/contract/index.d.ts",
       "default": "./dist/contract/index.js"
+    },
+    "./workerd": {
+      "types": "./dist/workerd/index.d.ts",
+      "default": "./dist/workerd/index.js"
+    },
+    "./workerd/executor": {
+      "types": "./dist/workerd/executor-script.d.ts",
+      "default": "./dist/workerd/executor-script.js"
+    },
+    "./workerd/js-child": {
+      "types": "./gen/workerd/js-child.d.ts",
+      "default": "./gen/workerd/js-child.js"
+    },
+    "./workerd/wr-child": {
+      "types": "./gen/workerd/wr-child.d.ts",
+      "default": "./gen/workerd/wr-child.js"
+    },
+    "./workerd/cc-child": {
+      "types": "./gen/workerd/cc-child.d.ts",
+      "default": "./gen/workerd/cc-child.js"
     }
   }
 }

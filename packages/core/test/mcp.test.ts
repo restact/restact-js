@@ -137,10 +137,11 @@ describe("mcp facet: methods and origin", () => {
   });
 });
 
-describe("mcp facet: listing needs no authentication", () => {
-  it("initialize, ping, tools/list and a notification succeed while the provider throws", async () => {
-    const p = throwing();
+describe("mcp facet: every POST authenticates once, before its body is read", () => {
+  it("initialize, ping, tools/list and a notification succeed for an anonymous caller, the provider asked once per POST", async () => {
+    const p = aliceProvider();
     const core = mk(true, { principal: p });
+    let asked = 0;
     for (const body of [
       rpc("initialize", { protocolVersion: "2025-06-18" }),
       rpc("ping"),
@@ -149,11 +150,12 @@ describe("mcp facet: listing needs no authentication", () => {
       const res = await post(core, body);
       assert.equal(res.status, 200, body.method);
       assert.ok("result" in (await json(res)), body.method);
+      asked++;
+      assert.equal(p.calls, asked, `${body.method} authenticated once`);
     }
     const note = await post(core, rpc("notifications/initialized", undefined, null));
     assert.equal(note.status, 202);
     assert.equal(await note.text(), "");
-    assert.equal(p.calls, 0);
   });
 });
 

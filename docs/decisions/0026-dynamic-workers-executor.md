@@ -4,7 +4,7 @@ Status: Accepted by Nathan Byrd, 2026-11-29, for #16 (tracking issue #314). Prop
 against main 0c0d6c9, the REST:ACT draft at stackumi/restact 9dffc3a and restactd's pinned runner c2bf9b5. The rulings
 are on [#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675) and are numbered 25 to 29 in
 [ADR 0023](0023-executor-family.md#rulings). The front, the executor and the retire hook are built (W5a to W5d,
-below) but are not exported from the package yet and the gate of section 11 is closed. Until it opens, hosted
+below) and exported from the package (W5e) and the gate of section 11 is closed. Until it opens, hosted
 Cloudflare hosts set
 `trustedVerbs: true` as before (ADR 0019).
 
@@ -26,6 +26,18 @@ Section 3: the root's session and its end. Section 5: the first-poll rule and th
 `cpuMs` is the time left, about 10 s for `validate` and `compile`. Section 7: the retire hook. Section 8: the level in
 the slot name, admission by ticket and the byte cap. Section 9: the executor refuses, and the front reports. Slices
 names W5a to W5d as done.
+
+Amendment, 2026-12-04 (Nathan Byrd approved the packaging design on 2026-12-04, #314 W5e): the package exports
+`./workerd` (`createWorkerdDriver`), `./workerd/executor` (`defineExecutor({ DurableObject, RpcTarget, bundles })`) and
+`./workerd/js-child`, `./workerd/wr-child` and `./workerd/cc-child`. Section 1's executor script is that entry plus the
+child subpaths, and Slices gains W5e. `preempts` stays `false`; `GATE_OPEN` flips only in W8, and `createCore`
+refuses the driver unless `trustedVerbs: true` (ADR 0019). The wiring is in the
+[runner README](../../packages/runner/README.md#hosted-cloudflare).
+
+Amended 2026-12-04, for #483, by Nathan's ruling of 2026-12-04 (W5e design, Q4): the anonymous bucket is L1 only on a
+frozen clock (hosted Cloudflare). Where the frozen-clock probe sees the clock advance (local workerd, `wrangler dev`,
+Node) it is L2, slots `anon:L2:*`, so no anonymous call ends a local process. `preempts` is false there, so
+`createCore` requires `trustedVerbs: true`. Sections 7, 8 and 12 say so.
 
 ## Context
 
@@ -50,11 +62,11 @@ plan, which has no Dynamic Workers; Node, Deno and Bun, which keep the pool and 
 
 ### 1. Components and bindings
 
-| Part                                                                        | What runs there                                                                                                                                                                                                                                                                                                          | Bindings                                                                                                                                                         | Never holds                           |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Front: the host's Worker, with the Hono adapter                             | The core; the driver's front half (a per-call bridge, the deadline timers, poll answers, outcome re-checks); the budget breaker client (W7)                                                                                                                                                                              | Stores, secrets, principal provider config, `EXECUTOR` (a Durable Object namespace bound across scripts to the executor class), optional `BUDGET` Durable Object | The loader                            |
-| Executor: a second script, shipped as a module of `@restact/runner/workerd` | Durable Object class `Executor`. One object is one slot. It admits trees, leases child ids, queues frames under their deadline, forwards the bridge and observes each child's end. No storage, alarms or `waitUntil`. The executor class has no timer; the retire hook the Durable Object supplies has some (section 7). | `LOADER` only. It refuses to construct if its `env` lacks `LOADER` or holds anything else                                                                        | Stores, secrets, the front's bindings |
-| Child: a Dynamic Worker                                                     | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                                                                                                     | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
+| Part                                                                                                                            | What runs there                                                                                                                                                                                                                                                                                                          | Bindings                                                                                                                                                         | Never holds                           |
+| ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Front: the host's Worker, with the Hono adapter                                                                                 | The core; the driver's front half (a per-call bridge, the deadline timers, poll answers, outcome re-checks); the budget breaker client (W7)                                                                                                                                                                              | Stores, secrets, principal provider config, `EXECUTOR` (a Durable Object namespace bound across scripts to the executor class), optional `BUDGET` Durable Object | The loader                            |
+| Executor: a second script, shipped as the `@restact/runner/workerd/executor` entry plus the `workerd/{js,wr,cc}-child` subpaths | Durable Object class `Executor`. One object is one slot. It admits trees, leases child ids, queues frames under their deadline, forwards the bridge and observes each child's end. No storage, alarms or `waitUntil`. The executor class has no timer; the retire hook the Durable Object supplies has some (section 7). | `LOADER` only. It refuses to construct if its `env` lacks `LOADER` or holds anything else                                                                        | Stores, secrets, the front's bindings |
+| Child: a Dynamic Worker                                                                                                         | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                                                                                                     | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
 
 Child code is identical for every load of an id. The runner modules, glue, stubs, frame encoder and entry are shipped as
 source strings, with their own entry in `gen/integrity.js` (ADR 0002). Each kind's bundle is a generated module,
@@ -277,8 +289,11 @@ the executor observes its child's end. `load()` and per-call ids are never used:
 Every reuse level gives each call a fresh component instance and so a fresh QuickJS heap. Ruling 26 sets the level: reuse
 only within one tenant's slots (L2). A fresh isolate per call (L1) retires the isolate after each call with a deferred
 `abortIsolate()`, which is present hosted (M16, measured), undocumented, and aborts the process on local workerd; it is a
-driver option (`freshIsolatePerCall`, proposed) and always the level of the anonymous bucket, where M22c prices it
-acceptably. L1 stays unverified until the hosted `getCode` check (W8,
+driver option (`freshIsolatePerCall`, proposed) and the level of the anonymous bucket on a frozen clock, where M22c
+prices it acceptably. Where the clock advances (local workerd, `wrangler dev`) the anonymous bucket is L2, because L1's
+retire would end the process; `preempts` is false there, so only trusted verbs run (`createCore` requires
+`trustedVerbs: true`). The level of an identified tenant follows `freshIsolatePerCall` on either clock. L1 stays
+unverified until the hosted `getCode` check (W8,
 [#360](https://github.com/stackumi/restact-js/issues/360)).
 Reuse across tenants (L3) needs shared slots and is not offered.
 
@@ -318,8 +333,8 @@ abort signal (#336).
 ### 8. Slots: names, caps, queue, placement
 
 - A slot is `${tenantKey}:${level}:${i}` with i < S and level `L1` or `L2`; the anonymous bucket is one tenant, key
-  `anon`, and an identified tenant's key is a hex prefix of 16 to 64 characters. The level is in the name so that
-  changing `freshIsolatePerCall` moves a tenant to other objects instead of changing the level of one whose isolates
+  `anon` (`anon:L1:*` on a frozen clock, `anon:L2:*` where the clock advances), and an identified tenant's key is a
+  hex prefix of 16 to 64 characters. The level is in the name so that changing `freshIsolatePerCall` moves a tenant to other objects instead of changing the level of one whose isolates
   hold state. A call with no tree option is anonymous. An object fixes its slot name and level at its first good admit
   and refuses another (`executor is fixed to another slot`). Names come only from the authenticated root principal.
 - Admission: the front calls `tryAdmit` on each of the tenant's S slots in turn from a random start, then `admit` at the
@@ -423,8 +438,10 @@ binding or an HTTP seam. That is #319, a release item.
 - **A verb that escapes QuickJS and wasm into its child's JS** controls the glue. It can stop polling, which leaves it
   to the platform's end; forge outcomes, which the front re-derives (it can still answer its own call with a code the
   server attests, as ADR 0023 section 3 says); and, under L2, persist into later calls on that id. Those are the same
-  tenant's frames, so it reaches the same root principal's data and bridges and never another principal's. Under L1,
-  unverified until the hosted `getCode` check (W8, #360), nothing persists. It has no `fetch`, no `env` (measured) and
+  tenant's frames, so it reaches the same root principal's data and bridges and never another principal's. The exception
+  is a local workerd or `wrangler dev`, where the anonymous bucket runs at L2: an escape that persists into later calls
+  reaches other anonymous callers' frames. That is accepted because `preempts` is false there and only trusted verbs
+  run. Under L1, unverified until the hosted `getCode` check (W8, #360), nothing persists. It has no `fetch`, no `env` (measured) and
   no bindings.
 - **An escape from the V8 isolate** reaches the executor's process. By Cloudflare's claim it reaches no other customer.
   Inside the account it reaches the executor script, which holds only the loader, and possibly other children in that
@@ -525,7 +542,7 @@ the totals cover the spike and nothing else, and all of it fell inside the inclu
   15. So a creation is billed once per unique id (or `load()`) per day, not per isolate. This is strong evidence by
   tally, not proof.
 - **L1 retires.** M22c's 40 deferred `abortIsolate()` retires, M16's retires and the CPU-kill re-creations apparently
-  added no creations, so L1 stays the anonymous default at about 37 ms per call.
+  added no creations, so L1 stays the anonymous default on hosted Cloudflare at about 37 ms per call.
 - **Requests per verb.** 1.81k Workers requests fits one per front request plus one per call into a child (M18 alone is
   1,000), and 1.72k Durable Object requests is mostly M18's 1,000 executor calls: about one front request, one executor
   request and one child request per verb, as the design assumed.
@@ -648,7 +665,9 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   ([#414](https://github.com/stackumi/restact-js/pull/414)), W5c
   ([#421](https://github.com/stackumi/restact-js/pull/421)) and W5d
   ([#428](https://github.com/stackumi/restact-js/pull/428), the executor's Durable Object, the retire hook and the wire
-  version). Not exported from the package; the gate (section 11) is closed until W8.
+  version). Not exported from the package at that point; the gate (section 11) is closed until W8.
+- W5e (done, 2026-12-04): the package exports, `defineExecutor` in `src/workerd/executor-script.ts`, the child
+  subpaths and the pack tests. `preempts` stays `false`.
 - W6: core: the additive `tree` option, `fuelClamp` at `invoke.ts:74`, the gate per section 11.
 - W7: spend guards (#317).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.

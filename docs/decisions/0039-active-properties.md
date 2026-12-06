@@ -3,6 +3,7 @@
 Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
+Amended 2026-12-05, for #532: section 2, a code write that would create `get` or `list`.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0037, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -100,7 +101,7 @@ With the option on:
   status rule applies at every entry, explicit or dispatched: no `3xx`, `201` only from `create`, `204` only from
   `create`, `update`, `set` and `delete`. Any other status is `500` `invalid-verb-response` through ADR 0011's status
   filter.
-- Amended 2026-12-05: a `PUT …/code` that would create `get` or `list` is `400` `invalid-input` naming `kind`, since a code write can only
+- Amended 2026-12-05, for #532: a `PUT …/code` that would create `get` or `list` is `400` `invalid-input` naming `kind`, since a code write can only
   create an action (O l.1015-1018).
 - `runs_as` (ADR 0038), `exec`, `verify` and every other parameter apply to an accessor as to any verb.
 

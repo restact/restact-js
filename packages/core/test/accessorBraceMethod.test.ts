@@ -1,4 +1,4 @@
-// A2 review fixes (#532): a brace-named object reaches its wildcard accessor like any other name, a method named after
+// A brace-named object reaches its wildcard accessor like any other name, a method named after
 // an Object.prototype key is a 405 and never a throw, and the 405 Allow holds for every method and store.
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";

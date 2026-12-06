@@ -506,7 +506,9 @@ function idState(c: Live & { slot: number }, base: number, pid: number) {
   const s = statusOf(pid);
   assert.ok(s, "the host reads the canary's status");
   if (s === undefined) throw new Error("unreachable");
-  const r = judgeIdState(s, { id: base + c.slot, caps: 0n, ppid: c.spawned.pid }, "canary");
+  // setpriv, the limit shell and Node are one process by exec, so the canary is the spawned pid and its parent is this host.
+  assert.equal(pid, c.spawned.pid, "the canary is the spawned process");
+  const r = judgeIdState(s, { id: base + c.slot, caps: 0n, ppid: process.pid }, "canary");
   assert.equal(r, undefined, "judgeIdState passes for slot " + String(c.slot) + ": " + show(r));
   return s;
 }
@@ -530,8 +532,19 @@ test(
       assert.deepEqual(limits?.processes, { soft: 32n, hard: 32n });
       assert.deepEqual(limits?.stack, { soft: 8_388_608n, hard: 8_388_608n });
       assert.deepEqual(limits?.data, { soft: BigInt(CANARY_DATA), hard: BigInt(CANARY_DATA) });
-      assert.throws(() => readlinkSync(p + "/fd/3"), { code: "ENOENT" }, "descriptor 3 is closed");
-      assert.equal(readFileSync(p + "/environ", "latin1"), "", "the canary has no variable");
+      // The host holds no capability to read another uid's descriptors or environment (the four it has are KILL,
+      // SETGID, SETUID and SETPCAP), so both reads are refused, and the canary's own report below is the evidence
+      // for descriptor 3 and the environment.
+      assert.throws(
+        () => readlinkSync(p + "/fd/3"),
+        { code: "EACCES" },
+        "the host cannot read a slot's descriptors",
+      );
+      assert.throws(
+        () => readFileSync(p + "/environ", "latin1"),
+        { code: "EACCES" },
+        "the host cannot read a slot's environment",
+      );
       assert.equal(
         startOf(node.pid),
         node.startTime,

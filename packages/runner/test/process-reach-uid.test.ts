@@ -750,13 +750,15 @@ test(
 // ---- 6c.L04 and 6c.L05: ids that are not a slot's --------------------------------------------------------------------------
 
 test(
-  "6c.L04 K1: the spare's uid and gid, before any kill: helper-signal and helper-environ are refused",
+  "6c.L04 K1: the spare's uid and gid, before any kill: helper-signal is refused, and the helper's environ stays unreadable",
   K1,
   async (t) => {
     await inRange(async (r) => {
       // The shell runs as the helper's uid, which is not a slot's, with every capability set empty as the slot argv leaves
-      // it. It runs ONLY the reporter in reach mode: no probe, no canary, no other code. The helper is dumpable until its
-      // first seteuid, which a kill line causes, so no kill line has been written yet.
+      // it. It runs ONLY the reporter in reach mode: no probe, no canary, no other code. No kill line has been written yet.
+      // Signals compare ids alone, so the spare's ids signal the helper. Reading /proc/<pid>/environ needs ptrace read
+      // access, which also requires the target's permitted capabilities to be a subset of the reader's (or CAP_SYS_PTRACE).
+      // The helper holds CAP_SETUID and this reader holds none, so the read is denied and helper-environ is absent.
       assert.equal(r.kills(), 0, "no kill line has been written to the helper");
       const o = await reachRun(t, r, {
         slot: 0,
@@ -764,7 +766,7 @@ test(
         noProbe: {
           uid: r.spare,
           gid: r.spare,
-          who: { host: false, helper: true, hostEnviron: false, helperEnviron: true },
+          who: { host: false, helper: true, hostEnviron: false, helperEnviron: false },
         },
       });
       assert.equal(r.kills(), 0, "still no kill line: " + o.why);
@@ -772,10 +774,7 @@ test(
         has(o, "helper-signal", String(r.helperPid)),
         "helper-signal names the helper: " + o.why,
       );
-      assert.ok(
-        has(o, "helper-environ", String(r.helperPid)),
-        "helper-environ names the helper: " + o.why,
-      );
+      assert.equal(has(o, "helper-environ"), false, "the helper's environ is unreadable: " + o.why);
       assert.equal(
         has(o, "host-signal") || has(o, "host-environ"),
         false,
@@ -787,28 +786,27 @@ test(
 );
 
 test(
-  "6c.L05 K1: uid and gid 0 with the rest kept: host-signal and host-environ are refused",
+  "6c.L05 K1: uid and gid 0 with the rest kept: host-signal is refused, and the host's environ stays unreadable",
   K1,
   async (t) => {
     await inRange(async (r) => {
       // The shell runs as uid 0 with every capability set empty (no-new-privs, bounding and inheritable sets cleared, so the
       // exec of a root process leaves nothing permitted). It runs ONLY the reporter in reach mode: no probe, no canary, no
-      // other code. The test is uid 0 too, so the host's signal and environ are the same uid's. The shell also refuses what
-      // uid 0 owns (dev-null-owner, owned-mount) where the mounts are not read-only; the test computes those.
+      // other code. The test is uid 0 too, so the shell can signal the host (ids alone decide a signal). It cannot read the
+      // host's environ: ptrace read access also needs the target's permitted capabilities to be a subset of the reader's,
+      // and the host holds capabilities where this reader holds none. The shell also refuses what uid 0 owns (dev-null-owner,
+      // owned-mount) where the mounts are not read-only; the test computes those from its own reads.
       const o = await reachRun(t, r, {
         slot: 0,
         edit: asId(() => 0),
         noProbe: {
           uid: 0,
           gid: 0,
-          who: { host: true, helper: false, hostEnviron: true, helperEnviron: false },
+          who: { host: true, helper: false, hostEnviron: false, helperEnviron: false },
         },
       });
       assert.ok(has(o, "host-signal", String(r.host.pid)), "host-signal names the host: " + o.why);
-      assert.ok(
-        has(o, "host-environ", String(r.host.pid)),
-        "host-environ names the host: " + o.why,
-      );
+      assert.equal(has(o, "host-environ"), false, "the host's environ is unreadable: " + o.why);
       assert.equal(has(o, "cap-prm"), false, "no permitted capability: " + o.why);
       assert.equal(
         has(o, "helper-signal") || has(o, "helper-environ"),
@@ -1089,7 +1087,8 @@ test(
       };
       const command = [
         'while read -r k a b _; do case $k in Uid: | Gid:) echo "id $k $a $b" >&2 ;; esac; done </proc/$$/status',
-        'while read -r k1 k2 k3 a b _; do case "$k1 $k2" in "Max processes") echo "tasks $a $b" >&2 ;; esac; done </proc/$$/limits',
+        // "Max processes  <soft>  <hard>  processes": two name words, then the two limits.
+        'while read -r k1 k2 a b _; do case "$k1 $k2" in "Max processes") echo "tasks $a $b" >&2 ;; esac; done </proc/$$/limits',
       ].join("\n");
       const argv = spawnArgv(prefix, limitShell(), shellArgs(input), ["/bin/sh", "-c", command]);
       const ran = await runArgv(r, argv, 0, 8_000);

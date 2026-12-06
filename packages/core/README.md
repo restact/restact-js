@@ -908,7 +908,8 @@ at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel, or a memory limit below 1 MiB, or below 24 MiB on a runner without `heapCap`: that is `501`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
-carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
+carries a redirect grant other than `none`. With the `accessors` option the six accessor names are accepted
+([Accessor names](#accessor-names)); hook names stay refused. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
 the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed
@@ -1268,6 +1269,27 @@ verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refuse
 the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
 `GET …/code` carries the output header fields
 described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
+### Accessor names
+
+`accessors: true` lets a verb be deployed, declared in `calls` and invoked under `get`, `list`, `set`, `create`,
+`update` or `delete`, and discovery then lists the feature `active-properties`. The default is off, and then the six
+names stay refused everywhere. A request to a bare object path is still served from storage; nothing dispatches to an
+accessor yet, so `GET /obj:get` and `POST /obj:create` run as ordinary invocations.
+
+- `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. The kind defaults to
+  `action`, so a `get` deployed without `kind` is `400` naming `kind`, as is any other mismatch. The check runs
+  before any store read.
+- A redirect grant on an accessor name is `400` naming `redirects`.
+- An accessor answers no `3xx`, `201` only from `create`, and `204` only from `create`, `update`, `set` and
+  `delete`. Any other status is `500` `invalid-verb-response`.
+- With a configured principal provider and implicit binding, `createCore` throws, because any deployer could then bind
+  an accessor above another principal's objects. Set `objectBinding: "strict"`, or name the opt-out with
+  `accessors: { implicitBinding: "allow" }`, which also turns the option on. Any other value throws a `TypeError`.
+
+```ts
+createCore({ /* ... */ accessors: true });
+```
 
 ## HTTP verbs
 

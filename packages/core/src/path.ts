@@ -99,12 +99,24 @@ const NAME = /^[a-z][A-Za-z0-9]*$/;
 // Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
 const ACCESSOR_NAMES = "get|list|set|create|update|delete";
 export const ACCESSOR = new RegExp(`^(?:${ACCESSOR_NAMES})$`);
+// The kind each accessor name must be deployed as (ADR 0039 section 2).
+export const ACCESSOR_KIND = {
+  get: "function",
+  list: "function",
+  set: "action",
+  create: "action",
+  update: "action",
+  delete: "action",
+} as const;
 const RESERVED = new RegExp(`^(?:${ACCESSOR_NAMES}|on[A-Z].*)$`);
+const HOOKS = /^on[A-Z].*$/;
 
-// `tooLong` is the 400 detail for a pattern or name over its cap; the cap is checked before the grammar.
+// `tooLong` is the 400 detail for a pattern or name over its cap; the cap is checked before the grammar. With
+// `accessors` the six accessor names are routes (ADR 0039); hook names stay refused either way.
 export function parseRoute(
   raw: string,
   max: number,
+  accessors = false,
 ): { pattern: string; name: string } | { tooLong: string } | undefined {
   if (!storable(raw)) return undefined;
   const route = raw.replace(/^\//, "");
@@ -118,7 +130,7 @@ export function parseRoute(
   const name = route.slice(i + 1);
   if (overBytes(pattern, max)) return { tooLong: pathDetail(max) };
   if (overBytes(name, MAX_NAME_BYTES)) return { tooLong: nameDetail };
-  if (!NAME.test(name) || RESERVED.test(name)) return undefined;
+  if (!NAME.test(name) || (accessors ? HOOKS : RESERVED).test(name)) return undefined;
   for (const seg of pattern === "" ? [] : pattern.split("/")) {
     // Only the literal {id} is a wildcard.
     if (seg === "{id}") continue;
@@ -133,8 +145,9 @@ export function parseRoute(
 export function concreteRoute(
   raw: string,
   max: number,
+  accessors = false,
 ): { pattern: string; name: string } | undefined {
-  const r = parseRoute(raw, max);
+  const r = parseRoute(raw, max, accessors);
   return r && "pattern" in r && !r.pattern.split("/").includes("{id}") ? r : undefined;
 }
 

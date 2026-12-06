@@ -230,7 +230,10 @@ function composeImport(
   const check = (target: unknown) => {
     if (eff.withheld.compose) throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
-    const t = typeof target === "string" ? concreteRoute(target, ctx.maxPathBytes) : undefined;
+    const t =
+      typeof target === "string"
+        ? concreteRoute(target, ctx.maxPathBytes, ctx.accessors)
+        : undefined;
     const key = t && routeKey(t);
     const kind = key && edgesOf().get(key);
     if (!t || !key || !kind) {

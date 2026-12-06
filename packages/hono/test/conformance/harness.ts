@@ -292,7 +292,10 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
 
 // Pool, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
 export const startServer = async (
-  opts: { httpVerbs?: NonNullable<CoreOptions["httpVerbs"]> } = {},
+  opts: {
+    httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
+    accessors?: NonNullable<CoreOptions["accessors"]>;
+  } = {},
 ): Promise<Server> => {
   const secret = newSecret();
   const pool = createPool();
@@ -304,6 +307,8 @@ export const startServer = async (
     // The MCP checks run only with verb-http-handler (ADR 0017), so the second pass turns `httpVerbs` on.
     mcp: true,
     ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
+    // The third pass: this core binds objects implicitly, so only the implicit-binding opt-in is accepted (ADR 0039).
+    ...(opts.accessors ? { accessors: opts.accessors } : {}),
     objects,
     verbs,
     artifacts,

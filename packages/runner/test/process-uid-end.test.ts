@@ -722,7 +722,11 @@ test(
         "no signal from the host: " + show(spy.sent),
       );
       assert.notEqual(startOf(node.pid), node.startTime, "the canary is gone by start time");
-      assert.deepEqual(holdersOfRange(r.base, SLOTS + 1), [], "no process holds the range");
+      assert.deepEqual(
+        holdersOfRange(r.base, SLOTS),
+        [],
+        "no process holds a slot's id (the helper, the spare, lives until the range closes)",
+      );
     });
   },
 );
@@ -762,7 +766,7 @@ test("6c.E04 K3: 1 looping canary ended by the helper within 1 s", K3, async () 
       [],
       "no signal from the host",
     );
-    assert.deepEqual(holdersOfRange(r.base, SLOTS + 1), []);
+    assert.deepEqual(holdersOfRange(r.base, SLOTS), []);
   });
 });
 
@@ -800,7 +804,7 @@ test(
       assert.equal(second.refusal, undefined, show(second));
       assert.ok(second.ms <= 1_000 && !second.fallback);
       assert.deepEqual(s.asked, [0, 1]);
-      assert.deepEqual(holdersOfRange(r.base, SLOTS + 1), []);
+      assert.deepEqual(holdersOfRange(r.base, SLOTS), []);
     });
   },
 );
@@ -855,7 +859,7 @@ test(
         "no signal from the host: " + show(spy.sent),
       );
       assert.deepEqual(lingering(marker), [], "no command line holds the marker");
-      assert.deepEqual(holdersOfRange(r.base, SLOTS + 1), [], "no process of the uid");
+      assert.deepEqual(holdersOfRange(r.base, SLOTS), [], "no process of the uid");
     });
   },
 );

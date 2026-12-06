@@ -221,7 +221,7 @@ type Req = {
   signal?: AbortSignal;
   correlationId?: string;
   tree?: Tree;
-  /** A validate or a compile: admitted in this tenant's slots, never joined to a tree. */
+  /** A validate or a compile with a tree: admitted on this tenant's d-marked slots, never joined to a tree. */
   deploy?: { tenant: string };
   runOpts: Obj;
 };

@@ -42,8 +42,8 @@ export const levelFor = (
 ): Level => (clockIsFrozen && (deploy || tenant === ANON || freshIsolatePerCall) ? "L1" : "L2");
 
 /** The level is in the name, so changing freshIsolatePerCall moves a tenant to other objects instead of changing the
- * level of one whose isolates hold state. A deploy's slots carry a d marker, so a deploy never shares an object with
- * the tenant's invoke slots. */
+ * level of one whose isolates hold state. A deploy with a tree uses slots that carry a d marker, so it never shares an
+ * object with the tenant's invoke slots. A deploy without a tree uses the anonymous invoke slots. */
 export const slotName = (tenant: string, level: Level, i: number, deploy = false): string =>
   `${tenant}:${level}:${deploy ? "d" : ""}${i}`;
 

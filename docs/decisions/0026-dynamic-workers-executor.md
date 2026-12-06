@@ -44,12 +44,15 @@ takes a tree. Section 3: a nested frame (`tree.nested: true`) whose token names 
 nothing run or admitted, and a root frame whose token names a live tree is `host-error`; the front keeps no memory of
 settled tokens (#420). The tree is `{ token, tenant?, nested? }`, with an absent tenant meaning the anonymous bucket.
 Section 7: L1 is chosen only on a frozen clock, for the anonymous bucket and, under `freshIsolatePerCall`, for every
-identified tenant; on an advancing clock every tenant is L2. Section 8: a slot is `${tenantHmac}:${level}:${i}`, where the first
-part is the first 32 hex characters of HMAC-SHA-256 over the tenant under the new `tenantKey` driver option (a string or
-`Uint8Array` of at least 32 bytes, required with `externallyContained`), so names reveal nothing of the tenant and a
-rotated key moves tenants to new objects. `validate` and `compile` with an identified tree are admitted in that tenant's
-own slots, at L1 on a frozen clock and L2 otherwise, and without one in the anonymous bucket. A deploy with a tree uses its own slots, `${tenantHmac}:${level}:d${i}`, which are never the tenant's invoke slots; a deploy without a tree shares the anonymous invoke slots. Slices: W6a is the front's half of W6. The
-fenced core half and the flip to a required tree are W6b.
+identified tenant; on an advancing clock every tenant is L2. Section 8: a slot is `${tenantHmac}:${level}:${i}`, where
+the first part is the first 32 hex characters of HMAC-SHA-256 over the tenant under the new `tenantKey` driver option (a
+string or `Uint8Array` of at least 32 bytes, required with `externallyContained`), so names reveal nothing of the tenant
+and a rotated key moves tenants to new objects. `validate` and `compile` with an identified tree are admitted in that
+tenant's own slots, at L1 on a frozen clock and L2 otherwise, and without one in the anonymous bucket. A deploy with a
+tree uses its own slots, `${tenantHmac}:${level}:d${i}`, which are never the tenant's invoke slots; a deploy without a
+tree shares the anonymous invoke slots. So a tenant holds S invoke slots, plus S deploy slots when its deploys carry a
+tree, and the "S slots per tenant" in sections 8 and 10 and the section 13 row counts the invoke slots. Slices: W6a is
+the front's half of W6. The fenced core half and the flip to a required tree are W6b.
 
 ## Context
 

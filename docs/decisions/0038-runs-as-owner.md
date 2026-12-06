@@ -6,7 +6,7 @@ choice under "Choices for a maintainer" and approved the proposed text of both s
 restact-js builds to that text; the spec changes are stackumi/restact#263 (S1) and stackumi/restact#264 (S2).
 Amended 2026-12-06, for #503: section 3, the run-time check also requires `codeBy` to be the owner (Nathan Byrd).
 
-References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0037, native verbs, proposed),
+References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), stackumi/restact#159 and stackumi/restact#155
 (`set-subject` under runs-as-owner), stackumi/restactd#1940 (the conformance cells send `runs_as=owner` only where the
 token is advertised), stackumi/restactd#417 (which account pays), restactd's ADR-0044 (a reference only), ADR 0010
@@ -199,10 +199,10 @@ principal" reads "the calling frame's principal".
 The tree's admission cell, fan-out, depth, deadline and log budget stay the root's (ADR 0036 section 2, ADR 0010
 section 3). A switch changes no limit.
 
-Native verbs (ADR 0037, proposed). A native handler composed below a switch receives the frame's principal, the
-attenuated owner, never the request's; ADR 0037 section 2 calls it the tree's principal, which this record makes the
+Native verbs (ADR 0040, proposed). A native handler composed below a switch receives the frame's principal, the
+attenuated owner, never the request's; ADR 0040 section 2 calls it the tree's principal, which this record makes the
 calling frame's. A native registration takes no `runs_as`, so a native frame never switches. A native frame breaks the
-own chain (ADR 0037 section 12), and a frame below it that runs as its owner is off the chain by section 5's rule. ADR
+own chain (ADR 0040 section 12), and a frame below it that runs as its owner is off the chain by section 5's rule. ADR
 0037 gains a line saying so when both are accepted.
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as

@@ -4,6 +4,13 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
+import type { Readable } from "node:stream";
+import {
+  type BwrapStatus,
+  insidePath,
+  parseStatusStream,
+  STATUS_FD,
+} from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
 import type { StartOutcome } from "../../process/start.ts";
@@ -31,7 +38,12 @@ export type Spawned = Readonly<{
   stderrHead(): string; // the first 4,096 bytes, raw
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
-  killGroup(): void; // SIGKILL to the process group
+  // SIGKILL to the process group; true only when a signal was sent (false once the host has seen the outer exit).
+  killGroup(): boolean;
+  reaped(): boolean; // true once the host has seen the outer's 'exit'
+  // A preset launcher's status stream (descriptor 4); with no preset it is empty, so { k: "ok" }.
+  status(): Promise<BwrapStatus>; // once the outer has exited and the stream is read
+  statusNow(): BwrapStatus; // the parse of what has been read so far
 }>;
 
 // The time and the timers the spawn module uses, so the start window is testable without a real wait.
@@ -52,6 +64,8 @@ export const HELLO_MS = 10_000;
 // After the exit, how long the host waits for the pipes to close so the last stderr bytes arrive; a descendant that
 // keeps a pipe open cannot hold the caller.
 const DRAIN_MS = 200;
+// What the outer writes is a few small objects; the host keeps this many bytes of the stream and counts the rest.
+const STATUS_MAX_BYTES = 4096;
 
 let limitShell: string | undefined;
 // The script ships beside this module (dist/ or src/) and travels as one argument; it is never run as a file.
@@ -61,6 +75,13 @@ function limitShellText(): string {
 }
 
 const noop = (): void => {};
+
+// A host path under the package root, as the child names it: the same path under the launcher's root for a preset.
+function childPath(s: SpawnSpec, hostPath: string): string {
+  return s.launcher.preset === undefined
+    ? hostPath
+    : insidePath(hostPath, s.host.root, s.launcher.root);
+}
 
 // What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
 export function shellInputOf(s: SpawnSpec): ShellInput {
@@ -73,7 +94,7 @@ export function shellInputOf(s: SpawnSpec): ShellInput {
     ...(s.helperPid === undefined ? {} : { helperPid: s.helperPid }),
     node: s.launcher.node,
     root: s.launcher.root,
-    packageFiles: s.host.packageFiles,
+    packageFiles: s.host.packageFiles.map((f) => childPath(s, f)),
   };
 }
 
@@ -82,7 +103,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   const child = childArgv({
     node: s.launcher.node,
     root: s.launcher.root,
-    entry: s.host.entry,
+    entry: childPath(s, s.host.entry),
     id,
   });
   const input = shellInputOf(s);
@@ -90,8 +111,16 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   const [file, ...args] = argv;
   if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");
 
+  const preset = s.launcher.preset !== undefined;
   // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
   const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
+  // A preset's status stream is descriptor 4. Descriptor 3 is the proof's /dev/null when it is wanted and is left closed
+  // otherwise ("ignore"); the limit shell lists every descriptor it inherits and the child closes them before its first byte.
+  const stdio: (number | "pipe" | "ignore")[] = ["pipe", "pipe", "pipe"];
+  if (preset) {
+    stdio[3] = extra ?? "ignore";
+    stdio[STATUS_FD] = "pipe";
+  } else if (extra !== undefined) stdio.push(extra);
   let proc: ReturnType<typeof spawn>;
   try {
     // An argv array and no shell: no value is ever interpolated into a command line.
@@ -100,7 +129,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
       // An undefined key keeps Node from adding NODE_V8_COVERAGE itself; an empty object would let it copy the variable in.
       env: { NODE_V8_COVERAGE: undefined },
       detached: true,
-      stdio: extra === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", extra],
+      stdio,
       shell: false,
     });
   } finally {
@@ -115,6 +144,36 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     throw new Error("restact: the child process did not start");
   }
   for (const stream of [stdin, stdout, stderr]) stream.on("error", noop);
+
+  // The status stream is read as it arrives and never blocks the host or the outer: bytes past the bound are counted and
+  // dropped, so a stream cannot hold the outer on a full pipe.
+  const statusStream = preset ? (proc.stdio[STATUS_FD] as Readable | null | undefined) : undefined;
+  if (preset && !statusStream) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // The group is already gone.
+    }
+    throw new Error("restact: the child process did not start");
+  }
+  const statusHead: Buffer[] = [];
+  let statusKept = 0;
+  let statusSeen = 0;
+  if (statusStream) {
+    statusStream.on("error", noop);
+    statusStream.on("data", (chunk: Buffer) => {
+      statusSeen += chunk.length;
+      const room = STATUS_MAX_BYTES - statusKept;
+      if (room <= 0) return;
+      const part = chunk.length <= room ? chunk : chunk.subarray(0, room);
+      statusHead.push(Buffer.from(part));
+      statusKept += part.length;
+    });
+  }
+  const statusNow = (): BwrapStatus =>
+    statusSeen > STATUS_MAX_BYTES
+      ? { k: "malformed" }
+      : parseStatusStream(Buffer.concat(statusHead).toString("utf8"));
 
   const head: Buffer[] = [];
   let kept = 0;
@@ -161,16 +220,26 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     stderrHead: () => Buffer.concat(head).toString("utf8"),
     stderrBytes: () => seen,
     exited,
+    status: () =>
+      exited.then(() => {
+        // Closed here once the exit is known; on a path that never asks, the outer's exit ends it.
+        statusStream?.destroy();
+        return statusNow();
+      }),
+    statusNow,
     killGroup() {
       // A negative pid signals a group: only the pid of the child spawned here, above 1, and only while the host has not
       // seen it exit, since a pid can be reused once the child is reaped.
-      if (gone || !Number.isInteger(pid) || pid <= 1) return;
+      if (gone || !Number.isInteger(pid) || pid <= 1) return false;
       try {
         process.kill(-pid, "SIGKILL");
+        return true;
       } catch {
         // The group is already gone.
+        return false;
       }
     },
+    reaped: () => gone,
   };
 }
 
@@ -185,7 +254,8 @@ export type Started = Readonly<{
 // exit, or the window. A refused start has had its group killed; a child that has already exited is not signalled, and
 // a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
-  sp: Spawned,
+  // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
+  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup"> & { killGroup(): unknown },
   host: Pick<HostFacts, "pin" | "integrity">,
   o: { windowMs?: number; clock?: Clock } = {},
 ): Started {
@@ -195,6 +265,8 @@ export function awaitStart(
   const events: FromCanary[] = [];
   let settle: (r: StartOutcome) => void = noop;
   let settled = false;
+  // After a breach the channel is not read again: a flood from a hostile child adds no second breach and costs no memory.
+  let breached = false;
   const outcome = new Promise<StartOutcome>((resolve) => {
     settle = (r) => {
       if (settled) return;
@@ -208,6 +280,7 @@ export function awaitStart(
     settle({ k: "timeout", step: "hello", ms: windowMs });
   });
   sp.onStdout((chunk) => {
+    if (breached) return;
     channel.push(chunk);
     for (;;) {
       const r = channel.next();
@@ -215,6 +288,7 @@ export function awaitStart(
       events.push(r);
       if (r.k === "ready") settle({ k: "ready", pid: r.pid });
       else if (r.k === "not-started") settle({ k: "not-started", why: r.why });
+      if (r.k === "breach") breached = true;
       if (r.k === "not-started" || r.k === "breach") return;
     }
   });

@@ -4,7 +4,7 @@ Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its acc
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
 
-References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0037, native verbs, proposed), #533
+References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
 conformance run), #404 (the PUT oracle), stackumi/restact#92 (open: an accessor's `execute` policy is not a read
 boundary), the restactd lessons stackumi/restactd#576 (preconditions on accessor writes), stackumi/restactd#577 and
@@ -212,9 +212,9 @@ not.
 
 ### 11. Native verbs
 
-ADR 0037 leaves a native verb as an accessor out of scope, and its registration refuses a route the deploy refuses,
+ADR 0040 leaves a native verb as an accessor out of scope, and its registration refuses a route the deploy refuses,
 accessor names included. That refusal stays whatever this option says, until a follow-up issue settles native
-accessors. A dispatched accessor that composes a native verb does so under ADR 0037 section 7.
+accessors. A dispatched accessor that composes a native verb does so under ADR 0040 section 7.
 
 ### 12. What an accessor is not
 
@@ -284,7 +284,7 @@ gain one dispatched `GET`. No new dependency.
 - A bare-path request reads the verb index once or twice before it is served (section 4).
 - Amendment lines, added when this record is accepted: ADR 0011 section 9 (line 350) and its accessor notes (lines 140
   and 152), ADR 0029 section 2 (a dispatched request is a bare-path request), ADR 0035 section 4 (`PATCH` and `POST`),
-  and ADR 0037 section 1 when both are accepted.
+  and ADR 0040 section 1 when both are accepted.
 - The core README documents the option and its opt-out, the method table, the Allow rule, that an accessor is neither a
   read nor a write boundary, and that dispatch reads the verb index on every bare-path request.
 

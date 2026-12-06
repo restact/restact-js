@@ -1,0 +1,26 @@
+{
+  "bwrap-apparmor unreadable on ubuntu 24.04": {
+    "code": "bwrap-apparmor",
+    "values": {
+      "sysctl": "unreadable",
+      "release": "ubuntu 24.04"
+    },
+    "text": "restact: the process pool did not start (bwrap-apparmor).\nCause: bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces could not be read on \"ubuntu 24.04\".\nFix: use the uid preset with an init (`--init`, `initProcessEnabled`), or Ubuntu 26.04.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-apparmor"
+  },
+  "bwrap-apparmor unreadable on another release": {
+    "code": "bwrap-apparmor",
+    "values": {
+      "sysctl": "unreadable",
+      "release": "other"
+    },
+    "text": "restact: the process pool did not start (bwrap-apparmor).\nCause: bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces could not be read.\nFix: use the uid preset with an init (`--init`, `initProcessEnabled`).\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-apparmor"
+  },
+  "bwrap-userns unreadable limit": {
+    "code": "bwrap-userns",
+    "values": {
+      "status": "no child-pid",
+      "maxUserNamespaces": "unreadable"
+    },
+    "text": "restact: the process pool did not start (bwrap-userns).\nCause: bubblewrap made no user namespace (\"no child-pid\"), and the host's limit of user namespaces is \"unreadable\".\nFix: run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace).\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-userns"
+  }
+}

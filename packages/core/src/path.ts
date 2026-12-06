@@ -96,7 +96,8 @@ export function splitObjectPath(path: string, max: number): ObjectRoute {
 }
 
 const NAME = /^[a-z][A-Za-z0-9]*$/;
-// Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
+// Accessor and lifecycle-hook names (§grammar). Hook names are never a verb name; the accessor names are one only
+// with the `accessors` option on (see parseRoute).
 const ACCESSOR_NAMES = "get|list|set|create|update|delete";
 export const ACCESSOR = new RegExp(`^(?:${ACCESSOR_NAMES})$`);
 // The kind each accessor name must be deployed as (ADR 0039 section 2).

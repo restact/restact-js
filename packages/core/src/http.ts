@@ -45,7 +45,7 @@ export function checkStatus(
     return no("status: not an integer from 100 to 599");
   }
   if (name !== undefined && ACCESSOR.test(name)) {
-    if (status >= 300 && status < 400) return no(`status: an accessor never answers a ${status}`);
+    if (status >= 300 && status < 400) return no(`status: an accessor never answers a 3xx`);
     if (status === 201 && name !== "create") return no("status: only create may answer 201");
     if (status === 204 && !["create", "update", "set", "delete"].includes(name)) {
       return no(`status: ${name} may not answer 204`);

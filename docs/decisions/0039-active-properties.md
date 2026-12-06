@@ -274,7 +274,8 @@ gain one dispatched `GET`. No new dependency.
 
 ## Consequences
 
-- With the option off, nothing changes on the wire.
+- With the option off, nothing changes on the wire. The one exception is a record another writer stored at an accessor
+  name: its status is held to the accessor status rule with the option on or off, so it fails closed.
 - With it on, the three tokens and `accessorDispatch` are advertised. The conformance harness gains a third pass: the
   full profile narrowed to `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`, all present at the
   pinned nightly-20261125, against a core with `accessors: { implicitBinding: "allow" }`, since the harness runs

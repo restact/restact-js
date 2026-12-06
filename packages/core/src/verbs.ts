@@ -1484,6 +1484,13 @@ async function verbPath(
           rec = rest;
         }
       } else {
+        // A code write carries no kind, so it can only create an action; get and list must be functions.
+        if (
+          ACCESSOR.test(r.name) &&
+          ACCESSOR_KIND[r.name as keyof typeof ACCESSOR_KIND] !== "action"
+        ) {
+          return bad("kind", `accessor ${r.name} must be a function`);
+        }
         rec = {
           pattern: r.pattern,
           name: r.name,

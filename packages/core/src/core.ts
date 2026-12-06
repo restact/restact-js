@@ -185,6 +185,7 @@ function checkAccessors(raw: unknown, binding: BindingConfig, authenticated: boo
     raw !== null &&
     !Array.isArray(raw) &&
     Object.keys(raw).length === 1 &&
+    Object.hasOwn(raw, "implicitBinding") &&
     (raw as { implicitBinding?: unknown }).implicitBinding === "allow";
   if (raw !== true && !allow) {
     throw new TypeError('createCore: accessors must be a boolean or { implicitBinding: "allow" }');

@@ -1282,7 +1282,10 @@ accessor yet, so `GET /obj:get` and `POST /obj:create` run as ordinary invocatio
   before any store read.
 - A redirect grant on an accessor name is `400` naming `redirects`.
 - An accessor answers no `3xx`, `201` only from `create`, and `204` only from `create`, `update`, `set` and
-  `delete`. Any other status is `500` `invalid-verb-response`.
+  `delete`. Any other status is `500` `invalid-verb-response`. A record already stored at an accessor name is held
+  to this rule whether or not the option is on.
+- A `PUT …/code` that would create `get` or `list` is `400` naming `kind`, since a code write can only create an
+  action. It stores nothing.
 - With a configured principal provider and implicit binding, `createCore` throws, because any deployer could then bind
   an accessor above another principal's objects. Set `objectBinding: "strict"`, or name the opt-out with
   `accessors: { implicitBinding: "allow" }`, which also turns the option on. Any other value throws a `TypeError`.

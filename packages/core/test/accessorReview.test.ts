@@ -75,7 +75,7 @@ describe("run-time compose to an accessor name follows the option and the declar
 describe("host core.invoke of an accessor name", () => {
   it("is 400 with the option off", async () => {
     const r = composeRig();
-    const out = await r.core.invoke("obj:get", "x", { principal: P });
+    const out = await r.core.invoke("obj:get", new TextEncoder().encode("x"), { principal: P });
     assert.equal(out.ok, false);
     assert.equal((out as { status: number }).status, 400);
   });
@@ -83,7 +83,7 @@ describe("host core.invoke of an accessor name", () => {
   it("runs the verb with the option on", async () => {
     const r = composeRig({ accessors: true });
     await fn(r, "obj:get", [["out", "hosted"]]);
-    const out = await r.core.invoke("obj:get", "x", { principal: P });
+    const out = await r.core.invoke("obj:get", new TextEncoder().encode("x"), { principal: P });
     assert.equal(out.ok, true, JSON.stringify(out));
   });
 });

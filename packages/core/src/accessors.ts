@@ -4,7 +4,7 @@
 
 import { resolveHead, serveInvoke } from "./invoke.ts";
 import { methodNotAllowed, type ObjectsCtx } from "./objects.ts";
-import { type ACCESSOR_KIND, concreteRoute } from "./path.ts";
+import type { ACCESSOR_KIND } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Principal } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
@@ -13,14 +13,15 @@ import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
 export type AccessorName = keyof typeof ACCESSOR_KIND;
 
 // The accessors a method runs, first that resolves wins. HEAD follows GET so the two never split (RFC 9110 9.3.2).
-const ROW: Readonly<Record<string, readonly AccessorName[]>> = {
-  GET: ["get", "list"],
-  HEAD: ["get", "list"],
-  PUT: ["update"],
-  PATCH: ["set", "update"],
-  POST: ["create"],
-  DELETE: ["delete"],
-};
+// A Map, so a method named constructor or __proto__ finds no row.
+const ROW: ReadonlyMap<string, readonly AccessorName[]> = new Map([
+  ["GET", ["get", "list"]],
+  ["HEAD", ["get", "list"]],
+  ["PUT", ["update"]],
+  ["PATCH", ["set", "update"]],
+  ["POST", ["create"]],
+  ["DELETE", ["delete"]],
+]);
 
 // One indexed read per name. A store failure is the answer, and no later name is tried.
 async function resolves(
@@ -78,8 +79,6 @@ export async function serveAccessor(
   path: string,
 ): Promise<Response | undefined> {
   const pattern = path.slice(1);
-  // A path that is no concrete route (a `{id}` or `:` segment, over the cap) names no accessor.
-  if (!concreteRoute(`${pattern}:get`, ctx.maxPathBytes, true)) return undefined;
   const m = request.method;
   if (m === "OPTIONS") {
     const allow = await allowOf(octx, ctx, pattern);
@@ -87,15 +86,16 @@ export async function serveAccessor(
       ? allow
       : new Response(null, { status: 204, headers: { allow } });
   }
-  for (const name of ROW[m] ?? []) {
-    const found = await resolves(ctx, pattern, name);
-    if (found instanceof Response) return found;
-    if (!found) continue;
+  for (const name of ROW.get(m) ?? []) {
+    const head = await resolveHead(ctx, pattern, name);
+    if (head instanceof Response) return head;
+    if (!head) continue;
     // From the path and the field alone, before the body or the frame, so it is the same for every stored state.
     if ((m === "PUT" || m === "PATCH" || m === "DELETE") && !inScope(octx.writeScope, path)) {
       return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
     }
-    return serveInvoke(ctx, request, principal, { pattern, name }, name);
+    // The definition is passed on so dispatch resolves once.
+    return serveInvoke(ctx, request, principal, { pattern, name, head }, name);
   }
   const stored = m === "GET" || m === "HEAD" || ((m === "PUT" || m === "DELETE") && octx.writable);
   if (stored) return undefined;

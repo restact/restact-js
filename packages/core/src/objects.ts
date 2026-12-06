@@ -111,7 +111,7 @@ const tagOf = (
   ...a: Parameters<ObjectsCtx["etag"]>
 ): Promise<string | typeof FAIL> => ctx.etag(...a).catch(() => FAIL);
 
-export function allowFor(ctx: ObjectsCtx): string {
+function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
 }
 

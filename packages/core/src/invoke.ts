@@ -139,7 +139,8 @@ export function outputHeaders(contentType: string): Record<string, string> {
 const treeTimeout = (ctx: VerbsCtx) =>
   ctx.dl.expired() ? requestTimeout() : problem(504, "timeout");
 
-type Route = { pattern: string; name: string };
+// `head` is a definition the caller already resolved by header, so the frame does not read the index again.
+type Route = { pattern: string; name: string; head?: VerbHeader };
 type Ran = {
   rec: VerbRecord;
   output: Uint8Array;
@@ -170,9 +171,10 @@ export async function resolve(
   ctx: VerbsCtx,
   pattern: string,
   name: string,
+  head?: VerbHeader,
 ): Promise<VerbRecord | undefined | Response> {
   // One indexed read of the definitions that can match, before any authority check.
-  const best = await resolveHead(ctx, pattern, name);
+  const best = head ?? (await resolveHead(ctx, pattern, name));
   if (best instanceof Response || !best) return best;
   try {
     // A miss here is a delete that raced the call.
@@ -514,7 +516,7 @@ async function frameBody(
 ): Promise<Done> {
   // The caller until a verified delivery is accepted; then the anonymous principal (step 9).
   let p = caller;
-  const rec = await resolve(ctx, route.pattern, route.name);
+  const rec = await resolve(ctx, route.pattern, route.name, route.head);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
   let early: Response | undefined;

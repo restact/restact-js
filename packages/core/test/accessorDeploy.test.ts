@@ -232,7 +232,7 @@ describe("accessors on: the deploy surface (ADR 0039 section 2)", () => {
 });
 
 describe("accessors: discovery (ADR 0039 section 3)", () => {
-  // A2 turned dispatch on, so the three tokens and the service member now come with the option.
+  // The three tokens and the service member come with the option.
   it("on: advertises the three tokens and service.accessorDispatch: true", async () => {
     const r = rig({ accessors: true });
     const f = await featuresOf(r);

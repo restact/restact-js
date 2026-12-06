@@ -1273,7 +1273,7 @@ described below. A registry without `put` and `delete` is read-only: writes are 
 ### Accessor names
 
 `accessors: true` lets a verb be deployed, declared in `calls` and invoked under `get`, `list`, `set`, `create`,
-`update` or `delete`, and discovery then lists the feature `active-properties`, `set-list-accessors` and `bare-path-accessor-dispatch`, with `service.accessorDispatch: true`. The
+`update` or `delete`, and discovery then lists the features `active-properties`, `set-list-accessors` and `bare-path-accessor-dispatch`, with `service.accessorDispatch: true`. The
 default is off, and then the six names stay refused everywhere and every bare object path is served from storage.
 
 - `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. The kind defaults to
@@ -1299,13 +1299,13 @@ With the option on, a request to an object path runs the accessor its method map
 resolves on the path wins, by the same rule as an invocation (deepest pattern, then the more literal one). When none
 resolves the request is served from storage as it is with the option off.
 
-| Method | Accessors tried, in order |
-| --- | --- |
-| `GET`, `HEAD` | `get`, `list` |
-| `PUT` | `update` |
-| `PATCH` | `set`, `update` |
-| `POST` | `create` |
-| `DELETE` | `delete` |
+| Method        | Accessors tried, in order |
+| ------------- | ------------------------- |
+| `GET`, `HEAD` | `get`, `list`             |
+| `PUT`         | `update`                  |
+| `PATCH`       | `set`, `update`           |
+| `POST`        | `create`                  |
+| `DELETE`      | `delete`                  |
 
 - The accessor runs as the caller and answers as an explicit invocation does: the `execute` check (`401` with the
   challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission

@@ -1,0 +1,154 @@
+// Shared by the K2 tests of process-uid-helper.test.ts: the gate, the test's own reads of /proc and its own end.
+// The leftover check uses no code under test (its own /proc scan, read through parseStatus), so a broken helper cannot
+// hide a leftover process. Nothing here starts a process unless RESTACT_UID=1 is set, and no function here is ever
+// called outside a test that called needUid() first.
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { parseIdMap, parseStatus } from "../src/process/procfs.ts";
+import { judgeUidHost, SETPRIV, slotArgv } from "../src/process/uid.ts";
+import { LINUX, show, sleep } from "./process-proof-helpers.ts";
+
+export const loadUid = () => import("../src/node/process/uid.ts");
+
+const ON = process.env.RESTACT_UID === "1";
+export const KSKIP =
+  process.platform !== "linux"
+    ? LINUX
+    : ON
+      ? false
+      : "set RESTACT_UID=1: this test starts the uid preset's helper, whose program calls kill(-1); it runs only in the container lines of the design note's section 5, by the orchestrator";
+// K2: the helper alone or with at most 4 slot shells; every wait inside is at most 10 s.
+export const K2 = { skip: KSKIP, timeout: 20_000 };
+
+const isIdentityMap = (text: string): boolean => {
+  const maps = parseIdMap(text);
+  const only = maps?.length === 1 ? maps[0] : undefined;
+  return (
+    only !== undefined && only.inside === 0 && only.outside === 0 && only.count >= 4294967295 - 1
+  );
+};
+
+// With RESTACT_UID=1 a test FAILS, never skips, unless it runs where a kill(-1) is contained: uid 0 holding the four
+// capabilities, setpriv present, a valid base, and either a user namespace (the uid_map is not the identity map) or CI's
+// ephemeral VM. This is what keeps the helper from ever running as a development machine's real root.
+export function needUid(): number {
+  assert.equal(process.env.RESTACT_UID, "1", "needUid is for tests gated by RESTACT_UID=1");
+  const status = parseStatus(readFileSync("/proc/self/status", "utf8"));
+  assert.ok(status, "this process's own status is readable");
+  assert.equal(
+    process.getuid?.(),
+    0,
+    "RESTACT_UID=1 needs uid 0 (a failure here fails, not skips)",
+  );
+  assert.equal(
+    judgeUidHost(status),
+    undefined,
+    "RESTACT_UID=1 needs uid 0 with the four capabilities",
+  );
+  assert.ok(existsSync(SETPRIV), "RESTACT_UID=1 needs " + SETPRIV);
+  const raw = process.env.RESTACT_UID_BASE ?? "";
+  assert.match(
+    raw,
+    /^[1-9][0-9]{0,9}$/,
+    "RESTACT_UID_BASE is a decimal id (got " + show(raw) + ")",
+  );
+  const base = Number(raw);
+  assert.ok(base + 16 < 4294967295, "RESTACT_UID_BASE leaves room for the range");
+  const identity = isIdentityMap(readFileSync("/proc/self/uid_map", "utf8"));
+  assert.ok(
+    !identity || process.env.GITHUB_ACTIONS === "true",
+    "the uid_map is the identity map and GITHUB_ACTIONS is not true: this is a real root, and the helper's kill(-1) would not be contained",
+  );
+  return base;
+}
+
+// ---- the test's own scan ----
+
+export type Held = { pid: number; state: string; ids: number[] };
+
+// Every process, zombies included, holding any of the ids base to base + count - 1 in any of its eight id fields. An
+// unreadable entry that is not gone counts as a holder (its ids are -1).
+export function holdersOfRange(base: number, count: number): Held[] {
+  const out: Held[] = [];
+  for (const name of readdirSync("/proc")) {
+    if (!/^[1-9][0-9]*$/.test(name)) continue;
+    let text: string;
+    try {
+      text = readFileSync("/proc/" + name + "/status", "utf8");
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ESRCH") continue; // ended between the listing and the read
+      out.push({ pid: Number(name), state: "unreadable", ids: [-1] });
+      continue;
+    }
+    const s = parseStatus(text);
+    if (s === undefined) {
+      out.push({ pid: Number(name), state: "unparsed", ids: [-1] });
+      continue;
+    }
+    const ids = [...s.uid, ...s.gid].filter((id) => id >= base && id < base + count);
+    if (ids.length > 0)
+      out.push({ pid: s.pid, state: /^State:\s*(\S+)/m.exec(text)?.[1] ?? "?", ids });
+  }
+  return out;
+}
+
+// Polls f every 20 ms until it returns a value, at most ms; the message names what was awaited.
+export async function until<T>(f: () => T | undefined, ms: number, what: string): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = f();
+    if (v !== undefined) return v;
+    if (Date.now() >= end) throw new Error("timed out after " + ms + " ms waiting for " + what);
+    await sleep(20);
+  }
+}
+
+export const noneOf = (base: number, count: number) => (): true | undefined =>
+  holdersOfRange(base, count).length === 0 ? true : undefined;
+
+// ---- slot shells ----
+
+export type Slot = { child: ChildProcess; uid: number };
+
+// One shell as slot uid, run by setpriv under the real slotArgv (the argv the preset's slot gets), in a group of its own,
+// with stdout a pipe the script's "up" marker reaches. The sleep a script backgrounds has its descriptors redirected, so
+// the pipe closes with the shell. Returns once "up" is read, at most 10 s.
+export async function spawnSlot(uid: number, script: string, into: Slot[]): Promise<Slot> {
+  const argv = [...slotArgv(uid), "/bin/sh", "-c", script];
+  const child = spawn(argv[0] ?? SETPRIV, argv.slice(1), {
+    stdio: ["ignore", "pipe", "ignore"],
+    detached: true,
+    env: {},
+  });
+  const slot = { child, uid };
+  into.push(slot);
+  let seen = "";
+  child.stdout?.on("data", (d: Buffer) => {
+    seen += d.toString("latin1");
+  });
+  await until(
+    () => (seen.includes("up\n") ? true : undefined),
+    10_000,
+    "the slot shell's up marker",
+  );
+  return slot;
+}
+
+export const STRAY = "echo up; sleep 30 </dev/null >/dev/null 2>&1 & exit 0";
+// kill(-1) from a slot reaches its own uid's processes only; the loop ends by itself after 5 s of CPU.
+export const KILLER = "echo up; ulimit -t 5; while :; do kill -s KILL -- -1; done";
+
+// A group's SIGKILL, only for a group this test made and only when the range is not yet empty. ESRCH means it is gone.
+export function killGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // gone already
+  }
+}
+
+export const settled = async (p: Promise<unknown>, ms: number): Promise<boolean> =>
+  Promise.race([p.then(() => true), sleep(ms).then(() => false)]);

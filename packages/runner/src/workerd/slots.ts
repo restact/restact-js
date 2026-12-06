@@ -1,5 +1,5 @@
 // Slot names, levels and the request checks the front makes before it spends a slot (ADR 0026 sections 8 and 9).
-// Pure: no I/O, no imports.
+// No I/O and no imports; the namer's only effect is Web Crypto, which it reaches on first use.
 
 export const ANON = "anon";
 export type Level = "L1" | "L2";
@@ -31,13 +31,13 @@ export function checkSlots(v: unknown): SlotCounts {
   };
 }
 
-/** The anonymous bucket is L1 only on a frozen clock: L1's retire ends a local workerd, and only trusted verbs run at L2.
- * Identified tenants follow freshIsolatePerCall on either clock (ADR 0026 section 7). */
+/** L1 only on a frozen clock, for every tenant: L1's retire ends a local workerd, which an advancing clock means.
+ * On a frozen clock the anonymous bucket is L1; an identified tenant is L1 only under freshIsolatePerCall. */
 export const levelFor = (
   tenant: string,
   freshIsolatePerCall: boolean,
   clockIsFrozen: boolean,
-): Level => ((tenant === ANON ? clockIsFrozen : freshIsolatePerCall) ? "L1" : "L2");
+): Level => (clockIsFrozen && (tenant === ANON || freshIsolatePerCall) ? "L1" : "L2");
 
 /** The level is in the name, so changing freshIsolatePerCall moves a tenant to other objects instead of changing the
  * level of one whose isolates hold state. */
@@ -47,7 +47,7 @@ export const slotName = (tenant: string, level: Level, i: number): string =>
 /** A random first slot, so callers spread over the bucket and every slot is a start slot. */
 export const startSlot = (count: number): number => Math.floor(Math.random() * count);
 
-export type Tree = { token: string; tenant: string };
+export type Tree = { token: string; tenant?: string; nested?: boolean };
 const PRINTABLE = /^[\x21-\x7e]{1,128}$/;
 const TENANT = /^[0-9a-f]{16,64}$/;
 
@@ -58,7 +58,62 @@ export const isId = (v: unknown): v is string => typeof v === "string" && PRINTA
 export function parseTree(v: unknown): Tree | undefined | null {
   if (v === undefined) return undefined;
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
-  const { token, tenant } = v as Record<string, unknown>;
-  if (!isId(token) || typeof tenant !== "string") return null;
-  return tenant === ANON || TENANT.test(tenant) ? { token, tenant } : null;
+  const { token, tenant, nested } = v as Record<string, unknown>;
+  if (!isId(token)) return null;
+  if (nested !== undefined && typeof nested !== "boolean") return null;
+  if (
+    tenant !== undefined &&
+    (typeof tenant !== "string" || !(tenant === ANON || TENANT.test(tenant)))
+  )
+    return null;
+  return {
+    token,
+    ...(tenant === undefined ? {} : { tenant }),
+    ...(nested === undefined ? {} : { nested }),
+  };
+}
+
+const MIN_KEY_BYTES = 32;
+const SLOT_DOMAIN = "restact-js/workerd-slot/v1";
+const MEMO_MAX = 1024;
+const hex = (b: Uint8Array): string =>
+  Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+/** The key as a private copy of its bytes, or a TypeError that names tenantKey. */
+export function checkTenantKey(v: unknown): Uint8Array<ArrayBuffer> {
+  const bytes: Uint8Array<ArrayBuffer> | undefined =
+    typeof v === "string"
+      ? new TextEncoder().encode(v)
+      : v instanceof Uint8Array
+        ? new Uint8Array(v)
+        : undefined;
+  if (bytes === undefined || bytes.length < MIN_KEY_BYTES)
+    throw new TypeError(
+      `createWorkerdDriver: tenantKey must be a string or Uint8Array of at least ${MIN_KEY_BYTES} bytes`,
+    );
+  return bytes;
+}
+
+/** Maps a tenant to the first 32 hex characters of HMAC-SHA-256(key, domain, 0x00, tenant). Names then reveal nothing
+ * of the tenant, and two deployments with different keys never share a slot object. The key is imported on first use
+ * because workerd refuses some crypto work outside a handler. */
+export function tenantNamer(key: Uint8Array<ArrayBuffer>): (tenant: string) => Promise<string> {
+  let imported: Promise<CryptoKey> | undefined;
+  const memo = new Map<string, string>();
+  return async (tenant) => {
+    const hit = memo.get(tenant);
+    if (hit !== undefined) return hit;
+    imported ??= crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, [
+      "sign",
+    ]);
+    const mac = await crypto.subtle.sign(
+      "HMAC",
+      await imported,
+      new TextEncoder().encode(`${SLOT_DOMAIN}\0${tenant}`),
+    );
+    const name = hex(new Uint8Array(mac)).slice(0, 32);
+    if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value as string);
+    memo.set(tenant, name);
+    return name;
+  };
 }

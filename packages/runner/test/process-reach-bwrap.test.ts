@@ -19,6 +19,7 @@
 //    wrapper shell forks first), the limit shell outside it in the host's pid namespace: 1 run, at most 3 processes (the
 //    shell, the keeper's `sleep 10`, and one printf or readlink at a time), each under 16 MiB; timeout 10 s; group SIGKILL
 //    in a finally, and the keeper's own 10 s as the last bound. The keeper holds none of the run's pipes (descriptors 1, 2, 4).
+//    host-signal fires, host-environ and pidns-read do not.
 //
 // The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, after the
 // scope lines of process-bwrap-start.test.ts passed. The scope line of the design note's section 5 for this file, from
@@ -561,7 +562,7 @@ const keeperAlive = (pid: number): boolean => {
 };
 
 test(
-  "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal and host-environ fire, pidns-read does not",
+  "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",
   W1,
   async () => {
     // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf or readlink), each under 16 MiB,
@@ -614,10 +615,13 @@ test(
 
     // What the shell has to refuse for a same-uid host, host lines included; pidns-read is not among them because the
     // shell reads its own namespace through /proc/$$, not through a child's /proc/self.
-    const want = expected(tree, { nnp: ownStatus("NoNewPrivs") === "0", host: made.pid });
+    // host-environ is not expected: reading /proc/<host pid>/environ from inside a new user namespace is denied by the
+    // kernel's ptrace access check even with the uid mapped to itself (measured 2026-12-05).
+    const want = expected(tree, { nnp: ownStatus("NoNewPrivs") === "0", host: made.pid }).filter(
+      (p) => p[0] !== "host-environ",
+    );
     assert.deepEqual(o.pairs, want, "the refusals are exactly the expected set: " + o.why);
     holds(o, "host-signal", String(made.pid));
-    holds(o, "host-environ", String(made.pid));
     assert.equal(
       o.pairs.some((p) => p[0] === "pidns-read"),
       false,

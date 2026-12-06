@@ -39,4 +39,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0035](0035-write-scope.md) Invocation write scope (accepted)
 - [0036](0036-admission.md) Admission (accepted)
 - [0037](0037-presentation-verbs.md) Presentation verbs (accepted)
-- [0037](0037-native-verbs.md) Native verbs (proposed)
+- [0040](0040-native-verbs.md) Native verbs (accepted)

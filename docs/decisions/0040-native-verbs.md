@@ -1,4 +1,4 @@
-# 0037. Native verbs
+# 0040. Native verbs
 
 Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" records his rulings on its three
 choices. One MUST of the draft needs a spec change before a native verb conforms, filed as stackumi/restact#261 (section
@@ -10,10 +10,11 @@ success answered `200`), stackumi/restactd#1972 (shadowing parity), stackumi/res
 parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR 0009 (invocation), ADR 0010 (composition), ADR
 0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route lookup), ADR 0022 (request deadline), ADR 0023
 (executor family), ADR 0025 (effective grants), ADR 0027 (object binding), ADR 0028 (caller identity), ADR 0029 (request
-ledger), ADR 0031 (verb object query), ADR 0033 (owner quota), ADR 0035 (write scope), ADR 0036 (admission).
+ledger), ADR 0031 (verb object query), ADR 0033 (owner quota), ADR 0035 (write scope), ADR 0036 (admission), ADR 0037
+(presentation verbs).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "O l." draft-byrd-restact-objects-00.md, both at
-stackumi/restact 1caf594. Code references are to main at 2088fb1.
+stackumi/restact 1caf594. Code references are to main at 6bbae40.
 
 ## Example
 
@@ -118,6 +119,7 @@ type NativeVerb = {
   wallMs?: number;
   calls?: readonly { route: string; kind: "function" | "action" }[];
   shadow?: "deny" | "allow"; // section 10; default "deny"
+  maxLateHandlers?: number; // section 5; default 16
   handler: (ctx: NativeContext) => Uint8Array | Promise<Uint8Array>;
 };
 ```
@@ -132,14 +134,19 @@ type NativeVerb = {
 - `kind` is absent or not one of the two strings. It has no default, because purity follows from it.
 - `owner` is not a non-empty string.
 - `policy.execute` is absent, `policy` has a member other than `execute` and `read`, or a value fails the verb policy
-  parser for a written policy (`parseVerbWritten`, policy.ts). `read` defaults to `public`, the born policy's (P
-  l.1196-1199). `write` cannot be set (section 9).
-- `produces` or `description` fails the check the deploy applies to the parameter of the same name.
+  parser for a written policy (`parseVerbWritten`, policy.ts). `read` defaults to the value of `execute`, so a native
+  verb is listed only to the callers it runs for and to its owner. The born policy's `public` (P l.1196-1199) would list
+  a role-restricted native verb, with its description, call graph and owner, to anonymous callers. `write` cannot be set
+  (section 9).
+- `produces` or `description` fails the check the deploy applies to the parameter of the same name, or an action's
+  `produces` has the essence `application/vnd.restact.ui+json`, which the deploy refuses on an action
+  (verbs.ts:1103-1111, ADR 0037).
 - `wallMs` is not a positive integer. A value over 30000 is clamped, as `wall_ms` is (ADR 0009 section 4).
 - `calls` has more than 256 entries, an entry's `route` fails the parse of a `calls` entry (ADR 0010 section 1:
   concrete, no brace, no `*`), an entry's `kind` is absent or not one of the two strings, one route appears twice, or a
   function declares an `action` edge (P l.1473-1478).
-- `shadow` is not one of its two strings, or `handler` is not a function.
+- `shadow` is not one of its two strings, `maxLateHandlers` is not an integer from 1 to 1024, or `handler` is not a
+  function.
 
 A route at root scope (`:search`) and a pattern that begins with `{id}` are accepted, under strict binding too. The
 root-scope rule governs requests only (P l.1916-1918), and the existence test of strict binding governs deployment (O
@@ -167,10 +174,12 @@ type NativeContext = {
 
 Each member, and why it is there:
 
-- `principal`: the frame's principal, frozen: the provider's for an HTTP root, `core.invoke`'s validated copy, or a
-  composed call's tree principal (ADR 0007). The verb runs as the caller (P l.1736-1739), and the handler needs the
-  subject to scope its own queries. It is the real subject, never the pairwise view of ADR 0028: the handler is server
-  code, and the server authenticated the caller.
+- `principal`: the frame's principal: the provider's for an HTTP root, `core.invoke`'s validated copy, or a composed
+  call's tree principal (ADR 0007). The handler gets a frozen copy whose `claims` is a new `Map` with the same entries.
+  The core freezes its own principal but not its `claims` map (core.ts:155-173), so handing that object out would let a
+  handler change the claims a composed child reads. The verb runs as the caller (P l.1736-1739), and the handler needs
+  the subject to scope its own queries. It is the real subject, never the pairwise view of ADR 0028: the handler is
+  server code, and the server authenticated the caller.
 - `input`: the frame's input bytes, as an uploaded verb receives them (a function's `?input=` value, an action's body, a
   parent's argument). The core keeps no reference once the handler has it.
 - `path`: the segments of the object the call names, the verb's `this` (P l.869-871), in the form the object import's
@@ -182,23 +191,24 @@ Each member, and why it is there:
   stop.
 - `compose`: section 7.
 - `objects`: the frame's object import (ADR 0013, ADR 0014, ADR 0031), built by the same `objectImport` call the frame
-  makes for an uploaded verb, each function returning a promise. Its names are the import's: `get`, `getAt`, `set`,
-  `setAt`, `setAtIf`, `remove`, `removeAt`, `shape`, `shapeAt`, `query`, and `setSubject` and `setSubjectAt` while
-  identity is configured. A value crosses as a JSON value, a string as text, converted to and from the import's tagged
-  form (`wire`, objectImport.ts:96). The tier is the frame's effective grant: under `read` every write rejects `403`
-  `forbidden`, as the read tier answers a script, and under `none` every call rejects `501` `unsupported-feature`.
-  Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR 0033), function purity
-  (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore hold for a native verb
-  with no second implementation.
+  makes for an uploaded verb, each function returning a promise and running through the frame's queue (below). Its names
+  are the import's: `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`, `shape`, `shapeAt`, `query`, and
+  `setSubject` and `setSubjectAt` while identity is configured. A value crosses as a JSON value, a string as text,
+  converted to and from the import's tagged form (`wire`, objectImport.ts:96). The tier is the frame's effective grant:
+  under `read` every write rejects `403` `forbidden`, as the read tier answers a script, and under `none` every call
+  rejects `501` `unsupported-feature`. Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR
+  0033), function purity (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore
+  hold for a native verb with no second implementation.
 - `log`: an entry on the tree's log sink, inside the tree's budget, bound to the frame's route and depth (ADR 0007), so
   `core.invoke`'s `onLog` sees a native frame beside the others.
-- `unavailable`: returns a `VerbError` whose code is `unavailable` and whose message is the fixed cause "a service the
-  verb depends on is unavailable", for the handler to throw when a backend it needs cannot serve (ruling C3). The core
-  adds the instance to the frame's set with its answer (section 6). `retryAfterSeconds` is the handler's estimate of
-  when the backend returns: an integer from 1 to 30, the range of every `Retry-After` the core sends (texts.ts:31), and
-  1 when absent. Any other value, a non-number or a numeric string included, makes the call throw a `TypeError`, so a
-  value derived from data an attacker controls (an upstream's header field, an object value) either passes the bound or
-  fails closed (section 6). It is the one code only the server attests that a handler can raise.
+- `unavailable`: returns a `VerbError` whose code is `unavailable` and whose message is the fixed cause
+  `NATIVE_UNAVAILABLE`, "a service the verb depends on is unavailable", for the handler to throw when a backend it needs
+  cannot serve (ruling C3). The core adds the instance to the frame's set with its answer (section 6).
+  `retryAfterSeconds` is the handler's estimate of when the backend returns: an integer from 1 to 30, the range of every
+  `Retry-After` the core sends (texts.ts:31), and 1 when absent. Any other value, a non-number or a numeric string
+  included, makes the call throw a `TypeError`, so a value derived from data an attacker controls (an upstream's header
+  field, an object value) either passes the bound or fails closed (section 6). It is the one code only the server
+  attests that a handler can raise.
 
 Left out: the stores (the host holds them already, and a handle through the context would skip every check `objects`
 makes); the request's method, header fields and `Accept` (an uploaded verb that is not an HTTP verb sees none, so a
@@ -212,10 +222,23 @@ attests nothing. The check is by identity in that set and not by class, so it ho
 `@restact/core`. Cost: helper code deep in a host's data layer cannot raise the `503` without the context; it throws its
 own error, and the handler maps it, as the example does.
 
-Once the frame's answer is decided, the context is revoked. `compose` and every `objects` function reject with a
-`VerbError` whose code is `timeout` and whose message says the invocation has ended; no store is read and no child runs.
-`log` drops the line. `unavailable` still returns its error, which section 5 drops with the rest of the handler's late
-outcome.
+`ctx.compose` and every `ctx.objects` function go through one queue per frame. A call starts once the call before it has
+settled, in the order the handler made them, so `Promise.all` over several calls runs them one at a time. The object
+import keeps per-frame state that assumes one call at a time (objectImport.ts:164-209: the bound buffer, the held
+writes, the first-seen versions, the byte counts and the ended state), and the compose import counts its 16 calls per
+invocation in call order (invoke.ts:260). The queue keeps both exact.
+
+The frame reads the handler's outcome only once the handler has settled and the queue has drained, and never past the
+frame's end (section 5). A call still queued or running when the handler settled is one the handler did not see. If the
+core refuses it, its recorded answer is the frame's answer, ahead of the handler's outcome, and the calls queued after
+it are rejected without running. A handler that returns bytes while a `set` is pending therefore answers that `set`'s
+refusal, never `200`.
+
+The context is revoked in two steps. Once the handler has settled, a new call to `compose` or to an `objects` function
+rejects with a `VerbError` whose code is `timeout` and whose message is the fixed text `REVOKED`, "the invocation has
+ended", and the calls made before it still run. Once the frame's answer is decided, every call still queued rejects the
+same way: no store is read and no child runs. `log` then drops the line, and `unavailable` still returns its error,
+which section 5 drops with the rest of the handler's late outcome.
 
 ### 3. Resolution
 
@@ -260,29 +283,32 @@ the same answers, up to the driver call. `frameBody` branches where it would cal
    are an object with no `httpVerb`, no `verify` and no `requiresFeatures`.
 7. The effective grants (invoke.ts:614), from the native record and the host's grants. They decide the tier of
    `ctx.objects` and whether `ctx.compose` can run a child.
-8. For a child, the cycle, depth and time-left step (invoke.ts:653), after the compose import's earlier checks (section
-   7).
+8. For a child, the cycle, depth and time-left checks (invoke.ts:289-294), which the frame runs through the compose
+   import's `admit` hook (invoke.ts:653), after the compose import's earlier checks (section 7).
 9. A declared `Content-Length` over 12 MiB: `413`.
-10. The admission slot (ADR 0036 sections 9 to 11). Every native call holds one, as every verb call does.
-11. The input read, charged to the slot (`413` over the cap).
-12. The `Idempotency-Key` claim for a signed-in `POST` to an action (ADR 0029).
-13. The frame's deadline, the smaller of the wall limit and what the tree has left (invoke.ts:758); none left is `504`.
+10. The verb's late-handler cap (section 5): `503`, with no slot taken.
+11. The admission slot (ADR 0036 sections 9 to 11). Every native call holds one, as every verb call does.
+12. The input read, charged to the slot (`413` over the cap).
+13. The `Idempotency-Key` claim for a signed-in `POST` to an action (ADR 0029).
+14. The frame's deadline, the smaller of the wall limit and what the tree has left (invoke.ts:758); none left is `504`.
 
 The native branch then:
 
-14. builds no identity import, since the handler has the principal, and begins no executor, since no driver call is made
+15. builds no identity import, since the handler has the principal, and begins no executor, since no driver call is made
     and no correlation id names the frame;
-15. builds the object import as at invoke.ts:767, with the native record, the frame's grants and refusal record, the
-    bound path, the principal, the frame's end and an own chain of `false` (section 12);
-16. marks the frame as called, calls the handler, and waits for its outcome or the frame's end (section 5);
-17. answers by section 6: the object import's lost-read or ended-frame answer first (invoke.ts:881), then the handler's
-    outcome. A success commits the frame's writes (invoke.ts:921), and a commit past the tree's end answers `504`, as
-    for an uploaded verb.
+16. builds the object import as at invoke.ts:767, with the native record, the frame's grants and refusal record, the
+    bound path, the principal, the frame's end, an own chain of `false` (section 12) and the tree's write count (section
+    6);
+17. marks the frame as called, calls the handler, and waits until the handler has settled and the frame's queue has
+    drained, or until the frame's end (sections 2 and 5);
+18. answers by section 6: the object import's lost-read or ended-frame answer first (invoke.ts:881), then the refusal of
+    a call the handler did not see (section 2), then the handler's outcome. A success commits the frame's writes
+    (invoke.ts:921), and a commit past the tree's end answers `504`, as for an uploaded verb.
 
 What follows `frameBody` is unchanged: `produces` and the success header fields, `X-Content-Type-Options` and the CSP, a
 function's entity tag and preconditions, `Cache-Control` and `Vary`, the write-scope echo, the idempotency record, the
-`restact_verb` tag and the root texts of ADR 0023 section 5. `core.invoke` and the MCP facet's `invoke_verb` reach the
-branch through the same `runVerb`.
+`restact_verb` tag and the root texts of ADR 0023 section 5, which `clientAnswer` extends with the native `503` of
+section 6. `core.invoke` and the MCP facet's `invoke_verb` reach the branch through the same `runVerb`.
 
 ### 5. The deadline
 
@@ -308,20 +334,52 @@ host's heap until the host's code lets go of it. The core cannot stop host JavaS
 thread synchronously delays every answer on that thread, this frame's `504` included; on workerd only the platform's CPU
 limit ends it. Both are host code failing, and section 12 says what the docs tell handler authors.
 
+The slot is released at the frame's end, so admission does not bound handlers that ignore their signal, and a caller
+could pile them up one wall limit at a time. Each native verb therefore counts its late handlers: a handler is late from
+the moment its frame answers while the handler has not settled, at a `504` or when the request ended, until it settles.
+While a verb's count is at its cap, a new call to it is refused at step 10 of section 4 with `503` `unavailable` and the
+fixed detail `LATE_FULL`, "the verb has too many calls still running past their limit; nothing ran". No `Retry-After` is
+sent, because the core cannot know when, or whether, a handler that ignores its signal settles. The handler is not
+called and no slot is taken. At a child the refusal reaches the parent as any refusal the server raises in the tree
+does, and a parent that passes it up gives the root's "may have written" answer with no `Retry-After` (ADR 0023 section
+5).
+
+The cap is the registration's `maxLateHandlers`, an integer from 1 to 1024, and 16 when absent. The host sets it per
+native verb in its `nativeVerbs` entry; there is no core-wide value. A handler that honours its signal settles moments
+after its frame's end, so a burst of timeouts leaves its count near 0. A handler whose backend client ignores the abort
+reaches 16 after 16 timed-out calls, and the host then holds the work of at most 16 such handlers for that verb. Cost:
+the count is per verb, not per caller. A caller who can make a handler hang, with input that stalls its backend, denies
+that verb to every caller until the handlers settle, and a handler that never settles holds its place for the life of
+the core. The fix is in the host's code: pass `ctx.signal` to the backend.
+
 ### 6. Outcomes
 
-The object import's lost-read or ended-frame answer (ADR 0013 section 5, ADR 0018 section 9) outranks every row, as it
-does for an uploaded verb.
+The object import's lost-read or ended-frame answer (ADR 0013 section 5, ADR 0018 section 9) outranks every outcome
+below, as it does for an uploaded verb, and the refusal of a call the handler did not see (section 2) comes next.
 
-| What the handler does | The frame's answer |
-| --- | --- |
-| Resolves to a `Uint8Array`, a subclass included, before the frame's end | the bytes, copied once; the frame's writes commit; `200` with `produces`, or the commit's refusal |
-| Resolves to anything else | `500` `internal` with a fixed detail; nothing commits |
-| Throws or rejects with a `VerbError` it constructed | `settle` with `minted: false`, the rules for an uploaded verb's own code (ADR 0009 section 5): `forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`, `409` and `422`; a code only the server attests, `unavailable`, `quota` and `timeout` among them, is `422` `invalid-input` naming it (P l.2124-2145); a malformed code is `422` `invalid-input`; any other code is the verb's own, `422`; nothing commits |
-| Throws or rejects with a `VerbError` a context function rejected with, unchanged | that refusal's recorded answer: its status, code, detail and `errors` (ADR 0010 section 5) |
-| Throws or rejects with the error `ctx.unavailable(n)` returned in this frame, unchanged | `503` `unavailable` with `Retry-After: n` and the fixed cause, followed at a root by the clause "the verb may have written, so check state before retrying"; nothing commits |
-| Throws or rejects with anything else, a synchronous throw included | `500` `internal` with a fixed detail; nothing of the value is sent or logged |
-| Has not settled at the frame's end | section 5 |
+What the handler does, and the frame's answer:
+
+- It resolves to a `Uint8Array`, a subclass included, of at most `MAX_INPUT` bytes (12 MiB, invoke.ts:79), before the
+  frame's end: the bytes, copied once; the frame's writes commit; `200` with `produces`, or the commit's refusal.
+- It resolves to a `Uint8Array` over `MAX_INPUT`: `500` `internal` with the fixed detail `NATIVE_TOO_LARGE`, "the verb's
+  output is larger than the server allows"; nothing commits. ADR 0036 section 12 leaves outputs out of admission because
+  each has its own cap, and a native child's bytes enter its parent's worker, so the cap is the one a composed call's
+  input has.
+- It resolves to anything else: `500` `internal` with the fixed detail `NATIVE_FAILED`, "the verb failed"; nothing
+  commits.
+- It throws or rejects with a `VerbError` it constructed: `settle` with `minted: false`, the rules for an uploaded
+  verb's own code (ADR 0009 section 5). `forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`,
+  `409` and `422`; a code only the server attests, `unavailable`, `quota` and `timeout` among them, is `422`
+  `invalid-input` naming it (P l.2124-2145); a malformed code is `422` `invalid-input`; any other code is the verb's
+  own, `422`. Nothing commits.
+- It throws or rejects with a `VerbError` a context function rejected with, unchanged: that refusal's recorded answer,
+  with its status, code, detail and `errors` (ADR 0010 section 5).
+- It throws or rejects with the error `ctx.unavailable(n)` returned in this frame, unchanged: `503` `unavailable` with
+  the fixed cause `NATIVE_UNAVAILABLE`, and at a root `Retry-After: n` only while the tree's write count is 0 (below).
+  Nothing commits.
+- It throws or rejects with anything else, a synchronous throw included: `500` `internal` with `NATIVE_FAILED`. Nothing
+  of the value is sent or logged, and nothing commits.
+- It has not settled at the frame's end: section 5.
 
 `VerbError` is a class that `@restact/core` exports: `new VerbError(code, message)`, with read-only `code` and
 `message`. The context's functions reject with `VerbError` instances that the core makes and adds to the frame's set,
@@ -331,20 +389,40 @@ a script that returns one is. That holds for `unavailable` built by hand, and fo
 owner quota and the deadline track those conditions, and only they raise them (ruling C3). An error `ctx.unavailable`
 made in another frame is settled the same way.
 
-The handler's `503` is a refusal the core raises in the tree (P l.2134-2136, section "Spec escalation" E2). Its detail
-is fixed, because a backend failure's message is where host internals live, as for the `500` below. At a root the detail
-carries the clause "the verb may have written": the handler ran, and although its `ctx.objects` writes are dropped, its
-host writes and a composed child's committed writes may have landed. Its `Retry-After` is the handler's estimate of when
-its backend returns, not a claim that nothing ran, so it is the one exception to ADR 0023 section 5, where `Retry-After`
-goes only on a "nothing ran" `unavailable`.
+The handler's `503` is a refusal the server raises in the tree: the handler is part of the server (P l.2142-2143,
+section "Spec escalation" E2). Its cause is fixed, `NATIVE_UNAVAILABLE`, "a service the verb depends on is unavailable",
+because a backend failure's message is where host internals live, as for the `500` below.
+
+Whether the root sends the handler's `Retry-After` depends on the whole tree. The tree carries one write count on its
+`Place` (invoke.ts:180-187, ADR 0010 section 3), shared by every frame in it:
+
+- Each frame's object import adds one when a store write's call starts, and takes it back when the store answers a
+  version conflict. This is the counter `put` keeps for its frame (objectImport.ts:667-684), which `mayHaveLanded` reads
+  (objectImport.ts:975) and a webhook delivery's claim already uses (invoke.ts:924).
+- A native action's frame whose handler was called adds one when it answers, unless its answer is the error its own
+  `ctx.unavailable` returned. Its handler ran, and the core cannot see what it wrote to the host's state. A native
+  function adds nothing, since a function has no side effect (P l.787-792).
+
+`clientAnswer` (texts.ts:45-60) answers a handler's `503` at a root with `Retry-After: n` and the detail
+`NATIVE_UNAVAILABLE` joined by `withClause` (texts.ts:29) to `NOTHING_WRITTEN`, "nothing was written, so the request can
+be retried", only while the count is 0. Otherwise the detail joins `MAY_HAVE_WRITTEN` and no `Retry-After` is sent. A
+write anywhere in the tree withholds the hint, the handler's own `setAt` included: a `503` releases the
+`Idempotency-Key` claim (ADR 0029 section 4), so a client that retried on the hint after a write would run that write
+again. `NOTHING_WRITTEN` ends as `NOTHING_RAN` does, so a client that tells ADR 0023's two kinds of answer apart by the
+clause reads it as the kind it may retry.
+
+This agrees with ADR 0023 section 5 and ADR 0036 section 10, which keep `Retry-After` off every answer after which a
+write may have landed, and amends neither. The one write the count cannot see is a host write by the handler that raised
+the `503`. The core README tells handler authors to raise `ctx.unavailable` before any host write, or to make host
+writes idempotent (section 12, item 7).
 
 At a child the answer goes to the parent as any refusal does (ADR 0010 section 5), and the parent's record entry keeps
 the hint in a field the core sets, as a child's quota refusal keeps its `errors` (ADR 0033 section 6). The hint is never
 read from a header field or from text a verb returns. A parent that passes the refusal up unchanged, an uploaded verb
 returning the same code and message or a native parent rethrowing the `ctx.compose` rejection, gives the root the same
-`503` with the same `Retry-After`. Two such refusals in one frame share a record key, and the later one's hint is kept,
-as the record keeps the later entry for any key. `core.invoke` and the MCP facet carry the status, code and detail and
-no `Retry-After` member, as for every `503` (ADR 0023 ruling 31).
+`503`, with the hint while the tree's count is 0. Two such refusals in one frame share a record key, and the later one's
+hint is kept, as the record keeps the later entry for any key. `core.invoke` and the MCP facet carry the status, code
+and detail and no `Retry-After` member, as for every `503` (ADR 0023 ruling 31).
 
 An uncaught exception is `500` here and `422` `script-error` for a script. A script's exception is its author's failure
 and its message is the author's text. A handler's exception is the server's own failure (`internal`, P l.2108), and its
@@ -360,20 +438,39 @@ record has, and the compose import's checks enforce them at run time, unchanged 
 a function call (P l.1473-1484); `execute` for the tree's principal; `requiresFeatures`; the cycle and the depth of 8
 (`508`); no time left (`504`).
 
-`ctx.compose(route, input)` calls the frame's compose import with `remainingMs` set to the frame's end less now, so the
-child runs under the smaller of its own wall limit and what the native frame has left. It runs as the tree's principal,
-inside the tree's fan-out, depth, cycle check and log budget. `input` defaults to no bytes. The result is the child's
-output bytes, or a rejection with the recorded refusal.
+`ctx.compose(route, input)` waits its turn in the frame's queue (section 2), then calls the frame's compose import with
+`remainingMs` set to the frame's end less now, so the child runs under the smaller of its own wall limit and what the
+native frame has left. It runs as the tree's principal, inside the tree's fan-out, depth, cycle check and log budget.
+`input` defaults to no bytes. The result is the child's output bytes, or a rejection with the recorded refusal.
 
-A native frame's compose calls run one at a time, in the order they were made, each starting after the previous one
-settled, under the frame's end. restact-js meets rule 3 with per-invocation caps (P l.1453-1466, ADR 0010 section 3),
-which needs a tree's invocations to run one at a time. An uploaded parent is held in `Atomics.wait` while its child runs
-(ADR 0010 section 4), and the queue holds a native parent to the same shape.
+A native frame has at most one child running, since its context calls run one at a time. The handler itself is not held.
+It need not await `ctx.compose`, and a handler that does not keeps running beside its child; while it does, the tree is
+not running one invocation at a time.
 
-Where composition is advertised (`runner.asyncImports && runner.preempts`, core.ts:465; the Node pool today):
+restact-js meets rule 3 by giving each invocation its own fixed compute cap in place of one compute budget for the tree
+(P l.1459-1469, ADR 0010 section 3). That option asks the server to run the tree's invocations one at a time, so that a
+caller makes no progress while its callee runs (P l.1460-1461). An uploaded parent meets it: it waits in `Atomics.wait`
+while its child runs (ADR 0010 section 4). A native parent does not, and the core cannot make it: the core cannot stop
+host JavaScript or tell whether a handler is making progress, and a README rule would make the guarantee rest on every
+host's code.
+
+What the core keeps is that no two invocations of uploaded code in one tree run at once. An uploaded parent waits on its
+child. A native frame starts one context call at a time and reads its handler's outcome only once that queue has drained
+(section 2), so it answers only after its running child has answered. At the frame's end its child's deadline has passed
+too, since `remainingMs` keeps it no later than the native frame's: an uploaded child has been ended by its preempting
+runner, and a native child has answered. Each invocation of uploaded code still runs under its own cap, and the tree's
+one deadline still binds every frame.
+
+The native part of the guarantee rests on stackumi/restact#261, which takes server-provided verbs out of rule 3's
+per-invocation cap. Its filed text does not say whether a server-provided verb that runs beside its child still leaves
+the tree "one at a time"; section "Spec escalation" E1 gives the sentence it needs. Until #261 lands, this is part of
+the gap the core README states.
+
+Where composition is advertised (the host grant `compose: "full"`, from `runner.asyncImports && runner.preempts` at
+grants.ts:77-82, which core.ts:465 reads for the `composition` feature; the Node pool today):
 
 - An uploaded verb composes a native verb. Its call reaches the main thread, the core resolves the native verb and runs
-  steps 2 to 17 of section 4 for the child, and the parent's worker waits. The child's refusal reaches the parent as any
+  steps 2 to 18 of section 4 for the child, and the parent's worker waits. The child's refusal reaches the parent as any
   child's does.
 - A native verb composes an uploaded verb. The child runs on the pool through the runner call.
 - A native verb composes a native verb. Both run on the main thread.
@@ -387,50 +484,52 @@ The `calls` check of `POST /v1/modules` resolves each edge against the stored he
 header at a native key dropped. An uploaded action's edge to a native function records `function`, and an uploaded
 function's edge to a native action is `400` `invalid-call-graph` (P l.1476-1479).
 
-`capabilities.interfaces` lists `rest-act:plugin/compose` by the predicate it uses for a script (ADR 0010 section 7):
-while composition is advertised. A native record withholds nothing.
+`capabilities.interfaces` lists `rest-act:plugin/compose` by the predicate it uses for a script (ADR 0010 section 7, the
+script branch of `effectiveGrants` at grants.ts:222-235): while composition is advertised. A native record withholds
+nothing.
 
 ### 8. Discovery, properties and the MCP facet
 
 A native verb's descriptor is built by the code that builds an uploaded verb's (`entryOf`, `metaOf` and `descriptor`,
-verbs.ts:244-335) over its record, so it has the same shape: `route`; `verb` with `name` and `kind`, and `produces`,
+verbs.ts:246-351) over its record, so it has the same shape: `route`; `verb` with `name` and `kind`, and `produces`,
 `description` and `callGraph` where declared; `capabilities` with `maxDurationSeconds` where `wallMs` was given and
 `interfaces` by the script branch of `effectiveGrants` (`host`, `compose`, `identity` and `object` under their usual
 conditions). The draft requires `route`, `name` and `kind` and lets the rest appear where declared (P l.2226-2228, P
-l.2253). It carries:
+l.2253). A native function that produces the UI media type carries `role: "view"`, as a stored one does
+(verbs.ts:290-296, ADR 0037). It carries:
 
 - no `sourceMediaType`. restact-js emits none for any verb: the objects draft defines it only for `verb-history` (O
   l.409-424), which is not advertised. No media type is invented for a native verb, so none needs a registry entry.
 - no `maxMemoryBytes`, since the core sets no memory limit on host code (section "Spec escalation").
 - no `requiresFeatures`, and `ownedByCaller` false, since the record names no writer of code or declarations (ADR 0034).
 
-The listing (`verbEntries`, verbs.ts:375) is the stored headers, less any at a native key, followed by the native
+The listing (`verbEntries`, verbs.ts:394) is the stored headers, less any at a native key, followed by the native
 headers in registration order, each shown only to a caller its policy admits for `read` or `execute`, or to its owner (P
 l.2236-2238). The order carries no meaning. The MCP facet's `list_verbs` reads the same listing, and `invoke_verb` runs
 through `facetInvoke`, so `mcp.ts` does not change.
 
-The verb properties (`read`, verbs.ts:1543):
+The verb properties (`read`, verbs.ts:1571):
 
 - `meta`: the descriptor and `owner`.
 - `policy`: `{ owner, read, execute, write: [] }`. An empty list is an allow rule with no matchers (P l.1669-1672).
-- `code`: after the read decision (`401` or `403` as today), `404` `not-found` with a fixed detail saying the verb has
-  no code representation. A server need not serve `GET …/code` (P l.840-843), and `404` says the target has no current
-  representation. `OPTIONS` is unchanged.
+- `code`: after the read decision (`401` or `403` as today), `404` `not-found` with the fixed detail `NATIVE_NO_CODE`,
+  "the verb has no code representation". A server need not serve `GET …:verb/code` (P l.840-843), and `404` says the
+  target has no current representation. `OPTIONS` is unchanged.
 
 `service` does not change: no feature token and no member. A core with no native verb serves byte-identical answers.
 
 ### 9. Writes at a native key
 
-Every write that names a native key, the same pattern and name, is refused `403` `forbidden` with a fixed detail, and
-the store is not read:
+Every write that names a native key, the same pattern and name, is refused `403` `forbidden` with the fixed detail
+`NATIVE_KEY`, "the verb at this route is provided by the server and cannot be written", and the store is not read:
 
 - `POST /v1/modules?verb=<key>`: after the anonymous refusal, the parameter checks and the route parse, and after
-  `refuseRootScope` and `refuseUnanchorable` (verbs.ts:1042), so the draft's own answers keep their place (P
+  `refuseRootScope` and `refuseUnanchorable` (verbs.ts:1061), so the draft's own answers keep their place (P
   l.1883-1895, O l.256-258); before every other parameter and the body.
-- `PUT …:verb/code`: after the same two (verbs.ts:1359), before the media type and the body.
-- `DELETE …:verb/code` and `PUT …:verb/policy`: right after the anonymous refusal (verbs.ts:1339), before the media type
+- `PUT …:verb/code`: after the same two (verbs.ts:1387), before the media type and the body.
+- `DELETE …:verb/code` and `PUT …:verb/policy`: right after the anonymous refusal (verbs.ts:1367), before the media type
   and the body. The operator's removal at root scope (ADR 0027 choice 3) does not reach a native key.
-- `register` (verbs.ts:491) refuses a native key before its store read, so a write path added later cannot write one.
+- `register` (verbs.ts:510) refuses a native key before its store read, so a write path added later cannot write one.
 
 The grounds are the draft's: a replacement is authorized against the existing verb's `write` action (P l.1208-1212), a
 native verb's `write` admits no principal (section 8), and no write changes an owner (P l.1699-1718). The anonymous
@@ -447,8 +546,9 @@ With `shadow: "deny"`, the default, a request that would define or replace such 
 with name `v` and `shadow: "deny"` has a pattern `n` other than `q`, the two agree segment by segment over their common
 length (equal, or either `{id}`), and `q` is deeper than `n`, or of the same depth and holding the literal at the first
 segment where one holds a literal and the other `{id}`. The test reads the route and the registry alone. It sits after
-the refusals section 9 places on these paths and before the media type and the body, and its detail names no native
-route. It never refuses a removal, as the root-scope rule never does (P l.1897-1899).
+the refusals section 9 places on these paths and before the media type and the body. Its detail is the fixed
+`NATIVE_SHADOW`, "a server-provided verb covers this route", which names no native route. It never refuses a removal, as
+the root-scope rule never does (P l.1897-1899).
 
 With `shadow: "allow"`, such a definition is admitted under every other rule (authentication, root scope, object
 binding, the existing verb's policy, the owner quota) and wins where resolution says it does. A write at the native key
@@ -480,10 +580,12 @@ reaches a native verb only over an edge it declared, as the tree's principal, wi
 bytes.
 
 - ADR 0019 is unchanged. Uploaded verbs still need a preempting runner or `trustedVerbs: true`. A core whose only verbs
-  are native still needs a `runner`; the in-process runner with `trustedVerbs: true` and a VerbStore that holds nothing
-  serves it.
+  are native still needs a `runner`. The in-process runner with `trustedVerbs: true` serves it only beside a VerbStore
+  with no write methods, so that `verbsWritable` is false (core.ts:343-344) and no caller can upload code the runner
+  cannot preempt. With a writable VerbStore, the same configuration would run any deployer's code unpreempted.
 - A native frame never counts as owned by the caller, whatever its owner subject, so the own chain of ADR 0028 section 8
-  breaks at it.
+  breaks at it. Under pairwise identity, `ctx.objects.setSubject` in a native frame, and in every frame it composes, is
+  refused `403` `forbidden` without the caller's consent (objectImport.ts:655-661).
 
 The core README gains a section "Native verbs" that tells handler authors:
 
@@ -494,21 +596,35 @@ The core README gains a section "Native verbs" that tells handler authors:
 3. A function has no observable side effect anywhere, the host's own state included (P l.787-792). The core refuses a
    function's `ctx.objects` writes and action edges, and nothing else.
 4. Pass `ctx.signal` to every query and fetch, and return when it aborts. The caller is answered `504` at the limit, and
-   a write to the host's state after that may still land.
+   a write to the host's state after that may still land. A handler still running after its `504` counts against its
+   verb's `maxLateHandlers`, and at the cap every new call to the verb is refused `503` (section 5).
 5. Never block the thread. A synchronous loop holds every request the runtime serves, and on the pool every composed
    call waits on the main thread.
 6. Output may reach untrusted code: a native verb's bytes go to the uploaded verb that composed it. Under pairwise
-   identity (ADR 0028), never return the caller's real subject, and never pass it in a composed call's input.
+   identity (ADR 0028), never return the caller's real subject, and never pass it in a composed call's input. An output
+   over 12 MiB is `500`.
 7. Throw `VerbError` for an outcome the caller should see, and the error `ctx.unavailable(seconds)` returns when a
-   backend the handler needs cannot serve. A `VerbError` built with `unavailable`, `quota`, `timeout` or another code
-   only the server attests reaches the caller as `422` `invalid-input`. Any other throw is `500` with a fixed detail and
-   is reported nowhere, so catch and log it in the handler.
+   backend the handler needs cannot serve. Raise it before any host write, or make host writes idempotent: while no
+   write through the core has started in the request's tree, the client is sent `Retry-After` and told it may retry, and
+   the core cannot see host writes. A `VerbError` built with `unavailable`, `quota`, `timeout` or another code only the
+   server attests reaches the caller as `422` `invalid-input`. Any other throw is `500` with a fixed detail and is
+   reported nowhere, so catch and log it in the handler.
 8. Use `ctx.objects` for restact objects. A direct ObjectStore write skips the ACL, the write scope, the owner quota and
    the binding rules.
 9. Choose an `owner` subject that no principal provider issues to a person, since `owner` matchers and `meta` read it.
-10. A `504`, and a retry under the same `Idempotency-Key` after one, can run the handler again, so make host writes
-    idempotent.
+10. A `504` releases the `Idempotency-Key` claim (ADR 0029 section 4), so a retry under the same key runs the handler
+    again, and it can run while the first call's handler is still running. ADR 0029 section 5 rests the claim's lease on
+    "no frame of the request runs past it", which holds for the core's frames and not for a handler that ignores its
+    signal. Make host writes idempotent across runs of one request that overlap, not only across runs one after another:
+    write conditionally, or key each write on a value the input carries.
 11. Under strict binding, create the anchor objects at startup (section 11).
+12. Never call `core.invoke` from a handler. It starts a new tree with a fresh deadline, which P l.1455-1456 forbids for
+    a sub-invocation, and its own depth and cycle check, which rule 4 bounds per tree (P l.1470-1472). Call
+    `ctx.compose`. The core cannot tell such a call from a host's own, since it uses no `AsyncLocalStorage` (section
+    "Runtimes").
+13. Await every `ctx.compose` and `ctx.objects` call before returning. The calls run one at a time. One still pending
+    when the handler returns still runs, and if it is refused, its refusal is the answer; one made after the handler
+    returns is refused (section 2).
 
 While stackumi/restact#261 is open, the section also carries the statement that section "Spec escalation" gives.
 
@@ -540,14 +656,28 @@ The text filed in #261, a paragraph of {{limits}} after l.1415 (illustrative):
 > document places on a verb, including {{resolution}}, {{taxonomy}}, {{exec-identity}}, {{composition}} and
 > {{discovery}}.
 
+Rule 3 has a second point that the filed text leaves open. Its per-invocation option asks the server to run a tree's
+invocations one at a time, so that a caller makes no progress while its callee runs (P l.1459-1461), and a native parent
+can run beside a verb it composed (section 7). The filed text takes server-provided verbs out of the per-invocation cap
+and does not say whether such a verb counts toward "one at a time". The sentence #261 needs, to follow the paragraph's
+second sentence:
+
+> When {{composition}} rule 3 requires a server to run a tree's invocations one at a time, a server-provided verb is not
+> counted: it MAY keep running while a verb it composed runs, provided the server never runs two invocations of code
+> deployed to it in one tree at once.
+
+restact-js meets that proviso without the spec change (section 7).
+
 E2. Codes only the server attests, from server code.
 
 P l.2132-2134 forbids answering with a code only the server attests that a verb returns, unless the server itself raised
-a refusal with that code in the same tree. P l.2142-2143 places a source-only language's runtime inside the server, and
-the paragraph says nothing of a verb whose implementation is server code. restact-js reads the error `ctx.unavailable`
-returns as a refusal the core raises: the core constructs it, records it in the frame and answers it, as it raises the
-refusal of a capability call (P l.2134-2136). A code a handler builds itself stays the verb's own. #261 proposes a
-sentence for the attested-codes paragraph that makes the reading explicit (illustrative):
+a refusal with that code in the same tree. P l.2142-2143 draws the line between the server and the verb for a
+source-only language: "the server's runtime component is part of the server, and the script it runs is the verb." A
+native verb has no script on the far side of that line. Its handler is server code, so a refusal it raises is one the
+server raised. restact-js takes the narrow form of that reading: only the error `ctx.unavailable` returns is the
+server's refusal, which the core constructs, records in the frame and answers, and a code a handler builds itself stays
+the verb's own (ruling C3). The paragraph says nothing of a verb whose implementation is server code, and #261 proposes
+a sentence for it that makes the reading explicit (illustrative):
 
 > (attested codes) A refusal that a server-provided verb raises is the server's own, and the server MAY answer with its
 > code. A server SHOULD NOT let such a verb raise a code whose condition a separate part of the server tracks, such as
@@ -559,8 +689,11 @@ Until #261 lands, the "Native verbs" section of the core README states:
   `504` and the handler's later outcome is dropped, but its code runs on until it returns. The core sets no memory limit
   and no compute limit on it, the per-invocation cap of composition rule 3 does not stop it, and
   `defaultCapabilities.maxMemoryBytes` does not describe it.
-- This is a gap against P l.1404-1405, which asks for a memory limit and the termination of every verb.
-  stackumi/restact#261 is the spec change that covers it, and a core with no native verb has no gap.
+- A native verb can keep running beside a verb it composed, so a tree that holds one does not run one invocation at a
+  time, as the per-invocation cap of composition rule 3 asks. The core still never runs two invocations of uploaded code
+  in one tree at once.
+- This is a gap against P l.1404-1405, which asks for a memory limit and the termination of every verb, and against P
+  l.1459-1461. stackumi/restact#261 is the spec change that covers it, and a core with no native verb has no gap.
 - The one code only the server attests that a handler can raise is `unavailable`, through `ctx.unavailable`. restact-js
   reads it as the core's own refusal under P l.2124-2145, and #261 proposes the text that says so.
 
@@ -603,14 +736,14 @@ C3. Codes only the server attests, from a handler.
 - (b) A second error class that answers `503` `unavailable` with `Retry-After`, trusted because the handler is server
   code.
 
-Ruling: a narrowed (b). A handler answers `503` `unavailable` with `Retry-After` by throwing the error
+Ruling: a narrowed (b). A handler answers `503` `unavailable`, with a `Retry-After` it gives, by throwing the error
 `ctx.unavailable(seconds)` returns (sections 2 and 6), and the core treats it as a refusal it raised in the tree (P
 l.2124-2145, section "Spec escalation" E2). The handler gives the `Retry-After` value, an integer from 1 to 30, and any
 other value fails closed as a `500`. `quota` and `timeout` stay with the core: a handler cannot raise them, and a
 `VerbError` it builds with either code is `422` `invalid-input` naming the code, as before. Cost: native and uploaded
 verbs differ on the wire in this one answer, which only server code can give; a handler must reach its context to raise
-it; a longer outage is announced 30 s at a time; and the `503` is an exception to ADR 0023 section 5's rule for
-`Retry-After`. restactd attests every code a native handler returns; stackumi/restactd#1973 tracks parity.
+it; a longer outage is announced 30 s at a time; and the root sends the hint only while no write has started in the tree
+(section 6). restactd attests every code a native handler returns; stackumi/restactd#1973 tracks parity.
 
 ## Threat model
 
@@ -628,9 +761,11 @@ needs, so under strict binding it covers only objects the deployer may write, an
 another principal's object runs that object's verb, as for any upload. The refusal's detail names no native route.
 
 An attacker who controls the request reaches a native verb through every check an uploaded verb has: the method,
-`execute`, the input size, admission and the deadline. It can make a handler run up to its wall limit per call, within
-its admission slots. A handler that ignores its signal keeps its own work alive after the `504`; that costs the host,
-and grants the caller no authority.
+`execute`, the input size, admission and the deadline. It can make a handler run up to its wall limit per call while the
+call holds an admission slot. The slot is released at the `504`, so a handler that ignores its signal keeps its work
+alive outside admission. The verb's late-handler cap bounds how many do, 16 by default, after which the verb answers
+`503` to every caller until they settle (section 5). That costs the host and the verb's other callers, and grants the
+caller no authority.
 
 An attacker who controls an object value reaches a handler only as data: through `ctx.objects`, where every read is the
 caller's, or through the host's own store, which the handler reads as it chooses. A value is untrusted input to a
@@ -640,9 +775,10 @@ A store that holds a record at a native key, or a record whose fields copy a nat
 the branch reads the registry's own record objects, never a stored field (section 3).
 
 A handler still running after its frame ended cannot act through the protocol. Its context is revoked at the frame's
-end, its buffered writes are dropped, and no child starts. A handler cannot forge a server refusal: only the `VerbError`
-instances the core issued in the frame carry a recorded answer, so a `timeout` or `quota` the handler builds is `422`
-`invalid-input`, as a script's is.
+end, its buffered writes are dropped, and no child starts. A handler cannot race its own context either: its calls run
+one at a time, and a call it did not await is judged before the frame answers (section 2). A handler cannot forge a
+server refusal: only the `VerbError` instances the core issued in the frame carry a recorded answer, so a `timeout` or
+`quota` the handler builds is `422` `invalid-input`, as a script's is.
 
 A handler can raise one code only the server attests, `unavailable`, and only through `ctx.unavailable` (ruling C3). Its
 error attests only in the frame whose context made it, so an instance kept past its frame, or a `VerbError` the handler
@@ -651,14 +787,17 @@ child's `503` up unchanged, as it can pass up any refusal raised in its tree (P 
 retry hint, which travels in the core's record entry and never in text the verb returns. Returning `unavailable` with
 the fixed cause when no child raised it is `422` `invalid-input`. The hint is an integer from 1 to 30, so a handler that
 derives it from data an attacker controls delays a client by at most 30 s, and a value out of range is a `500` with no
-`Retry-After`. The `503` grants no authority: nothing of the frame commits, and the clause tells a client that the verb
-may have written, so a retry of an action checks state first, as after any refusal passed up once a child ran.
+`Retry-After`. The `503` grants no authority: nothing of the frame commits, and the root sends the hint, and tells the
+client it may retry, only while no write through the core has started anywhere in the tree (section 6). A write
+elsewhere in the tree, a parent's `setAt` or a committed child, withholds it, so a retry on the hint repeats no write
+the core made.
 
 Under strict binding a native verb's anchor cannot be deleted, so no caller removes a native verb through the cascade
 (section 11).
 
-Host code is trusted. A handler can skip every rule the core enforces by using its own stores. The design keeps each
-rule on every path the core controls, and the docs state the rest.
+Host code is trusted. A handler can skip every rule the core enforces by using its own stores, or start a tree outside
+its caller's deadline, depth and fan-out by calling `core.invoke` (section 12, item 12). The design keeps each rule on
+every path the core controls, and the docs state the rest.
 
 ## Runtimes
 
@@ -701,9 +840,24 @@ and workerd run one.
   limit.
 - Holding the admission slot until the handler settles, so a caller cannot pile up handlers that ignore the signal. A
   handler that never settles would hold its slot for ever, and enough of them would fill the server's total for every
-  caller; ADR 0036 R3 releases a frame on the core's own lifecycle. It lost.
-- Concurrent compose calls from a native frame. They would run several invocations of one tree at once, which the
-  per-invocation caps of rule 3 rule out. It lost to the queue.
+  caller; ADR 0036 R3 releases a frame on the core's own lifecycle. It lost to releasing the slot and capping late
+  handlers per verb (section 5).
+- No cap on late handlers, or one per caller key. With none, a verb whose backend ignores aborts grows the host's heap
+  without bound. Per caller, an open host has no keys (ADR 0036 section 8), and many callers each under a per-caller cap
+  still pile up host work without bound. They lost to a cap per verb. Cost: one caller can deny a verb to its other
+  callers while its handlers hang (section 5).
+- `Retry-After` on the late-handler `503`. The core cannot know when a handler that ignores its signal settles, so any
+  value would be a guess. It lost to none.
+- Concurrent context calls from a native frame, or a queue for `ctx.compose` alone. Concurrent compose calls would run
+  several invocations of one tree at once, which rule 3's per-invocation caps rule out. Concurrent `objects` calls would
+  race the object import's per-frame state: `Promise.all` over `set` calls would race the bound buffer's byte cap and
+  the first-seen versions. They lost to one queue for every context call.
+- Reading a handler's outcome as soon as it settles, with calls still pending. A refused write that the handler never
+  saw would be lost, and the frame would answer `200`. It lost to reading after the queue drains.
+- Requiring a native parent to await each `ctx.compose`, so that the tree runs one invocation at a time as rule 3's
+  per-invocation option asks. The core cannot check it: host JavaScript runs as it runs, and the guarantee would rest on
+  every host's code. It lost to one uploaded invocation at a time, kept by the queue, and the sentence for #261 (section
+  7).
 - Edge kinds fixed by the native verb's own kind, as restactd fixes them. A native action could not declare a function
   edge, so it would lose the stale-edge refusal of rule 5 (stackumi/restactd#1545). It lost to stated kinds.
 - Refusing a registration with `calls` where composition is not advertised. One registration list would then not
@@ -737,31 +891,46 @@ and workerd run one.
 - restactd's rule, where every code a handler returns is the server's own, `quota` and `timeout` included
   (stackumi/restactd#1973). A handler could answer `429` `quota` or `504` `timeout` that the owner quota and the
   deadline never raised, and a client would act on a budget that does not exist. It lost to `unavailable` alone.
-- No `Retry-After` on a native child's `503` that a parent passes up, as ADR 0023 section 5 has it for a driver's
-  refusal. The hint describes the backend, not whether anything ran, and the clause already says the verb may have
-  written. It lost to keeping the hint at every depth.
+- The handler's hint at every depth, whatever the tree wrote. A `503` releases the `Idempotency-Key` claim (ADR 0029
+  section 4), so a client that retried on the hint would run every write the tree made again, a double debit for a
+  payment. It lost to the tree's write count (section 6).
+- No `Retry-After` on any native `503` that reaches the root through a parent, as ADR 0036 section 10 has for a child's
+  admission refusal. Where no write started in the tree, a retry repeats nothing the core wrote, and the hint is what
+  the handler knows of its backend. It lost to the count. Cost: one counter on the tree, and a native action that
+  answered counts as a write whatever it wrote.
+- A handler's output with no cap. A native child's bytes enter its parent's worker, and ADR 0036 section 12 counts no
+  output toward admission because each has its own cap. It lost to `MAX_INPUT`, the cap a composed call's input already
+  has.
+- `read` defaulting to `public`, the born policy's. A role-restricted native verb would be listed, with its description,
+  call graph and owner, to anonymous callers. It lost to `execute`'s value.
+- Handing the handler the core's principal. Its `claims` map is not frozen (core.ts:155-173), so a handler could change
+  what a composed child reads. It lost to a copy.
 
 ## Consequences
 
 - `@restact/core` exports `VerbError` and the types `NativeVerb`, `NativeContext` and `NativeObjects`, and `CoreOptions`
   gains `nativeVerbs`. `NativeContext.unavailable` is the only way host code raises a code only the server attests.
 - `ObjectsCtx`, and so `VerbsCtx`, carries the registry.
-- ADR 0009's single invocation path gains a branch at the driver call, ADR 0010's compose import serves a native parent
-  and carries a handler's retry hint, ADR 0021's resolution reads a second source, ADR 0023 section 5 gains the
-  handler's `Retry-After` as its one exception, and ADR 0027's cascade refuses at a native anchor. Each gets an
-  amendment line (section "Slices").
+- `texts.ts` gains the fixed texts `NATIVE_UNAVAILABLE`, `NOTHING_WRITTEN`, `NATIVE_FAILED`, `NATIVE_TOO_LARGE`,
+  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED` and `LATE_FULL`, and `clientAnswer` reads the tree's write
+  count.
+- ADR 0009's single invocation path gains a branch at the driver call. ADR 0010's compose import serves a native parent
+  and carries a handler's retry hint, and its `Place` carries the tree's write count. ADR 0021's resolution reads a
+  second source, and ADR 0027's cascade refuses at a native anchor. Each gets an amendment line (section "Slices"). ADR
+  0023 section 5 and ADR 0036 section 10 do not change: the hint follows their rule (section 6).
 - No feature token, no discovery member and no conformance cell change. A core with no native verb answers byte for byte
   as before.
-- Until stackumi/restact#261 lands, a native verb's code is not stopped at its limit and has no memory limit, and the
-  core README says so (section "Spec escalation").
+- Until stackumi/restact#261 lands, a native verb's code is not stopped at its limit, has no memory limit and can run
+  beside a verb it composed, and the core README says so (section "Spec escalation").
 
 ## Follow-ups
 
-Out of scope here. Each is filed as a stackumi/restact-js issue and linked from #530.
+Out of scope here, each filed as a stackumi/restact-js issue and linked from #530:
 
-- A native HTTP verb (ADR 0011).
-- A native verb as an accessor or a lifecycle hook.
-- Native verbs under `verb-history`, if that feature is ever advertised.
+- A native HTTP verb (ADR 0011): [#541](https://github.com/stackumi/restact-js/issues/541).
+- A native verb as an accessor or a lifecycle hook: [#542](https://github.com/stackumi/restact-js/issues/542).
+- Native verbs under `verb-history`, if that feature is ever advertised:
+  [#543](https://github.com/stackumi/restact-js/issues/543).
 
 ## Tests
 
@@ -775,10 +944,12 @@ Slice 1, construction (`nativeOption.test.ts`):
   is not a plain object; an unknown member (`handlr`); a route the deploy refuses (an accessor name, an empty segment, a
   path over `maxPathBytes`); two entries with one route after normalization (`a/:x` and `a:x`); a missing or unknown
   `kind`; a missing or empty `owner`; a missing `policy.execute`; a `policy.write`; an unknown or `readers:` matcher; an
-  illegal `produces`; a `wallMs` of `0`, `1.5` or `"100"`; 257 `calls`; a `calls` route holding `{id}` or `*`; a
-  repeated `calls` route; a function with an `action` edge; an unknown `shadow`; a `handler` that is not a function.
+  illegal `produces`; an action whose `produces` is `application/vnd.restact.ui+json` or
+  `Application/VND.restact.UI+json; charset=utf-8`; a `wallMs` of `0`, `1.5` or `"100"`; 257 `calls`; a `calls` route
+  holding `{id}` or `*`; a repeated `calls` route; a function with an `action` edge; an unknown `shadow`; a
+  `maxLateHandlers` of `0`, `1.5`, `1025` or `"16"`; a `handler` that is not a function.
+- A function whose `produces` is the UI media type constructs.
 - A member getter that answers differently on a second read does not change the registered verb.
-- `wallMs: 60000` runs under a 30000 ms limit.
 - `:search` and `{id}:x` construct under strict binding with authentication.
 
 Slice 1, invocation (`nativeInvoke.test.ts`, through `core.invoke` with a stub runner that records its calls):
@@ -795,11 +966,15 @@ Slice 1, invocation (`nativeInvoke.test.ts`, through `core.invoke` with a stub r
 - A VerbStore whose `candidates` throws answers `503` even where a native verb matches.
 - With `owner: "platform"` and `execute: "owner"`, the anonymous principal is refused and a principal whose `sub` is
   `platform` runs it.
+- Under pairwise identity with disclosure off, a native action whose `owner` is the caller's subject:
+  `ctx.objects.setSubject` rejects `403` `forbidden` and the store sees no write, while the caller's own uploaded
+  action, called the same way, writes the subject.
 
 Slice 1, the deadline (`nativeDeadline.test.ts`, with short walls):
 
-- A handler that never settles is answered `504` `timeout` at its wall limit, within a stated tolerance, and the
-  caller's admission slot is free afterwards (a second call at a per-caller limit of 1 is admitted).
+- A handler that never settles, with `wallMs: 200`, is answered `504` `timeout` no earlier than 200 ms and within 450 ms
+  of the call (a tolerance of 250 ms), and the caller's admission slot is free afterwards (a second call at a per-caller
+  limit of 1 is admitted).
 - A handler that resolves after its wall: `504`, and the late bytes reach no response and no idempotency record.
 - A handler that rejects after its wall: `504`, and no unhandled rejection is reported.
 - `ctx.signal` aborts at the wall, and when the request deadline passes; the request deadline's `504` carries its fixed
@@ -807,24 +982,32 @@ Slice 1, the deadline (`nativeDeadline.test.ts`, with short walls):
 - After the `504`, `ctx.objects.set` and `ctx.objects.get` reject and a counting store sees no call, `ctx.compose`
   rejects and runs no child, and `ctx.log` delivers nothing.
 - A `set` on the bound object by a handler that then hangs stores nothing.
+- With `maxLateHandlers: 2` and handlers that ignore their signal: after two `504`s the third call answers `503`
+  `unavailable` with `LATE_FULL`, no `Retry-After` and `restact_verb`; its handler is not called and it takes no
+  admission slot. Once one late handler settles, the next call runs. Another native verb is unaffected.
+- Without the option, 16 late handlers fill the cap and the 17th call is refused.
+- A handler that settles when its signal aborts: 20 calls in sequence, each answered `504`, never reach a cap of 1.
 
 Slice 1, outcomes (`nativeSettle.test.ts`):
 
 - A `Uint8Array` and a subclass of it: `200` with those bytes; changing the returned array after it resolved does not
   change the body.
-- A string, `null`, an `ArrayBuffer` and a number: `500` `internal` with the fixed detail.
+- A `Uint8Array` of exactly `MAX_INPUT` bytes: `200`. One byte longer: `500` `internal` with `NATIVE_TOO_LARGE`, and a
+  `set` the handler made first stores nothing.
+- A string, `null`, an `ArrayBuffer` and a number: `500` `internal` with `NATIVE_FAILED`.
 - `VerbError("conflict", "m")`: `409` `conflict` with detail `m`. `VerbError("out-of-stock", "m")`: `422`
   `out-of-stock`. `VerbError("quota", "m")`, `VerbError("timeout", "m")` and `VerbError("unavailable", "m")`: `422`
   `invalid-input` naming the code, with no `Retry-After`. `VerbError("Bad Code", "m")`: `422` `invalid-input`.
 - `throw new Error("SELECT secret FROM t")`, a synchronous throw, `throw "x"` and `throw undefined`: `500` `internal`
-  with the fixed detail, and the text is in neither the body nor the log sink.
+  with `NATIVE_FAILED`, and the text is in neither the body nor the log sink.
 - A `ctx.objects` refusal (a property ACL's `forbidden`) rethrown unchanged gets its recorded answer; the same code
   rebuilt as a new `VerbError` is settled as the verb's own.
 - A failed `ctx.objects.get` (the store throws) that the handler catches before returning bytes: `503`.
-- `throw ctx.unavailable(5)` through `core.invoke`: `{ ok: false, status: 503, code: "unavailable" }` with the fixed
-  cause in `detail`, and a `set` the handler made first stores nothing.
+- `throw ctx.unavailable(5)` through `core.invoke`: `{ ok: false, status: 503, code: "unavailable" }` with
+  `NATIVE_UNAVAILABLE` and `NOTHING_WRITTEN` in `detail`, and a `set` on the bound object that the handler made first
+  stores nothing.
 - `ctx.unavailable(0)`, `(31)`, `(1.5)`, `(-1)`, `(NaN)`, `(Infinity)`, `("5")` and `(null)` each throw a `TypeError` at
-  the call; a handler that lets it propagate is `500` `internal` with the fixed detail.
+  the call; a handler that lets it propagate is `500` `internal` with `NATIVE_FAILED`.
 - An error from `ctx.unavailable(5)` that the host keeps and a later call's handler throws: `422` `invalid-input` naming
   `unavailable`.
 
@@ -838,6 +1021,15 @@ Slice 1, objects and logs (`nativeObjects.test.ts`):
 - A write outside the request's `Restact-Write-Scope` rejects `403` `forbidden`. A write past `ownerQuota` rejects `429`
   `quota`, and rethrown it answers `429` with its `errors`.
 - `ctx.log` lines reach `core.invoke`'s `onLog` with the frame's route and depth, inside the tree budget.
+- `Promise.all` over three `setAt` calls to other paths: a store that records overlapping `putObject` calls sees none,
+  and the calls arrive in the order they were made.
+- `Promise.all` over two `set` calls on the bound object, each under the store's `maxBytes` and together over it: the
+  second in call order rejects `413` `object-too-large`; a handler that catches it and returns bytes answers `200`, and
+  only the first value is stored.
+- A native action that calls `ctx.objects.setAt` on a path the caller may read but not write, does not await it, and
+  returns bytes: `403` `forbidden`, not `200`, and nothing is stored.
+- A handler that returns while a `setAt` is queued and then calls `ctx.objects.get` from a timer: the `get` rejects with
+  `REVOKED` and the store sees no read for it, and the queued `setAt` still runs.
 
 Slice 1, over HTTP (`nativeHttp.suite.ts`, Hono and Express):
 
@@ -851,18 +1043,23 @@ Slice 1, over HTTP (`nativeHttp.suite.ts`, Hono and Express):
 - Every refusal carries `restact_verb`.
 - An `Idempotency-Key` replay of a native action returns the first answer, and the handler runs once.
 - A native verb at its wall: `504` with the "may have written" detail.
-- A native action that throws `ctx.unavailable(5)`: `503` `unavailable`, `Retry-After: 5`, `restact_verb`, and the
-  detail "a service the verb depends on is unavailable; the verb may have written, so check state before retrying".
-  `ctx.unavailable()` gives `Retry-After: 1`. Under an `Idempotency-Key` the claim is released, and a retry runs the
-  handler again.
+- A native function that throws `ctx.unavailable(5)`: `503` `unavailable`, `Retry-After: 5`, `restact_verb`, and the
+  detail `NATIVE_UNAVAILABLE` joined to `NOTHING_WRITTEN`. `ctx.unavailable()` gives `Retry-After: 1`. Under an
+  `Idempotency-Key` the claim is released, and a retry runs the handler again.
+- A native action that sets its bound object and then throws `ctx.unavailable(5)`: `Retry-After: 5`, and nothing is
+  stored.
+- A native action that calls `setAt` on another path, which writes at the call, and then throws `ctx.unavailable(5)`:
+  `503` with `MAY_HAVE_WRITTEN` and no `Retry-After`.
+- A native action whose `setAtIf` the store answers as a version conflict, and which then throws `ctx.unavailable(5)`:
+  `Retry-After: 5`.
 - A native function whose handler throws `VerbError("quota", "m")` or `VerbError("timeout", "m")`: `422` `invalid-input`
   naming the code, with no `Retry-After`. One whose `ctx.unavailable(31)` call throws: `500`, with no `Retry-After`.
-- For `403`, `404`, `405`, `409`, `422`, `500` and `504`, a native verb's problem document equals, byte for byte, the
-  one a script with the same route and declarations gives for the same outcome.
+- For `403`, `404`, `405`, `409`, `422` and `504`, a native verb's problem document equals, byte for byte, the one a
+  script with the same route and declarations gives for the same outcome.
 
-Slice 1, runtimes (the smoke): on Deno, Bun and workerd, a core with the in-process runner, `trustedVerbs: true` and two
-native functions answers `GET` with the first one's bytes, and answers the second one, whose promise never settles,
-`504`.
+Slice 1, runtimes (the smoke): on Deno, Bun and workerd, a core with the in-process runner, `trustedVerbs: true`, a
+VerbStore with no write methods and two native functions answers `GET` with the first one's bytes, and answers the
+second one, whose promise never settles, `504`.
 
 Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver):
 
@@ -873,24 +1070,35 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   child does not run.
 - A native action composes an uploaded action over an `action` edge; over a `function` edge the same target is `403`
   `forbidden-side-effect`.
-- A native verb that composes itself, and a chain of nine: `508` `composition-cycle`. The 17th call of one native frame:
-  `508`.
-- Two `ctx.compose` calls made together run one after the other: the second child's runner call starts after the first
-  child settles.
+- A native verb that composes itself, and a chain of nine: `508` `composition-cycle`.
+- Seventeen `ctx.compose` calls made together with `Promise.all`: sixteen children run, each child's runner call
+  starting after the previous child settled, and the seventeenth rejects `508`.
+- A native parent that returns bytes without awaiting its `ctx.compose`: the frame answers only after the child has
+  answered, and when the call is refused, the parent's answer is that refusal.
 - A native child that hangs: the parent sees `504` `timeout` at the child's limit and can still return its own bytes.
 - A native parent's child is given a deadline no later than the native frame's end.
+- A native child at its late-handler cap: its parent sees `503` `unavailable` with `LATE_FULL`, and a root that passes
+  it up answers `503` with `MAY_HAVE_WRITTEN` and no `Retry-After`.
+- Under disclosure, a native parent that clears `ctx.principal.claims` and then composes an uploaded function that
+  returns `claim("email")`: the child returns the provider's value.
+- Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns: its
+  `setSubject` is refused `403` `forbidden`.
 - In process (`preempts: false`): a registration with `calls` constructs, every `ctx.compose` call rejects `501`
   `unsupported-feature`, the declared edge included, discovery shows the `callGraph`, and `interfaces` lists no compose.
 - An uploaded action deployed with an edge to a native function records `kind: "function"`; an uploaded function with an
   edge to a native action is `400` `invalid-call-graph`.
-- An uploaded action composes a native function that throws `ctx.unavailable(7)`. The parent sees code `unavailable`
-  with the fixed cause; returning that pair, the root answers `503` `unavailable` with `Retry-After: 7` and the "may
-  have written" clause.
+- An uploaded action composes a native function that throws `ctx.unavailable(7)`, and nothing in the tree writes. The
+  parent sees code `unavailable` with `NATIVE_UNAVAILABLE`; returning that pair, the root answers `503` `unavailable`
+  with `Retry-After: 7` and `NOTHING_WRITTEN`.
+- An uploaded action that calls `setAt` and then passes up its native child's `ctx.unavailable(7)`: `MAY_HAVE_WRITTEN`
+  and no `Retry-After`.
+- A native parent whose native action child returned bytes, or whose uploaded action child committed a write, and which
+  then rethrows a later native child's `ctx.unavailable(7)`: `MAY_HAVE_WRITTEN` and no `Retry-After`.
 - An uploaded action that returns code `unavailable` with the fixed cause when no child raised it: `422` `invalid-input`
   naming the code, with no `Retry-After`.
-- A native parent that rethrows the `ctx.compose` rejection from that child unchanged: `503` with `Retry-After: 7`. An
-  uploaded parent whose two native children raise `ctx.unavailable(3)` and then `ctx.unavailable(9)`, and which passes
-  the refusal up: `Retry-After: 9`.
+- A native parent that rethrows the `ctx.compose` rejection from a native function's `ctx.unavailable(7)` unchanged,
+  with no write in the tree: `503` with `Retry-After: 7`. An uploaded parent whose two native function children raise
+  `ctx.unavailable(3)` and then `ctx.unavailable(9)`, and which passes the refusal up: `Retry-After: 9`.
 - A native child that throws `VerbError("quota", "m")` or `VerbError("timeout", "m")`: its parent sees `422`
   `invalid-input` naming the code, and a root it passes that up to answers `422`, with no `Retry-After`.
 
@@ -899,10 +1107,12 @@ Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases 
 - A native verb, and a script deployed on another core with the same route, kind, `produces`, `description`, `wall_ms`,
   `calls`, owner and policy, give equal discovery entries and equal `meta`, apart from `ownedByCaller` when the caller
   is the owner.
-- A stored header at a native key is not listed. A native verb with `read: "owner"` and `execute: "owner"` is listed to
-  its owner subject and to no one else.
-- `GET …:verb/policy` shows `write: []`. `GET …:verb/code` is `404` to a caller who may read the verb and `403` to one
-  who may not.
+- `wallMs: 60000`: the discovery entry and `meta` show `capabilities.maxDurationSeconds: 30`.
+- A native function that produces the UI media type is listed with `role: "view"`.
+- A stored header at a native key is not listed. A native verb with `execute: "owner"` and no `read` is listed to its
+  owner subject and to no one else, and its `GET …:verb/policy` shows `read` equal to `execute`.
+- `GET …:verb/policy` shows `write: []`. `GET …:verb/code` is `404` with `NATIVE_NO_CODE` to a caller who may read the
+  verb and `403` to one who may not.
 - A core with `nativeVerbs: []` serves the same discovery document, byte for byte, as a core without the option.
 - MCP `list_verbs` lists the native verb, `invoke_verb` runs it, and its refusal is a tool error tagged as HTTP's is.
 
@@ -910,14 +1120,14 @@ Slice 2, writes, shadowing and the cascade (`nativeHttp.suite.ts`, and `nativeDa
 counts):
 
 - `POST /v1/modules?verb=<key>`, `PUT …/code`, `DELETE …/code` and `PUT …/policy` at a native key: `403` `forbidden`
-  signed in, the operator at root scope included; `401` anonymous on a server with authentication; the VerbStore sees no
-  `get`, `put` or `delete`; and a body over the cap is still answered `403`, unread.
+  with `NATIVE_KEY` signed in, the operator at root scope included; `401` anonymous on a server with authentication; the
+  VerbStore sees no `get`, `put` or `delete`; and a body over the cap is still answered `403`, unread.
 - At a root-scope native key, a signed-in caller who is not the operator gets the root-scope rule's `403` detail, not
   the native one.
-- With `shadow: "deny"` on `users/{id}/timeline:rank`: a deploy at `users/alice/timeline:rank` is `403`, at
-  `users/{id}/timeline/x:rank` `403`, at `users/{id}:rank` admitted, and at `posts/{id}/timeline:rank` admitted; `PUT
-  …/code` answers the same; a stored shadow that predates the registration can be deleted, and its replacement is
-  refused.
+- With `shadow: "deny"` on `users/{id}/timeline:rank`: a deploy at `users/alice/timeline:rank` is `403` with
+  `NATIVE_SHADOW`, at `users/{id}/timeline/x:rank` `403`, at `users/{id}:rank` admitted, and at
+  `posts/{id}/timeline:rank` admitted; `PUT …/code` answers the same; a stored shadow that predates the registration can
+  be deleted, and its replacement is refused.
 - With `shadow: "allow"`, under strict binding: the owner of `users/alice/timeline` deploys `users/alice/timeline:rank`
   (`201`); `GET users/alice/timeline:rank` runs the script and `GET users/bob/timeline:rank` the native default; a
   caller who does not own the anchor is refused by binding as today.
@@ -930,20 +1140,23 @@ Two implementer dispatches of about 150 turns each, on one branch, merged as one
 at native keys and shadowing uploads, which section 10's default refuses, so the option ships with slice 2. Each slice
 starts with test-engineer writing its tests above, failing.
 
-1. Registration, resolution, the invoke branch, the deadline and outcomes: sections 1 to 6, `ctx.unavailable` at a root
-   (ruling C3), and the own chain of section 12. Files: `packages/core/src/native.ts` (new: the option check, the
-   registry and its path matching, the native record, the context, `VerbError`, the call and its race),
-   `packages/core/src/types.ts`, `packages/core/src/core.ts`, `packages/core/src/invoke.ts` (`resolve`, `frameBody`),
-   `packages/core/src/settle.ts` (the retry hint on a recorded refusal), `packages/core/src/texts.ts` (the fixed cause,
-   and `clientAnswer` sending a recorded hint), `packages/core/src/index.ts`, and `packages/core/src/objects.ts` for the
-   context field. In this slice `ctx.compose` rejects `501` `unsupported-feature` everywhere. Tests: the slice 1 lists,
-   and the runtime smoke.
+1. Registration, resolution, the invoke branch, the context's queue, the deadline, the late-handler cap and outcomes
+   with the output cap: sections 1 to 6, `ctx.unavailable` at a root with the tree's write count (ruling C3), and the
+   own chain of section 12. Files: `packages/core/src/native.ts` (new: the option check, the registry and its path
+   matching, the native record, the context and its queue, `VerbError`, the late-handler count, the call and its race),
+   `packages/core/src/types.ts`, `packages/core/src/core.ts`, `packages/core/src/invoke.ts` (`resolve`, `frameBody`, the
+   write count on `Place`), `packages/core/src/objectImport.ts` (`put` feeding the tree's count),
+   `packages/core/src/settle.ts` (the retry hint on a recorded refusal), `packages/core/src/texts.ts` (the fixed texts
+   section "Consequences" names, and `clientAnswer` sending a recorded hint while the tree's count is 0),
+   `packages/core/src/index.ts`, and `packages/core/src/objects.ts` for the context field. In this slice `ctx.compose`
+   rejects `501` `unsupported-feature` everywhere, after its turn in the queue. Tests: the slice 1 lists, and the
+   runtime smoke.
 2. Composition, discovery and MCP, writes at a native key, shadowing and the strict cascade: sections 7 to 11, and a
    handler's `503` passed up through a composed call (section 6). Files: `packages/core/src/invoke.ts` (`composeImport`
-   for a native parent, the queue, and the hint copied from a native child's answer), `packages/core/src/native.ts`,
-   `packages/core/src/verbs.ts` (`verbEntries`, `read`, `modules`, `verbPath`, `register`, the `calls` kind lookup),
-   `packages/core/src/verbList.ts` (native headers merged into a listing), `packages/core/src/objects.ts`
-   (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the statement of
-   section "Spec escalation"). Tests: the slice 2 lists.
+   for a native parent, and the hint copied from a native child's answer), `packages/core/src/native.ts`,
+   `packages/core/src/verbs.ts` (`verbEntries`, `read`, `modules`, `verbPath`, `register`, the `calls` kind lookup at
+   verbs.ts:1219-1220), `packages/core/src/verbList.ts` (native headers merged into a listing),
+   `packages/core/src/objects.ts` (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md`
+   (section 12, and the statement of section "Spec escalation"). Tests: the slice 2 lists.
 
-Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023 and 0027.
+Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021 and 0027.

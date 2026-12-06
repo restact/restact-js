@@ -282,13 +282,14 @@ export function helperChild(
   kill: (pid: number, signal: string) => void,
 ): HelperChild {
   const { pid, stdin, stdout, stderr } = proc;
+  // A write to an ended or destroyed stdin does not throw: Node emits 'error' on the stream, and with no listener that is an
+  // uncaught exception in the host. The kill's reply wait then ends with the helper's exit and becomes the kill's refusal.
+  // The listener comes before the start check, so a helper that did not start leaves none unhandled.
+  stdin?.on("error", () => {});
   if (pid === undefined || stdin === null || stdout === null || stderr === null) {
     throw new Error("restact: the helper did not start");
   }
   const group: number = pid;
-  // A write to an ended or destroyed stdin does not throw: Node emits 'error' on the stream, and with no listener that is an
-  // uncaught exception in the host. The kill's reply wait then ends with the helper's exit and becomes the kill's refusal.
-  stdin.on("error", () => {});
   // The first line only, cut at the bound; stderr is still drained after it so the child never blocks on a full pipe.
   let errLine = "";
   let errDone = false;
@@ -650,11 +651,15 @@ export async function endUid(
     () => undefined,
   );
   let left: number | undefined;
+  let fellBack: boolean | undefined;
   // The id counts as clear only from a scan begun after the kill answered ok: a fork chain can outrun a scan taken before
   // the helper's kill(-1) runs, and none outruns one taken after it. A refusal, a throw or no answer by the deadline leaves
   // it unset, so the end fails after the group SIGKILL, whatever /proc shows; the answer alone passes nothing, the scan does.
   const clearBy = async (): Promise<number | undefined> => {
     const ok = await withinOrUndefined(answered, deadline - Date.now());
+    // A refusal or a rejected kill means the helper's sweep did not run: the group SIGKILL goes at once (ADR 0024 section 8).
+    // No answer by the deadline keeps the 1 s path.
+    if (ok === false) fellBack = c.spawned.killGroup();
     if (ok !== true) {
       await sleepMs(Math.max(0, deadline - Date.now()));
       return undefined;
@@ -675,7 +680,7 @@ export async function endUid(
   const late =
     exitedByDeadline === undefined || goneAtMs === undefined || uidClearAtMs === undefined;
   // True only when the group SIGKILL was sent: a canary already reaped is not signalled.
-  const fallback = late ? c.spawned.killGroup() : false;
+  const fallback = fellBack ?? (late ? c.spawned.killGroup() : false);
   const exitedAtMs = exitedByDeadline ?? (await withinOrUndefined(exitSeen, END_EXIT_GRACE_MS));
   const refusal = judgeEnd({
     killedAtMs,

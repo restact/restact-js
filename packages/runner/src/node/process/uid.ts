@@ -162,6 +162,8 @@ export type HelperChild = Readonly<{
   exited: Promise<HelperExit>;
   /** Signals the child's process group. */
   kill(signal: string): void;
+  /** The first line of the child's stderr read so far, at most STDERR_BYTES bytes, or undefined when there is none. */
+  stderrLine?(): string | undefined;
 }>;
 
 export type HelperIo = Readonly<{
@@ -176,21 +178,29 @@ export type StartHelperOptions = Readonly<{
   range: { uidBase: number; slots: number };
   id: string;
   helloMs?: number;
-  /** The wait for one reply, and for the end and exit of a close, in ms. */
+  /** The wait for one reply, and the base of the close's bound (CLOSE_SLOT_MS more for each slot), in ms. */
   replyMs?: number;
 }>;
 
 const HELLO_MS = 10_000;
-// A reply to a kill line, and the end and exit after a close: the helper ends the processes of at most 1024 slots one
-// kill each, a few milliseconds apiece, so 10 s covers the largest range.
+// A reply to one kill line.
 const REPLY_MS = 10_000;
+/**
+ * The close's wait adds this much for each slot: the helper sweeps every slot with one kill, and one kill measured 5 to
+ * 6 ms (#247), doubled. A close that reaches the bound ends the helper's group; the slots not yet swept keep their
+ * processes until a new helper clears the range or the container ends.
+ */
+export const CLOSE_SLOT_MS = 10;
+// The first line of the helper's stderr is kept to this many bytes.
+const STDERR_BYTES = 256;
 // The helper's lines are at most a few words; a reader holds this many bytes of one line and this many lines.
 const LINE_BYTES = 129;
 const QUEUE_LINES = 64;
 
-const helperStart = (status: string, step: string): Refusal => ({
+const helperStart = (status: string, step: string, raw?: string): Refusal => ({
   code: "helper-start",
   values: { status, step },
+  ...(raw === undefined || raw === "" ? {} : { raw }),
 });
 
 const exitStatus = (x: HelperExit): string =>
@@ -272,7 +282,19 @@ export function helperChild(
     throw new Error("restact: the helper did not start");
   }
   const group: number = pid;
-  stderr.resume();
+  // The first line only, cut at the bound; stderr is still drained after it so the child never blocks on a full pipe.
+  let errLine = "";
+  let errDone = false;
+  stderr.on("data", (chunk: Buffer) => {
+    if (errDone) return;
+    errLine += chunk.subarray(0, STDERR_BYTES + 1 - errLine.length).toString("latin1");
+    const at = errLine.indexOf("\n");
+    if (at >= 0) errLine = errLine.slice(0, at);
+    if (at >= 0 || errLine.length >= STDERR_BYTES) {
+      errLine = errLine.slice(0, STDERR_BYTES);
+      errDone = true;
+    }
+  });
   let gone = false;
   const queue = lineQueue(() => {
     signalGroup("SIGKILL");
@@ -316,6 +338,7 @@ export function helperChild(
     lines: queue.lines,
     exited,
     kill: signalGroup,
+    stderrLine: () => (errLine === "" ? undefined : errLine),
   };
 }
 
@@ -414,8 +437,8 @@ export async function startHelper(
   io: HelperIo = realHelperIo(),
 ): Promise<Helper | Refusal> {
   const { slots } = o.range;
-  if (!Number.isSafeInteger(slots) || slots < 0 || slots > MAX_RANGE_SLOTS) {
-    throw new TypeError("restact: slots is a whole number from 0 to " + MAX_RANGE_SLOTS);
+  if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_RANGE_SLOTS) {
+    throw new TypeError("restact: slots is a whole number from 1 to " + MAX_RANGE_SLOTS);
   }
   const spare = o.range.uidBase + slots;
   const replyMs = o.replyMs ?? REPLY_MS;
@@ -439,16 +462,20 @@ export async function startHelper(
   };
   const exitedWith = async (step: string): Promise<Refusal> => {
     const x = await within(child.exited, 1000);
-    return ended(helperStart(x === TIMED_OUT ? "no exit" : exitStatus(x), step));
+    return ended(
+      helperStart(x === TIMED_OUT ? "no exit" : exitStatus(x), step, child.stderrLine?.()),
+    );
   };
 
   const first = await next(o.helloMs ?? HELLO_MS);
-  if (first === TIMED_OUT) return ended(helperStart("timeout", "hello"));
+  if (first === TIMED_OUT) return ended(helperStart("timeout", "hello", child.stderrLine?.()));
   if (first === undefined) return exitedWith("hello");
   const said = parseHelperLine(first);
   // The helper's own reason (a refuse says why) is the status; any other first line is not a hello.
-  if (said?.k === "refuse") return ended(helperStart("refuse " + said.why, "hello"));
-  if (said?.k !== "hello") return ended(helperStart("not hello", "hello"));
+  if (said?.k === "refuse") {
+    return ended(helperStart("refuse " + said.why, "hello", child.stderrLine?.()));
+  }
+  if (said?.k !== "hello") return ended(helperStart("not hello", "hello", child.stderrLine?.()));
 
   // The start time is read on both sides of the status: a pid that was reused between the two reads is not the helper
   // whose ids were judged, and no kill line goes to it.
@@ -483,6 +510,8 @@ export async function startHelper(
     return x === TIMED_OUT ? ended(r) : r;
   };
   let closing: Promise<{ ok: true } | Refusal> | undefined;
+  let closed = false;
+  const closeMs = replyMs + slots * CLOSE_SLOT_MS;
 
   return {
     pid: child.pid,
@@ -494,7 +523,7 @@ export async function startHelper(
         throw new TypeError("restact: the slot is a whole number from 0");
       }
       return serial(async () => {
-        if (broken !== undefined) return helperStart("ended", "kill");
+        if (broken !== undefined || closed) return helperStart("ended", "kill");
         child.stdin.write(String(slot) + "\n");
         const reply = await next(replyMs);
         if (reply === TIMED_OUT) return fail(helperStart("timeout", "kill"));
@@ -512,10 +541,20 @@ export async function startHelper(
       closing ??= serial(async (): Promise<{ ok: true } | Refusal> => {
         if (broken !== undefined) return broken;
         child.stdin.end();
-        const reply = await next(replyMs);
+        // One bound for the end line and the exit together.
+        const until = Date.now() + closeMs;
+        const reply = await next(closeMs);
         const line = typeof reply === "string" ? parseHelperLine(reply) : undefined;
-        const x = line?.k === "end" ? await within(child.exited, replyMs) : TIMED_OUT;
-        if (x !== TIMED_OUT && x.code === 0 && x.signal === null) return { ok: true } as const;
+        // A refuse line is followed by the helper's own exit 2: its reason is kept, as at a kill.
+        if (line?.k === "refuse") return refused(helperStart("refuse " + line.why, "close"));
+        const x =
+          line?.k === "end"
+            ? await within(child.exited, Math.max(0, until - Date.now()))
+            : TIMED_OUT;
+        if (x !== TIMED_OUT && x.code === 0 && x.signal === null) {
+          closed = true;
+          return { ok: true } as const;
+        }
         const status =
           line?.k === "end"
             ? x === TIMED_OUT

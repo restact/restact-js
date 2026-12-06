@@ -577,6 +577,13 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
           "); the processes of the slot it was ending, or of its slots, may still run"
         );
       }
+      // The pid read twice gave two start times: the pid names another process than the one the host started.
+      if (step === "start-time" && scalar(v, "status") === "changed") {
+        return (
+          "the uid preset's helper said hello and its pid names another process than the one the host started (its start time changed) at the step " +
+          val(v, "step")
+        );
+      }
       if (step === "status" || step === "start-time") {
         return (
           "the uid preset's helper said hello and the host's read of its /proc entry failed (" +
@@ -596,6 +603,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       const step = scalar(v, "step");
       if (step === "kill" || step === "close") {
         return "restart the container, not the host process, so that no process of the range is left, and report this text if it recurs";
+      }
+      if (step === "start-time" && scalar(v, "status") === "changed") {
+        return "start the host again, and report this text if it repeats";
       }
       if (step === "status" || step === "start-time") {
         return "check that the host's /proc shows the host's own children to it (hidepid, a /proc of another namespace), and report this text if it does";

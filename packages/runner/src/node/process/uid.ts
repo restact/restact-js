@@ -659,7 +659,10 @@ export async function endUid(
     const ok = await withinOrUndefined(answered, deadline - Date.now());
     // A refusal or a rejected kill means the helper's sweep did not run: the group SIGKILL goes at once (ADR 0024 section 8).
     // No answer by the deadline keeps the 1 s path.
-    if (ok === false) fellBack = c.spawned.killGroup();
+    if (ok === false) {
+      fellBack = c.spawned.killGroup();
+      return undefined;
+    }
     if (ok !== true) {
       await sleepMs(Math.max(0, deadline - Date.now()));
       return undefined;

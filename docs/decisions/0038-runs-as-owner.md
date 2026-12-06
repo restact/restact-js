@@ -3,7 +3,7 @@
 Status: Accepted, 2026-12-05, for #503. It amends ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 where they
 say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byrd ruled the recommended option for each
 choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.
-restact-js builds to that text; the spec changes are still to be filed in stackumi/restact.
+restact-js builds to that text; the spec changes are stackumi/restact#263 (S1) and stackumi/restact#264 (S2).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0037, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), stackumi/restact#159 and stackumi/restact#155

@@ -38,6 +38,7 @@ import {
   MAY_HAVE_WRITTEN,
   NOT_STARTED,
   NOTHING_RAN,
+  RUNS_AS_CANNOT,
   RUNS_AS_HELD,
   RUNS_AS_TOKEN,
   retryAfterSeconds,
@@ -184,6 +185,8 @@ type Place = {
   ancestors: readonly string[];
   ids: PairwiseCache;
   own: boolean;
+  // The request's subject, which no switch changes: the executor context names it at every frame (ADR 0038 section 10).
+  by: string | null;
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
 };
@@ -286,6 +289,7 @@ function composeImport(
           ancestors: [...at.ancestors, key],
           ids: at.ids,
           own: at.own,
+          by: at.by,
           ...(at.cell ? { cell: at.cell } : {}),
         },
         admit: () =>
@@ -494,6 +498,16 @@ async function runFrame(
   }
 }
 
+// The attenuated principal a verb that runs as its owner holds (ADR 0038 section 5). It carries no full-authority mark.
+const ownerPrincipal = (sub: string): Principal =>
+  Object.freeze({
+    sub,
+    roles: Object.freeze([]),
+    groups: Object.freeze([]),
+    scopes: Object.freeze([]),
+    claims: new Map<string, string>(),
+  });
+
 async function frameBody(
   ctx: VerbsCtx,
   route: Route,
@@ -565,12 +579,16 @@ async function frameBody(
   // and is classified before the HTTP and verify holds, which would otherwise read a throw as gated.
   let decls: Record<string, unknown>;
   let optedIn: boolean;
+  let runsAs: unknown;
+  let runsAsBy: unknown;
   try {
     const d: unknown = rec.declarations;
     if (typeof d !== "object" || d === null || Array.isArray(d)) return problem(500, "internal");
     decls = d as Record<string, unknown>;
     void decls.httpVerb;
-    optedIn = decls.runsAs !== undefined;
+    runsAs = decls.runsAs;
+    optedIn = runsAs !== undefined;
+    if (optedIn) runsAsBy = decls.runsAsBy;
   } catch {
     return unavailable(ctx.dl);
   }
@@ -596,6 +614,14 @@ async function frameBody(
   // may not run the verb learns nothing of it (ADR 0038 section 1).
   if (optedIn && !ctx.features.includes(RUNS_AS_TOKEN)) {
     return problem(501, "unsupported-feature", {}, { detail: RUNS_AS_HELD });
+  }
+  // A record this core did not write, or one another writer changed so its owner is not who opted in, never runs as
+  // that owner (ADR 0038 section 3).
+  if (optedIn) {
+    if (runsAs !== "owner") return problem(500, "internal");
+    if (typeof rec.owner !== "string" || runsAsBy !== rec.owner) {
+      return problem(503, "unavailable", {}, { detail: RUNS_AS_CANNOT });
+    }
   }
   // The entry gate: a composed call and core.invoke are no delivery (ADR 0032 section 8).
   if (gated && !o.hook) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
@@ -671,6 +697,9 @@ async function frameBody(
     }
     slot = hold.slot = s;
   }
+  // The frame runs as its verb's owner with nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
+  // The execute check above already ran against the incoming principal. A delivery below still runs as anonymous.
+  if (optedIn) p = ownerPrincipal(rec.owner as string);
   // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run as anonymous on the
   // verified bytes. The MCP facet carries no request, so its call stops at step 4 with the fields it lacks.
   let verified: Uint8Array | undefined;
@@ -709,6 +738,7 @@ async function frameBody(
     ancestors: [key],
     ids: new Map(),
     own: true,
+    by: caller.sub,
     ...(cell ? { cell } : {}),
   };
   // Every frame runs as the caller, so a frame runs as its verb's owner exactly when the caller owns that verb. A
@@ -745,8 +775,16 @@ async function frameBody(
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
   // every frame but the HTTP root never reach it, so a key there is ignored.
-  if (o.idem && ctx.idempotency && o.request && !gated && p.sub !== null) {
-    const c = await claimKey(ctx.idempotency, ctx.dl, p.sub, routeKey(route), o.request, input);
+  // Scoped to the request's principal: the owner's subject would replay one caller's result to another (P l.809-821).
+  if (o.idem && ctx.idempotency && o.request && !gated && caller.sub !== null) {
+    const c = await claimKey(
+      ctx.idempotency,
+      ctx.dl,
+      caller.sub,
+      routeKey(route),
+      o.request,
+      input,
+    );
     if (c !== undefined) {
       if ("held" in c) o.idem.held = c.held;
       else {
@@ -810,7 +848,8 @@ async function frameBody(
       route: frame.route,
       depth: at.depth,
       owner: rec.owner,
-      caller: p.sub,
+      caller: at.by,
+      ...(optedIn ? { runsAs: "owner" as const } : {}),
     });
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(

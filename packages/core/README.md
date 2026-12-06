@@ -888,7 +888,7 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 ### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`, `compose`, `object`, where `composition` is advertised `calls`, and with `runsAsOwner` `runs_as` (see [Runs as owner](#runs-as-owner)).
+`description` (at most 4096 characters), `lang`, `compose`, `object`, where `composition` is advertised `calls`, and, with `runsAsOwner`, `runs_as` (see [Runs as owner](#runs-as-owner)).
 Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
 `http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
@@ -1530,8 +1530,9 @@ kept. In order:
    follows the same rule and keeps both members; `PUT …:verb/policy` is the owner's already and keeps them.
 3. With `webhooks`, `verify=none` on a verb whose stored record runs as its owner needs `runs_as` in the request.
    Without it the deployment is `400` naming `runs_as`.
-4. A deployment that leaves a record running as its owner with an `execute` policy that admits the anonymous principal
-   carries the warning "anyone may run this verb as its owner" in `warnings`. `exec=owner` avoids it.
+
+A deployment that leaves a record running as its owner with an `execute` policy that admits the anonymous principal
+carries the warning "anyone may run this verb as its owner" in `warnings`. `exec=owner` avoids it.
 
 Discovery, `meta` and `list_verbs` show `runsAs: "owner"` on such a verb and never `runsAsBy`. A verb that runs as
 its caller has no `runsAs` member.
@@ -1540,6 +1541,24 @@ Without the option, a stored record that carries `runsAs` is held. A caller that
 `unsupported-feature` with the detail "the stored verb needs runs-as-owner, which this server does not run", and one
 it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`. `DELETE` still
 removes it.
+
+### What a call of such a verb does
+
+The `execute` policy is evaluated against the real caller. After that the frame runs as the owner's attenuated
+principal: the owner's subject with no roles, groups, scopes or claims. Reads, writes and object ACLs are judged for
+that principal, and an object the frame creates at a free path records the owner as its `$owner`. The identity import
+shows the owner's view (its pairwise identifier, not anonymous, no roles, scopes, groups or claims), and `setSubject`
+writes the owner's subject. This holds for an HTTP root, `invoke_verb` and `core.invoke`.
+
+Admission, the `Idempotency-Key` scope and the executor context stay with the real caller: the call is admitted
+against the caller's key, the key is claimed under the caller's subject, and `core.executorContext` reports the
+caller with `runsAs: "owner"`. A composed child is checked against the calling frame's principal, then switches itself
+if it runs as its own owner. A child that runs as its owner below a frame of another owner is off the own chain, so its
+`setSubject` needs consent.
+
+A stored record whose `runsAsBy` is not its owner, or whose owner is null, is `503` `unavailable` with the detail
+"this verb cannot run as its owner now", and nothing runs. A `runsAs` value other than `owner` is `500`. Without the
+option, `meta` of a held record omits `runsAs`.
 
 ## Webhook verification
 
@@ -1910,8 +1929,8 @@ verb gets the same bound and the same write rule as HTTP. A call that runs out o
 
 The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUID()`) in the call options of
 `invoke`, `validate`, `compile` and the component driver's `invoke`. The runner's `onEvent` events carry it, and
-`core.executorContext(id)` maps it back to `{ route, depth, owner, caller }`: the verb's route (`a/b:v`), its depth in
-the composition tree (0 for the root), the verb's owner and the caller's subject, or `undefined` for an id the core does
+`core.executorContext(id)` maps it back to `{ route, depth, owner, caller, runsAs? }`: the verb's route (`a/b:v`), its depth in
+the composition tree (0 for the root), the verb's owner, the request's subject (the real caller, also in a frame that runs as its owner) and `runsAs: "owner"` for such a frame, or `undefined` for an id the core does
 not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
 component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
 

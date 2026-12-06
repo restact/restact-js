@@ -34,6 +34,7 @@ export const RUNS_AS_OWNER_ONLY = "this verb runs as its owner; only its owner m
 export const RUNS_AS_CLEARS_GATE =
   "state runs_as when clearing verify on a verb that runs as its owner";
 export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
+export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";
 
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;

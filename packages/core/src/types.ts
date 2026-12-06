@@ -432,7 +432,7 @@ export type CoreOptions<H = unknown> = {
   idempotency?: IdempotencyOptions;
   // ADR 0038: true advertises `runs-as-owner` and recognizes the `runs_as` deploy parameter, so any principal that may
   // deploy may lend its own authority to its code and to every caller that code's `execute` policy admits. Absent or
-  // false, a stored record that carries the opt-in is held (501). Anything else than a boolean throws.
+  // false, a stored record that carries the opt-in is held (501). Anything other than a boolean throws.
   runsAsOwner?: boolean;
   // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
   // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the

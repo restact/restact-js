@@ -268,6 +268,8 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     "requiresFeatures",
     "runsAsBy",
   ];
+  // A held record's opt-in is hidden where the token is off, as httpVerb and verify are.
+  if (!ctx.features.includes(RUNS_AS_TOKEN)) taken.push("runsAs");
   const rest = Object.fromEntries(
     Object.keys(h.declarations)
       .filter((k) => !taken.includes(k))

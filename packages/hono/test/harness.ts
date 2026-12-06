@@ -34,7 +34,7 @@ export function rig(
   mount: "base" | "all" = "base",
   mcp = false,
   // Core options the rig does not set itself, such as `requestTimeoutMs` (#240).
-  extra: { requestTimeoutMs?: number } = {},
+  extra: { requestTimeoutMs?: number; admission?: unknown } = {},
 ) {
   const m = memoryStore();
   const hosts: unknown[] = [];
@@ -56,7 +56,7 @@ export function rig(
     artifacts: m.artifacts,
     principal,
     ...(mcp ? { mcp: true } : {}),
-    ...extra,
+    ...(extra as object),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean }[] = [];
   const core: Core = {

@@ -1,3 +1,4 @@
+import type { AdmissionOptions } from "./admit.ts";
 import type { ExecutorContext } from "./executors.ts";
 
 export type { ExecutorContext };
@@ -138,6 +139,15 @@ export interface ArtifactStore {
   put(key: string, bytes: Uint8Array, opts?: CallOpts): MaybePromise<void>;
 }
 
+// ADR 0032: the options of webhook verification and the record the audit hook gets.
+export type WebhookAudit = { route: string; scheme: string; reason: string };
+export type WebhooksOptions = {
+  ledger: RequestLedger;
+  maxBytes?: number;
+  deliveriesPerDay?: number;
+  caps?: Partial<LedgerCaps>;
+  audit?: (record: WebhookAudit) => void;
+};
 // ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a
 // ledger reads no clock.
 export type LedgerKind = "idempotency" | "webhook";
@@ -178,16 +188,21 @@ export interface RequestLedger {
   // The largest result, counted as maxResultBytes counts it, that one entry can store; createCore refuses a larger
   // maxResultBytes. Absent: the ledger sets no bound of its own.
   readonly maxResultBytes?: number;
-  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
+  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent. A claim with
+  // reserveBytes 0 is decided by the count caps alone, so a caller that stores a result must reserve for it.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
-  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result
-  // larger than the claim's reserveBytes can take the owner and the total past their byte caps; the caller bounds it.
+  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false
+  // otherwise. A result larger than the claim's reserveBytes can take the owner past its byte cap;
+  // the caller bounds it. A result that would take the stored total past caps.totalBytes is not
+  // stored: accept removes the claim and answers false (ADR 0029 section 5). A result-less accept
+  // stores nothing and is not judged by the total.
   accept(
     kind: LedgerKind,
     scope: string,
     holder: string,
     now: number,
     retainUntil: number,
+    caps: LedgerCaps,
     result?: LedgerReplay,
     opts?: CallOpts,
   ): MaybePromise<boolean>;
@@ -401,6 +416,9 @@ export type CoreOptions<H = unknown> = {
   dataProperties?: readonly DataProperty[];
   // ADR 0017: absent or false, `mcp-facet` is neither advertised nor served. maxRequestBytes defaults to 4 MiB.
   mcp?: boolean | { maxRequestBytes?: number };
+  // ADR 0036: how many verb calls and bytes each caller, the anonymous bucket and the server may hold at once. On by
+  // default; `false` turns it off. A member left out takes its default.
+  admission?: AdmissionOptions | false;
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
   // ADR 0025: the operator's ceiling over what a verb may be granted. A member is "allow", the default, or "deny", which
@@ -412,6 +430,10 @@ export type CoreOptions<H = unknown> = {
   // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
   // 65536 entries and 256 MiB in total.
   idempotency?: IdempotencyOptions;
+  // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
+  // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
+  // default); deliveriesPerDay a safe integer from 1 (default 65536).
+  webhooks?: WebhooksOptions;
   // ADR 0027: whether a verb definition needs an existing object it is bound to. Absent: "strict" when the provider is
   // configured, "implicit" otherwise. "strict" needs a store pair with putBound, anchors, anchored and (with
   // authentication) foreignBelow; "implicit" with authentication lets any deployer bind a verb above another

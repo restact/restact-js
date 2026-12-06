@@ -27,6 +27,23 @@ sqlLedgerSuite({
     return (dbs.get(p) as DatabaseSync).prepare(sql).all() as Record<string, unknown>[];
   },
   open: async (p, opts) => sqliteStore(dbs.get(p) as DatabaseSync, { prefix: p, ...opts }),
+  openRecorded: async (p, sql) => {
+    const { schema, sqliteDialect } = await import("../src/index.ts");
+    for (const s of schema(sqliteDialect, { prefix: p })) (dbs.get(p) as DatabaseSync).exec(s);
+    const inner = driverFor(dbs.get(p) as DatabaseSync, "async");
+    const driver = {
+      ...inner,
+      all: (s: string, q: readonly unknown[]) => {
+        sql.push(s);
+        return inner.all(s, q);
+      },
+      run: (s: string, q: readonly unknown[]) => {
+        sql.push(s);
+        return inner.run(s, q);
+      },
+    };
+    return sqlStore(driver, sqliteDialect, { prefix: p });
+  },
   // sqliteStore runs the schema on construction, so this builds the store over the driver alone; async, because a sync driver checks the schema at construction.
   openInstalled: async (p) =>
     sqlStore(driverFor(dbs.get(p) as DatabaseSync, "async"), sqliteDialect, { prefix: p }),

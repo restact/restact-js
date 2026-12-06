@@ -1039,12 +1039,15 @@ export function idempotencySuite(a: Adapter) {
         assert.ok(c, "claimed");
         assert.equal(c.retainUntil - c.now, 86_400_000);
         assert.equal(c.reserveBytes, 1_048_576);
-        assert.deepEqual(c.caps, {
+        const caps = {
           ownerCount: 1024,
           ownerBytes: 16 * 1024 * 1024,
           totalCount: 65_536,
           totalBytes: 256 * 1024 * 1024,
-        });
+        };
+        assert.deepEqual(c.caps, caps);
+        await rec.until(() => rec.accepts.length >= 1, 5000, "the accept");
+        assert.deepEqual(rec.accepts[0]?.caps, caps, "the accept is judged by the same caps");
       } finally {
         await r.close();
       }

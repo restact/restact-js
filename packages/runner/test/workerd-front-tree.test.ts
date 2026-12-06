@@ -8,9 +8,11 @@ import { test } from "node:test";
 import { parseTree } from "../src/workerd/slots.ts";
 import {
   type AdmitArg,
+  BUSY,
   deferred,
   errOf,
   type Fake,
+  GRANT,
   IN,
   isErr,
   mk,
@@ -311,12 +313,43 @@ test("on an advancing clock validate and compile with an identified tree are adm
   }
 });
 
-test("on an advancing clock a validate with no tree uses the anonymous deploy slots at L2", async () => {
+test("on an advancing clock a validate with no tree uses the anonymous invoke slots at L2", async () => {
   const { driver, fake } = await mk();
   for (let i = 0; i < 80; i++) assert.equal((await driver.validate(SRC)).ok, true);
   const admits = fake.ops("tryAdmit");
   assert.ok(admits.length > 0, "no tryAdmit reached the namespace");
   const slots = [...new Set(admits.map((a) => a.slot))].sort();
-  assert.deepEqual(slots, ["anon:L2:d0", "anon:L2:d1", "anon:L2:d2", "anon:L2:d3"]);
+  assert.deepEqual(slots, ["anon:L2:0", "anon:L2:1", "anon:L2:2", "anon:L2:3"]);
   for (const a of admits) assert.equal((a.arg as AdmitArg).level, "L2");
+});
+
+test("a no-tree compile uses the anonymous invoke slots at L2", async () => {
+  const { driver, fake } = await mk();
+  for (let i = 0; i < 80; i++) {
+    await driver.wasmVerbs.compile(new Uint8Array(8), { recompile: false });
+  }
+  const slots = [...new Set(fake.ops("tryAdmit").map((a) => a.slot))].sort();
+  assert.deepEqual(slots, ["anon:L2:0", "anon:L2:1", "anon:L2:2", "anon:L2:3"]);
+});
+
+test("with every anonymous invoke slot held, a no-tree validate queues while an anon-tree validate is admitted at once on a d slot", async () => {
+  const queued = deferred<unknown>();
+  const { driver, fake } = await mk({
+    tryAdmit: (slot) => (/:d\d+$/.test(slot) ? GRANT : BUSY),
+    admit: (slot) => (/:d\d+$/.test(slot) ? GRANT : queued.promise),
+  });
+  const withTree = await driver.validate(SRC, { tree: { token: "t" } });
+  assert.equal(withTree.ok, true, JSON.stringify(withTree));
+  assert.equal(fake.ops("admit").length, 0, "the anon-tree validate queued");
+  let done = false;
+  const bare = driver.validate(SRC).then((o) => {
+    done = true;
+    return o;
+  });
+  await until(() => fake.ops("admit").length === 1, "the no-tree validate's queued admit", 500);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(done, false, "the no-tree validate was admitted while the invoke slots were held");
+  assert.match(fake.ops("admit")[0]?.slot ?? "", /^anon:L\d:\d+$/);
+  queued.resolve(GRANT);
+  assert.equal((await bare).ok, true);
 });

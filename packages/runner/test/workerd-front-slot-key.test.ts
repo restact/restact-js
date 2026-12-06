@@ -256,12 +256,23 @@ for (const [verb, as] of [
     for (const a of rig.fake.ops("tryAdmit")) assert.equal((a.arg as AdmitArg).level, "L1");
   });
 
-  test(`${verb} with no tree, an anon tree or a token alone uses the keyed anonymous bucket at L1`, async () => {
+  test(`${verb} with an anon tree or a token alone uses the keyed anonymous deploy slots at L1`, async () => {
     const prefix = await slotPrefix(TENANT_KEY, "anon");
-    for (const tree of [undefined, { token: "d" }, { token: "d", tenant: "anon" }]) {
+    for (const tree of [{ token: "d" }, { token: "d", tenant: "anon" }]) {
       const rig = await names({ tenantKey: TENANT_KEY }, as(tree), 80, verb === "validate");
       assert.deepEqual(rig.seen, wantD(prefix, "L1", 4), JSON.stringify(tree));
     }
+  });
+
+  // The contract's queue checks fill the invoke slots and expect a no-tree deploy to queue behind them.
+  test(`${verb} with no tree is admitted on the anonymous bucket's invoke slot names`, async () => {
+    const prefix = await slotPrefix(TENANT_KEY, "anon");
+    const rig = await names({ tenantKey: TENANT_KEY }, as(undefined), 80, verb === "validate");
+    assert.deepEqual(rig.seen, want(prefix, "L1", 4));
+    assert.ok(
+      rig.seen.every((s) => !/:d\d+$/.test(s)),
+      "a d-marked slot was used",
+    );
   });
 
   test(`${verb} with a malformed tree is host-error and spends nothing`, async () => {
@@ -316,7 +327,7 @@ test("one tenant's validate, compile and invoke never share a slot name with ano
   const aI = await names(key, invokeAs(TENANT));
   const bV = await names(key, validateAs({ token: "d", tenant: OTHER }));
   const bI = await names(key, invokeAs(OTHER));
-  const anon = await names(key, validateAs());
+  const anon = await names(key, validateAs({ token: "d" }));
   const anonI = await names(key, invokeAs());
   assert.deepEqual(aV.seen, aC.seen, "a tenant's validate and compile use one set of L1 slots");
   assert.ok(aV.seen.every((s) => /:L1:d\d+$/.test(s)));
@@ -324,7 +335,7 @@ test("one tenant's validate, compile and invoke never share a slot name with ano
   // aC equals aV by the check above, so it is left out of the pairwise check
   const all = [aV.seen, aI.seen, bV.seen, bI.seen, anon.seen].flat();
   assert.equal(new Set(all).size, all.length, "two roles share a slot object");
-  // The anonymous bucket's deploy slots are their own set too, not the invoke slots.
+  // The anonymous bucket's tree-carrying deploy slots are their own set too, not the invoke slots.
   assert.deepEqual(anon.seen, wantD(await slotPrefix(TENANT_KEY, "anon"), "L1", 4));
   assert.equal(
     anon.seen.filter((s) => anonI.seen.includes(s)).length,

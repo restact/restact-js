@@ -19,7 +19,8 @@ const world = async (over: Record<string, unknown> = {}, o: Parameters<typeof fR
 const cannot = async (r: Awaited<ReturnType<typeof world>>) => {
   const res = await r.call("POST", "/a/b:v", { as: "bob", body: "x" });
   const b = await assertProblem(res, 503, "unavailable");
-  assert.equal(b.detail, CANNOT);
+  // The core adds its client text after the fixed detail, as it does to every 5xx of an invocation.
+  assert.ok(String(b.detail).startsWith(CANNOT), String(b.detail));
   assert.equal(r.calls.length, 0, "nothing ran");
   assert.deepEqual(await members(r), {}, "nothing was written as the owner");
 };

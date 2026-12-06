@@ -1556,8 +1556,9 @@ caller with `runsAs: "owner"`. A composed child is checked against the calling f
 if it runs as its own owner. A child that runs as its owner below a frame of another owner is off the own chain, so its
 `setSubject` needs consent.
 
-A stored record whose `runsAsBy` is not its owner, or whose owner is null, is `503` `unavailable` with the detail
-"this verb cannot run as its owner now", and nothing runs. A `runsAs` value other than `owner` is `500`. Without the
+A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
+detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can
+keep the declarations through a grantee's code replacement, and that grantee's code never runs with the owner's authority. A `runsAs` value other than `owner` is `500`. Without the
 option, `meta` of a held record omits `runsAs`.
 
 ## Webhook verification
@@ -1929,10 +1930,14 @@ verb gets the same bound and the same write rule as HTTP. A call that runs out o
 
 The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUID()`) in the call options of
 `invoke`, `validate`, `compile` and the component driver's `invoke`. The runner's `onEvent` events carry it, and
-`core.executorContext(id)` maps it back to `{ route, depth, owner, caller, runsAs? }`: the verb's route (`a/b:v`), its depth in
-the composition tree (0 for the root), the verb's owner, the request's subject (the real caller, also in a frame that runs as its owner) and `runsAs: "owner"` for such a frame, or `undefined` for an id the core does
-not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
-component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
+`core.executorContext(id)` maps it back to `{ route, depth, owner, caller, runsAs? }`: the verb's route (`a/b:v`), its
+depth in the composition tree (0 for the root), the verb's owner, the request's subject (the real caller, also in a
+frame that runs as its owner) and `runsAs: "owner"` for such a frame, or `undefined` for an id the core does not know.
+A verified webhook delivery runs as anonymous, so its frame has no `runsAs`. During a deploy's own validate or compile
+the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored
+owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential
+or a request body. A component's rebuild is shared by every caller waiting on it, so its id names the verb and has
+`caller: null`.
 
 ```ts
 const pool = createPool({

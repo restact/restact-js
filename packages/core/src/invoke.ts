@@ -179,7 +179,7 @@ export async function resolve(
 
 // Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
 // `ids` is the tree's cache of pairwise subjects by verb owner (ADR 0028 section 4). `own` is true while every verb
-// from the root down to the frame that made this place is owned by the caller (section 8); the root's empty chain is own.
+// from the root down to the frame that made this place ran as its own owner (section 8); the root's empty chain is own.
 type Place = {
   depth: number;
   ancestors: readonly string[];
@@ -516,8 +516,10 @@ async function frameBody(
   st: Progress,
   hold: { slot?: Slot },
 ): Promise<Done> {
-  // The caller until a verified delivery is accepted; then the anonymous principal (step 9).
+  // The caller; the owner's attenuated principal for an opted-in verb; the anonymous principal for a verified delivery.
   let p = caller;
+  // True while the frame runs as its owner, so the executor context records runsAs only for a frame that does.
+  let asOwner = false;
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
@@ -581,6 +583,7 @@ async function frameBody(
   let optedIn: boolean;
   let runsAs: unknown;
   let runsAsBy: unknown;
+  let codeBy: unknown;
   try {
     const d: unknown = rec.declarations;
     if (typeof d !== "object" || d === null || Array.isArray(d)) return problem(500, "internal");
@@ -588,7 +591,10 @@ async function frameBody(
     void decls.httpVerb;
     runsAs = decls.runsAs;
     optedIn = runsAs !== undefined;
-    if (optedIn) runsAsBy = decls.runsAsBy;
+    if (optedIn) {
+      runsAsBy = decls.runsAsBy;
+      codeBy = rec.codeBy;
+    }
   } catch {
     return unavailable(ctx.dl);
   }
@@ -615,11 +621,11 @@ async function frameBody(
   if (optedIn && !ctx.features.includes(RUNS_AS_TOKEN)) {
     return problem(501, "unsupported-feature", {}, { detail: RUNS_AS_HELD });
   }
-  // A record this core did not write, or one another writer changed so its owner is not who opted in, never runs as
-  // that owner (ADR 0038 section 3).
+  // A record this core did not write, or one another writer changed so its owner is not who opted in or who wrote its
+  // current code, never runs as that owner (ADR 0038 section 3).
   if (optedIn) {
     if (runsAs !== "owner") return problem(500, "internal");
-    if (typeof rec.owner !== "string" || runsAsBy !== rec.owner) {
+    if (typeof rec.owner !== "string" || runsAsBy !== rec.owner || codeBy !== rec.owner) {
       return problem(503, "unavailable", {}, { detail: RUNS_AS_CANNOT });
     }
   }
@@ -699,7 +705,10 @@ async function frameBody(
   }
   // The frame runs as its verb's owner with nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
   // The execute check above already ran against the incoming principal. A delivery below still runs as anonymous.
-  if (optedIn) p = ownerPrincipal(rec.owner as string);
+  if (optedIn) {
+    p = ownerPrincipal(rec.owner as string);
+    asOwner = true;
+  }
   // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run as anonymous on the
   // verified bytes. The MCP facet carries no request, so its call stops at step 4 with the fields it lacks.
   let verified: Uint8Array | undefined;
@@ -730,6 +739,7 @@ async function frameBody(
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     p = ANONYMOUS;
+    asOwner = false;
     verified = v.body;
   }
   const key = routeKey(route);
@@ -741,8 +751,8 @@ async function frameBody(
     by: caller.sub,
     ...(cell ? { cell } : {}),
   };
-  // Every frame runs as the caller, so a frame runs as its verb's owner exactly when the caller owns that verb. A
-  // child of another owner breaks the chain for itself and everything below it.
+  // The frame's principal is the caller, the owner for an opted-in verb, or anonymous for a delivery. The chain stays
+  // own only while that principal is its verb's owner; a child of another owner breaks it for itself and below.
   const ownChain = at.own && p.sub !== null && p.sub === rec.owner;
   // After admit, so a refused frame pays no HMAC, and before the deadline is measured, so the computation counts
   // against the tree. A record or key this core cannot use is a host fault and nothing runs.
@@ -849,7 +859,7 @@ async function frameBody(
       depth: at.depth,
       owner: rec.owner,
       caller: at.by,
-      ...(optedIn ? { runsAs: "owner" as const } : {}),
+      ...(asOwner ? { runsAs: "owner" as const } : {}),
     });
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(

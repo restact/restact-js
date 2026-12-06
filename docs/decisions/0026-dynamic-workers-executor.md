@@ -51,7 +51,7 @@ and a rotated key moves tenants to new objects. `validate` and `compile` with an
 tenant's own slots, at L1 on a frozen clock and L2 otherwise, and without one in the anonymous bucket. A deploy with a
 tree uses its own slots, `${tenantHmac}:${level}:d${i}`, which are never the tenant's invoke slots; a deploy without a
 tree shares the anonymous invoke slots. So a tenant holds S invoke slots, plus S deploy slots when its deploys carry a
-tree, and the "S slots per tenant" in sections 8 and 10 and the section 13 row counts the invoke slots. Slices: W6a is
+tree, and the "S x T per tenant" in sections 8 and 10 and the section 13 row counts the invoke slots. Slices: W6a is
 the front's half of W6. The fenced core half and the flip to a required tree are W6b.
 
 ## Context

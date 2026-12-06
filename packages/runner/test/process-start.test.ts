@@ -530,9 +530,3 @@ test("6a.C16 no entry reaches src/node/process, and no export names a process en
     "./workerd/cc-child",
   ]);
 });
-
-// ---- Contained starts are 6b's -----------------------------------------------------------------------------------
-
-test.todo(
-  "6a.C03 a contained start under bubblewrap reaches ready with every reach attempt failing (slice 6b)",
-);

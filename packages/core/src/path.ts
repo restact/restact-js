@@ -109,7 +109,7 @@ export const ACCESSOR_KIND = {
   update: "action",
   delete: "action",
 } as const;
-const RESERVED = new RegExp(`^(?:${ACCESSOR_NAMES}|on[A-Z].*)$`);
+export const RESERVED = new RegExp(`^(?:${ACCESSOR_NAMES}|on[A-Z].*)$`);
 const HOOKS = /^on[A-Z].*$/;
 
 // `tooLong` is the 400 detail for a pattern or name over its cap; the cap is checked before the grammar. With

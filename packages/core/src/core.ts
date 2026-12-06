@@ -490,6 +490,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
+    "presentation-verbs",
     ...(idempotency ? ["idempotency-key"] : []),
     ...(accessors
       ? ["active-properties", "set-list-accessors", "bare-path-accessor-dispatch"]

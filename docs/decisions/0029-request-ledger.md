@@ -9,6 +9,9 @@ Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line unde
 Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: in section 2, a request that dispatches to an
 accessor is a bare-path request, so `Idempotency-Key` is ignored on it, including on `POST` to a `create` accessor.
 
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in
+that record's ruling of the same date; this record's sections are unchanged.
+
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.

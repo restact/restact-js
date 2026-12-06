@@ -22,6 +22,7 @@ import {
 } from "./expected.ts";
 import {
   binaryEnv,
+  DEPLOYER_SUBJECT,
   deployPorts,
   type Exit,
   type Inputs,
@@ -30,6 +31,7 @@ import {
   resolveInputs,
   type Server,
   startServer,
+  WEBHOOK_SECRET_PATH,
 } from "./harness.ts";
 
 // The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
@@ -42,6 +44,7 @@ type Pass = {
   requireFeatures: readonly string[];
   httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
   accessors?: NonNullable<CoreOptions["accessors"]>;
+  webhooks?: boolean;
   names: { passes: string; skips: string };
   expected: readonly Expected[];
   passes: number;
@@ -64,6 +67,7 @@ const PASSES: Pass[] = [
     only: HTTPV_ONLY,
     requireFeatures: HTTPV_REQUIRED_FEATURES,
     httpVerbs: {},
+    webhooks: true,
     expected: HTTPV_EXPECTED,
     passes: HTTPV_PASSES,
     skips: HTTPV_SKIPS,
@@ -91,6 +95,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
     server = await startServer({
       ...(pass.httpVerbs ? { httpVerbs: pass.httpVerbs } : {}),
       ...(pass.accessors ? { accessors: pass.accessors } : {}),
+      ...(pass.webhooks ? { webhooks: true } : {}),
     });
     await deployPorts(
       server.baseUrl,
@@ -106,6 +111,9 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         fixtures,
         only: pass.only,
         requireFeatures: pass.requireFeatures,
+        ...(pass.webhooks
+          ? { webhook: { secretPath: WEBHOOK_SECRET_PATH, owner: DEPLOYER_SUBJECT } }
+          : {}),
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });

@@ -25,7 +25,8 @@ bind, and `object-data-access`, `object-cas` and `object-remove` under the full 
 granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
-option; `invocation-write-scope` always (see [Write scope](#write-scope)); `caller-identity`, `identity-subject-kind`
+option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see
+[Presentation verbs](#presentation-verbs)); `caller-identity`, `identity-subject-kind`
 and `caller-groups` with the [`identity`](#caller-identity) option, `identity-real` with `discloseRealIdentity`, and
 `object-set-subject` with the `identity` option under the full tier; `secrets-management` with the `secrets` option;
 nothing the core refuses),
@@ -885,6 +886,16 @@ new verb, which is born with `read: public`, `execute: public`, `write: owner`. 
 existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
 `exec` from anyone else is `400`.
 
+### Presentation verbs
+
+A verb whose declared `produces` has the essence `application/vnd.restact.ui+json` (case and parameters ignored), whose
+stored kind is `function` and whose name is not an accessor or lifecycle-hook name, carries `"role": "view"` in its
+discovery entry, which `meta` and the MCP verb listing share. The role is computed; a stored `role` is never shown. A
+stored `kind=action` record with that `produces`, however it came to be stored, gets no role. The core serves the
+verb's output as any other `produces` and ships no renderer. A deploy of kind `action`, named or by default, whose
+`produces` or any `http_produces` entry has that essence is `400` `invalid-input` naming the parameter that carried
+it, and nothing is stored. An HTTP verb keeps its deployed kind, so an HTTP action is refused too.
+
 ### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
@@ -1585,10 +1596,13 @@ Options:
 - `maxBytes`: an integer from 1 to 12 MiB (the default) for the content a delivery may carry.
 - `deliveriesPerDay`: a safe integer of at least 1 (default 65536), the owner's account of deliveries per UTC day.
 - `caps`: the caps of a delivery's ledger claim, checked like `idempotency.caps` (a plain object; members `ownerCount`,
-  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 262144, 16 MiB, 1048576 and
-  256 MiB, sized to the replay windows. Each kind counts only its own entries: deliveries never fill `idempotency.caps`,
-  and keyed requests never fill these. A delivery reserves no bytes and stores no result, so the byte members never
-  refuse one.
+  `ownerBytes`, `totalCount`, `totalBytes`, each a positive safe integer). The defaults are 16384, 16 MiB, 65536 and
+  256 MiB. `totalCount` is sized to the cost of a claim and `ownerCount` is a quarter of it, so one owner cannot fill
+  the total; a `github` entry lives 72 hours, so an owner's sustained `github` deliveries are held to about 5,461 a day
+  (16384 over three days) and the whole host's to about 21,845 a day (65536 over three days), and a host with more
+  traffic raises both. Each kind counts only its own
+  entries: deliveries never fill `idempotency.caps`, and keyed requests never fill these. A delivery reserves no bytes
+  and stores no result, so the byte members never refuse one.
 - `audit`: a function that receives the record of each refusal that carries a listed reason (see [Audit](#audit)).
 - A core with `webhooks` starts the ledger's `sweep` from a delivery, at most once a minute and without waiting for it.
 

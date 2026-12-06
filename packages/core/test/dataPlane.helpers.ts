@@ -151,12 +151,18 @@ export function rig(
     origins?: string[];
     // ADR 0033: the per-owner caps. Passed through a cast so the rig typechecks before CoreOptions names it.
     ownerQuota?: unknown;
+    // ADR 0036: the admission option; unknown so a test can pass a malformed or a not-yet-typed one.
+    admission?: unknown;
     // ADR 0031 section 6: the objects one query call may examine; passed through a cast so the rig typechecks before CoreOptions names it.
     queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
     // ADR 0030: the mediated secrets mount; unknown so the rig typechecks before CoreOptions names it.
     secrets?: unknown;
+    // ADR 0032: the webhook verification option; unknown so a test can pass a malformed one.
+    webhooks?: unknown;
+    // ADR 0029: the idempotency option; unknown so a test can pass a malformed one.
+    idempotency?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -214,6 +220,10 @@ export function rig(
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
     ...((over.secrets === undefined ? {} : { secrets: over.secrets }) as Partial<CoreOptions>),
+    ...((over.webhooks === undefined ? {} : { webhooks: over.webhooks }) as Partial<CoreOptions>),
+    ...((over.idempotency === undefined
+      ? {}
+      : { idempotency: over.idempotency }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
@@ -221,6 +231,9 @@ export function rig(
     ...((over.ownerQuota === undefined
       ? {}
       : { ownerQuota: over.ownerQuota }) as Partial<CoreOptions>),
+    ...((over.admission === undefined
+      ? {}
+      : { admission: over.admission }) as Partial<CoreOptions>),
     ...((over.queryExaminedLimit === undefined
       ? {}
       : { queryExaminedLimit: over.queryExaminedLimit }) as Partial<CoreOptions>),

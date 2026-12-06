@@ -33,8 +33,10 @@ cannot preempt a verb, so the core needs `trustedVerbs: true`. The option assert
 operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
 clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
 a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
-limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver that
-preempts is planned (ADR 0026, #314) and is not available yet. See
+limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver is
+exported as `@restact/runner/workerd`; it reports `preempts: false` until the hosted contract job passes, so a Worker
+still sets `trustedVerbs: true`
+(ADR 0026, #314; see the [runner README](../runner/README.md#hosted-cloudflare)). See
 [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
 ```ts
@@ -128,14 +130,14 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 ## Conformance run
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
-`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` checks
-(HTTP Verbs and the MCP facet) against a core with `httpVerbs` on. It exits 0 only when both runs match their
+`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` and `OPT/WEBHOOK-`
+checks (HTTP Verbs, the MCP facet and webhook verification) and `OBJ/READ-TIER-GET` against a core with `httpVerbs` and `webhooks` on. It exits 0 only when both runs match their
 expected-red lists in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass
 count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `EXPECTED_SKIPS` or `HTTPV_SKIPS`, or a
 harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
-The harness runs the core with `objectBinding: "implicit"`: restactd's runner does not create anchor objects before its deploying checks (restactd#1837), so a strict run would fail on setup. The root-scope gate applies in both modes. A strict run is tracked by [#312](https://github.com/stackumi/restact-js/issues/312).
+The harness runs the core with `objectBinding: "strict"`, the default under authentication. The runner creates the objects its deploying checks hang from, and the harness creates the ones its own port deploys need.
 
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
@@ -148,21 +150,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `d273ef68094eee911cb803278d8bda4537af56eb`, the
+Local mode, on any OS, runs a restactd checkout's debug binary built at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
 commit the pinned nightly was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261125
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
+RESTACT_CONFORMANCE_TAG=nightly-20261205
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout d273ef68094eee911cb803278d8bda4537af56eb \
+(cd /abs/path/to/restactd && git checkout f2a47b411d0ccf4d205bb2072960d6fe494ebaa8 \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

@@ -468,7 +468,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (owner) {
           r.sessionP = admitRoot(
             tenant,
-            levelFor(tenant, fresh),
+            levelFor(tenant, fresh, frozen),
             req.correlationId,
             gone,
             () => settled,

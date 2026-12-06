@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261125
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
+  RESTACT_CONFORMANCE_TAG: nightly-20261205
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
   # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
   # mise.toml's pin; a bump changes both here and there in the same PR.
   SHELLCHECK_VERSION: 0.11.0
@@ -36,9 +36,9 @@ jobs:
   ci:
     # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).
     runs-on: ubuntu-latest
-    # Stops a hang once the job runs; a queued job is not covered. The suite runs twice (coverage on Node 22, plain on
-    # Node 24); a pass takes about 3 minutes on 4 local cores and 2.5 to 3.5 times that on a hosted runner (#367).
-    timeout-minutes: 40
+    # Stops a hang once the job runs; a queued job is not covered. The coverage run on Node 22 takes about 16 minutes on a
+    # hosted runner and the job about 18 (#499); the plain run on Node 24 is the test-node24 job.
+    timeout-minutes: 30
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.
     services:
@@ -55,7 +55,6 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      # Set for the job so the rerun under Node 24 has it too.
       RESTACT_PG_URL: postgres://postgres:restact@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,11 +119,47 @@ jobs:
         timeout-minutes: 5
       - run: pnpm -r smoke:workerd
         timeout-minutes: 5
-      # Same build under Node 24 (ADR 0001); engine behaviour differs between majors.
+
+  # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
+  # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
+  test-node24:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016). Keep the
+    # image digest in step with the ci job's; Dependabot does not bump service images.
+    services:
+      postgres:
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # postgres:17 index
+        env:
+          POSTGRES_PASSWORD: restact
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RESTACT_PG_URL: postgres://postgres:restact@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.2
           package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Install busybox for the limit shell's tests
+        run: |
+          if [ ! -x /usr/bin/busybox ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends busybox
+          fi
+          test -x /usr/bin/busybox
+      # The examples' tests import the built packages.
+      - run: pnpm build
       - run: pnpm test
         env:
           RESTACT_PROOF_LIVE: "1"

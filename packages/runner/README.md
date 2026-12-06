@@ -718,7 +718,7 @@ is `host-error`. A nested call whose token names no live tree answers `unavailab
 outlives its root cannot start a new tree
 ([#420](https://github.com/stackumi/restact-js/issues/420)). A root call whose token names a live tree is `host-error`.
 `validate` and `wasmVerbs.compile` with an identified tree run in that tenant's own slots, so a busy deployer queues
-only behind itself, and without one in the anonymous bucket. Deploys use their own `d`-marked slots (`<tenant>:<level>:d<i>`), never the tenant's invoke slots.
+only behind itself, and without one in the anonymous bucket. A deploy with a tree uses its own `d`-marked slots (`<tenant>:<level>:d<i>`), never the tenant's invoke slots; a deploy without a tree shares the anonymous invoke slots.
 
 On hosted Cloudflare, where the clock is frozen, the anonymous bucket stays at the first isolate level. Where the clock
 advances (local workerd, `wrangler dev`) every tenant runs at the second level, so a local process serves them; the driver

@@ -605,10 +605,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     });
   }
 
-  // The tenant a validate or a compile is admitted for: the tree's, or the anonymous bucket (also with no tree). The token is not used.
-  const deployOf = (tree: Tree | undefined): { tenant: string } => ({
-    tenant: tree?.tenant ?? ANON,
-  });
+  // A deploy with a tree is admitted in that tenant's d-marked slots (the token is not used). With no tree it shares
+  // the anonymous bucket's invoke slots, as a call with no tree option always has.
+  const deployOf = (tree: Tree | undefined): { tenant: string } | undefined =>
+    tree === undefined ? undefined : { tenant: tree.tenant ?? ANON };
 
   function validate(
     source: string,

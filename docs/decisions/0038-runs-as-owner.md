@@ -156,16 +156,16 @@ The switch sits in `frameBody` (`invoke.ts:495`), which every entry shares: an H
 
 Which principal each concern reads:
 
-| Concern | Principal | Rests on |
-|---|---|---|
-| object reads and writes, ACLs, the owner a free-path create records | the frame's (the owner) | P l.1750-1753 |
-| `execute` of a composed child | the frame's | P l.1443-1450 |
-| identity view: subject, kind, roles, scopes, groups, claims | the frame's, attenuated | P l.1364-1366 |
-| `setSubject` and `setSubjectAt` | the frame's subject | O l.568-577 |
-| admission key | the request's | P l.1759-1760, ADR 0036 section 2 |
-| Idempotency-Key scope | the request's | P l.809-821 |
-| executor context `caller` | the request's | section 10 |
-| write scope's scoping caller | the request's | P l.1801-1804 |
+| Concern                                                             | Principal               | Rests on                          |
+| ------------------------------------------------------------------- | ----------------------- | --------------------------------- |
+| object reads and writes, ACLs, the owner a free-path create records | the frame's (the owner) | P l.1750-1753                     |
+| `execute` of a composed child                                       | the frame's             | P l.1443-1450                     |
+| identity view: subject, kind, roles, scopes, groups, claims         | the frame's, attenuated | P l.1364-1366                     |
+| `setSubject` and `setSubjectAt`                                     | the frame's subject     | O l.568-577                       |
+| admission key                                                       | the request's           | P l.1759-1760, ADR 0036 section 2 |
+| Idempotency-Key scope                                               | the request's           | P l.809-821                       |
+| executor context `caller`                                           | the request's           | section 10                        |
+| write scope's scoping caller                                        | the request's           | P l.1801-1804                     |
 
 The own chain of ADR 0028 section 8 keeps its formula, `at.own && p.sub !== null && p.sub === rec.owner`, over the
 switched `p`. A root that runs as its owner is on the chain. A child that runs as its owner, below a frame that did not

@@ -271,11 +271,11 @@ The run, in order:
    `RESTACT_CONFORMANCE_TIMING=1`, the six tokens, the six fixture variables (the second pass adds
    `RESTACT_FIX_HTTP`), and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
-   `memoryStore()`: twenty-nine in all: `ancestor-creation-guard`, `atomic-conditional`, `caller-groups`,
+   `memoryStore()`: thirty in all: `ancestor-creation-guard`, `atomic-conditional`, `caller-groups`,
    `caller-identity`, `code-management`, `composition`, `conditional-requests`, `data-plane`, `data-properties`,
    `idempotency-key`, `identity-subject-kind`, `invocation-write-scope`, `mcp-facet`, `object-binding`, `object-cas`,
    `object-data-access`, `object-data-read`, `object-policy`, `object-remove`, `object-self-path`, `object-set-subject`,
-   `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values`, `verb-object-query`,
+   `presentation-verbs`, `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values`, `verb-object-query`,
    `verb-owned-by-caller` and `verb-reference-deployment` (`REQUIRED_FEATURES` in
    `packages/hono/test/conformance/expected.ts`; list updated 2026-11-29). A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment

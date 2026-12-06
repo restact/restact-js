@@ -72,6 +72,7 @@ const FEATURES = [
   "object-remove",
   "object-self-path",
   "object-set-subject",
+  "presentation-verbs",
   "property-inheritance",
   "put-null-removes",
   "query-input",
@@ -358,7 +359,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     );
   });
 
-  test("8: the required features are the 29 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the 30 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });

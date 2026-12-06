@@ -41,6 +41,7 @@ export const REQUIRED_FEATURES: string[] = [
   "object-remove",
   "object-self-path",
   "object-set-subject",
+  "presentation-verbs",
   "property-inheritance",
   "put-null-removes",
   "query-input",

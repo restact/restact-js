@@ -15,7 +15,7 @@ import { createProofChannel, type FromCanary, type ProofChannel } from "../../pr
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
 import { STDERR_HEAD_BYTES, type StartOutcome } from "../../process/start.ts";
 import type { HostFacts } from "./host.ts";
-import type { Launcher } from "./launchers.ts";
+import type { Launcher, UidPreset } from "./launchers.ts";
 
 export type SpawnSpec = Readonly<{
   launcher: Launcher;
@@ -24,6 +24,7 @@ export type SpawnSpec = Readonly<{
   dataBytes: number | "unlimited";
   taskLimit?: number;
   helperPid?: number;
+  slot?: number; // the slot's index from 0; required under the uid preset
   extraDescriptor: boolean; // section 6 step 4: canaries only
 }>;
 
@@ -77,9 +78,30 @@ const noop = (): void => {};
 
 // A host path under the package root, as the child names it: the same path under the launcher's root for a preset.
 function childPath(s: SpawnSpec, hostPath: string): string {
-  return s.launcher.preset === undefined
-    ? hostPath
-    : insidePath(hostPath, s.host.root, s.launcher.root);
+  return s.launcher.preset?.k === "bubblewrap"
+    ? insidePath(hostPath, s.host.root, s.launcher.root)
+    : hostPath;
+}
+
+// The argv before the limit shell. The uid preset's id comes from the slot, checked here: the spare, uidBase + slots, is
+// the helper's, and a spawn of the wrong slot must start nothing. An unknown kind never falls back to no wrapper.
+function wrapperPrefix(s: SpawnSpec): readonly string[] {
+  const p = s.launcher.preset;
+  if (p === undefined || p.k === "bubblewrap") return s.launcher.prefix;
+  if (p.k !== "uid") throw new Error("restact: internal error: an unknown launcher preset");
+  return uidPrefix(p, s.slot);
+}
+
+function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
+  if (slot === undefined || !Number.isInteger(slot) || slot < 0 || slot >= p.range.slots) {
+    throw new Error(
+      "restact: internal error: the slot " +
+        String(slot) +
+        " is not below " +
+        String(p.range.slots),
+    );
+  }
+  return p.slotPrefix(p.range.uidBase + slot);
 }
 
 // What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
@@ -99,6 +121,7 @@ export function shellInputOf(s: SpawnSpec): ShellInput {
 
 export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   const id = randomBytes(16).toString("hex");
+  const prefix = wrapperPrefix(s);
   const child = childArgv({
     node: s.launcher.node,
     root: s.launcher.root,
@@ -106,11 +129,11 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     id,
   });
   const input = shellInputOf(s);
-  const argv = spawnArgv(s.launcher.prefix, limitShellText(), shellArgs(input), child);
+  const argv = spawnArgv(prefix, limitShellText(), shellArgs(input), child);
   const [file, ...args] = argv;
   if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");
 
-  const preset = s.launcher.preset !== undefined;
+  const preset = s.launcher.preset?.k === "bubblewrap";
   // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
   const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
   // A preset's status stream is descriptor 4. Descriptor 3 is the proof's /dev/null when it is wanted and is left closed

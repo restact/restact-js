@@ -111,9 +111,11 @@ const tagOf = (
   ...a: Parameters<ObjectsCtx["etag"]>
 ): Promise<string | typeof FAIL> => ctx.etag(...a).catch(() => FAIL);
 
-function allowFor(ctx: ObjectsCtx): string {
+export function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
 }
+
+export const methodNotAllowed = (allow: string) => problem(405, "method-not-allowed", { allow });
 
 export async function serveObject(
   ctx: ObjectsCtx,
@@ -145,7 +147,7 @@ export async function serveObject(
     }
     return retrying(() => put(ctx, request, principal, path, body));
   }
-  return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
+  return methodNotAllowed(allowFor(ctx));
 }
 
 export function refuseAnon(ctx: ObjectsCtx, p: Principal): Response | null {

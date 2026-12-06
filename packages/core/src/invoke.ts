@@ -1,3 +1,4 @@
+import type { AccessorName } from "./accessors.ts";
 import {
   type Cell,
   chargedRead,
@@ -29,7 +30,7 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
+import { ACCESSOR_KIND, bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
@@ -147,16 +148,15 @@ type Ran = {
 };
 type Done = Ran | Response;
 
-export async function resolve(
+// The definition that answers a route, by header alone: one indexed read, no record fetch.
+export async function resolveHead(
   ctx: VerbsCtx,
   pattern: string,
   name: string,
-): Promise<VerbRecord | undefined | Response> {
-  let best: VerbHeader | undefined;
+): Promise<VerbHeader | undefined | Response> {
   try {
-    // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
-    // A malformed entry of any name throws in checkedHeaders and ends as 503.
-    best = bestHead(
+    // A store may answer with extras. A malformed entry of any name throws in checkedHeaders and ends as 503.
+    return bestHead(
       checkedHeaders(await ctx.dl.gate((o) => ctx.verbs.candidates(pattern, name, o))),
       pattern,
       name,
@@ -164,7 +164,16 @@ export async function resolve(
   } catch {
     return unavailable(ctx.dl);
   }
-  if (!best) return undefined;
+}
+
+export async function resolve(
+  ctx: VerbsCtx,
+  pattern: string,
+  name: string,
+): Promise<VerbRecord | undefined | Response> {
+  // One indexed read of the definitions that can match, before any authority check.
+  const best = await resolveHead(ctx, pattern, name);
+  if (best instanceof Response || !best) return best;
   try {
     // A miss here is a delete that raced the call.
     const found = best;
@@ -1101,13 +1110,16 @@ function queryInput(url: URL): Uint8Array | Response {
 }
 
 // Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676).
+// `accessor` is set when a bare object path dispatched here (ADR 0039): the method rule is the accessor's, and the
+// request is no delivery and takes no idempotency key.
 export async function serveInvoke(
   ctx: VerbsCtx,
   req: Request,
   p: Principal,
   route: Route,
+  accessor?: AccessorName,
 ): Promise<Response> {
-  const res = await answer(ctx, req, p, route);
+  const res = await answer(ctx, req, p, route, accessor);
   if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
     return res;
   const out = new Response(res.body, res);
@@ -1116,11 +1128,17 @@ export async function serveInvoke(
   return out;
 }
 
-async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): Promise<Response> {
+async function answer(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  route: Route,
+  accessor?: AccessorName,
+): Promise<Response> {
   const idem: { held?: Held; settled?: true } = {};
   const hook: Hook = { req };
   try {
-    return await answerInner(ctx, req, p, route, idem, hook);
+    return await answerInner(ctx, req, p, route, idem, hook, accessor);
   } finally {
     // Every outcome but a committed success gives the claim back (ADR 0029 section 4).
     if (idem.held && !idem.settled && ctx.idempotency)
@@ -1141,6 +1159,7 @@ async function answerInner(
   route: Route,
   idem: { held?: Held; settled?: true },
   hook: Hook,
+  accessor?: AccessorName,
 ): Promise<Response> {
   const m = req.method;
   const get = m === "GET" || m === "HEAD";
@@ -1163,14 +1182,20 @@ async function answerInner(
     request: { method: m, headers: req.headers },
     ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
-    ...(get ? {} : { idem, hook }),
+    ...(get || accessor ? {} : { idem, hook }),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";
+      // A record another writer stored under an accessor name with the other kind never runs, and no other accessor
+      // runs in its place (ADR 0039 section 5).
+      if (accessor && fn !== (ACCESSOR_KIND[accessor] === "function"))
+        return problem(500, "internal");
       const allow = fn ? "GET, HEAD, OPTIONS" : "POST, OPTIONS";
-      if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
-      if (get !== fn || (!get && m !== "POST"))
-        return problem(405, "method-not-allowed", { allow });
+      if (!accessor) {
+        if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
+        if (get !== fn || (!get && m !== "POST"))
+          return problem(405, "method-not-allowed", { allow });
+      }
       if (!get) {
         if (url.searchParams.has("input"))
           return bad("an action's input is the request body, not ?input=");

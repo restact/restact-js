@@ -1,3 +1,4 @@
+import { serveAccessor } from "./accessors.ts";
 import { checkAdmission } from "./admit.ts";
 import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
@@ -490,7 +491,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
     ...(idempotency ? ["idempotency-key"] : []),
-    ...(accessors ? ["active-properties"] : []),
+    ...(accessors
+      ? ["active-properties", "set-list-accessors", "bare-path-accessor-dispatch"]
+      : []),
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),
@@ -542,6 +545,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     consistency: opts.objects.consistency,
+    ...(accessors ? { accessorDispatch: true } : {}),
     ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable
       ? {
@@ -715,7 +719,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         return serveModules(vctx, request, auth);
       }
       if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
-      if (route?.kind === "object") return serveObject(octx, request, auth, route.path);
+      if (route?.kind === "object") {
+        // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
+        if (accessors && !octx.secrets?.isMount(route.path)) {
+          const res = await serveAccessor(octx, vctx, request, auth, route.path);
+          if (res) return res;
+        }
+        return serveObject(octx, request, auth, route.path);
+      }
       return problem(404, "not-found");
     }
   }

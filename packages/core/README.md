@@ -1273,9 +1273,8 @@ described below. A registry without `put` and `delete` is read-only: writes are 
 ### Accessor names
 
 `accessors: true` lets a verb be deployed, declared in `calls` and invoked under `get`, `list`, `set`, `create`,
-`update` or `delete`, and discovery then lists the feature `active-properties`. The default is off, and then the six
-names stay refused everywhere. A request to a bare object path is still served from storage; nothing dispatches to an
-accessor yet, so `GET /obj:get` and `POST /obj:create` run as ordinary invocations.
+`update` or `delete`, and discovery then lists the feature `active-properties`, `set-list-accessors` and `bare-path-accessor-dispatch`, with `service.accessorDispatch: true`. The
+default is off, and then the six names stay refused everywhere and every bare object path is served from storage.
 
 - `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. The kind defaults to
   `action`, so a `get` deployed without `kind` is `400` naming `kind`, as is any other mismatch. The check runs
@@ -1293,6 +1292,40 @@ accessor yet, so `GET /obj:get` and `POST /obj:create` run as ordinary invocatio
 ```ts
 createCore({ /* ... */ accessors: true });
 ```
+
+#### Bare-path dispatch
+
+With the option on, a request to an object path runs the accessor its method maps to. The first name of the row that
+resolves on the path wins, by the same rule as an invocation (deepest pattern, then the more literal one). When none
+resolves the request is served from storage as it is with the option off.
+
+| Method | Accessors tried, in order |
+| --- | --- |
+| `GET`, `HEAD` | `get`, `list` |
+| `PUT` | `update` |
+| `PATCH` | `set`, `update` |
+| `POST` | `create` |
+| `DELETE` | `delete` |
+
+- The accessor runs as the caller and answers as an explicit invocation does: the `execute` check (`401` with the
+  challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission
+  charged to the caller, the deadline. `path()` reads the requested object. A verify-gated accessor answers `403`.
+- `GET` takes `?input=` or content, not both. `If-None-Match` and `If-Match` are evaluated against the output's
+  tag. `HEAD` runs the function and sends `GET`'s header fields without a body.
+- `PUT`, `PATCH`, `POST` and `DELETE` pass the content as it arrived, with its media type. `If-Match` or
+  `If-None-Match` is `400` before the body is read. The stored `PUT`'s rules do not run. `Idempotency-Key` is
+  ignored.
+- Under a write scope, `PUT`, `PATCH` and `DELETE` to a path outside it are `403` before the body is read. `POST`
+  names no target, so only the accessor's own writes are checked.
+- `OPTIONS` and every `405` on an object path carry one `Allow`, in the order `GET, HEAD, PUT, PATCH, POST, DELETE,
+  OPTIONS`. It lists storage's methods and adds `PUT` when `update` resolves, `PATCH` when `set` or `update` does,
+  `POST` when `create` does and `DELETE` when `delete` does. It reads definitions only, so every caller gets the same
+  value, and a store failure is `503`.
+- A stored record at an accessor name whose kind is not the name's kind is `500` and does not run. A path under a
+  secrets mount is never dispatched.
+- An accessor is neither a read boundary nor a write boundary. The object's `read` policy governs the MCP facet's
+  `get_object`, `query` and other verbs' object imports whatever `get` returns, and another verb's object import
+  writes the object under the object policy whatever `update` validates.
 
 ## HTTP verbs
 

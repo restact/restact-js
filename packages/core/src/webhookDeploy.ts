@@ -33,9 +33,9 @@ export type WebhooksCtx = WebhooksConfig & { leaseMs: number; verifier: Delivery
 export type StoredVerify = { scheme: Scheme; secret: string; acceptedBy: string };
 
 const DEFAULT_DELIVERIES_PER_DAY = 65536;
-// Sized to the retention windows (section 1).
+// totalCount is sized to a claim's cost, ownerCount to a quarter of it so no one owner fills it (section 1).
 const DEFAULT_CAPS: LedgerCaps = {
-  ownerCount: 262_144,
+  ownerCount: 16_384,
   ownerBytes: 16 * 1024 * 1024,
   totalCount: 65_536,
   totalBytes: 256 * 1024 * 1024,

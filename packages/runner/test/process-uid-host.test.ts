@@ -9,7 +9,8 @@
 // first run, 1, the "--version" alone that follows is answered by a fake; H07: one slot argv). They run as the test's
 // own uid. H07 would change a uid if its process held CAP_SETUID, so H05 to H07 each skip, with a stated reason, unless
 // the test is not uid 0, its CapEff, CapPrm, CapInh and CapAmb (read from /proc/self/status) hold neither CAP_SETUID
-// nor CAP_SETGID and /usr/bin/setpriv has no setuid or setgid bit. A missing
+// nor CAP_SETGID, the effective uid is not 0, /usr/bin/setpriv has no setuid or setgid bit and getcap (not a setpriv
+// process; skipped when it is not installed) prints no file capability for it. A missing
 // /usr/bin/setpriv fails them with a message. The last test reads /proc's entries once for a process of uid 65000. No
 // test sets RESTACT_UID, RESTACT_BWRAP or RESTACT_PROOF_LIVE, and none starts podman, bwrap, unshare or sudo.
 //
@@ -940,6 +941,9 @@ test("6c.H06 an argv that is not setpriv's options and --version is an internal 
     [...slotArgv(65000), "/bin/sh", "--version"],
     [SETPRIV, "--version", "/bin/sh"],
     [SETPRIV, "/bin/sh", "--version"],
+    // A bare "--" ends setpriv's options, and the next word would run as a program.
+    [...setprivProbeArgv(65000).slice(0, -1), "--", "--version"],
+    [SETPRIV, "--", "--version"],
     ["/bin/sh", "--version"],
     [SETPRIV],
     [],
@@ -986,7 +990,7 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
 // ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------
 
 const setprivSkip = (): string | false => {
-  if ((process.getuid?.() ?? -1) === 0) {
+  if ((process.getuid?.() ?? -1) === 0 || process.geteuid?.() === 0) {
     return "the test is uid 0: H07's slot argv would change a uid, and a probe runs the same options";
   }
   for (const name of ["CapEff", "CapPrm", "CapInh", "CapAmb"]) {
@@ -1010,6 +1014,12 @@ const setprivSkip = (): string | false => {
     }
   } catch {
     // Absent: needSetpriv fails the test with its message.
+  }
+  // File capabilities (cap_setuid) on setpriv would give its process more than this test's own ids. A host without
+  // getcap (ENOENT) does not skip; the mode check above stands.
+  const caps = spawnSync("getcap", [SETPRIV], { timeout: 5000, encoding: "utf8" });
+  if (caps.error === undefined && caps.stdout.trim() !== "") {
+    return SETPRIV + " has file capabilities: " + caps.stdout.trim();
   }
   return false;
 };

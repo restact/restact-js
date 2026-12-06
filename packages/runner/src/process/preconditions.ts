@@ -64,9 +64,10 @@ export type UidStatics = Readonly<{
     subgid: Reading<readonly IdSpan[]>;
   }>;
   procMounts: Reading<readonly ProcMount[]>;
-  tmpdir: Reading<readonly ChainLink[]>;
+  // A chain is read by realpath and lstat, so it is never "absent".
+  tmpdir: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
   // Undefined when the host sets no compile cache.
-  compileCache: Reading<readonly ChainLink[]> | undefined;
+  compileCache: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }> | undefined;
 }>;
 
 export type StaticInput = Readonly<{

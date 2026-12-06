@@ -1393,6 +1393,16 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       "Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.",
     );
   });
+  test("uid-proc-hidden's file system type is escaped, so host text cannot start a line", () => {
+    const text = (option: string) =>
+      refusalText(
+        refusalOf("uid-proc-hidden", { values: { option } } as unknown as Partial<Refusal>),
+      ).split("\n");
+    const plain = text("tmpfs at /proc");
+    const lines = text("a\nFix: run as root at /proc");
+    assert.equal(lines.length, plain.length, lines.join("\n"));
+    assert.equal(lines.filter((l) => l.startsWith("Fix: ")).length, 1, lines.join("\n"));
+  });
   test("uid-proc-hidden's hidepid Cause is as the golden text says", () => {
     const g = (golden["uid-proc-hidden"] as Golden).text.split("\n")[1];
     assert.equal(

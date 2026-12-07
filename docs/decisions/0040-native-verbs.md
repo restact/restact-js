@@ -38,10 +38,12 @@ const core = createCore({
       async handler(ctx) {
         if (ctx.principal.sub === null) throw new VerbError("forbidden", "sign in to read a feed");
         // Scoped to the caller: only posts this caller may read.
-        const posts = await db.candidatesFor(ctx.principal.sub, { signal: ctx.signal }).catch((e) => {
-          // An outage the caller may retry; any other failure stays a 500 with a fixed detail.
-          throw db.isUnreachable(e) ? ctx.unavailable(5) : e;
-        });
+        const posts = await db
+          .candidatesFor(ctx.principal.sub, { signal: ctx.signal })
+          .catch((e) => {
+            // An outage the caller may retry; any other failure stays a 500 with a fixed detail.
+            throw db.isUnreachable(e) ? ctx.unavailable(5) : e;
+          });
         return new TextEncoder().encode(JSON.stringify(posts));
       },
     },

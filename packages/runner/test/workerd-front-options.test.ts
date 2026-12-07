@@ -7,7 +7,13 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { inspect } from "node:util";
-import { type Create, FakeRpcTarget, fakeNamespace, loadFront } from "./workerd-front-helpers.ts";
+import {
+  type Create,
+  FakeRpcTarget,
+  fakeNamespace,
+  loadFront,
+  TENANT_KEY,
+} from "./workerd-front-helpers.ts";
 
 const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const NEITHER =
@@ -41,7 +47,12 @@ test("the probe reads a frozen clock once per isolate and reports the closed gat
   });
   try {
     const create = await loadFront();
-    const d1 = create({ ...base(), uncontained: false, externallyContained: true });
+    const d1 = create({
+      ...base(),
+      uncontained: false,
+      externallyContained: true,
+      tenantKey: TENANT_KEY,
+    });
     assert.equal(d1.preempts, false, "the gate is closed until the hosted job passes (ruling 25)");
     assert.equal(d1.preemptsReason, GATE_CLOSED);
     // The intercept fired: a probe that never read the clock would leave both mocks unused.
@@ -147,7 +158,7 @@ test("valid option sets construct synchronously and touch the namespace not at a
   const create: Create = await loadFront();
   const sets: Record<string, unknown>[] = [
     {},
-    { uncontained: false, externallyContained: true },
+    { uncontained: false, externallyContained: true, tenantKey: TENANT_KEY },
     { budget: { childSecondsPerDay: 3600 } },
     { slots: { identified: 1, anonymous: 16 } },
     { slots: { identified: 16, anonymous: 1 } },

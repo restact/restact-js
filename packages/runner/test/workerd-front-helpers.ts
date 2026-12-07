@@ -52,7 +52,7 @@ export type Driver = {
   readonly memoryLimitBytes?: unknown;
   validate(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
   ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome>;
   readonly wasmVerbs: {
@@ -61,7 +61,7 @@ export type Driver = {
     readonly maxMemoryBytes: number;
     compile(
       component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
     ): Promise<Outcome<unknown>>;
     invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCallOpts): Promise<Outcome>;
   };
@@ -223,6 +223,35 @@ export function fakeNamespace(b: Behaviour = {}) {
 }
 export type Fake = ReturnType<typeof fakeNamespace>;
 
+// 32 ASCII bytes: the shortest tenantKey the front takes. A hosted test host sets one with externallyContained.
+export const TENANT_KEY = "k0".repeat(16);
+
+/** The slot prefix the front derives for tenant t under key: the first 32 hex characters of
+ * HMAC-SHA-256(key, "restact-js/workerd-slot/v1" + 0x00 + t). Computed here with Web Crypto, not taken from the front. */
+export async function slotPrefix(key: string | Uint8Array, t: string): Promise<string> {
+  const raw = typeof key === "string" ? new TextEncoder().encode(key) : new Uint8Array(key);
+  const k = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+  const msg = new TextEncoder().encode("restact-js/workerd-slot/v1\0" + t);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, msg));
+  return [...mac]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 32);
+}
+
+/** Every slot name the front put on the wire: namespace calls and admit arguments. */
+export function slotsSeen(fake: { log: Op[] }): string[] {
+  const out = new Set<string>();
+  for (const o of fake.log) {
+    out.add(o.slot);
+    const s = (o.arg as { slot?: unknown } | undefined)?.slot;
+    if (typeof s === "string") out.add(s);
+  }
+  return [...out].sort();
+}
+
 export const SRC = "function invoke(input) { return input; }";
 export const IN = Uint8Array.of(1, 2, 3);
 export const TENANT = "ab12".repeat(4); // 16 lowercase hex
@@ -270,6 +299,10 @@ export async function mk(b: Behaviour = {}, extra: Record<string, unknown> = {})
     uncontained: true,
     budget: false,
     onEvent: (e: Ev) => events.push(e),
+    // externallyContained needs a tenantKey; a test that checks the refusal passes tenantKey: undefined itself.
+    ...(extra.externallyContained === true && !("tenantKey" in extra)
+      ? { tenantKey: TENANT_KEY }
+      : {}),
     ...extra,
   });
   return { driver, fake, events, create };

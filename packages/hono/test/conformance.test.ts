@@ -495,7 +495,8 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
   });
 
   test("the listed accessor cells name the core's GET-content 400 as their cause", () => {
-    for (const e of ACCESSOR_EXPECTED) assert.match(e.detail ?? "", /invalid-input.*a GET or HEAD carries no content/, e.id);
+    for (const e of ACCESSOR_EXPECTED)
+      assert.match(e.detail ?? "", /invalid-input.*a GET or HEAD carries no content/, e.id);
   });
 
   test("the third list judges the pinned third run clean and the others' runs not", () => {

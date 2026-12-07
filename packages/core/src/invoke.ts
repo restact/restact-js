@@ -15,6 +15,7 @@ import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "
 import { acceptClaim, claimKey, commitClaim, type Held, releaseClaim } from "./idempotency.ts";
 import { frameView, identityImport, type PairwiseCache } from "./identity.ts";
 import { framed, sha256Hex } from "./json.ts";
+import { startNative } from "./native.ts";
 import { objectImport } from "./objectImport.ts";
 import {
   essence,
@@ -36,6 +37,7 @@ import { type Settled, settle } from "./settle.ts";
 import {
   clientAnswer,
   MAY_HAVE_WRITTEN,
+  NATIVE_FULL,
   NOT_STARTED,
   NOTHING_RAN,
   retryAfterSeconds,
@@ -156,8 +158,14 @@ export async function resolve(
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
+    const stored = checkedHeaders(await ctx.dl.gate((o) => ctx.verbs.candidates(pattern, name, o)));
+    const native = ctx.native;
+    // A native verb joins the same walk (ADR 0040 section 3). The store is read even where one matches, since a deeper
+    // definition wins over it; a stored header at a native key is never resolved.
     best = bestHead(
-      checkedHeaders(await ctx.dl.gate((o) => ctx.verbs.candidates(pattern, name, o))),
+      native
+        ? [...stored.filter((h) => !native.has(h.pattern, h.name)), ...native.named(name)]
+        : stored,
       pattern,
       name,
     );
@@ -165,6 +173,8 @@ export async function resolve(
     return unavailable(ctx.dl);
   }
   if (!best) return undefined;
+  // The registry's own frozen record: no stored field marks a native verb, so no store record reaches a handler.
+  if (ctx.native?.entryOf(best)) return best as VerbRecord;
   try {
     // A miss here is a delete that raced the call.
     const found = best;
@@ -182,6 +192,9 @@ type Place = {
   ancestors: readonly string[];
   ids: PairwiseCache;
   own: boolean;
+  // Store writes started in the tree, and native actions called (ADR 0040 section 6): the root sends a handler's
+  // Retry-After only while it is 0.
+  writes: { n: number };
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
 };
@@ -284,6 +297,7 @@ function composeImport(
           ancestors: [...at.ancestors, key],
           ids: at.ids,
           own: at.own,
+          writes: at.writes,
           ...(at.cell ? { cell: at.cell } : {}),
         },
         admit: () =>
@@ -505,6 +519,8 @@ async function frameBody(
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
+  // Set only for a record the registry built (section 3); an uploaded verb takes none of the native branches.
+  const nat = ctx.native?.entryOf(rec);
   let early: Response | undefined;
   try {
     early = o.check?.(rec);
@@ -649,7 +665,12 @@ async function frameBody(
     view = v;
   }
   const wall = caps?.maxDurationSeconds;
-  const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
+  // A native verb's limit is the registered wallMs, exactly, and not the stored seconds it is shown as.
+  const own = nat
+    ? (nat.wallMs ?? DEFAULT_WALL_MS)
+    : typeof wall === "number"
+      ? Math.min(wall * 1000, MAX_WALL_MS)
+      : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
   // After every refusal that runs nothing and before the body is read (ADR 0036 R8).
@@ -700,11 +721,14 @@ async function frameBody(
     ancestors: [key],
     ids: new Map(),
     own: true,
+    writes: { n: 0 },
     ...(cell ? { cell } : {}),
   };
   // Every frame runs as the caller, so a frame runs as its verb's owner exactly when the caller owns that verb. A
   // child of another owner breaks the chain for itself and everything below it.
-  const ownChain = at.own && p.sub !== null && p.sub === rec.owner;
+  // A native frame never counts as owned by the caller, whatever its owner, so the chain breaks at it (ADR 0040
+  // section 12).
+  const ownChain = !nat && at.own && p.sub !== null && p.sub === rec.owner;
   // After admit, so a refused frame pays no HMAC, and before the deadline is measured, so the computation counts
   // against the tree. A record or key this core cannot use is a host fault and nothing runs.
   let identity: ReturnType<typeof identityImport> | undefined;
@@ -761,10 +785,99 @@ async function frameBody(
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
+  if (nat) {
+    let end = 0;
+    const objects = objectImport(
+      ctx,
+      rec,
+      eff,
+      record,
+      route.pattern,
+      p,
+      () => end,
+      false,
+      at.writes,
+    );
+    // The handler holds the only reference to the input once it is called.
+    const given = input;
+    input = null;
+    const run = startNative({
+      entry: nat,
+      dl: ctx.dl,
+      principal: p,
+      input: given,
+      path: route.pattern === "" ? [] : route.pattern.split("/"),
+      imports: objects.imports as Record<string, unknown>,
+      record,
+      identity: ctx.identity !== undefined,
+      webhooks: ctx.webhooks !== undefined,
+      own,
+      until,
+      root,
+      maxOutput: MAX_INPUT,
+      ...(sink
+        ? {
+            sink: (e: VerbLogEntry) => {
+              sink(e, frame);
+            },
+          }
+        : {}),
+      onCall(frameEnd) {
+        end = frameEnd;
+        // Set with the call: a refusal after this point may have run the verb.
+        st.called = true;
+        // The core cannot see what an action writes to the host's state, so its call counts as a write.
+        if (decls.kind === "action") at.writes.n++;
+      },
+    });
+    if (run.kind === "full") {
+      // The cap's refusal runs nothing: a root says so, a parent that passes it up labels it itself.
+      if (root) st.done = true;
+      return problem(
+        503,
+        "unavailable",
+        {},
+        { detail: root ? withClause(NATIVE_FULL, NOTHING_RAN) : NATIVE_FULL },
+      );
+    }
+    if (run.kind === "expired") return treeTimeout(ctx);
+    const r = await run.result;
+    // Section 6: a lost read or an ended frame outranks every outcome, then the handler's.
+    const lost = objects.lostAnswer();
+    if (lost) return lost;
+    if (r.kind === "timeout") {
+      return r.request
+        ? requestTimeout()
+        : settledAnswer(
+            ctx,
+            o,
+            p,
+            st,
+            { status: 504, code: "timeout", detail: "the verb exceeded its time limit" },
+            undefined,
+            at.writes.n,
+          );
+    }
+    if (r.kind === "settled") return settledAnswer(ctx, o, p, st, r.s, undefined, at.writes.n);
+    if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
+    const refusedCommit = await objects.commit();
+    if (refusedCommit) return refusedCommit;
+    return { rec, output: r.value };
+  }
   const fr = httpFrame(ctx, rec, eff, view, record);
   // The frame's deadline starts at the runner call, so a component's build does not use it up.
   let frameEnd = performance.now() + deadlineMs;
-  const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd, ownChain);
+  const objects = objectImport(
+    ctx,
+    rec,
+    eff,
+    record,
+    route.pattern,
+    p,
+    () => frameEnd,
+    ownChain,
+    at.writes,
+  );
   // One id for the frame's driver call, so an operator's executor event names this route, owner and caller.
   let exec: ReturnType<typeof ctx.executors.begin> | undefined;
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
@@ -940,13 +1053,35 @@ async function frameBody(
           ctx.webhooks !== undefined,
         )
       : settle({ code: "host-error", message: "", minted: true }));
+  // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
+  return settledAnswer(
+    ctx,
+    o,
+    p,
+    st,
+    s,
+    shaped && e.minted === true && !recorded ? e : undefined,
+    at.writes.n,
+  );
+}
+
+// What a root or a child answers for a settled failure (ADR 0009 section 5, ADR 0023 section 5), shared by a driver's
+// outcome and a native handler's.
+function settledAnswer(
+  ctx: VerbsCtx,
+  o: FrameOpts,
+  p: Principal,
+  st: Progress,
+  s: Settled,
+  fresh: { retryAfterMs?: unknown } | undefined,
+  writes: number,
+): Response {
   // A runner that stopped at the request deadline (a queued or running call its signal ended) is the deadline's 504.
   if (s.code === "timeout" && ctx.dl.expired()) return requestTimeout();
   // Only a child refusing the anonymous principal reaches a root as 401, and it carries the challenge.
   if (s.status === 401) return refuseAnon(ctx, p) ?? problem(401, s.code, {}, { detail: s.detail });
   if (o.at === undefined) {
-    // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
-    const a = clientAnswer(s, shaped && e.minted === true && !recorded ? e : undefined);
+    const a = clientAnswer(s, fresh, writes);
     if (a) {
       st.done = true;
       return problem(s.status, s.code, a.headers, { detail: a.detail });

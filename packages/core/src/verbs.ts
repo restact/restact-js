@@ -79,6 +79,7 @@ import type {
 import { allHeaders } from "./verbList.ts";
 import {
   HEAP,
+  MAX_DESCRIPTION,
   MAX_FUEL,
   MAX_MEMORY,
   MAX_WALL_MS,
@@ -86,6 +87,7 @@ import {
   type Rec,
   replaced,
   sameJson,
+  UI_TYPE,
   WASM,
   withoutImports,
 } from "./verbRecord.ts";
@@ -219,7 +221,6 @@ const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "te
 const MAX_HTTP_LIST = 16;
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
-const MAX_DESCRIPTION = 4096;
 const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
 // A component is held to the smaller of the core's object cap and the driver's own.
 const componentCap = (ctx: VerbsCtx) =>
@@ -241,7 +242,6 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const UI_TYPE = "application/vnd.restact.ui+json";
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 const entryOf = (h: Head, ctx: VerbsCtx) => {
   // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives

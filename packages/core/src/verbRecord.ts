@@ -4,6 +4,10 @@ import type { Json, VerbRecord } from "./types.ts";
 export type Rec = Omit<VerbRecord, "version">;
 
 export const WASM = "application/wasm";
+// What a deploy accepts of a verb's description and of the media type only a function may send; a native verb's
+// registration is held to the same.
+export const MAX_DESCRIPTION = 4096;
+export const UI_TYPE = "application/vnd.restact.ui+json";
 // The runner's QuickJS heap (ADR 0009 section 4), and the least a per-call heap cap may lower it to.
 export const HEAP = 24 * 1024 * 1024;
 export const MIN_HEAP = 1024 * 1024;

@@ -26,6 +26,17 @@ export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries
 export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
 export const TOO_LARGE = "the call is larger than the server will hold for one call";
 
+// ADR 0040: fixed causes for native verbs; a host's own error text never reaches a client.
+export const NATIVE_UNAVAILABLE = "a service the verb depends on is unavailable";
+export const NOTHING_WRITTEN = "nothing was written, so the request can be retried";
+export const NATIVE_FAILED = "the verb failed";
+export const NATIVE_TOO_LARGE = "the verb's output is larger than the server allows";
+export const NATIVE_KEY = "the verb at this route is provided by the server and cannot be written";
+export const NATIVE_SHADOW = "a server-provided verb covers this route";
+export const NATIVE_NO_CODE = "the verb has no code representation";
+export const REVOKED = "the invocation has ended";
+export const NATIVE_FULL = "the verb is running as many calls as the server allows";
+
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 
 // Retry-After is at least a second and at most 30 (the failed-start backoff's ceiling).
@@ -45,8 +56,19 @@ export type ClientAnswer = { detail: string; headers: Record<string, string> };
 export function clientAnswer(
   s: Settled,
   fresh: { retryAfterMs?: unknown } | undefined,
+  // The tree's write count (ADR 0040 section 6): a recorded hint is sent only while nothing in the tree wrote, since
+  // a 503 releases the Idempotency-Key claim and a retry on the hint would run that write again.
+  writes = 0,
 ): ClientAnswer | undefined {
   if (s.status === 503 && s.code === "unavailable") {
+    if (s.retryAfter !== undefined) {
+      return writes === 0
+        ? {
+            detail: withClause(s.detail, NOTHING_WRITTEN),
+            headers: { "retry-after": String(s.retryAfter) },
+          }
+        : { detail: withClause(s.detail, MAY_HAVE_WRITTEN), headers: {} };
+    }
     if (fresh === undefined) {
       // A parent passed a child's refusal up after its own work began.
       const cause = s.detail === OPERATOR ? UNAVAILABLE : s.detail;

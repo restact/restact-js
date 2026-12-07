@@ -1,6 +1,7 @@
 import { anchoredForm, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { type etagMaker, parseObject } from "./json.ts";
+import type { NativeRegistry } from "./native.ts";
 import { checkedHeaders } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
@@ -41,6 +42,8 @@ export type ObjectsCtx = {
   dl: Deadline;
   // The request's write scope; undefined is no scope. Required so a context built without it fails to compile.
   writeScope: WriteScope | undefined;
+  // ADR 0040: the host's native verbs, frozen at construction; absent when none were registered.
+  native?: NativeRegistry;
 };
 
 export const FAIL = Symbol("store failure");

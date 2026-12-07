@@ -250,6 +250,61 @@ export type RunnerLogEntry = Omit<VerbLogEntry, "stream" | "dropped"> & {
   stream: "log" | "stderr";
 };
 export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
+// ADR 0040 section 1: a verb whose code is a host function. The core reads the list once and freezes a copy.
+export type NativeVerb = {
+  // Discovery form; `{id}` segments allowed: "users/{id}/timeline:rank", ":search".
+  route: string;
+  kind: "function" | "action";
+  // The subject recorded as the verb's owner.
+  owner: string;
+  policy: { execute: string | readonly string[]; read?: string | readonly string[] };
+  produces?: string;
+  description?: string;
+  // Clamped to 30000.
+  wallMs?: number;
+  calls?: readonly { route: string; kind: "function" | "action" }[];
+  shadow?: "deny" | "allow";
+  // Handlers that have not settled, a late one included; 1 to 4096, default 64.
+  maxConcurrent?: number;
+  handler: (ctx: NativeContext) => Uint8Array | Promise<Uint8Array>;
+};
+// The frame's object import with values as JSON values and a string as text. Every call runs through the frame's
+// queue, one at a time, in the order the handler made them.
+export type NativeObjects = {
+  get(name: string): Promise<Json | undefined>;
+  getAt(at: string, name: string): Promise<Json | undefined>;
+  set(name: string, value: Json): Promise<void>;
+  setAt(at: string, name: string, value: Json): Promise<void>;
+  setAtIf(at: string, name: string, value: Json, expected?: Json | null): Promise<void>;
+  remove(name: string): Promise<void>;
+  removeAt(at: string, name: string): Promise<void>;
+  shape(): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
+  shapeAt(at: string): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
+  // The import's own call and page shape (ADR 0031), unconverted.
+  query(
+    prefix: string,
+    orderBy?: string | null,
+    descending?: boolean | null,
+    predicate?: [string, string] | null,
+    limit?: number | null,
+    cursor?: { orderValue: string; path: string } | null,
+  ): Promise<unknown>;
+  // Present while identity is configured (ADR 0028).
+  setSubject?(name: string): Promise<void>;
+  setSubjectAt?(at: string, name: string): Promise<void>;
+};
+export type NativeContext = {
+  readonly principal: Principal;
+  readonly input: Uint8Array;
+  readonly path: readonly string[];
+  readonly ids: readonly string[];
+  readonly signal: AbortSignal;
+  compose(route: string, input?: Uint8Array): Promise<Uint8Array>;
+  readonly objects: NativeObjects;
+  log(line: string, level?: string): void;
+  // The error to throw when a backend the verb needs cannot serve; `retryAfterSeconds` is an integer from 1 to 30.
+  unavailable(retryAfterSeconds?: number): Error;
+};
 export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
@@ -385,6 +440,8 @@ export type CoreOptions<H = unknown> = {
   // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
   // runner that cannot preempt is accepted (ADR 0019). Default false.
   trustedVerbs?: boolean;
+  // Host-registered verbs (ADR 0040). They still need a `runner`: uploaded verbs run on it.
+  nativeVerbs?: readonly NativeVerb[];
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];

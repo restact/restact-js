@@ -16,6 +16,7 @@ import { checkIdentity, identityTokens } from "./identity.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT, tagged, verbTag } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
+import { checkNativeVerbs } from "./native.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -321,6 +322,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const idempotency = checkIdempotency(opts.idempotency, requestTimeoutMs, MAX_INPUT);
@@ -357,6 +359,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     queryExaminedLimit,
     maxPathBytes,
     ...(secrets ? { secrets } : {}),
+    ...(native ? { native } : {}),
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,

@@ -5,6 +5,8 @@ say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byr
 choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.
 restact-js builds to that text; the spec changes are stackumi/restact#263 (S1) and stackumi/restact#264 (S2).
 Amended 2026-12-06, for #503: section 3, the run-time check also requires `codeBy` to be the owner (Nathan Byrd).
+Amended 2026-12-07, for #503: section 2, a delegated credential is refused on every write that would leave code or
+policy running as the owner (Nathan Byrd).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), stackumi/restact#159 and stackumi/restact#155
@@ -111,6 +113,27 @@ With the option on, `POST /v1/modules` recognizes `runs_as` (P l.1126-1129 lets 
 Order: the value `400` sits with the other parameter parses, before any store read. The anonymous `400` and the
 full-authority `403` follow, still before any store read. The owner `403` and the `verify=none` `400` need the
 stored record, so they come after VALIDATE with the other replacement checks.
+
+Amended 2026-12-07, for #503: a delegated credential, one whose principal lacks ADR 0027's full-authority mark because
+its credential carried an `act` claim, is refused `403` `delegation-bound` (D l.598) on each of these writes:
+
+- a deployment that sets `runs_as=owner` (the full-authority `403` above, which now carries this code);
+- `PUT …:verb/code` on a verb whose stored record runs as its owner, after the owner check, so the owner's own
+  delegated credential is refused too;
+- `PUT …:verb/policy` on a verb whose stored record runs as its owner.
+
+The detail names the write: "a delegated credential may not replace the code of a verb that runs as its owner" or "a
+delegated credential may not change the policy of a verb that runs as its owner". A replacement through
+`POST /v1/modules` that omits `runs_as` stays allowed: it re-declares the verb as running as its caller, which lends
+nothing.
+
+restactd lets these writes through and stamps the verb with the delegation grant, then refuses the switch to the owner
+once that grant is revoked, expires or turns read-only (its ADR-0109, D6 c). restact-js keeps no grants, so a stamp
+would have nothing to check, and code an agent installed would run as the owner for as long as it stays deployed. The
+refusal follows D l.533, which refuses delegation on surfaces where its bounds cannot be shown to hold. The draft
+requires the owner for these writes (P l.1222-1224) and does not oblige a server to accept every credential that acts
+for the owner, so no spec change is needed. In restact-js a policy write is the owner's alone already (`verbs.ts:1518`), so this refusal reaches only the
+owner's own delegated credential. Whether a policy write that opens an owner-run verb to anyone should warn is #540.
 
 ### 3. The record
 

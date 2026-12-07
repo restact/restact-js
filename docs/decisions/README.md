@@ -41,3 +41,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0037](0037-presentation-verbs.md) Presentation verbs (accepted)
 - [0038](0038-runs-as-owner.md) Runs as owner (accepted)
 - [0039](0039-active-properties.md) Active properties (accepted)
+- [0040](0040-native-verbs.md) Native verbs (accepted)

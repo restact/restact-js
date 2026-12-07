@@ -1,7 +1,7 @@
 // The core as a user builds it on a runtime: memory stores and the real in-process runner. No node: imports, it
 // runs inside workerd. The checks deploy and invoke one JavaScript verb; the runner smoke owns wasm verbs.
 import { createRunner } from "../../../runner/src/index.ts";
-import { createCore, memoryStore, type ObjectStore } from "../../src/index.ts";
+import { type CoreOptions, createCore, memoryStore, type ObjectStore } from "../../src/index.ts";
 
 // The object store as an async backend answers: no `sync` marker, every method a promise.
 function asyncObjects(i: ObjectStore): ObjectStore {
@@ -22,6 +22,8 @@ function asyncObjects(i: ObjectStore): ObjectStore {
 
 // `GET /__smoke/imports` answers what the runner reports and whether the store it sits on is async, ahead of the core.
 export const IMPORTS_PATH = "/__smoke/imports";
+// ADR 0040: a second core mounted here serves two native functions beside nothing else.
+export const NATIVE_BASE = "/native";
 
 export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) {
   const m = memoryStore();
@@ -46,9 +48,59 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
         }),
     },
   });
+  // ADR 0040 section 12: the in-process runner with trustedVerbs serves native verbs only beside a VerbStore with no write
+  // methods, so no caller can upload code the runner cannot preempt.
+  const n = memoryStore();
+  const readOnlyVerbs = {
+    atomicConditional: n.verbs.atomicConditional,
+    list: n.verbs.list.bind(n.verbs),
+    candidates: n.verbs.candidates.bind(n.verbs),
+    get: n.verbs.get.bind(n.verbs),
+  };
+  const nativeCore = createCore({
+    basePath: NATIVE_BASE,
+    runner,
+    trustedVerbs: true,
+    objects: n.objects,
+    verbs: readOnlyVerbs,
+    mcp: false,
+    principal: {
+      configured: false,
+      identityFields: [],
+      challenge: 'Bearer realm="restact"',
+      authenticate: () =>
+        Promise.resolve({
+          principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() },
+        }),
+    },
+    nativeVerbs: [
+      {
+        route: "smoke/first:echo",
+        kind: "function",
+        owner: "platform",
+        policy: { execute: "public" },
+        produces: "text/plain",
+        handler: () => new TextEncoder().encode("native-first"),
+      },
+      {
+        // A promise that never settles: the core answers 504 at the wall, on every runtime.
+        route: "smoke/second:hang",
+        kind: "function",
+        owner: "platform",
+        policy: { execute: "public" },
+        wallMs: 300,
+        handler: () => new Promise<Uint8Array>(() => {}),
+      },
+    ],
+  } as unknown as CoreOptions);
   // Target null: these runtimes give no request target, only `request.url` as their server built it (ADR 0004).
-  return (req: Request) =>
-    new URL(req.url).pathname === IMPORTS_PATH
-      ? Promise.resolve(Response.json({ asyncImports: runner.asyncImports, asyncStore }))
+  return (req: Request) => {
+    const path = new URL(req.url).pathname;
+    if (path === IMPORTS_PATH) {
+      return Promise.resolve(Response.json({ asyncImports: runner.asyncImports, asyncStore }));
+    }
+    return path.startsWith(`${NATIVE_BASE}/`)
+      ? nativeCore.fetch(req, {}, null)
       : core.fetch(req, {}, null);
+  };
 }

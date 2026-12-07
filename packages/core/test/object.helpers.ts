@@ -59,6 +59,8 @@ export function objectRig(
     mcp?: true;
     admission?: unknown;
     requestTimeoutMs?: number;
+    // ADR 0040: native verbs, passed through to rig.
+    nativeVerbs?: unknown;
   } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };

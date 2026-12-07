@@ -105,6 +105,21 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     stored,
   );
 
+  // ADR 0040: a native function answers with its bytes, and one whose promise never settles is answered 504 at its wall.
+  // The core behind /native has the in-process runner, trustedVerbs and a VerbStore with no write methods.
+  const first = await raw(port, "/native/v1/smoke/first:echo", true);
+  check(
+    "native function answers its bytes",
+    first.status === 200 && first.body.includes("native-first"),
+    first,
+  );
+  const hang = await raw(port, "/native/v1/smoke/second:hang", true);
+  check(
+    "native function that never settles is 504",
+    hang.status === 504 && code(hang.body) === "timeout",
+    hang,
+  );
+
   // Deno and workerd hand over the URL unparsed, so the core refuses; Bun normalizes first (documented, not a bug).
   const refuses = rt !== "bun";
   for (const [name, target] of [

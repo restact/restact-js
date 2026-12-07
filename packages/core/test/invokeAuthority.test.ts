@@ -42,7 +42,7 @@ describe("execute is decided on the effective definition's stored policy (l.1298
   it("a verb requiring an unadvertised token is 501 to a caller with execute and 403 to one without (l.995-996)", async () => {
     const r = rig();
     await putRaw(r, "a:v", {
-      declarations: { kind: "action", requiresFeatures: ["verb-schemas"] },
+      declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] },
       policy: { execute: "owner" },
     });
     await verbProblem(
@@ -89,7 +89,7 @@ describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 se
     {
       name: "an unadvertised requirement",
       setup: (r) =>
-        putRaw(r, "a:v", { declarations: { kind: "action", requiresFeatures: ["verb-schemas"] } }),
+        putRaw(r, "a:v", { declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] } }),
       as: "alice",
       status: 501,
       code: "unsupported-feature",

@@ -185,7 +185,7 @@ describe("the child runs as the tree's principal, under its own policy (section 
 
   it("a child requiring an unadvertised token is 501 to a principal with execute and 403 to one without (l.995-996)", async () => {
     const r = composeRig();
-    const requires = { kind: "action", requiresFeatures: ["verb-schemas"] };
+    const requires = { kind: "action", requiresFeatures: ["x-no-such-feature"] };
     await putRaw(r, "c:v", { declarations: requires, src: prog(["out", "x"]) });
     await putRaw(r, "d:v", {
       declarations: requires,
@@ -512,7 +512,7 @@ const scenarios: Scn[] = [
     code: "unsupported-feature",
     setup: async (r) => {
       await putRaw(r, "c:v", {
-        declarations: { kind: "action", requiresFeatures: ["verb-schemas"] },
+        declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] },
         src: prog(["out", "x"]),
       });
       await act(r, "p:v", [["call", "c:v"]], ["c:v"]);

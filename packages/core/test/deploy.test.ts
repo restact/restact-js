@@ -233,8 +233,8 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     ["a wrongly cased known name", "Kind=function"],
     ["a misspelt known name", "wallms=1000"],
     ["a name the percent-decoder reveals", "frob%6Eicate=1"],
-    // verb-schemas is optional and not advertised, so its parameters are unrecognized (draft l.1040)
-    ["input_schema, which the core does not implement", "input_schema=%7B%7D"],
+    // a name no registry row holds, so the row does not move when a feature lands
+    ["no_such_param, a name no registry row holds", "no_such_param=1"],
   ] as const) {
     it(`refuses ${name} 400 invalid-input, names it, and deploys nothing`, async () => {
       const r = rig();

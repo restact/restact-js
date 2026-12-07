@@ -1,5 +1,5 @@
 target: http://127.0.0.1:32893/restact
-advertised features: ancestor-creation-guard, atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, idempotency-key, identity-subject-kind, invocation-write-scope, mcp-facet, object-binding, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, presentation-verbs, property-inheritance, put-null-removes, query-input, source-languages, typed-values, verb-object-query, verb-owned-by-caller, verb-reference-deployment
+advertised features: ancestor-creation-guard, atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, idempotency-key, identity-subject-kind, invocation-write-scope, mcp-facet, object-binding, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, presentation-verbs, property-inheritance, put-null-removes, query-input, source-languages, typed-values, verb-object-query, verb-owned-by-caller, verb-reference-deployment, verb-schemas
 
   PASS CORE/BASE-01  core §Base URL         [0 ms]
   PASS CORE/BASE-02  core §Base URL         [4 ms]
@@ -77,8 +77,8 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   SKIP CONS/ATOMIC-DISCARD core §Consistency      (server advertises a weaker level) [0 ms]
   PASS OPT/VERB-DESCRIPTION core §Verb declaration (deployment profile) [615 ms]
   PASS OPT/REQUIRES-01 core §Verb declaration (deployment profile) [882 ms]
-  SKIP OPT/VERB-SCHEMAS-01 core §Verb declaration (deployment profile) (feature 'verb-schemas' not advertised) [0 ms]
-  SKIP OPT/VERB-SCHEMAS-02 core §Verb declaration (deployment profile) (feature 'verb-schemas' not advertised) [0 ms]
+  PASS OPT/VERB-SCHEMAS-01 core §Verb declaration (deployment profile) [0 ms]
+  PASS OPT/VERB-SCHEMAS-02 core §Verb declaration (deployment profile) [0 ms]
   PASS OPT/OPTS-01   core §Discovery        [0 ms]
   PASS OPT/OPTS-02   core §Discovery        [0 ms]
   PASS OPT/LIM-03    core §Resource Limits  [3 ms]
@@ -201,4 +201,4 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   PASS IDENT/REQUIRES-REAL core §Caller Identity  [1 ms]
   SKIP IDENT/REQUIRES-REAL-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-126 passed, 0 failed, 1 warned, 72 skipped
+128 passed, 0 failed, 1 warned, 70 skipped

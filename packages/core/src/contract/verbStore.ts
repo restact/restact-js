@@ -346,6 +346,38 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.deepEqual((await flat(s))[0]?.declarations.imports, imports);
     });
 
+    // ADR 0041 section 6: a schema is nested JSON in the declarations, with member names a naive store mangles. A store
+    // that rebuilds it through a plain object, sorts or flattens it, or aliases the returned value fails here.
+    t.it(
+      "round-trips nested JSON declarations, __proto__ and constructor members included, in get, list and candidates",
+      async () => {
+        const s = await make();
+        let chain: unknown = { type: "string" };
+        for (let i = 0; i < 60; i++) chain = { not: chain };
+        const x = JSON.parse(
+          '{"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"10":{},"2":{}},' +
+            '"description":"é 😀 \\u0000 end","$defs":{"chain":' +
+            JSON.stringify(chain) +
+            "}}",
+        );
+        const want = { kind: "function", inputSchema: x, outputSchema: true };
+        await s.put?.(rec({ declarations: want }), null);
+        const check = (got: Record<string, unknown> | undefined, where: string) => {
+          assert.deepEqual(got, want, where);
+          const props = ((got ?? {}).inputSchema as { properties: object }).properties;
+          assert.ok(Object.hasOwn(props, "__proto__"), `${where}: __proto__ is an own member`);
+          assert.equal(Object.getPrototypeOf(props), Object.prototype, where);
+        };
+        const got = await s.get("/animals/dogs", "noise");
+        check(got?.declarations, "get");
+        check((await flat(s))[0]?.declarations, "list");
+        check((await ask(s, "/animals/dogs", "noise"))[0]?.declarations, "candidates");
+        // a value a caller mutates must not reach the next read
+        (got?.declarations.inputSchema as { description?: string }).description = "changed";
+        check((await s.get("/animals/dogs", "noise"))?.declarations, "get after a mutation");
+      },
+    );
+
     t.it("lists headers without the code, and filters by verb name", async () => {
       const s = await make();
       await s.put?.(rec(), null);

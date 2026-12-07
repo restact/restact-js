@@ -193,7 +193,7 @@ describe("memory (l.1158, N1)", () => {
     await putRaw(r, "a:v", {
       declarations: {
         kind: "action",
-        requiresFeatures: ["verb-schemas"],
+        requiresFeatures: ["x-no-such-feature"],
         capabilities: { maxMemoryBytes: 512 * 1024 },
       },
     });

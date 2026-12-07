@@ -20,6 +20,7 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
       "source-languages",
       "code-management",
       "verb-owned-by-caller",
+      "verb-schemas",
     ]) {
       assert.ok(s.features.includes(t), t);
     }
@@ -37,7 +38,6 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
       "verb-private-default",
       "operations",
       "verb-conditional-requests",
-      "verb-schemas",
     ]) {
       assert.ok(!features.includes(t), t);
     }
@@ -67,6 +67,7 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
     const s = await service(r);
     assert.ok(!s.features.includes("source-languages"));
     assert.ok(!s.features.includes("verb-owned-by-caller"));
+    assert.ok(!s.features.includes("verb-schemas"));
     assert.equal(s.acceptedSourceLanguages, undefined);
     assert.ok(s.features.includes("query-input"));
   });

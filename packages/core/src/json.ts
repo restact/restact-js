@@ -34,15 +34,15 @@ function hasDuplicateName(t: string): boolean {
 const MAX_DEPTH = 64;
 const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
-// Container nesting beyond MAX_DEPTH, counted without recursion so the check itself cannot overflow the stack.
-export function tooDeep(t: string): boolean {
+// Container nesting beyond `limit`, counted without recursion so the check itself cannot overflow the stack.
+export function tooDeep(t: string, limit = MAX_DEPTH): boolean {
   let depth = 0;
   for (let i = 0; i < t.length; i++) {
     const c = t[i];
     if (c === '"') {
       for (i++; i < t.length && t[i] !== '"'; i++) if (t[i] === "\\") i++;
     } else if (c === "{" || c === "[") {
-      if (++depth > MAX_DEPTH) return true;
+      if (++depth > limit) return true;
     } else if (c === "}" || c === "]") depth--;
   }
   return false;
@@ -66,8 +66,8 @@ export function norm(v: unknown): Json {
 }
 
 // Any JSON value with numbers checked, or undefined for text that is not one (null is a value here).
-export function parseJson(text: string): Json | undefined {
-  if (tooDeep(text)) return undefined;
+export function parseJson(text: string, limit = MAX_DEPTH): Json | undefined {
+  if (tooDeep(text, limit)) return undefined;
   try {
     const v: unknown = JSON.parse(text);
     return hasDuplicateName(text) ? undefined : norm(v);

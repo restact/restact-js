@@ -89,7 +89,9 @@ describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 se
     {
       name: "an unadvertised requirement",
       setup: (r) =>
-        putRaw(r, "a:v", { declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] } }),
+        putRaw(r, "a:v", {
+          declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] },
+        }),
       as: "alice",
       status: 501,
       code: "unsupported-feature",

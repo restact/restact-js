@@ -89,6 +89,7 @@ import {
   WASM,
   withoutImports,
 } from "./verbRecord.ts";
+import { readVerbSchema } from "./verbSchema.ts";
 import { SCHEMES, type Scheme } from "./webhook.ts";
 import {
   ANONYMOUS,
@@ -177,6 +178,8 @@ const PARAMS = new Set([
   "requires",
   "lang",
   "description",
+  "input_schema",
+  "output_schema",
   "compose",
   "object",
 ]);
@@ -1116,6 +1119,19 @@ async function modules(
     return bad("description", `parameter description is over ${MAX_DESCRIPTION} characters`);
   }
   if (description) decl.description = description;
+  for (const [name, member] of [
+    ["input_schema", "inputSchema"],
+    ["output_schema", "outputSchema"],
+  ] as const) {
+    const text = q.get(name);
+    if (!text) continue;
+    const read = readVerbSchema(text);
+    if (!read.ok) {
+      const where = read.at === "" ? "(root)" : read.at.slice(0, 256);
+      return bad(name, `parameter ${name} is refused at ${where}: ${read.reason}`);
+    }
+    decl[member] = read.value;
+  }
   const requires = q.get("requires");
   const listed = requires ? requires.split(",") : [];
   if (listed.some((t) => !TOKEN.test(t))) {

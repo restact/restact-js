@@ -460,7 +460,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable
-      ? ["code-management", "verb-reference-deployment", "source-languages", "verb-owned-by-caller"]
+      ? [
+          "code-management",
+          "verb-reference-deployment",
+          "source-languages",
+          "verb-owned-by-caller",
+          "verb-schemas",
+        ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),

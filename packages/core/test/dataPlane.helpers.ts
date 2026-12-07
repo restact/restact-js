@@ -165,6 +165,8 @@ export function rig(
     idempotency?: unknown;
     // ADR 0038: the runs-as-owner option; unknown so a test can pass a malformed one.
     runsAsOwner?: unknown;
+    // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
+    accessors?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -229,6 +231,9 @@ export function rig(
     ...((over.runsAsOwner === undefined
       ? {}
       : { runsAsOwner: over.runsAsOwner }) as Partial<CoreOptions>),
+    ...((over.accessors === undefined
+      ? {}
+      : { accessors: over.accessors }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),

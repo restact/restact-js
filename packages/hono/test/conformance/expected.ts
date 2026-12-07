@@ -1,7 +1,9 @@
 // Data only: the expected reds of restact-conformance from restactd nightly-20261205 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
+// `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
+// failure of the same check is unexpected.
+export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string; detail?: string };
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -72,4 +74,41 @@ export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "verb-http-handler",
   "webhook-verification",
+];
+
+// The third pass (ADR 0039): the full profile narrowed to the accessor checks, against a core with
+// `accessors: { implicitBinding: "allow" }`. The harness runs implicit binding, which accessors refuse unless allowed.
+// A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const ACCESSOR_ONLY: string[] = [
+  "OPT/ACCESSOR-",
+  "OPT/QINPUT-ACCESSOR-01",
+  "OPT/FNCOND-ACCESSOR-01",
+];
+
+// Both send the function input as GET content, which the core refuses with 400: the draft makes ?input= the rule and
+// GET content a MAY (P l.794-805). A restactd conformance bug; the cells leave the list when it is fixed and re-pinned.
+// The detail is the core's 400 for GET content, so a regression of the {id} or list path reads as unexpected.
+const GET_CONTENT = '"restact_code":"invalid-input","detail":"a GET or HEAD carries no content';
+export const ACCESSOR_EXPECTED: Expected[] = [
+  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "stackumi/restactd#1976", detail: GET_CONTENT },
+  {
+    id: "OPT/ACCESSOR-LIST",
+    outcome: "FAIL",
+    issue: "stackumi/restactd#1976",
+    detail: GET_CONTENT,
+  },
+];
+
+// PASS lines of the third pass: six of the eight accessor cells of nightly-20261205; the other two are listed above.
+export const ACCESSOR_PASSES = 6;
+
+// SKIP lines of the third pass: none, since every cell's feature is advertised.
+export const ACCESSOR_SKIPS = 0;
+
+// The first pass's features and the three the accessor option adds, so a core that loses one fails instead of skipping.
+export const ACCESSOR_REQUIRED_FEATURES: string[] = [
+  ...REQUIRED_FEATURES,
+  "active-properties",
+  "bare-path-accessor-dispatch",
+  "set-list-accessors",
 ];

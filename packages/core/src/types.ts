@@ -434,6 +434,10 @@ export type CoreOptions<H = unknown> = {
   // deploy may lend its own authority to its code and to every caller that code's `execute` policy admits. Absent or
   // false, a stored record that carries the opt-in is held (501). Anything other than a boolean throws.
   runsAsOwner?: boolean;
+  // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
+  // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
+  // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.
+  accessors?: boolean | { implicitBinding: "allow" };
   // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
   // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
   // default); deliveriesPerDay a safe integer from 1 (default 65536).

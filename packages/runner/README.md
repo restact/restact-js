@@ -686,6 +686,7 @@ app.all("/restact/*", (c) => {
         executor: c.env.EXECUTOR,
         RpcTarget,
         externallyContained: true,
+        tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
         budget: { childSecondsPerDay: 3600 }, // validated now; counted once the budget breaker lands (#317)
       }),
       trustedVerbs: true, // required until the hosted contract job passes
@@ -703,10 +704,28 @@ is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contrac
 Self-hosted workerd and `wrangler dev` have no untrusted path until
 [#319](https://github.com/stackumi/restact-js/issues/319) (a release item).
 
-On hosted Cloudflare, where the clock is frozen, anonymous calls stay at the first isolate level. Where the clock advances
-(local workerd, `wrangler dev`) they run at the second level, so a local process serves them; the driver reports
-`preempts: false` there, so `createCore` needs `trustedVerbs: true`. `freshIsolatePerCall: true` still runs every
-identified call at the first level, whose retire hook calls `abortIsolate` and ends a local process.
+`tenantKey` is a string or `Uint8Array` of at least 32 bytes, required with `externallyContained: true` and optional
+with `uncontained: true`. Keep it in a Workers secret, one key per deployment. The front names a tenant's slots by an
+HMAC of the tenant under this key, so a slot's Durable Object name reveals nothing of the caller, and two deployments
+with different keys never share a slot object. Changing the key moves every tenant to new objects: the old objects keep
+nothing a new call reads, and the first calls after a rotation start cold. Without `tenantKey` (`uncontained` only)
+slots are named `tenant:level:index`.
+
+A call may carry a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as. A tenant is
+`anon` or 16 to 64 lowercase hex characters, and a call with no tenant runs in the anonymous bucket. A composed call
+carries its root's token with `nested: true` and runs on the root's session, and a nested call with a different tenant
+is `host-error`. A nested call whose token names no live tree answers `unavailable` with nothing run, so a call that
+outlives its root cannot start a new tree
+([#420](https://github.com/stackumi/restact-js/issues/420)). A root call whose token names a live tree is `host-error`.
+`validate` and `wasmVerbs.compile` with an identified tree run in that tenant's own slots, so a busy deployer queues
+only behind itself, and without one in the anonymous bucket. A deploy with a tree uses its own `d`-marked slots
+(`tenant:level:dindex`), never the tenant's invoke slots; a deploy without a tree shares the anonymous invoke slots.
+
+On hosted Cloudflare, where the clock is frozen, the anonymous bucket stays at the first isolate level. Where the clock
+advances (local workerd, `wrangler dev`) every tenant runs at the second level, so a local process serves them; the driver
+reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. On a frozen clock
+`freshIsolatePerCall: true` also puts identified tenants at the first level, whose retire hook calls `abortIsolate`; on an
+advancing clock the option leaves them at the second.
 
 Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
 with a `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
@@ -721,6 +740,7 @@ What refuses a wrong setup:
 | A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
 | Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
 | Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
+| `externallyContained` without a `tenantKey` of 32 bytes    | `TypeError` from `createWorkerdDriver` naming `tenantKey`                              |
 | `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |
 
 ## Limits and memory

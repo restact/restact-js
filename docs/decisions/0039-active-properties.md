@@ -3,6 +3,9 @@
 Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
+Amended 2026-12-05, for #532: section 2, a code write that would create `get` or `list`.
+Amended 2026-12-06, for #532: section 5, a `GET` or `HEAD` accessor takes `?input=` only; and the known reds under
+Consequences.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -100,6 +103,8 @@ With the option on:
   status rule applies at every entry, explicit or dispatched: no `3xx`, `201` only from `create`, `204` only from
   `create`, `update`, `set` and `delete`. Any other status is `500` `invalid-verb-response` through ADR 0011's status
   filter.
+- Amended 2026-12-05, for #532: a `PUT …/code` that would create `get` or `list` is `400` `invalid-input` naming `kind`, since a code write can only
+  create an action (O l.1015-1018).
 - `runs_as` (ADR 0038), `exec`, `verify` and every other parameter apply to an accessor as to any verb.
 
 With the option off, a deployment at an accessor name keeps today's answer.
@@ -139,7 +144,9 @@ path, from its `403` or the Allow; the same holds for every verb route, whose `4
 resolves.
 
 Cost: with the option on, each bare-path request makes one resolution read, or two for `GET`, `HEAD` and `PATCH` when
-the first name does not resolve, before it is served. `OPTIONS` and a `405` make up to four. A store that indexes
+the first name does not resolve, before it is served. `OPTIONS` makes up to four. A request that ends in `405` makes the
+reads of its row and then up to four more for the `Allow`, so a `PATCH` with no accessor on a read-only store makes six;
+the option off makes none. A store that indexes
 definitions by name answers each in one call (ADR 0009 section 1).
 
 ### 5. The dispatched invocation
@@ -154,8 +161,10 @@ definition (O l.1037-1040); the holds; the entry gate's `403` for a verify-gated
   requested object (O l.520-523).
 - A stored accessor whose kind does not match its name, which another writer wrote, is `500` `internal` and does not
   run. A `GET` never reaches an action.
-- `GET` and `HEAD` (`get`, `list`): the input is `?input=` or the content, and both is `400` `invalid-input` before
-  the frame (P l.795-805). Preconditions are evaluated against the output's tag, `304` or `412`, as for a function
+- `GET` and `HEAD` (`get`, `list`): the input is `?input=` only. A request that announces content (a `Content-Length`
+  other than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame (P l.794-805). Amended 2026-12-06,
+  for #532: this record first said "`?input=` or the content". A Fetch `GET` carries no body on any runtime, so the
+  content form could not be honored, and the draft allows the refusal. Preconditions are evaluated against the output's tag, `304` or `412`, as for a function
   invocation (`invoke.ts:1207-1280`, O l.1036-1037). `HEAD` runs the function and sends `GET`'s header fields without
   content. Cache headers are those of a function `GET`.
 - `PUT`, `PATCH`, `POST` and `DELETE` (`update`, `set`, `create`, `delete`): `If-Match` or `If-None-Match` is `400`
@@ -274,14 +283,19 @@ gain one dispatched `GET`. No new dependency.
 
 ## Consequences
 
-- With the option off, nothing changes on the wire.
+- With the option off, nothing changes on the wire. The one exception is a record another writer stored at an accessor
+  name: its status is held to the accessor status rule with the option on or off, so it fails closed.
 - With it on, the three tokens and `accessorDispatch` are advertised. The conformance harness gains a third pass: the
   full profile narrowed to `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`, all present at the
   pinned nightly-20261125, against a core with `accessors: { implicitBinding: "allow" }`, since the harness runs
-  implicit binding until #312. Eight PASS and no SKIP are expected: OPT/ACCESSOR-GET, -CREATE, -FALLBACK, -LIST,
+  implicit binding until #312. Eight PASS and no SKIP were expected (amended below, 2026-12-06: six PASS and two FAIL): OPT/ACCESSOR-GET, -CREATE, -FALLBACK, -LIST,
   -PATCH-FALLTHROUGH and -KIND, OPT/QINPUT-ACCESSOR-01 and OPT/FNCOND-ACCESSOR-01. The core pass and the HTTP-verbs pass
   are unchanged. OPT/WSCOPE-PATCH arrives with #463.
-- A bare-path request reads the verb index once or twice before it is served (section 4).
+- A bare-path request reads the verb index up to six times (a `PATCH` that ends in `405` on a read-only store) before it is
+  answered (section 4).
+- Amended 2026-12-06, for #532: OPT/ACCESSOR-GET and OPT/ACCESSOR-LIST are known reds in the third pass, so the pass
+  expects six PASS and two FAIL, not eight PASS. The conformance binary sends content on its `GET` (stackumi/restactd#1976),
+  which section 5 of this record, as amended, refuses. They go green when that issue is fixed and the pin is bumped.
 - Amendment lines, added when this record is accepted: ADR 0011 section 9 (line 350) and its accessor notes (lines 140
   and 152), ADR 0029 section 2 (a dispatched request is a bare-path request), ADR 0035 section 4 (`PATCH` and `POST`),
   and ADR 0040 section 1 when both are accepted.

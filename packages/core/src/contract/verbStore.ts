@@ -354,14 +354,19 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
         const s = await make();
         let chain: unknown = { type: "string" };
         for (let i = 0; i < 60; i++) chain = { not: chain };
-        const x = JSON.parse(
+        const text =
           '{"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"10":{},"2":{}},' +
-            '"description":"é 😀 \\u0000 end","$defs":{"chain":' +
-            JSON.stringify(chain) +
-            "}}",
+          '"description":"é 😀 \\u0000 end","$defs":{"chain":' +
+          JSON.stringify(chain) +
+          "}}";
+        // The expectation is a separate parse of the same text, so a store that keeps the caller's object cannot
+        // pass by sharing it with the comparison.
+        const x = JSON.parse(text);
+        const want = { kind: "function", inputSchema: JSON.parse(text), outputSchema: true };
+        await s.put?.(
+          rec({ declarations: { kind: "function", inputSchema: x, outputSchema: true } }),
+          null,
         );
-        const want = { kind: "function", inputSchema: x, outputSchema: true };
-        await s.put?.(rec({ declarations: want }), null);
         const check = (got: Record<string, unknown> | undefined, where: string) => {
           assert.deepEqual(got, want, where);
           const props = ((got ?? {}).inputSchema as { properties: object }).properties;
@@ -374,6 +379,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
         check((await ask(s, "/animals/dogs", "noise"))[0]?.declarations, "candidates");
         // a value a caller mutates must not reach the next read
         (got?.declarations.inputSchema as { description?: string }).description = "changed";
+        (x as { description?: string }).description = "caller changed it after put";
         check((await s.get("/animals/dogs", "noise"))?.declarations, "get after a mutation");
       },
     );

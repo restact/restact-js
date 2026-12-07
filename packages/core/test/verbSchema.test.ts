@@ -294,7 +294,21 @@ describe("readVerbSchema refuses a $ref that is not a subschema of the document"
       examples: [{}],
       allOf: [{}],
       properties: { a: { description: "d" } },
-      $defs: { a: {} },
+      // Members named like the escaped refs below, so a lax resolver that skips the escape rules would find them.
+      $defs: {
+        a: {},
+        "a~2": {},
+        "a~": {},
+        "a%": {},
+        "a%zz": {},
+        "a%2z": {},
+        "%FF": {},
+        "%C3": {},
+      },
+      // Decoded forms of #/%FF and #/%C3 as a lenient decoder would produce them.
+      "\u00ff": {},
+      "\u00c3": {},
+      "\ufffd": {},
       items: { $ref: ref },
     });
   for (const ref of [

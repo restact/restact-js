@@ -54,7 +54,7 @@ describe("a handler past its wall", () => {
   it("that resolves after its wall: 504, and the late bytes reach no response and no idempotency record", async () => {
     const m = modal();
     const ledger = recordingLedger();
-    const r = nrig([act("a:v", m.handler, { wallMs: WALL })], { idempotency: { ledger } });
+    const r = nrig([act("a:v", m.handler, { wallMs: WALL })], { idempotency: { ledger: ledger.ledger } });
     const res = await post(r, "a:v", { body: "hang", headers: { "idempotency-key": "late-1" } });
     await verbProblem(res, 504, "timeout", ":v");
     m.gate.open();

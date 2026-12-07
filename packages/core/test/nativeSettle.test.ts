@@ -189,7 +189,7 @@ describe("a refusal a context function raised (ADR 0040 section 6)", () => {
     assert.equal(rb.errors, undefined);
   });
 
-  it("an object property ACL's forbidden, rethrown, keeps the object import's answer and rebuilt keeps the handler's text", async () => {
+  it("an object property ACL's forbidden, rethrown, keeps the object import's answer, and so does rebuilt, since the frame ended (ADR 0040 section 6)", async () => {
     const mk = (rethrow: boolean) =>
       orig(
         [
@@ -217,8 +217,10 @@ describe("a refusal a context function raised (ADR 0040 section 6)", () => {
       "forbidden",
       ":v",
     );
+    // ADR 0018 section 9: an ACL refusal ends the frame, and the object import's answer outranks whatever the verb
+    // throws after it, a rebuilt VerbError included.
     assert.notEqual(same.detail, "handler's own text");
-    assert.equal(rebuilt.detail, "handler's own text");
+    assert.equal(rebuilt.detail, same.detail);
   });
 
   it("a failed ctx.objects.get that the handler catches before returning bytes is 503", async () => {

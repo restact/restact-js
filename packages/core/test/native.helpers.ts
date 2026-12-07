@@ -199,18 +199,23 @@ export async function capCheck(
   route: string,
   max: number,
   verb = `:${route.split(":").pop()}`,
+  // `as` is a USERS name or a JSON principal spec (dataPlane.helpers.ts), so a fresh caller is a JSON sub.
+  // A rig with a per-caller admission limit needs each call made by a different caller, so that admission never
+  // refuses before the cap does; the default is one caller for every call.
+  distinctCallers = false,
 ) {
   const before = m.entered;
   const g = m.regate();
-  const held = Array.from({ length: max }, () => post(r, route, { body: "hang" }));
+  const as = (i: number) => (distinctCallers ? { as: JSON.stringify({ sub: `cap-caller-${i}` }) } : {});
+  const held = Array.from({ length: max }, (_, i) => post(r, route, { body: "hang", ...as(i) }));
   await until(() => m.entered === before + max, `${max} handlers called`);
-  const refused = await post(r, route, { body: "ok" });
+  const refused = await post(r, route, { body: "ok", ...as(max) });
   await assertFull(refused, verb);
   assert.equal(m.entered, before + max, "the refused call's handler was not called");
   g.open();
   await Promise.all(held.map((p) => p.then((x) => x.arrayBuffer())));
   await until(() => m.settled === m.entered, "the hangers settled");
   await flush();
-  const after = await post(r, route, { body: "ok" });
+  const after = await post(r, route, { body: "ok", ...as(max + 1) });
   assert.equal(after.status, 200, "a place is free again once the handlers settled");
 }

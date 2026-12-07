@@ -364,18 +364,13 @@ export function nativeSuite(a: Adapter) {
           { wallMs: 200 },
         ),
       ]);
-      const scr = await mk([]);
-      const dep = await scr.send("/v1/modules?verb=a%2Fx%3Av&kind=action", {
-        method: "POST",
-        sub: "alice",
-        headers: { "content-type": "text/javascript" },
-        body: "timeout:t",
-      });
-      assert.equal(dep.status, 201, await dep.clone().text());
+      // A script's "timeout" is unminted and settles 422, so the ADR's 504 (section 5) is checked against its fixed
+      // text, not against a script's answer.
       const n = await nat.send("/v1/a/x:v", POST("/v1/a/x:v"));
-      const s = await scr.send("/v1/a/x:v", POST("/v1/a/x:v"));
-      assert.equal(n.status, 504);
-      assert.equal(await n.text(), await s.text(), "byte for byte");
+      const body = await problem(n, 504, "timeout", ":v");
+      assert.ok(String(body.detail).includes(MAY_HAVE_WRITTEN), String(body.detail));
+      assert.ok(!String(body.detail).includes("late"), "no handler text in the answer");
+      assert.equal(nat.runs.length, 0, "no script ran for the native verb");
       g.open();
     });
   });

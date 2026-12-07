@@ -173,8 +173,12 @@ export const judge = (
   }
 
   const want = new Map(expected.map((e) => [e.id, e.outcome]));
+  const detail = new Map(expected.map((e) => [e.id, e.detail]));
   for (const r of p.results) {
     if ((r.outcome === "FAIL" || r.outcome === "WARN") && want.get(r.id) !== r.outcome) {
+      out.push(`${r.id} is ${r.outcome} and not on the expected list as that: ${r.reason}`);
+    } else if (want.get(r.id) === r.outcome && !r.reason.includes(detail.get(r.id) ?? "")) {
+      // Listed for one cause; a different failure of the same check is a new problem.
       out.push(`${r.id} is ${r.outcome} and not on the expected list as that: ${r.reason}`);
     }
     // A SKIP for a missing variable or token means the harness is broken, not the server.
@@ -318,7 +322,11 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
 
 // Pool, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
 export const startServer = async (
-  opts: { httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>; webhooks?: boolean } = {},
+  opts: {
+    httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
+    accessors?: NonNullable<CoreOptions["accessors"]>;
+    webhooks?: boolean;
+  } = {},
 ): Promise<Server> => {
   const secret = newSecret();
   const pool = createPool();
@@ -330,6 +338,8 @@ export const startServer = async (
     // The MCP checks run only with verb-http-handler (ADR 0017), so the second pass turns `httpVerbs` on.
     mcp: true,
     ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
+    // The third pass: this core binds objects implicitly, so only the implicit-binding opt-in is accepted (ADR 0039).
+    ...(opts.accessors ? { accessors: opts.accessors } : {}),
     // ADR 0032: the webhook checks need a secrets mount and a durable ledger. The mount's shape is what
     // WEBHOOK_SECRET_PATH names. The ledger is in memory and one run is one process, so the durability the core asks
     // for (a restart keeps it) is claimed, not kept.

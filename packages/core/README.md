@@ -919,7 +919,8 @@ at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel, or a memory limit below 1 MiB, or below 24 MiB on a runner without `heapCap`: that is `501`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
-carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
+carries a redirect grant other than `none`. With the `accessors` option the six accessor names are accepted
+([Accessor names](#accessor-names)); hook names stay refused. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
 the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed
@@ -1279,6 +1280,67 @@ verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refuse
 the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
 `GET …/code` carries the output header fields
 described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
+### Accessor names
+
+`accessors: true` lets a verb be deployed, declared in `calls` and invoked under `get`, `list`, `set`, `create`,
+`update` or `delete`, and discovery then lists the features `active-properties`, `set-list-accessors` and `bare-path-accessor-dispatch`, with `service.accessorDispatch: true`. The
+default is off, and then the six names stay refused everywhere and every bare object path is served from storage.
+
+- `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. The kind defaults to
+  `action`, so a `get` deployed without `kind` is `400` naming `kind`, as is any other mismatch. The check runs
+  before any store read.
+- A redirect grant on an accessor name is `400` naming `redirects`.
+- An accessor answers no `3xx`, `201` only from `create`, and `204` only from `create`, `update`, `set` and
+  `delete`. Any other status is `500` `invalid-verb-response`. A record already stored at an accessor name is held
+  to this rule whether or not the option is on.
+- A `PUT …/code` that would create `get` or `list` is `400` naming `kind`, since a code write can only create an
+  action. It stores nothing.
+- With a configured principal provider and implicit binding, `createCore` throws, because any deployer could then bind
+  an accessor above another principal's objects. Set `objectBinding: "strict"`, or name the opt-out with
+  `accessors: { implicitBinding: "allow" }`, which also turns the option on. Any other value throws a `TypeError`.
+
+```ts
+createCore({ /* ... */ accessors: true });
+```
+
+#### Bare-path dispatch
+
+With the option on, a request to an object path runs the accessor its method maps to. The first name of the row that
+resolves on the path wins, by the same rule as an invocation (deepest pattern, then the more literal one). When none
+resolves the request is served from storage as it is with the option off.
+
+| Method        | Accessors tried, in order |
+| ------------- | ------------------------- |
+| `GET`, `HEAD` | `get`, `list`             |
+| `PUT`         | `update`                  |
+| `PATCH`       | `set`, `update`           |
+| `POST`        | `create`                  |
+| `DELETE`      | `delete`                  |
+
+- The accessor runs as the caller and answers as an explicit invocation does: the `execute` check (`401` with the
+  challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission
+  charged to the caller, the deadline. `path()` reads the requested object. A verify-gated accessor answers `403`.
+- `GET` and `HEAD` take their input from `?input=` only. A request that announces content (a `Content-Length` other
+  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. `If-None-Match` and `If-Match` are evaluated against the output's
+  tag. `HEAD` runs the function and sends `GET`'s header fields without a body.
+- `PUT`, `PATCH`, `POST` and `DELETE` pass the content as it arrived, with its media type. `If-Match` or
+  `If-None-Match` is `400` before the body is read. The stored `PUT`'s rules do not run. `Idempotency-Key` is
+  ignored.
+- Under a write scope, `PUT`, `PATCH` and `DELETE` to a path outside it are `403` before the body is read. `POST`
+  names no target, so only the accessor's own writes are checked.
+- `OPTIONS` and every `405` on an object path carry one `Allow`, in the order `GET, HEAD, PUT, PATCH, POST, DELETE,
+  OPTIONS`. It lists storage's methods and adds `PUT` when `update` resolves, `PATCH` when `set` or `update` does,
+  `POST` when `create` does and `DELETE` when `delete` does. It reads definitions only, so every caller gets the same
+  value, and a store failure is `503`.
+- Dispatch reads the verb index on every bare-path request, up to six reads for a `PATCH` with no accessor on a read-only store (the option off makes none), and keeps no resolution between requests. A
+  verb deployed or removed changes the next request's answer.
+- A stored record at an accessor name whose kind is not the name's kind is `500` and does not run. A path under a
+  secrets mount is never dispatched.
+- An accessor is neither a read boundary nor a write boundary. The object's `read` policy governs the MCP facet's
+  `get_object`, `query` and other verbs' object imports whatever `get` returns, and another verb's object import
+  writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs every invocation of the accessor, whether dispatched from the bare path, called
+  as `GET /x:get` or composed; it does not govern the stored object, which the object policy still governs ([ADR 0039](../../docs/decisions/0039-active-properties.md) section 12).
 
 ## HTTP verbs
 

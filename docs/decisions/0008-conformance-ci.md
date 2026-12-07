@@ -4,7 +4,8 @@ Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the h
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
-(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225).
+(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225), and 2026-12-06 for the third pass over the accessor
+checks (#532).
 
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
@@ -195,6 +196,16 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
 `400` (ADR 0013, amendment 2026-11-23), so `OPT/HTTPV-COMMIT` passes. The second pass is 21 PASS, 0 FAIL, 0 WARN and
 1 SKIP, 22 lines; `HTTPV_EXPECTED` is empty and `HTTPV_PASSES` is 21. The first pass is unchanged.
 
+Amended 2026-12-06, for #532: a third pass runs the full profile with `RESTACT_CONFORMANCE_ONLY` set to `OPT/ACCESSOR-`,
+`OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01` (ADR 0039). Its core is created with
+`accessors: { implicitBinding: "allow" }` (the `accessors` option of the pass in `main.ts`), since the harness runs
+implicit binding, and the binary gets the first pass's required features plus the three the option adds. The pass has its
+own data in `expected.ts` (`ACCESSOR_EXPECTED`, `ACCESSOR_PASSES`, `ACCESSOR_SKIPS`), judged by the same rules, and all
+three passes always run. It is 6 PASS and 2 FAIL at nightly-20261125, 0 SKIP: `OPT/ACCESSOR-GET` and
+`OPT/ACCESSOR-LIST` fail because the binary sends content on its `GET` (stackumi/restactd#1976), which ADR 0039
+section 5 refuses. They go green when that issue is fixed and the pin is bumped; the counts move with the list in the
+same PR. The first two passes are unchanged.
+
 ### The stopgap binary
 
 - The local mode runs the debug binary of a restactd checkout at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
@@ -291,6 +302,8 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
+   - a listed FAIL or WARN that carries a `detail` comes out with a reason that does not contain it (amended
+     2026-12-06, for #532);
    - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (126 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
@@ -305,7 +318,7 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 ### Expected reds as of 2026-11-25
 
 The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures and the
-nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
+nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. The third pass's list (2026-12-06) has two entries, `OPT/ACCESSOR-GET` and `OPT/ACCESSOR-LIST`, against stackumi/restactd#1976. Each entry in `expected.ts` names the issue that clears it. Each
 entry below is FAIL unless it says WARN.
 
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline

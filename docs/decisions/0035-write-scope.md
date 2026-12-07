@@ -9,6 +9,10 @@ after authentication, since a `/mcp` `POST` is now authenticated before its body
 answer is the HTTP `401`. The `400` on a request that is not a `POST` still comes before authentication, and over HTTP
 the field's `400` does too (section 2).
 
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: in section 4, with the `accessors` option on,
+`PATCH` and `POST` to an object path can dispatch to an accessor. `PUT`, `PATCH` and `DELETE` are checked against the
+scope before the body is read; `POST` names no target, so only the accessor's own writes are checked.
+
 References: #323, stackumi/restact#227 (the draft text), stackumi/restactd#1849 (restactd's ADR-0187 as amended),
 stackumi/restactd#1853 (restactd's implementation and the `OPT/WSCOPE-` cells), ADR 0008 (conformance), ADR 0011 (HTTP
 verbs), ADR 0013 (object imports), ADR 0017 (MCP facet), ADR 0018 (data properties), ADR 0029 (request ledger).

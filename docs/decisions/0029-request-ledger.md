@@ -6,6 +6,9 @@ the webhook replay guard of #76 on the seam this record defines.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line under "Context" that restact-js does not advertise the write scope is replaced, as marked there.
 
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: in section 2, a request that dispatches to an
+accessor is a bare-path request, so `Idempotency-Key` is ignored on it, including on `POST` to a `create` accessor.
+
 Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in
 that record's ruling of the same date; this record's sections are unchanged.
 

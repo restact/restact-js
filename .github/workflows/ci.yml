@@ -189,8 +189,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # restact-conformance against this repository's core, in two passes: --profile core, then the HTTP Verbs checks (ADR
-  # 0008). Its own job so a conformance red does not hide the unit tests.
+  # restact-conformance against this repository's core, in three passes: --profile core, the HTTP Verbs checks, then the accessor checks
+  # (ADR 0008). Its own job so a conformance red does not hide the unit tests.
   conformance:
     needs: restactd-asset
     runs-on: ubuntu-latest

@@ -100,7 +100,7 @@ if (out.ok) {
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
 restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
-[`nightly-20261120` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261120), asset
+[`nightly-20261120` release](https://github.com/restact/restactd/releases/tag/nightly-20261120), asset
 `restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
 evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
@@ -125,7 +125,7 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
 `<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
 host
-contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
+contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
@@ -581,13 +581,13 @@ nested level; the in-process runner keeps every level in one thread, so a nested
 verb is ended at its limit (a loop, a memory bomb, a hung import, a wasm loop) with a check that the pool serves the
 next call, and composition to depth 8, two calls in a row and a parent lost while its child runs. `terminate()` leaves
 some of those threads running on Deno and Bun (a wasm loop, a script that escapes the interrupt), which the smokes
-record as expected failures ([#487](https://github.com/stackumi/restact-js/issues/487)). A worker blocked in an import
+record as expected failures ([#487](https://github.com/restact/restact-js/issues/487)). A worker blocked in an import
 is woken to exit before it is terminated, because Deno's `terminate()` does not end a thread blocked in
 `Atomics.wait`. A lost parent is parked in the same wait while its child runs, so the wake ends it too.
 The Deno pool smoke runs its two spinning cases in processes of their own, so that earlier leaks do not fill the cores
 of a small runner. The pool is not yet a listed driver on Deno or Bun, and it reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. Apart from those leaks, Deno and workerd pass. On
 Bun a guest stack overflow resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after
-it works ([#80](https://github.com/stackumi/restact-js/issues/80)); its smoke passes only while that is the sole
+it works ([#80](https://github.com/restact/restact-js/issues/80)); its smoke passes only while that is the sole
 failure. The browser row has no test.
 
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
@@ -615,11 +615,11 @@ Deno needs two permissions:
 
 `@restact/runner/workerd` exports `createWorkerdDriver`, the front half of the Dynamic Workers driver
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
-[#314](https://github.com/stackumi/restact-js/issues/314)). `@restact/runner/workerd/executor` exports
+[#314](https://github.com/restact/restact-js/issues/314)). `@restact/runner/workerd/executor` exports
 `defineExecutor`, the Durable Object class of the executor script, and
 `@restact/runner/workerd/js-child`, `wr-child` and `cc-child` are the child bundles it loads. Two scripts deploy from
 one installed version, the executor first, because the front's binding names its class. The examples below are
-illustrative. The hosted contract job ([#318](https://github.com/stackumi/restact-js/issues/318)) confirms them on a
+illustrative. The hosted contract job ([#318](https://github.com/restact/restact-js/issues/318)) confirms them on a
 real deploy.
 
 Executor script:
@@ -686,6 +686,7 @@ app.all("/restact/*", (c) => {
         executor: c.env.EXECUTOR,
         RpcTarget,
         externallyContained: true,
+        tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
         budget: { childSecondsPerDay: 3600 }, // validated now; counted once the budget breaker lands (#317)
       }),
       trustedVerbs: true, // required until the hosted contract job passes
@@ -699,18 +700,36 @@ app.all("/restact/*", (c) => {
 The driver reports `preempts: false` with `preemptsReason` "the hosted contract job has not passed yet (ADR 0026
 section 11)". `createCore` refuses it unless `trustedVerbs: true`, which asserts that every verb the store can return
 is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contract job
-([#318](https://github.com/stackumi/restact-js/issues/318)); that is a release item, not a limit of the driver.
+([#318](https://github.com/restact/restact-js/issues/318)); that is a release item, not a limit of the driver.
 Self-hosted workerd and `wrangler dev` have no untrusted path until
-[#319](https://github.com/stackumi/restact-js/issues/319) (a release item).
+[#319](https://github.com/restact/restact-js/issues/319) (a release item).
 
-On hosted Cloudflare, where the clock is frozen, anonymous calls stay at the first isolate level. Where the clock advances
-(local workerd, `wrangler dev`) they run at the second level, so a local process serves them; the driver reports
-`preempts: false` there, so `createCore` needs `trustedVerbs: true`. `freshIsolatePerCall: true` still runs every
-identified call at the first level, whose retire hook calls `abortIsolate` and ends a local process.
+`tenantKey` is a string or `Uint8Array` of at least 32 bytes, required with `externallyContained: true` and optional
+with `uncontained: true`. Keep it in a Workers secret, one key per deployment. The front names a tenant's slots by an
+HMAC of the tenant under this key, so a slot's Durable Object name reveals nothing of the caller, and two deployments
+with different keys never share a slot object. Changing the key moves every tenant to new objects: the old objects keep
+nothing a new call reads, and the first calls after a rotation start cold. Without `tenantKey` (`uncontained` only)
+slots are named `tenant:level:index`.
+
+A call may carry a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as. A tenant is
+`anon` or 16 to 64 lowercase hex characters, and a call with no tenant runs in the anonymous bucket. A composed call
+carries its root's token with `nested: true` and runs on the root's session, and a nested call with a different tenant
+is `host-error`. A nested call whose token names no live tree answers `unavailable` with nothing run, so a call that
+outlives its root cannot start a new tree
+([#420](https://github.com/restact/restact-js/issues/420)). A root call whose token names a live tree is `host-error`.
+`validate` and `wasmVerbs.compile` with an identified tree run in that tenant's own slots, so a busy deployer queues
+only behind itself, and without one in the anonymous bucket. A deploy with a tree uses its own `d`-marked slots
+(`tenant:level:dindex`), never the tenant's invoke slots; a deploy without a tree shares the anonymous invoke slots.
+
+On hosted Cloudflare, where the clock is frozen, the anonymous bucket stays at the first isolate level. Where the clock
+advances (local workerd, `wrangler dev`) every tenant runs at the second level, so a local process serves them; the driver
+reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. On a frozen clock
+`freshIsolatePerCall: true` also puts identified tenants at the first level, whose retire hook calls `abortIsolate`; on an
+advancing clock the option leaves them at the second.
 
 Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
 with a `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
-`driver.verify()`, are planned ([#449](https://github.com/stackumi/restact-js/issues/449)).
+`driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
 
 What refuses a wrong setup:
 
@@ -721,6 +740,7 @@ What refuses a wrong setup:
 | A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
 | Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
 | Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
+| `externallyContained` without a `tenantKey` of 32 bytes    | `TypeError` from `createWorkerdDriver` naming `tenantKey`                              |
 | `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |
 
 ## Limits and memory
@@ -728,9 +748,9 @@ What refuses a wrong setup:
 - Source 256 KiB, input 12 MiB, both checked before framing.
 - The QuickJS heap is capped at 24 MiB, typed-array data included, and a call can lower it with `heapBytes`.
   Heap exhaustion comes back as `memory-limit`, minted
-  ([stackumi/restactd#1239](https://github.com/stackumi/restactd/issues/1239)), as does a stack overflow. The
+  ([restact/restactd#1239](https://github.com/restact/restactd/issues/1239)), as does a stack overflow. The
   runner's linear memory declares a 160 MiB maximum, 2560 pages
-  ([#1238](https://github.com/stackumi/restactd/issues/1238)).
+  ([#1238](https://github.com/restact/restactd/issues/1238)).
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
@@ -743,9 +763,9 @@ What refuses a wrong setup:
 The package ships restactd's `js_runner.wasm` from restactd commit `c2bf9b5041718e7ce72ca3c07297749698f84cb6`
 (release run 45238952856), sha256
 `d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. The bytes came from the
-[`nightly-20261123` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261123), asset
+[`nightly-20261123` release](https://github.com/restact/restactd/releases/tag/nightly-20261123), asset
 `restactd-runners-v0.0.0-nightly.20261123.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885).
+[provenance comment on #2](https://github.com/restact/restact-js/issues/2#issuecomment-7151309885).
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

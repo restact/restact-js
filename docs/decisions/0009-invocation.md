@@ -20,7 +20,7 @@ what ADR 0007 left to #31: resolution, the method taxonomy and `?input=`, author
 the feature tokens, two grammar questions from the #30 review, and the success response. Composition stays
 unadvertised until T5 (#32), and a deploy that carries `calls` stays `400`.
 
-Line numbers are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 9a6a28b. Verbs bind `implicit`ly, so an
+Line numbers are to `draft-byrd-restact-protocol-00.md` at restact/restact 9a6a28b. Verbs bind `implicit`ly, so an
 act on a verb never reads the object at its path (ADR 0005). The pinned runner is not patched; where it falls short,
 the core refuses or the gap is a restactd issue. A verb, an object value and a request are untrusted; host code is
 trusted.
@@ -55,7 +55,7 @@ trusted.
   answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
   plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
-  stackumi/restact 69adc27, stackumi/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
+  restact/restact 69adc27, restact/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
 
 ### 2. Method taxonomy and input
 
@@ -221,7 +221,7 @@ never tagged.
 - `caller-identity`, `identity-subject-kind` and `caller-groups` while the `identity` option is configured, and
   `identity-real` while that option also sets `discloseRealIdentity: true` (ADR 0028 section 2). Without the option none
   of the four is advertised.
-- A deploy's `requires` (§deployment "Required features" at stackumi/restact 254f20b) is split on `,`, and an empty
+- A deploy's `requires` (§deployment "Required features" at restact/restact 254f20b) is split on `,`, and an empty
   value declares none. Any entry that is not a feature-token name, an empty one included, is `400` naming `requires`.
   A feature-token name is lower kebab case (`registries/feature-tokens.md`), the form `TOKEN` in `settle.ts` and
   restactd's `is_feature_token` check, so `requires=Data-Plane` is `400`.
@@ -240,7 +240,7 @@ never tagged.
   `/a:x` does, walking from `/a`. l.769 speaks only of `/:verb` at the root. The core accepts it on every verb path,
   invocation and properties alike, and in `POST /v1/modules?verb=a/:x`, normalized to `a:x` before storage, so the
   store and discovery hold one route. `/a//:x` stays `400` (an empty segment, l.519). Asked of the spec in
-  stackumi/restact#127.
+  restact/restact#127.
 - A space or `?` in a pattern is a name character sent percent-encoded (`pchar-nc` includes `pct-encoded`, l.522).
   The core decodes paths before splitting (l.553-558), so it stores and matches decoded names: `verb=a%20b:x`
   deploys a verb that `POST /v1/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
@@ -327,7 +327,7 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
 Rulings (Nathan, 2026-11-11):
 
 - N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
-  in the run frame (stackumi/restactd#1428), after which the core honours lower values. In the conformance suite only
+  in the run frame (restact/restactd#1428), after which the core honours lower values. In the conformance suite only
   CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16). restactd#1239 only turns the later heap
   exhaustion into a `507`.
 - Amendment line, 2026-11-25 (#288; Chris on #17): restactd#1428 is in the runner pin as `heapBytes`, so the floor is
@@ -335,7 +335,7 @@ Rulings (Nathan, 2026-11-11):
   `heapCap`. On one that does not, N1's `501` stands. CORE/LIM-05 passes.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
-  `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at the pin
+  `CORE/RES-05` to `?input=` (restact/restactd#1429, closed 2026-11-12). All four pass at the pin
   (ADR 0008). The answer is the same on every runtime, which the seam change above could not give.
 
 Revisit when restactd#1428 or restactd#1239 is re-pinned.

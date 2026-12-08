@@ -1,5 +1,5 @@
 // ADR 0011 sections 4 to 9, "Invocation, stub": the frame, the request view, the response of a verb. H§ names a section
-// of draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b; line numbers are that file's.
+// of draft-byrd-restact-http-verbs-00.md at restact/restact 254f20b; line numbers are that file's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, type Step } from "./compose.helpers.ts";

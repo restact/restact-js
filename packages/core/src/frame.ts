@@ -152,7 +152,7 @@ export function httpFrame(
     response: {
       setStatus: (n: unknown) =>
         setter(
-          () => checkStatus(kind, cx.grant, n as number),
+          () => checkStatus(kind, cx.grant, n as number, rec.name),
           (v) => {
             st.status = v;
           },
@@ -167,7 +167,7 @@ export function httpFrame(
               // The status may still change, so the setter judges the value against each status this verb's kind and
               // grant can send with one; the return check pairs it with the final status.
               const tries = [201, 302, 303]
-                .filter((status) => checkStatus(cx.kind, cx.grant, status).ok)
+                .filter((status) => checkStatus(cx.kind, cx.grant, status, rec.name).ok)
                 .map((status) => checkLocation(out, { ...cx, status }));
               const good = tries.find((t) => t.ok);
               if (!good?.ok) {

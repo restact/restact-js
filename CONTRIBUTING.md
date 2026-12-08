@@ -21,7 +21,7 @@ Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) c
 - Open an issue before a large change, and describe the problem before the solution.
 - Keep a pull request to one concern, with its tests and docs. Name the issue it touches (`Closes #N` or `Part of #N`).
 - A change to the public API or configuration updates the package README and `docs/` in the same pull request.
-- A change to the wire format or a registry is a pull request to the specification repository ([stackumi/restact](https://github.com/stackumi/restact)) first.
+- A change to the wire format or a registry is a pull request to the specification repository ([restact/restact](https://github.com/restact/restact)) first.
 - Report security problems privately, as [SECURITY.md](SECURITY.md) describes, not in an issue.
 
 By contributing you agree to the project's [code of conduct](CODE_OF_CONDUCT.md).

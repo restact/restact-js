@@ -72,7 +72,7 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
   too.
 - The Context's "on workerd the clock does not advance during a run" still holds for the in-process runner. The Dynamic
   Workers driver does not rely on that clock: its deadline lives in the front (ADR 0026 section 4).
-- Item 1 is unchanged. If spec question S2 is refused (stackumi/restact#221), a driver fact `boundsGuest` (a proposed
+- Item 1 is unchanged. If spec question S2 is refused (restact/restact#221), a driver fact `boundsGuest` (a proposed
   name) is added here by a further amendment (ADR 0023 ruling 25).
 - ADR 0015's claim that untrusted wasm verbs belong on "the pool only" gains the Dynamic Workers driver once it passes
   its hosted contract job (ADR 0015, Amendment 2026-11-29).

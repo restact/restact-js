@@ -636,6 +636,27 @@ describe("6b.A06 classifyPresetStart", () => {
       assert.equal(r.raw, RAW);
     }
   });
+  // An unreadable sysctl is taken as a restriction (the same code and no raw line), and the value says it was not read.
+  test("an unreadable apparmor sysctl is bwrap-apparmor with sysctl unreadable, for every stream and no raw line", () => {
+    for (const release of ["ubuntu 24.04", "other"] as const) {
+      for (const s of [NO_PID, PID_ONLY, { k: "malformed" } as BwrapStatus]) {
+        const r = asRefusal(classifyPresetStart(s, host("unreadable", { release }), RAW));
+        assert.equal(r.code, "bwrap-apparmor", release);
+        assert.deepEqual(valuesOf(r), { sysctl: "unreadable", release });
+        assert.equal(r.raw, undefined);
+      }
+    }
+    assert.equal(classifyPresetStart(RAN, host("unreadable"), RAW), "ran");
+  });
+  test("an unreadable max_user_namespaces is carried to bwrap-userns as unreadable", () => {
+    for (const a of [0, "absent"] as const) {
+      const r = asRefusal(
+        classifyPresetStart(NO_PID, host(a, { maxUserNamespaces: "unreadable" }), RAW),
+      );
+      assert.equal(r.code, "bwrap-userns");
+      assert.deepEqual(valuesOf(r), { status: "no child-pid", maxUserNamespaces: "unreadable" });
+    }
+  });
   // A stream the parser refused carries no usable child-pid; the refusal says so and never reads bubblewrap's text.
   test('a malformed status is bwrap-userns with the status "malformed status", or bwrap-apparmor at 1', () => {
     const MALFORMED: BwrapStatus = { k: "malformed" };

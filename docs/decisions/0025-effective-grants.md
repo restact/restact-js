@@ -42,11 +42,11 @@ async VerbStore in process, and any async one in process (object reachable and u
 process; for a component whose record withholds a kind (listed, and every call refused); and for a malformed,
 verify-gated or mismatched stored record. The last column of section 8's tables gives each answer.
 
-The Objects draft now has a read tier (O l.818-875, stackumi/restact#202): `object-data-read` covers `get` and `get-at`
+The Objects draft now has a read tier (O l.818-875, restact/restact#202): `object-data-read` covers `get` and `get-at`
 and can be advertised without `object-data-access`. #245 also asks for an operator ceiling. A host that wants no verb
 to compose, or none to reach objects, has no option for it.
 
-Line numbers are to the drafts at stackumi/restact 395c171: `l.` for the core draft, `O l.` for the Objects draft and
+Line numbers are to the drafts at restact/restact 395c171: `l.` for the core draft, `O l.` for the Objects draft and
 `H l.` for the HTTP Verbs draft. A verb's source, a request and a stored value are untrusted, a record in a shared
 store included. Host code and its options are trusted.
 
@@ -63,7 +63,7 @@ Rulings (Nathan, 2026-11-24, #245):
 5. Refusals, and the caller and property authorization of every granted call, stay as they are.
 6. Nothing is published, so the rule applies with no compatibility gate and no migration shim.
 7. A component's `interfaces` are its imports less the kinds its record withholds or the ceiling denies
-   (stackumi/restact#203 asks the draft to say so).
+   (restact/restact#203 asks the draft to say so).
 
 ## Decision
 
@@ -453,7 +453,7 @@ B1 to B4 gain a token, C3 changes only a detail, and A3, A6, B12 and the ceiling
 - A refusal of a deploy above the ceiling. A `compose` or `object` flag cannot ask above it, since it only withholds
   (l.1061-1062), and refusing `allow` would refuse the default.
 - A redirect ceiling. It needs H§http-location to change first, letting a server bound the grant a deployment may
-  declare and show the bound. An operator who must forbid same-origin redirects would raise it at stackumi/restact.
+  declare and show the bound. An operator who must forbid same-origin redirects would raise it at restact/restact.
 - A ceiling that defaults to `deny`. Every host, example and the conformance harness would need the option, and the
   draft grants a script what the server implements unless its record withholds it (l.2140-2143).
 - No object capability on a writable store whose shape cannot be served. The draft allows it, and a verb would lose
@@ -499,7 +499,7 @@ runtime.
 - In process on Node, Deno, Bun and workerd (`createRunner`): compose is `none` for a script. Object is `full` on
   `memoryStore` and on the SQL store over SQLite, whose stores are both `sync`, `read` on a `sync` store that cannot
   serve the full tier, and `none` over any async store: Postgres, D1 or Workers KV (row B11). A read-only KV store on
-  workerd, the case that raised stackumi/restact#198, gets the read tier only from a runner with `asyncImports`: the
+  workerd, the case that raised restact/restact#198, gets the read tier only from a runner with `asyncImports`: the
   Dynamic Workers driver (#16) or JSPI (#15).
 - A Dynamic Workers driver (#16) or a preempting Deno or Bun driver (#263): `hostGrants` reads its `asyncImports` and
   `preempts` as for any runner.
@@ -531,7 +531,7 @@ No dependency is added.
   discovery. The pinned binary has no check of that token, so its run does not change.
 - `OPT/JS-COMPOSE-DENY` in restactd's suite is gated on `source-languages` alone. CI runs the suite on the pool, where
   compose is `full` and the check passes as before. A host that runs the suite in process gets `501` there;
-  stackumi/restactd#1833 asks for the check to be gated on `composition` as well.
+  restact/restactd#1833 asks for the check to be gated on `composition` as well.
 - Records amended by this one, each with an "Amended by ADR 0025" line: ADR 0008 (the required features); ADR 0010
   sections 6 and 7 (the in-process compose import; the `interfaces` rule and the ceiling); ADR 0011 sections 3, 9 and 10
   (the descriptor is the parse; the hold at the `requires` step now comes before it; verify-gated records); ADR 0009
@@ -557,7 +557,7 @@ No dependency is added.
 ## Open questions
 
 1. Closed, 2026-11-24. A component that imports compose on a host that does not advertise `composition` (row D6) leaves
-   it out of `interfaces`, as option (b) proposed: every call is refused, and the wording stackumi/restact#203 proposes
+   it out of `interfaces`, as option (b) proposed: every call is refused, and the wording restact/restact#203 proposes
    covers it. Upload and run do not change.
 2. What a read-only data plane advertises is not part of this change. `object-data-read` advertises reads that return
    typed values and apply declared properties, while `core.ts` advertises `typed-values`, `data-properties` and
@@ -664,7 +664,7 @@ Stored records, written straight to the store:
   called.
 - A record with edges written on a pool host and served in process gets unsupported for its compose call.
 
-Conformance. No released binary includes stackumi/restactd#1825: the latest is `nightly-20261123` and the pin is
+Conformance. No released binary includes restact/restactd#1825: the latest is `nightly-20261123` and the pin is
 `nightly-20261122`, so the tests above cover `OBJ/READ-TIER-IMPLIED`, `OBJ/READ-TIER-GET` and
 `OBJ/READ-TIER-WRITE-REFUSED` until the pin moves. A bump alone does not run them. They belong to the Objects document,
 which `--profile core` leaves out (`checkdocs.rs` at restactd eef73b1), and the second pass is narrowed to `OPT/HTTPV-`.
@@ -679,3 +679,6 @@ again from the new run:
 
 `OBJ/READ-TIER-GET` is expected to skip on both, since it declares its property through `…:verb/props`, which the core
 does not serve. None of the three may join an expected-red list.
+
+Amendment line, 2026-12-05 (#463, #312): built instead, `OBJ/READ-TIER-GET` only, in the second pass of the existing
+run, where it skips until #186 serves a verb's `/props`; ADR 0008 has the pass.

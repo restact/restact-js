@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261125
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
+  RESTACT_CONFORMANCE_TAG: nightly-20261205
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
   # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
   # mise.toml's pin; a bump changes both here and there in the same PR.
   SHELLCHECK_VERSION: 0.11.0
@@ -77,14 +77,16 @@ jobs:
           mkdir "$RUNNER_TEMP/shellcheck"
           tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/shellcheck" --strip-components=1
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
-      # The limit shell's tests run the script under busybox too; the runner image does not always carry it.
-      - name: Install busybox for the limit shell's tests
+      # The limit shell's tests run the script under busybox too, and the bubblewrap preset's tests start /usr/bin/bwrap;
+      # the runner image has no bubblewrap and not always busybox (runner-images README, read 2026-12-04).
+      - name: Install busybox and bubblewrap for the process executor's tests
         run: |
-          if [ ! -x /usr/bin/busybox ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends busybox
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox bubblewrap
           test -x /usr/bin/busybox
+          test -x /usr/bin/bwrap
+          bwrap --version
+          echo "apparmor_restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
@@ -98,6 +100,7 @@ jobs:
       - run: pnpm test:coverage
         env:
           RESTACT_PROOF_LIVE: "1"
+          RESTACT_BWRAP: "1"
       # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
       # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host;
       # #133: a verb on the object import).
@@ -160,21 +163,21 @@ jobs:
       - run: pnpm test
         env:
           RESTACT_PROOF_LIVE: "1"
+          RESTACT_BWRAP: "1"
 
-  # Holds the restactd read token and runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action:
-  # code that runs later in a job that referenced a secret can recover it from the runner's memory, so `conformance`
-  # never sees the secret. It runs no npm, cargo or repository code.
+  # Runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action; it runs no npm, cargo or repository
+  # code. restactd is public, so the job's own read-only token reads the release.
   restactd-asset:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # The job needs no GITHUB_TOKEN scope; the read token is the secret passed to gh.
-    permissions: {}
+    permissions:
+      contents: read
     steps:
       - name: Download the pinned asset and check its sha256
         env:
-          GH_TOKEN: ${{ secrets.RESTACTD_READ_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET"
+          gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET"
           echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | sha256sum -c -
           mkdir restact-conformance
           tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C restact-conformance --strip-components=1
@@ -185,8 +188,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # restact-conformance against this repository's core, in two passes: --profile core, then the HTTP Verbs checks (ADR
-  # 0008). Its own job so a conformance red does not hide the unit tests.
+  # restact-conformance against this repository's core, in three passes: --profile core, the HTTP Verbs checks, then the accessor checks
+  # (ADR 0008). Its own job so a conformance red does not hide the unit tests.
   conformance:
     needs: restactd-asset
     runs-on: ubuntu-latest

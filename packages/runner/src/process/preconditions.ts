@@ -3,6 +3,7 @@
 // refusal that holds, in catalogue order, so that one rejection lists each failure. A reading that is unreadable or
 // malformed refuses on its own, and the checks that need its figure are not made.
 
+import { BWRAP, judgeLayout, type SystemLayout } from "./bubblewrap.ts";
 import { MAX_FRAME_BYTES } from "./frames.ts";
 import type { Reach } from "./options.ts";
 import { MEMORY_LIMIT, TASK_LIMIT } from "./options.ts";
@@ -48,6 +49,15 @@ export type StaticInput = Readonly<{
   reach: Reach;
   node: string;
   root: string;
+  // Present for the bubblewrap preset: the launcher binary's kind and the system layout the argv was built from.
+  preset?:
+    | Readonly<{
+        binary: Reading<"executable" | "not-regular" | "not-executable">;
+        layout: SystemLayout;
+        // probeBubblewrap's result: a refusal joins the list, a pass adds nothing.
+        probe?: { ok: true; version: string } | Refusal;
+      }>
+    | undefined;
 }>;
 
 // Each child's memory limit is for the engine's heap; the frame buffer a child can hold comes on top of it.
@@ -273,6 +283,20 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     }
   }
   out.push(...fileRefusals(r));
+  if (i.preset !== undefined) {
+    // The binary's read can fail like any host file; that is its own refusal, and no bwrap-absent is made from it.
+    const bad = unusable(i.preset.binary);
+    if (bad) out.push(bad);
+    // pid 1 as the host's own status reports it: the sandbox's init and the outer would not be told apart from the host.
+    if (
+      r.hostPid === 1 &&
+      r.status.k === "ok" &&
+      r.status.v.nspid.length === 1 &&
+      r.status.v.nspid[0] === 1
+    ) {
+      out.push({ code: "host-pid-one", values: { hostPid: r.hostPid } });
+    }
+  }
   if (i.reach === "test") {
     for (const p of [i.node, i.root]) {
       if (hasBadChar(p)) out.push({ code: "path-chars", values: { path: p } });
@@ -282,5 +306,17 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
   if (pids) out.push(pids);
   const oom = oomRefusal(r, i);
   if (oom) out.push(oom);
+  if (i.preset !== undefined) {
+    const b = i.preset.binary;
+    if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
+      out.push({
+        code: "bwrap-absent",
+        values: { path: BWRAP, found: b.k === "absent" ? "absent" : b.v },
+      });
+    }
+    const probe = i.preset.probe;
+    if (probe !== undefined && !("ok" in probe)) out.push(probe);
+    out.push(...judgeLayout(i.preset.layout));
+  }
   return out;
 }

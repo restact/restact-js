@@ -20,6 +20,8 @@ export type Env = {
   open(prefix: string, opts?: { namespace?: string }): Promise<unknown>; // a store with objects and ledger
   // A store over tables already installed, built without running the schema, so a database left at schema 1 stays there.
   openInstalled(prefix: string): Promise<unknown>;
+  // A store like open whose driver appends every statement it is sent to `sql`.
+  openRecorded(prefix: string, sql: string[]): Promise<unknown>;
 };
 
 const C = {
@@ -149,6 +151,67 @@ export function sqlLedgerSuite(env: Env): void {
       const l = await make();
       assert.equal((await l.claim({ ...C, owner: "alice", holder: "h1" })).state, "claimed");
       assert.equal((await l.claim({ ...C, owner: "bob", holder: "h2" })).state, "in-flight");
+    });
+  });
+
+  // A claim of nothing to reserve (a webhook delivery) is judged by the count caps alone, so its statement carries no
+  // SUM(bytes) scan of the owner's or the kind's rows (ADR 0032 Consequences).
+  describe(env.label + " ledger, the claim statement and its caps", () => {
+    const claimSql = async (reserveBytes: number) => {
+      const prefix = env.fresh();
+      const sql: string[] = [];
+      const l = ledgerOf(await env.openRecorded(prefix, sql));
+      const a = await l.claim({ ...C, kind: "webhook", reserveBytes, holder: "h" });
+      assert.equal(a.state, "claimed");
+      const inserts = sql.filter((s) => /INSERT INTO \S*ledger\b/.test(s));
+      assert.equal(
+        inserts.length,
+        1,
+        "the claim intercepted: one insert statement reached the driver",
+      );
+      return inserts[0] as string;
+    };
+    const sumCount = (s: string) => (s.match(/SUM\(bytes\)/g) ?? []).length;
+    const sc = (n: number) => n.toString(16).padStart(64, "0");
+    const state = async (l: RequestLedger, o: Record<string, unknown>) =>
+      (await l.claim({ ...C, kind: "webhook", holder: "h", ...o } as never)).state;
+
+    it("a claim with reserveBytes 0 runs no SUM(bytes) subquery and still counts", async () => {
+      const s = await claimSql(0);
+      assert.equal(sumCount(s), 0, s);
+      assert.ok(/COUNT\(\*\)/.test(s), "the count caps stay in the statement");
+    });
+
+    it("a claim with reserveBytes above 0 runs both SUM(bytes) subqueries", async () => {
+      assert.equal(sumCount(await claimSql(10)), 2);
+    });
+
+    for (const reserveBytes of [0, 10]) {
+      it(`reserveBytes ${reserveBytes}: ownerCount refuses the claim at the limit`, async () => {
+        const l = await make();
+        const caps = { ...C.caps, ownerCount: 2 };
+        assert.equal(await state(l, { scope: sc(1), reserveBytes, caps }), "claimed");
+        assert.equal(await state(l, { scope: sc(2), reserveBytes, caps }), "claimed");
+        assert.equal(await state(l, { scope: sc(3), reserveBytes, caps }), "full");
+        assert.equal(await state(l, { scope: sc(4), owner: "bob", reserveBytes, caps }), "claimed");
+      });
+
+      it(`reserveBytes ${reserveBytes}: totalCount refuses the claim at the limit`, async () => {
+        const l = await make();
+        const caps = { ...C.caps, totalCount: 2 };
+        assert.equal(await state(l, { scope: sc(1), owner: "a", reserveBytes, caps }), "claimed");
+        assert.equal(await state(l, { scope: sc(2), owner: "b", reserveBytes, caps }), "claimed");
+        assert.equal(await state(l, { scope: sc(3), owner: "c", reserveBytes, caps }), "full");
+      });
+    }
+
+    it("a reserve past ownerBytes is refused, and one that fits is not", async () => {
+      const l = await make();
+      const caps = { ...C.caps, ownerBytes: 1000 };
+      assert.equal(await state(l, { scope: sc(1), reserveBytes: 1001, caps }), "full");
+      assert.equal(await state(l, { scope: sc(2), reserveBytes: 600, caps }), "claimed");
+      assert.equal(await state(l, { scope: sc(3), reserveBytes: 600, caps }), "full");
+      assert.equal(await state(l, { scope: sc(4), reserveBytes: 0, caps }), "claimed");
     });
   });
 

@@ -188,7 +188,8 @@ export interface RequestLedger {
   // The largest result, counted as maxResultBytes counts it, that one entry can store; createCore refuses a larger
   // maxResultBytes. Absent: the ledger sets no bound of its own.
   readonly maxResultBytes?: number;
-  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
+  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent. A claim with
+  // reserveBytes 0 is decided by the count caps alone, so a caller that stores a result must reserve for it.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
   // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false
   // otherwise. A result larger than the claim's reserveBytes can take the owner past its byte cap;
@@ -429,6 +430,10 @@ export type CoreOptions<H = unknown> = {
   // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
   // 65536 entries and 256 MiB in total.
   idempotency?: IdempotencyOptions;
+  // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
+  // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
+  // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.
+  accessors?: boolean | { implicitBinding: "allow" };
   // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
   // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
   // default); deliveriesPerDay a safe integer from 1 (default 65536).

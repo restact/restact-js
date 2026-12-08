@@ -1,12 +1,12 @@
 # 0034. ownedByCaller writers
 
 Status: Accepted, 2026-12-03, for #396. The storage choice was Nathan Byrd's, 2026-12-03. Amended 2026-12-04 for #491:
-section 2 follows stackumi/restact#249 as ruled.
+section 2 follows restact/restact#249 as ruled.
 
 ## Context
 
 A discovery entry reads `ownedByCaller: true` when the caller owns the verb, the owner made the latest code write, and the
-owner made the latest declarations write (stackumi/restact#242, advertised as `verb-owned-by-caller`). The core therefore
+owner made the latest declarations write (restact/restact#242, advertised as `verb-owned-by-caller`). The core therefore
 stores who made the latest code write and who made the latest declarations write (one write can be both): `codeBy` and
 `declBy` on the verb header. See the [core README](../../packages/core/README.md#ownedbycaller) for the member.
 
@@ -29,7 +29,7 @@ The write compares the declarations before and after, by value. When they are eq
 differ, `declBy` is kept only if it already names the writer; otherwise it is unset, which counts as another
 principal's. Only a write that sets every declaration (a full deploy) names its writer again, so only the owner's full
 deploy returns `ownedByCaller` to the owner. Creating a verb by PUT code sets both writers to the caller. This follows
-stackumi/restact#249.
+restact/restact#249.
 
 ### 3. The props writer is not stored
 

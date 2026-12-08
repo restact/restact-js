@@ -33,11 +33,11 @@ export type WebhooksCtx = WebhooksConfig & { leaseMs: number; verifier: Delivery
 export type StoredVerify = { scheme: Scheme; secret: string; acceptedBy: string };
 
 const DEFAULT_DELIVERIES_PER_DAY = 65536;
-// Sized to the retention windows (section 1).
+// totalCount is sized to a claim's cost, ownerCount to a quarter of it so no one owner fills it (section 1).
 const DEFAULT_CAPS: LedgerCaps = {
-  ownerCount: 262_144,
+  ownerCount: 16_384,
   ownerBytes: 16 * 1024 * 1024,
-  totalCount: 1_048_576,
+  totalCount: 65_536,
   totalBytes: 256 * 1024 * 1024,
 };
 
@@ -143,7 +143,14 @@ export async function checkReference(
   scheme: Scheme,
 ): Promise<Response | { listed: number }> {
   const secrets = ctx.secrets as Secrets;
-  if (!secret.startsWith("/") || !secrets.isMount(secret)) return refuse("secret-not-mount");
+  // Canonical as restactd judges it: every segment non-empty, so a "{id}" segment cannot match an empty one.
+  const canonical =
+    secret.startsWith("/") &&
+    secret
+      .slice(1)
+      .split("/")
+      .every((s) => s !== "");
+  if (!canonical || !secrets.isMount(secret)) return refuse("secret-not-mount");
   const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
   if (got === FAIL) return unavailable(ctx.dl);
   // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (ADR 0032).

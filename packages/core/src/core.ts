@@ -1,3 +1,4 @@
+import { serveAccessor } from "./accessors.ts";
 import { checkAdmission } from "./admit.ts";
 import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
@@ -176,6 +177,28 @@ function validPrincipal(p: unknown): Principal | undefined {
   return out;
 }
 
+// ADR 0039 section 1: `true` or `{ implicitBinding: "allow" }` is on. Under implicit binding with authentication any
+// deployer may bind an accessor above another principal's objects, so that pairing needs the named opt-out.
+function checkAccessors(raw: unknown, binding: BindingConfig, authenticated: boolean): boolean {
+  if (raw === undefined || raw === false) return false;
+  const allow =
+    typeof raw === "object" &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    Object.keys(raw).length === 1 &&
+    Object.hasOwn(raw, "implicitBinding") &&
+    (raw as { implicitBinding?: unknown }).implicitBinding === "allow";
+  if (raw !== true && !allow) {
+    throw new TypeError('createCore: accessors must be a boolean or { implicitBinding: "allow" }');
+  }
+  if (!allow && authenticated && binding.mode === "implicit") {
+    throw new TypeError(
+      'createCore: accessors with authentication and implicit binding lets any deployer bind an accessor above another principal\'s objects; set objectBinding "strict", or set accessors.implicitBinding to "allow"',
+    );
+  }
+  return true;
+}
+
 const hasWrites = (s: object, ...methods: string[]) =>
   methods.some((m) => typeof (s as Record<string, unknown>)[m] === "function");
 
@@ -293,6 +316,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     );
   }
   const binding = resolveBinding(opts, provider);
+  const accessors = checkAccessors(opts.accessors, binding, provider.configured);
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -466,6 +490,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
+    "presentation-verbs",
+    ...(idempotency ? ["idempotency-key"] : []),
+    ...(accessors
+      ? ["active-properties", "set-list-accessors", "bare-path-accessor-dispatch"]
+      : []),
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),
@@ -479,6 +508,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     executors,
     verbs: opts.verbs,
     verbsWritable,
+    accessors,
     features,
     grants,
     ...(identity ? { identity } : {}),
@@ -516,6 +546,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     consistency: opts.objects.consistency,
+    ...(accessors ? { accessorDispatch: true } : {}),
     ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable
       ? {
@@ -559,7 +590,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       } catch {}
       if (!p) return { ok: false, status: 500, code: "internal" };
       // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
-      const r = typeof route === "string" ? concreteRoute(route, maxPathBytes) : undefined;
+      const r =
+        typeof route === "string" ? concreteRoute(route, maxPathBytes, accessors) : undefined;
       if (!r) return { ok: false, status: 400, code: "invalid-input" };
       // The caller's own argument is the one reference left, so the call is the input's only owner (#195).
       const give = handOver(input);
@@ -688,7 +720,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         return serveModules(vctx, request, auth);
       }
       if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
-      if (route?.kind === "object") return serveObject(octx, request, auth, route.path);
+      if (route?.kind === "object") {
+        // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
+        if (accessors && !octx.secrets?.isMount(route.path)) {
+          const res = await serveAccessor(octx, vctx, request, auth, route.path);
+          if (res) return res;
+        }
+        return serveObject(octx, request, auth, route.path);
+      }
       return problem(404, "not-found");
     }
   }

@@ -4,7 +4,8 @@ Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the h
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
-(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225).
+(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225), and 2026-12-06 for the third pass over the accessor
+checks (#532).
 
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
@@ -123,10 +124,10 @@ Nathan ruled on 2026-11-12 that #33 goes ahead before restactd#485 ships a relea
 `restact-conformance` with cargo from a pinned restactd commit, the exception the Decision above names, and
 switches to the pinned release asset checked by sha256 once the release exists (#59). The harness serves the core
 through `@restact/hono` (#57). This section decides the stopgap, the harness, the job and the expected reds.
-Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 254f20b. Check ids and outcomes
+Section references are to `draft-byrd-restact-protocol-00.md` at restact/restact 254f20b. Check ids and outcomes
 are those of `restact-conformance --profile core` at restactd 3f510bd, from a run against the core on 2026-11-12.
 
-Amendment line, 2026-11-12 (#59): the job runs the pinned nightly asset of stackumi/restactd#1445, release
+Amendment line, 2026-11-12 (#59): the job runs the pinned nightly asset of restact/restactd#1445, release
 `nightly-20261112`, checked by the sha256 in the workflow `env`. `restactd-asset` replaces `restactd-source`: it
 holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then uploads the extracted directory.
 `conformance` downloads it, restores the execute bit and runs `pnpm conformance` with `RESTACT_CONFORMANCE_BIN` and
@@ -156,7 +157,7 @@ Amendment line, 2026-11-21 (#181): the asset job pins release `nightly-20261121`
 `restact-conformance-v0.0.0-nightly.20261121-x86_64-unknown-linux-gnu.tar.gz`, sha256
 `8807a6be9c5324fbd5159f2c258086c9779b6920e17aae4edc0f33d16e541bf2`. The pinned run is 87 PASS, 4 FAIL, 2 WARN and
 67 SKIP, 160 lines; `EXPECTED_PASSES` is 87 and `EXPECTED_SKIPS` is 67. The pin carries the fixes of
-stackumi/restactd#1446: the checks of `verb-conditional-requests`, `readers-matchers` and `object-query` skip
+restact/restactd#1446: the checks of `verb-conditional-requests`, `readers-matchers` and `object-query` skip
 because the core does not advertise those tokens, and the four policy re-saves accept `200`. The binary sends a
 function's input as `?input=` (restactd#1429), so `CORE/METH-01`, `CORE/METH-03`, `CORE/METH-06`, `CORE/RES-02`,
 `CORE/RES-04` and `OPT/PRODUCES-01` pass (ADR 0009, N2). Restactd#1745 and #1746 are in the pin, so `CORE/RES-05`,
@@ -169,15 +170,15 @@ does not change this run (#191).
 Amendment line, 2026-11-21 (#191): `pnpm conformance` runs the binary twice, each against its own server. The first pass
 is `--profile core`. The second runs the binary's default (full) profile with `RESTACT_CONFORMANCE_ONLY` set
 to `OPT/HTTPV-`, which keeps the HTTP Verbs document's checks, the MCP facet's `OPT/HTTPV-MCP-RESPONSE` and
-`OPT/HTTPV-MCP-BINARY` among them; the webhook checks (`OPT/WEBHOOK-`) are not selected. The core for that pass is
+`OPT/HTTPV-MCP-BINARY` among them (the webhook checks, `OPT/WEBHOOK-`, join the selection in the amendment of 2026-12-05). The core for that pass is
 created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the binary gets `RESTACT_FIX_HTTP`
 (`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
 data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
 `pinned-run-http-verbs.txt`, judged by the same rules. Both passes always run and the exit is the worse of the two. At
 nightly-20261121 the second run is 1 PASS, 20 FAIL and 1 SKIP. Nineteen FAIL entries are the checks that deploy restactd's
 probe, which imports `rest-act:plugin/event` and `object.set-bytes-at`, so the core refuses it `403`
-`disallowed-import` (stackumi/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
-(stackumi/restactd#1772). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
+`disallowed-import` (restact/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
+(restact/restactd#1772). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
 re-checks both lists. Tests: the second pass's judge, its environment and `main.ts`'s two runs.
 
 Amendment line, 2026-11-22 (#231): the asset job pins release `nightly-20261122` (built from
@@ -195,9 +196,19 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
 `400` (ADR 0013, amendment 2026-11-23), so `OPT/HTTPV-COMMIT` passes. The second pass is 21 PASS, 0 FAIL, 0 WARN and
 1 SKIP, 22 lines; `HTTPV_EXPECTED` is empty and `HTTPV_PASSES` is 21. The first pass is unchanged.
 
+Amended 2026-12-06, for #532: a third pass runs the full profile with `RESTACT_CONFORMANCE_ONLY` set to `OPT/ACCESSOR-`,
+`OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01` (ADR 0039). Its core is created with
+`accessors: { implicitBinding: "allow" }` (the `accessors` option of the pass in `main.ts`), since the harness runs
+implicit binding, and the binary gets the first pass's required features plus the three the option adds. The pass has its
+own data in `expected.ts` (`ACCESSOR_EXPECTED`, `ACCESSOR_PASSES`, `ACCESSOR_SKIPS`), judged by the same rules, and all
+three passes always run. It is 6 PASS and 2 FAIL at nightly-20261125, 0 SKIP: `OPT/ACCESSOR-GET` and
+`OPT/ACCESSOR-LIST` fail because the binary sends content on its `GET` (restact/restactd#1976), which ADR 0039
+section 5 refuses. They go green when that issue is fixed and the pin is bumped; the counts move with the list in the
+same PR. The first two passes are unchanged.
+
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `d273ef68094eee911cb803278d8bda4537af56eb`, the
+- The local mode runs the debug binary of a restactd checkout at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
@@ -220,7 +231,7 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
   `restactd/` before the rustup install and the cargo build.
 - The fixtures. A cargo checkout has no `share/restact-conformance/fixtures/`, and building the wasm fixtures needs
   `cargo-component` and three guest builds, so the local mode takes `demo.wasm`, `word_count.wasm`, `netizen.wasm` and
-  `counter.js` from the pinned nightly asset (stackumi/restactd#1445) through `RESTACT_CONFORMANCE_FIXTURES`; the
+  `counter.js` from the pinned nightly asset (restact/restactd#1445) through `RESTACT_CONFORMANCE_FIXTURES`; the
   README gives the download, sha256 check and extraction. The harness writes no fixture of its own.
 - Cold build, measured: 7.1 s wall and 14.1 s CPU for 46 crates, with an empty `CARGO_HOME` and target directory,
   on an Apple-silicon laptop. Estimated on the 2-vCPU `ubuntu-latest` runner a private repository gets: 30 to 60 s
@@ -254,8 +265,9 @@ The run, in order:
    `restact-js` and `algorithms: ["HS256"]`. `createCore` gets `basePath: "/restact"` and the default `hosts`, and
    is mounted with ``app.all(`/restact/*`, restact(core))`` on `127.0.0.1`, port 0.
 3. Tokens, each with that issuer, signed HS256 and expiring in one hour: `RESTACT_CONFORMANCE_TOKEN` (sub
-   `conformance`), `RESTACT_TOKEN_ALICE`, `RESTACT_TOKEN_BOB`, `RESTACT_TOKEN_GROUPS` (sub `gina`,
-   `groups: ["builders"]`) and `RESTACT_TOKEN_DELEGATED_AUD` (sub `alice`, `aud: ["restact-js",
+   `alice`, the deployer, scope `identity:disclose`), `RESTACT_TOKEN_ALICE` and `RESTACT_TOKEN_BOB` (both with that
+   scope), `RESTACT_TOKEN_GROUPS` (sub `gina`, `groups: ["builders"]`), `RESTACT_TOKEN_OPERATOR` (sub
+   `restact-operator`) and `RESTACT_TOKEN_DELEGATED_AUD` (sub `alice`, `aud: ["restact-js",
    "restact-delegated"]`). The others carry `aud: "restact-js"`.
 4. Ports, both `function invoke(input)` sources: `demo` handles `echo`, `call`, `loop`, `grow` and `fanout`, the
    commands the core-profile checks send, and throws on any other; `word_count` returns the number of
@@ -267,12 +279,15 @@ The run, in order:
    starve it, as `restact-conformance --profile core`; it is killed after 5 minutes, so a hung check fails the run
    before the job's timeout. Its environment is built from scratch: `PATH`,
    `RESTACT_BASE_URL=http://127.0.0.1:<port>/restact`, `RESTACT_CONFORMANCE_NO_SETUP=1`,
-   `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the four fixture variables, and
+   `RESTACT_CONFORMANCE_TIMING=1`, the six tokens, the six fixture variables (the second pass adds
+   `RESTACT_FIX_HTTP`), and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
-   `memoryStore()`: twenty in all: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
-   `data-properties`, `mcp-facet`, `object-cas`, `object-data-access`, `object-data-read`, `object-policy`,
-   `object-remove`, `object-self-path`, `property-inheritance`, `put-null-removes`, `query-input`,
-   `source-languages`, `typed-values`, `verb-object-query` and `verb-reference-deployment` (`REQUIRED_FEATURES` in
+   `memoryStore()`: thirty in all: `ancestor-creation-guard`, `atomic-conditional`, `caller-groups`,
+   `caller-identity`, `code-management`, `composition`, `conditional-requests`, `data-plane`, `data-properties`,
+   `idempotency-key`, `identity-subject-kind`, `invocation-write-scope`, `mcp-facet`, `object-binding`, `object-cas`,
+   `object-data-access`, `object-data-read`, `object-policy`, `object-remove`, `object-self-path`, `object-set-subject`,
+   `presentation-verbs`, `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values`, `verb-object-query`,
+   `verb-owned-by-caller` and `verb-reference-deployment` (`REQUIRED_FEATURES` in
    `packages/hono/test/conformance/expected.ts`; list updated 2026-11-29). A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
@@ -287,10 +302,12 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (91 at the nightly-20261123 runner pin). Fewer means a passing
+   - a listed FAIL or WARN that carries a `detail` comes out with a reason that does not contain it (amended
+     2026-12-06, for #532);
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (126 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (68 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (72 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -301,7 +318,7 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 ### Expected reds as of 2026-11-25
 
 The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures and the
-nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
+nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. The third pass's list (2026-12-06) has two entries, `OPT/ACCESSOR-GET` and `OPT/ACCESSOR-LIST`, against restact/restactd#1976. Each entry in `expected.ts` names the issue that clears it. Each
 entry below is FAIL unless it says WARN.
 
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
@@ -317,7 +334,7 @@ The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-0
 
 Checks the core failed at the first pins that ADR 0008 did not list.
 
-Checks that assert behaviour the core draft leaves optional, filed as stackumi/restactd#1446 with an item per
+Checks that assert behaviour the core draft leaves optional, filed as restact/restactd#1446 with an item per
 check (the first three items are fixed in the pin: their checks skip behind the tokens the core does not advertise, and
 `OPT/POL-02` passes; `OPT/DATAPLANE-04` skips at the pin):
 
@@ -410,7 +427,7 @@ Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `
 
 Revisit when, besides the list above:
 
-- stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
+- restact/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
 - The harness sets a `maxTicks` (#17): `CORE/LIM-02` then leaves the WARN list.
@@ -476,11 +493,11 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
 
 CI mode (the nightly asset, #59):
 
-20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the five real fixtures.
-21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the five real fixtures.
+20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the seven real fixtures.
+21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the seven real fixtures.
 22. No mode, both binaries, a binary without `RESTACT_CONFORMANCE_FIXTURES` (a checkout alone included), and a relative
     or incomplete fixtures directory in local mode are each a configuration error.
-23. CI mode rejects a relative path, a missing binary, and each of the five fixtures missing in turn.
+23. CI mode rejects a relative path, a missing binary, and each of the seven fixtures missing in turn.
 24. `main.ts` in CI mode gives the binary the real fixture paths.
 25. `main.ts` with no mode exits 2 naming both modes.
 
@@ -490,7 +507,7 @@ Scripts: the root `package.json` gets `"conformance": "pnpm --filter @restact/ho
 `packages/hono` gets `"conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts"`.
 
 `RESTACTD_REF` is in the workflow `env`. The `restactd-source` job (`permissions: contents: read`, 5 minutes) runs
-`actions/checkout` with `repository: stackumi/restactd`, `ref: ${{ env.RESTACTD_REF }}`,
+`actions/checkout` with `repository: restact/restactd`, `ref: ${{ env.RESTACTD_REF }}`,
 `token: ${{ secrets.RESTACTD_READ_TOKEN }}`, `path: restactd` and `persist-credentials: false`, then
 `actions/upload-artifact` of `restactd` without `.git` (hidden files kept, `retention-days: 1`), both pinned by SHA,
 and nothing else.
@@ -513,5 +530,35 @@ left the list.
 Amendment line, 2026-11-25 (#288): the core passes a script's `mem_mb` to the runner as its heap cap (ADR 0009 section
 4), so `CORE/LIM-05` passes. The first pass is 91 PASS, 0 FAIL, 1 WARN and 68 SKIP; `EXPECTED_PASSES` is 91.
 
-Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029), so `REC/IDEM-01` is an
-expected pass and leaves the skip list; `expected.ts` carries the counts.
+Amendment line, 2026-12-03 (#265): a core with `idempotency` honors `Idempotency-Key` (ADR 0029). `REC/IDEM-01` is gated on
+the `idempotency-key` feature, which the core advertises since restact/restact-js#527, so it passes; `expected.ts` carries
+the counts.
+
+Amendment line, 2026-12-05 (#463, #312): the core runs `objectBinding: "strict"`, the default under authentication (ADR
+0027). `deployPorts` creates the objects the ports hang from, as the deploying principal, and the deploying principal is
+alice, as in restactd's own run; alice and bob carry `identity:disclose`, the consent `OPT/WSCOPE-SETSUBJECT` needs.
+`REQUIRED_FEATURES` gains `object-binding` and `ancestor-creation-guard`. The binary also gets `RESTACT_FIX_OBJPROBE`,
+the base-op write-scope probe (`obj_probe_wscope_sdk.wasm`, restactd#1953), and `RESTACT_FIX_BYTES`, so the
+`OPT/WSCOPE-` checks run. The asset's `obj_probe_sdk.wasm` (`RESTACT_FIX_OBJPROBE_EVENT`) is for `OPT/WSCOPE-PUBLISH`,
+which the core skips, so it is not passed. The second pass selects `OPT/WEBHOOK-` as well; its core has `webhooks` and a
+`secrets` mount (`ws/{id}/secrets/{id}`), with the key path and its owner given to the binary, and it requires
+`webhook-verification`. The five `OPT/WEBHOOK-` checks pass, so the second pass has no expected reds: 26 PASS and 2
+SKIP, `HTTPV_PASSES` 26. The second pass also selects `OBJ/READ-TIER-GET`, so a change in its answer is judged; it skips
+today, because the core serves no `/props` for a verb (restact-js#186, which tracks it). The core advertises
+`idempotency-key` (#527), so `REC/IDEM-01` passes. The first pass is 126 PASS, 4 FAIL, 1 WARN and 68 SKIP;
+`EXPECTED_PASSES` is 126 and `EXPECTED_SKIPS` is 68, 8 more than the 60 before this amendment: `AUTHZ/REDEPLOY-GRANTEE`,
+`AUTHZ/REDEPLOY-MANAGE-403` and `OPT/VERB-OWNED-04`, which the runner runs only in implicit binding
+(restact/restactd#1954); and `OPT/VERB-OWNED-03`, `OPT/WSCOPE-PUBLISH` and the three `OPT/WSCOPE-RUNS-AS-` checks,
+whose features the core does not advertise.
+
+Amendment line, 2026-12-05 (#463): the asset job pins release `nightly-20261205`, asset
+`restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be`. The first pass is 126 PASS, 0 FAIL, 1 WARN and 72
+SKIP; `EXPECTED_SKIPS` is 72. The four expected reds of the write-scope checks (`OPT/WSCOPE-PATCH`, `-SETBYTES`,
+`-SETBYTESAT` and `-SHARED`, restact/restactd#1936 and #1938) are gone from the list: the binary now skips them, for
+`active-properties`, `object-binary-write` and the verb's `/props`, none of which the core advertises or serves. The
+second pass is unchanged at 26 PASS, 0 FAIL and 2 SKIP.
+
+Amendment line, 2026-12-08: restactd is public, so the `restactd-asset` job reads the release with the job's own
+`github.token` (`contents: read`) and no secret. The `RESTACTD_READ_TOKEN` secret is no longer used; the job still runs
+only `gh release download`, `sha256sum`, tar and the upload action.

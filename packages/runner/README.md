@@ -210,7 +210,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
   `invokeSync`.
-- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a pure-JS
+- `preempts`: `true` on the Node pool, which terminates a worker at the deadline, `false` on the pool under Deno and Bun, where `terminate()` leaves some threads running, and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
   does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
@@ -585,7 +585,7 @@ record as expected failures ([#487](https://github.com/restact/restact-js/issues
 is woken to exit before it is terminated, because Deno's `terminate()` does not end a thread blocked in
 `Atomics.wait`. A lost parent is parked in the same wait while its child runs, so the wake ends it too.
 The Deno pool smoke runs its two spinning cases in processes of their own, so that earlier leaks do not fill the cores
-of a small runner. The pool is not yet a listed driver on Deno or Bun. Apart from those leaks, Deno and workerd pass. On
+of a small runner. The pool is not yet a listed driver on Deno or Bun, and it reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. Apart from those leaks, Deno and workerd pass. On
 Bun a guest stack overflow resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after
 it works ([#80](https://github.com/restact/restact-js/issues/80)); its smoke passes only while that is the sole
 failure. The browser row has no test.
@@ -599,7 +599,7 @@ overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `Type
 tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
-pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
+Node pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
 requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver keeps promise 2 once the hosted
 contract job passes; it is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in
 process the overrun is a native builtin call per frame (ADR 0003).

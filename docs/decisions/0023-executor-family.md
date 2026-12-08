@@ -232,9 +232,9 @@ that comment.
 ### 7. Deno and Bun
 
 The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
-needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts`
-there already; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
-`terminate()` that does not stop the thread, the fallback is a Web Worker driver on the same scheduler.
+is the only planned driver on Deno and Bun (ruling 6). It reports `preempts: false` there, so `createCore` needs
+`trustedVerbs: true`, and a runner that does not preempt does not compose (`grants.ts`). A Web Worker driver is no
+fallback, since its `terminate()` does not stop a looping wasm module either (below).
 
 On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always
 reclaim the worker (#487). Measured through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the
@@ -297,8 +297,8 @@ exits without reading the port (#494).
 
 One scheduler serves the pool and the process executor, so a fault in it affects both. It drives an internal executor
 seam: start, send one job, messages, and an end that is proven or lost, reusable for a thread and one-shot for a child.
-The scheduler and the dispatch module live outside `src/node/`, without `node:` imports, so section 7's Web Worker
-fallback reuses them; the seam is not exported.
+The scheduler and the dispatch module live outside `src/node/`, without `node:` imports, so a driver for another
+runtime can reuse them; the seam is not exported.
 
 ## Threat model
 
@@ -318,7 +318,7 @@ fallback reuses them; the seam is not exported.
 | Driver                                                   | Runtimes              | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
 | -------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | In process                                               | all                   | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
-| Pool                                                     | Node, Deno, Bun       | yes                                                                                                                      | no                                                                                                | no                                                                                                                                                                  |
+| Pool                                                     | Node, Deno, Bun       | yes on Node, no on Deno and Bun (#487)                                                                                   | no                                                                                                | no                                                                                                                                                                  |
 | Process executor, bubblewrap preset                      | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
 | Process executor, uid preset                             | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
 | Process executor, an operator's argv (`trustedLauncher`) | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
@@ -329,8 +329,8 @@ fallback reuses them; the seam is not exported.
 The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
 contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
 `networkAccess: "none"` is the grant to a verb in its engine; the last column is what an escape reaches. All but the
-first compose, workerd on hosted Cloudflare under ruling 25. The in-process driver stays as it is, for trusted verbs and for runtimes without
-worker threads. Browsers are not a shipped host (#155).
+first compose, except the pool on Deno and Bun; workerd on hosted Cloudflare composes under ruling 25. The in-process
+driver stays as it is, for trusted verbs and for runtimes without worker threads. Browsers are not a shipped host (#155).
 
 ## Evidence
 
@@ -434,6 +434,13 @@ this section says what holds now and where the code is.
   ready is as section 3 says.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
+
+## Amendment, 2026-12-05
+
+On Deno and Bun the pool reports `preempts: false` until a preempting driver lands (#263), because `terminate()` leaves
+the spins of #487 running. `createCore` then accepts it there only with ADR 0019's `trustedVerbs: true`, and it does
+not compose. For those runtimes this amends ruling 6's "the thread pool stays accepted with no opt-out", and slice
+12's "`createCore` without `trustedVerbs`" and its composition there. Pending the maintainers' approval (#524).
 
 ## Slices
 

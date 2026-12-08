@@ -1,9 +1,11 @@
 // The pool on Deno and Bun (ADR 0023 section 7). Shared by both smokes; the Deno one runs it with the permissions its
 // package script lists, and nothing here needs more. In this order:
+//   0. the preempts report: false, and createCore refuses the pool unless trustedVerbs is true;
 //   1. a loop and a memory bomb, which the runner ends itself, so no thread is left: each is followed by a check that
 //      the pool serves the next call, then one of idle CPU and lost executors;
 //   2. a hung import;
-//   3. the contract suite over createPool;
+//   3. the contract suite over createPool, run as a preempting driver (preempts: true), since the pool reports false
+//      here: the guest stop is tracked as #487;
 //   4. a JS verb that escapes the QuickJS interrupt (a prototype-chain loop), then a wasm loop. Their threads spin, so
 //      they run after the contract;
 //   5. composition, ending with a lost parent.
@@ -24,6 +26,7 @@
 import { readFile } from "node:fs/promises";
 import { runContract } from "../../src/contract/index.ts";
 import { createPool } from "../../src/node/index.ts";
+import { preemptsSmoke } from "./pool-preempts.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -68,6 +71,8 @@ export async function poolSmoke(only?: string): Promise<string[]> {
         : `xfail pool ${name} (#${issue})`,
     );
   };
+  // The preempts report and the core's refusal are properties of the whole run, not of one spinning case.
+  if (only === undefined) log.push(...(await preemptsSmoke()));
   const opts = { size: 2, maxWorkers: 4 };
   // The four cold signal checks need a pool whose loads wait for the gate.
   const gated = (gate: Promise<void>) =>
@@ -188,11 +193,17 @@ export async function poolSmoke(only?: string): Promise<string[]> {
 
   // 3. The contract suite.
   if (want("contract")) {
-    const report = await runContract(() => make(opts), { makeGated: gated });
+    // The contract's promises apply to a driver with preempts: true, which this pool is not here; it is run as one
+    // so the pool's calls are still held to them (the loops that escape terminate() are the xfail cases below).
+    const asPreempting = (p: Pool): Pool =>
+      new Proxy(p, { get: (t, k) => (k === "preempts" ? true : Reflect.get(t, k)) });
+    const report = await runContract(() => asPreempting(make(opts)), {
+      makeGated: (g) => asPreempting(gated(g)),
+    });
     for (const r of report.results)
       if (r.status !== "pass") log.push(`FAIL pool contract ${r.message}`);
     check(
-      "contract suite passes",
+      "contract suite passes (run as preempts: true; guest stop tracked as #487)",
       report.ok && report.results.every((r) => r.status === "pass"),
       report.results.filter((r) => r.status !== "pass").map((r) => [r.id, r.status]),
     );

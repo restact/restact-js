@@ -311,8 +311,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
-        "@restact/runner/node) for verbs you do not control, or set trustedVerbs: true only when every verb the " +
-        "store can return is your own.",
+        "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
+        "trustedVerbs: true only when every verb the store can return is your own.",
     );
   }
   const binding = resolveBinding(opts, provider);

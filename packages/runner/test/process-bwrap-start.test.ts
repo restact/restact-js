@@ -62,7 +62,6 @@
 // launchers.ts, spawn.ts, start.ts and proof.ts are loaded inside each test, so a missing export fails that test and not
 // the file.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -101,11 +100,14 @@ import {
   judge,
   type Live,
   layoutOf,
+  limitShell,
   loadBwrapHost,
   loadLaunchers,
   loadSpawn,
   needBwrap,
+  REPORTER_INSIDE,
   readyPid,
+  runArgv,
   scan,
   spawnX,
   startOf,
@@ -158,9 +160,6 @@ const FAKE_HOST: HostFacts = {
   packageFiles: ["/srv/pkg/gen/integrity.js", "/srv/pkg/package.json", "/srv/pkg/src/a.ts"],
   userNamespace: false,
 };
-const limitShell = (): string =>
-  readFileSync(new URL("../src/node/process/limit.sh", import.meta.url), "utf8");
-
 // ---- 6b.C01: launcherFor and the argv a preset spawn gives its launcher -----------------------------------------
 
 test(
@@ -840,78 +839,6 @@ test(
     });
   },
 );
-
-// A plain child_process run of an argv with the status descriptor as a pipe: for the W1 tests, which start no Node.
-type Ran = {
-  code: number | null;
-  signal: string | null;
-  stdout: string;
-  stderr: string;
-  status: string; // descriptor 4
-  timedOut: boolean;
-};
-
-async function runArgv(argv: readonly string[]): Promise<Ran> {
-  const [cmd, ...args] = argv;
-  assert.ok(cmd, "an argv");
-  const cap = 65_536;
-  const child = spawn(cmd, args, {
-    cwd: "/",
-    env: {},
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
-    shell: false,
-  });
-  const pid = child.pid;
-  const kill = (): void => {
-    if (pid === undefined || pid <= 1) return;
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // The group is gone.
-    }
-  };
-  try {
-    return await new Promise<Ran>((resolve, reject) => {
-      const bufs: Record<string, Buffer[]> = { out: [], err: [], status: [] };
-      const sizes: Record<string, number> = { out: 0, err: 0, status: 0 };
-      const take = (name: string) => (d: Buffer) => {
-        if ((sizes[name] as number) >= cap) return;
-        (bufs[name] as Buffer[]).push(d);
-        sizes[name] = (sizes[name] as number) + d.length;
-      };
-      child.stdout?.on("data", take("out"));
-      child.stderr?.on("data", take("err"));
-      (child.stdio[4] as NodeJS.ReadableStream | null)?.on("data", take("status"));
-      let timedOut = false;
-      // 8 s, under the W1 test's 10 s.
-      const timer = setTimeout(() => {
-        timedOut = true;
-        kill();
-      }, 8_000);
-      child.on("error", (e) => {
-        clearTimeout(timer);
-        reject(e);
-      });
-      child.on("close", (code, signal) => {
-        clearTimeout(timer);
-        const text = (n: string) => Buffer.concat(bufs[n] as Buffer[]).toString("utf8");
-        resolve({
-          code,
-          signal,
-          stdout: text("out"),
-          stderr: text("err"),
-          status: text("status"),
-          timedOut,
-        });
-      });
-    });
-  } finally {
-    kill();
-  }
-}
-
-const REPORTER_INSIDE = INSIDE.root + "/test/fixtures/process/reporter.sh";
 
 test(
   "6b.C06 W1, 2 sandboxes: the preset's own bwrap inside one with --disable-userns makes no child-pid and is bwrap-userns (bwrap-apparmor where the sysctl reads 1)",

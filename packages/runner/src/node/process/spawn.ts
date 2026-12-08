@@ -13,7 +13,7 @@ import {
 } from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
-import type { StartOutcome } from "../../process/start.ts";
+import { STDERR_HEAD_BYTES, type StartOutcome } from "../../process/start.ts";
 import type { HostFacts } from "./host.ts";
 import type { Launcher } from "./launchers.ts";
 
@@ -59,7 +59,6 @@ const REAL_CLOCK: Clock = {
   },
 };
 
-export const STDERR_HEAD_BYTES = 4096;
 export const HELLO_MS = 10_000;
 // After the exit, how long the host waits for the pipes to close so the last stderr bytes arrive; a descendant that
 // keeps a pipe open cannot hold the caller.

@@ -368,7 +368,7 @@ Each takes effect with the slice named, the one that makes it true.
 ## Amendment, 2026-11-29
 
 Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
-[#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675)), and the design is the new
+[#16](https://github.com/restact/restact-js/issues/16#issuecomment-7260582675)), and the design is the new
 [ADR 0026](0026-dynamic-workers-executor.md). This record changed as follows, in place:
 
 - Section 1, promise 2: the two-part form for a driver whose platform cannot end a running guest at an instant.
@@ -386,7 +386,7 @@ Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
 ## Amendment, 2026-11-29: slices 1 to 4 and rulings 30 to 32
 
 Nathan Byrd ruled the four points the build of slices 1 to 4 raised (rulings 30 to 32, posted on
-[#262](https://github.com/stackumi/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
+[#262](https://github.com/restact/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
 this section says what holds now and where the code is.
 
 - Section 3, "Any other claim becomes `false`" (ruling 30): a `minted` claim of `unavailable` that the host did not hand
@@ -402,7 +402,7 @@ this section says what holds now and where the code is.
   not a usable number. The all-slots-lost case and any code an executor claimed never carry it. Every other sentence of
   section 5 about "nothing ran" and "may have written" holds as written.
 - Section 5, `Retry-After` over `/mcp` and `core.invoke` (ruling 31): there is no `Retry-After` member on either; the
-  problem `detail` is the signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208).
+  problem `detail` is the signal until [restact/restact#208](https://github.com/restact/restact/issues/208).
 - Section 5, `correlationId` and `executorContext` (ruling 32): the core passes `correlationId` in the options of
   `invoke`, `validate`, `compile` and the component driver's `invoke`, and `core.executorContext(id)` maps it to
   `{ route, depth, owner, caller }` for live calls and the last 256 settled ones. The pool takes the option on its four
@@ -422,7 +422,7 @@ this section says what holds now and where the code is.
   to a prefix of at most 4,096 UTF-8 bytes on a code point boundary and is not escaped, so a shorter message passes
   unchanged. `given` and `minted` are decided on the whole message first. In
   process a verb's own message is passed whole. The cut is `cutMessage` in `packages/runner/src/dispatch.ts`.
-- Sections 3 and 5, a breach before ready ([#352](https://github.com/stackumi/restact-js/issues/352)): section 3 ends an
+- Sections 3 and 5, a breach before ready ([#352](https://github.com/restact/restact-js/issues/352)): section 3 ends an
   executor that breaks the protocol and fails its call `host-error`, and the section 5 table says the same. An executor
   that breaks the protocol before it has reported ready is a failed start instead. `onMessage` in
   `packages/runner/src/scheduler.ts` sends a breach verdict on a slot whose ready has not resolved to `breachAtStart`:
@@ -471,13 +471,13 @@ Slices 5 to 9 are in ADR 0024.
 
 ### As built, slices 1 to 4
 
-- Slice 1: [#328](https://github.com/stackumi/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
-- Slices 2 and 4: [#350](https://github.com/stackumi/restact-js/pull/350). One scheduler and one dispatch module outside
+- Slice 1: [#328](https://github.com/restact/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
+- Slices 2 and 4: [#350](https://github.com/restact/restact-js/pull/350). One scheduler and one dispatch module outside
   `src/node/`, a thread executor behind the internal seam, `onEvent` and `pool.executors`, section 3's re-checks with
   `protocol-breach`, `compile` that never rejects, the core's client texts, `Retry-After`, `correlationId` and
   `core.executorContext`. The suite has 29 checks: slice 1's 14, the 14 signal
   checks and `p1-compile-never-rejects`; the four cold checks need `makeGated`.
-- Slice 3: [#362](https://github.com/stackumi/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
+- Slice 3: [#362](https://github.com/restact/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
   counts queued calls and calls waiting on the cold load, and `maxQueuedBytes` counts their bytes. Both are reserved
   before any copy, calls sent in one turn included, as section 8 says. One case is narrower: a call whose executor is
   taken between its reservation and its submit waits in the queue, or, when the queue is full, is refused after its
@@ -487,22 +487,22 @@ What stays for later slices. Promise 5 (a slot is free once the executor's end i
 black-box check until slice 7. An abort during the run of `validate` or `compile` has no check, since neither takes an
 import to park in. The suite's four cold checks need `makeGated`, and without it the suite is not ok.
 
-Follow-ups, each a GitHub issue: [#330](https://github.com/stackumi/restact-js/issues/330) (promise 4 at
-`concurrency: 1`), [#331](https://github.com/stackumi/restact-js/issues/331) (a driver whose `validate` or `close`
-getter throws), [#351](https://github.com/stackumi/restact-js/issues/351) (cap an executor's error message),
-[#352](https://github.com/stackumi/restact-js/issues/352) (a breach before the first ready),
-[#353](https://github.com/stackumi/restact-js/issues/353) (one `unsupported-feature` wording),
-[#354](https://github.com/stackumi/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
-[#355](https://github.com/stackumi/restact-js/issues/355) (vary the abort delay),
-[#356](https://github.com/stackumi/restact-js/issues/356) (`artifactOf`'s root argument),
-[#357](https://github.com/stackumi/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
-[#358](https://github.com/stackumi/restact-js/issues/358) (four tests fail on a loaded machine),
-[#361](https://github.com/stackumi/restact-js/issues/361) (an artifact's size before the reservation),
-[#365](https://github.com/stackumi/restact-js/issues/365) (the operator refusal before the ceilings),
-[#366](https://github.com/stackumi/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
-[#367](https://github.com/stackumi/restact-js/issues/367) (the `ci` job's time),
-[#376](https://github.com/stackumi/restact-js/issues/376) (refuse before the copy during a backoff),
-[#377](https://github.com/stackumi/restact-js/issues/377) (no refill to `size` after a crash).
+Follow-ups, each a GitHub issue: [#330](https://github.com/restact/restact-js/issues/330) (promise 4 at
+`concurrency: 1`), [#331](https://github.com/restact/restact-js/issues/331) (a driver whose `validate` or `close`
+getter throws), [#351](https://github.com/restact/restact-js/issues/351) (cap an executor's error message),
+[#352](https://github.com/restact/restact-js/issues/352) (a breach before the first ready),
+[#353](https://github.com/restact/restact-js/issues/353) (one `unsupported-feature` wording),
+[#354](https://github.com/restact/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
+[#355](https://github.com/restact/restact-js/issues/355) (vary the abort delay),
+[#356](https://github.com/restact/restact-js/issues/356) (`artifactOf`'s root argument),
+[#357](https://github.com/restact/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
+[#358](https://github.com/restact/restact-js/issues/358) (four tests fail on a loaded machine),
+[#361](https://github.com/restact/restact-js/issues/361) (an artifact's size before the reservation),
+[#365](https://github.com/restact/restact-js/issues/365) (the operator refusal before the ceilings),
+[#366](https://github.com/restact/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
+[#367](https://github.com/restact/restact-js/issues/367) (the `ci` job's time),
+[#376](https://github.com/restact/restact-js/issues/376) (refuse before the copy during a backoff),
+[#377](https://github.com/restact/restact-js/issues/377) (no refill to `size` after a crash).
 
 ## Test matrix
 
@@ -600,8 +600,8 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     never on the development machine; the exact commands are still shown to Nathan when slice 8 is written (2026-11-28).
 25. Question 1: on hosted Cloudflare the Dynamic Workers driver reports `preempts: true` under promise 2's two-part form
     (section 1, section 6, ADR 0026), and so may advertise composition under ruling 8 once its hosted contract run
-    passes, provided stackumi/restact accepts the reading of composition rule 3 asked in S2
-    ([stackumi/restact#221](https://github.com/stackumi/restact/issues/221)). If it does not, a driver fact
+    passes, provided restact/restact accepts the reading of composition rule 3 asked in S2
+    ([restact/restact#221](https://github.com/restact/restact/issues/221)). If it does not, a driver fact
     `boundsGuest` (a proposed name) is added to ADR 0019 by its own amendment, the driver reports it in place of
     `preempts`, and it does not compose. Answers ruling 2 and replaces ruling 19. Nathan Byrd, 2026-11-29.
 26. Isolates are reused only within one tenant's slots; the anonymous bucket gets a fresh isolate per call where that is
@@ -612,7 +612,7 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
 28. The driver reports `preempts: true` only when the host has stated containment and its clock stood still at
     construction (Nathan Byrd, 2026-11-29).
 29. Self-hosted workerd has no untrusted path at this ruling; an external executor is designed under
-    [#319](https://github.com/stackumi/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
+    [#319](https://github.com/restact/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
 30. An executor's own `unavailable` claim after it reported ready is a minted `host-error` (500, "may have
     written"). A setup failure before ready is a failed start, `unavailable` with nothing run. Amends section 3's
     "Any other claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
@@ -620,14 +620,14 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     it on a call it refuses during a failed-start backoff; the core sends the remaining whole seconds, and 1 where the
     field is absent; it is never set on the operator case or on a code an executor claimed.
     Amends section 5's "with no new driver field", for `Retry-After` only. Over `/mcp` and `core.invoke` the problem
-    `detail` is the only signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208) (Nathan
+    `detail` is the only signal until [restact/restact#208](https://github.com/restact/restact/issues/208) (Nathan
     Byrd, 2026-11-29).
 32. `correlationId`, a call option on the four driver calls that the core mints, and `Core.executorContext(id)` are
     accepted as the way an event reaches its route, owner and caller (section 5); the names are proposals (Nathan Byrd,
     2026-11-29).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
-#247](https://github.com/stackumi/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
+#247](https://github.com/restact/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
 option B. A separate process with memory and time limits and a launcher hook; the child gets an empty environment, and
 the operator can wrap it in bubblewrap, a container or another uid. Containment is documented and tested with one
 reference wrapper, but not required. A missing memory limit is refused at startup.

@@ -1,5 +1,5 @@
 // ADR 0039 section 6: one function gives the Allow of an object path, and OPTIONS and every 405 on the path use it, so
-// what the server says it serves is what it serves (stackumi/restactd#577, stackumi/restactd#1173). It reads
+// what the server says it serves is what it serves (restact/restactd#577, restact/restactd#1173). It reads
 // definitions and never policy, so every caller gets the same value, and a store failure is 503.
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";

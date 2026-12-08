@@ -202,7 +202,7 @@ function contentDisposition(value: string, f: string): Checked<string> {
         "a control or format character, or a space other than U+0020",
     );
   }
-  // N13: an empty name is dropped, as restactd does, until stackumi/restact answers whether to refuse it.
+  // N13: an empty name is dropped, as restactd does, until restact/restact answers whether to refuse it.
   const name = star || plain || undefined;
   if (name === undefined) return ok(type);
   return ok(

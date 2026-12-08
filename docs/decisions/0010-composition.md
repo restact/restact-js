@@ -23,12 +23,12 @@ in-process path and the feature condition.
 
 Rulings in force: composition is advertised only on the Node pool; where it is not, a deploy carrying `calls` is `400`
 naming `calls` and one whose `requires` names `composition` is `501` (Chris, 2026-11-10, ADRs 0005 and 0007). Fan-out
-over the bound is `508` `composition-cycle` (Chris, 2026-11-10, stackumi/restact#114). Verbs bind implicitly (Nathan,
+over the bound is `508` `composition-cycle` (Chris, 2026-11-10, restact/restact#114). Verbs bind implicitly (Nathan,
 2026-11-10). The pinned runner does not end a pure loop in process at the deadline (restactd#1308, re-pin #17), and a
 native builtin can hold the thread past it even after that (restactd#1349), so in-process composition stays
 unadvertised here.
 
-Line numbers are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 9a6a28b. restactd references are to
+Line numbers are to `draft-byrd-restact-protocol-00.md` at restact/restact 9a6a28b. restactd references are to
 `host/src/wasm_exec.rs` (`compose_invoke_inner`, `invoke_core`) and `host/src/management.rs` at 576b9cd1. A verb, an
 object value and a request are untrusted; host code is trusted.
 
@@ -39,14 +39,14 @@ object value and a request are untrusted; host code is trusted.
 - `calls` is a recognised parameter of `POST /v1/modules` only where `composition` is advertised (section 7). Elsewhere
   it stays an unrecognised parameter, `400` naming it (l.973-979).
 - The raw value is split on `,`, then each entry is form-decoded once, as `verb` is, so a `,` inside a route is written
-  `%2C` (§deployment "The `calls` parameter" at stackumi/restact ea71135). An empty value declares no edge. Each entry
+  `%2C` (§deployment "The `calls` parameter" at restact/restact ea71135). An empty value declares no edge. Each entry
   must be a concrete route: the parse `core.invoke` already uses (`parseRoute`: a leading `/` dropped, `a/:x` normalized
   to `a:x`, a verb name per l.521 and not reserved, no empty, `.`, `..` or `@`-prefixed segment), and in addition no `{`
   or `}` anywhere in the object path, the literal `{id}` included, since a concrete name never holds an unescaped brace
   (l.542-543), and no `*`, the `compose-patterns` form this server does not advertise (l.1184-1191). Entries are never
   trimmed or decoded again. Any entry that fails, an empty one included (`a:v,,b:w`, a trailing comma), refuses the
   deploy `400` `invalid-input` naming `calls`, deploying nothing (l.973-976). More than 256 entries is refused the same
-  way: restactd's `MAX_DECLARED_CALLS`, and stackumi/restact#87 proposes the MAY. Entries equal after normalization are
+  way: restactd's `MAX_DECLARED_CALLS`, and restact/restact#87 proposes the MAY. Entries equal after normalization are
   merged.
 - Each edge gets its kind when the verb is deployed (l.946, l.1219-1221). Every edge of a function is `function`. An
   edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over every
@@ -191,7 +191,7 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - Where `composition` is not advertised, on any runner, the compose import is synchronous and runs no child: `403`
   for a withheld grant or an undeclared target, `501` for a declared edge (section 6).
 - Every verb's descriptor, its discovery entry and its `meta`, carries `capabilities.interfaces` (§discovery at
-  stackumi/restact 254f20b). For a verb in a source-only language the list is the server's record of what the script
+  restact/restact 254f20b). For a verb in a source-only language the list is the server's record of what the script
   is granted, enforced at the host boundary, not the runtime component's imports (§languages). The core computes it
   when it answers, from the stored record and its own features, and it replaces any stored `interfaces`; the stored
   limits stay beside it. It lists, sorted, the unversioned interface ids of `registries/capability-interfaces.md`:
@@ -289,7 +289,7 @@ the full suite; Deno, Bun and workerd run a smoke.
 - An action whose `function` edge's target is later redeployed as an action is refused `403` on that call until the
   action is redeployed (N3).
 - `core.invoke` now refuses a route with an unescaped brace `400`, as compose does; ADR 0009 said they share a parser.
-- ADR 0007's fan-out question is answered (stackumi/restact#114). Its "one tree gives the same result on both drivers"
+- ADR 0007's fan-out question is answered (restact/restact#114). Its "one tree gives the same result on both drivers"
   becomes the pool and a stub driver, since in process does not compose. ADR 0009's "any other minted code" row holds,
   behind the per-frame record.
 - Every invocation carries a compose import, in process too, so ADR 0009's "T4 passes the runner no imports" and its
@@ -306,9 +306,9 @@ taken up, or when the spec answers the question below.
   and restactd runs it. This is the reading of l.1219-1221 that makes "declared as an action call" bind.
 - N4 (Nathan, 2026-11-12). `compose=deny`, the reference profile's grant flag (l.954), is accepted (section 7), so a
   deploy URL that declares a withheld grant on restactd declares it here too (l.950). Both values are accepted:
-  superseded by the draft at stackumi/restact a75f4b4, Nathan, 2026-11-12.
+  superseded by the draft at restact/restact a75f4b4, Nathan, 2026-11-12.
 
-Spec question, filed as stackumi/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
+Spec question, filed as restact/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
 rule 5 requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.
 restactd reads `calls` as a comma-separated list of routes and resolves each edge's kind at read time. Proposed text:
 "`calls` is a comma-separated list of the concrete routes the verb may compose, in the form a composed call names
@@ -319,7 +319,7 @@ that time."
 ## Amendment, 2026-11-29 (#15)
 
 Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
-[#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
+[#15](https://github.com/restact/restact-js/issues/15). It takes effect with the pull request that makes
 `createRunner` report `asyncImports: true` (PR-11 of the gap plan). ADR 0003's amendment of the same date holds the
 runner side.
 
@@ -365,7 +365,7 @@ Tests, added to the list below:
 - runner: `createRunner().preempts` is `false` in both modes.
 
 What it waits for: ADR 0023 PR B (the `Runner` type in `runner.ts`, `stubs.ts`, `dispatch.ts`) and #314 W3
-(stackumi/restact-js#343) to merge; agreement with the #314 session on any change to `Call`, `runOnAsync` or the
+(restact/restact-js#343) to merge; agreement with the #314 session on any change to `Call`, `runOnAsync` or the
 import adapter, since its later slices build on them; and a ruling on question Q15-1 of ADR 0003's amendment (wasm
 verbs).
 
@@ -385,7 +385,7 @@ Declared edges:
   `meta` show it; a deploy without `calls`, or with `calls=`, has no `callGraph` (l.946, l.951, l.1803).
 - stub: each of `a`, `a:B`, `a:get`, `a/{id}:v`, `a/%7B:v` after form decoding, `a/./b:v`, `@x:v`, `a//b:v`, `*:v`,
   `a/*:v`, `a:v,,b:w` and `a:v,` is `400` naming `calls`, and nothing is stored (l.539-543, l.973-976, l.1184-1191).
-- stub: 256 entries deploy; 257 are `400` naming `calls` (stackumi/restact#87).
+- stub: 256 entries deploy; 257 are `400` naming `calls` (restact/restact#87).
 - stub: an action's edge to a deployed function is `function`, to a deployed action `action`, to nothing `action`; a
   function's edges are `function` (l.946, l.1219-1221).
 - stub: a function with an edge to a deployed action is `400` `invalid-call-graph` naming `calls`, nothing stored

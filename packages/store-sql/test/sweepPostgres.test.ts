@@ -1,4 +1,4 @@
-// The artifact sweep (stackumi/restact-js#173) against a real PostgreSQL. Like postgres.test.ts it needs
+// The artifact sweep (restact/restact-js#173) against a real PostgreSQL. Like postgres.test.ts it needs
 // RESTACT_PG_URL, and fails in CI without it.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";

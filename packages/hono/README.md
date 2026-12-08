@@ -160,7 +160,7 @@ RESTACT_CONFORMANCE_TAG=nightly-20261205
 RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
 RESTACT_CONFORMANCE_SHA256=b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
 fx="$(mktemp -d)" && (cd "$fx" \
-  && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
+  && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)

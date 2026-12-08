@@ -3,19 +3,19 @@
 Status: Accepted, 2026-12-05, for #503. It amends ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 where they
 say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byrd ruled the recommended option for each
 choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.
-restact-js builds to that text; the spec changes are stackumi/restact#263 (S1) and stackumi/restact#264 (S2).
+restact-js builds to that text; the spec changes are restact/restact#263 (S1) and restact/restact#264 (S2).
 Amended 2026-12-06, for #503: section 3, the run-time check also requires `codeBy` to be the owner (Nathan Byrd).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
-#463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), stackumi/restact#159 and stackumi/restact#155
-(`set-subject` under runs-as-owner), stackumi/restactd#1940 (the conformance cells send `runs_as=owner` only where the
-token is advertised), stackumi/restactd#417 (which account pays), restactd's ADR-0044 (a reference only), ADR 0010
+#463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
+(`set-subject` under runs-as-owner), restact/restactd#1940 (the conformance cells send `runs_as=owner` only where the
+token is advertised), restact/restactd#417 (which account pays), restactd's ADR-0044 (a reference only), ADR 0010
 (composition), ADR 0025 (effective grants and held records), ADR 0027 (object binding, `operator` and the
 full-authority mark), ADR 0028 (caller identity), ADR 0029 (request ledger), ADR 0032 (webhook verification), ADR 0033
 (owner quota), ADR 0035 (write scope), ADR 0036 (admission).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md, "O l." draft-byrd-restact-objects-00.md, "H l."
-draft-byrd-restact-http-verbs-00.md and "D l." draft-byrd-restact-delegation-00.md, all at stackumi/restact 1caf594.
+draft-byrd-restact-http-verbs-00.md and "D l." draft-byrd-restact-delegation-00.md, all at restact/restact 1caf594.
 Code references are to main at 2088fb1e.
 
 ## Context

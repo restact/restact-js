@@ -1,5 +1,5 @@
 // ADR 0011 sections 2, 3 and 10: the switch, the ceiling, the fixed deny, deployment and discovery. H§ names a section
-// of draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b; line numbers are that file's.
+// of draft-byrd-restact-http-verbs-00.md at restact/restact 254f20b; line numbers are that file's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";

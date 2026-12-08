@@ -1,4 +1,4 @@
-// The artifact sweep (stackumi/restact-js#173) over one backend: the cases are shared, each backend's test file passes
+// The artifact sweep (restact/restact-js#173) over one backend: the cases are shared, each backend's test file passes
 // the way it makes a store's tables. Tables are seeded and read with raw SQL, so the cases pin the effect on the rows
 // and never how a sweep is written; the one thing read from the statements is which kind ran and how many rows it
 // bound or changed. Every test gets its own table prefix, because the automatic sweep's interval state is per process.

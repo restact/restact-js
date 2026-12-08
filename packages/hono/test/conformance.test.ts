@@ -413,7 +413,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
     // A synthetic entry stands in for a listed check that starts to pass.
     const listed: Expected[] = [
-      { id: "OPT/HTTPV-DISCOVERY-SERVICE", outcome: "FAIL", issue: "stackumi/restact-js#1" },
+      { id: "OPT/HTTPV-DISCOVERY-SERVICE", outcome: "FAIL", issue: "restact/restact-js#1" },
     ];
     const out = judge(parseOutput(pinnedHttp), pass, listed, HTTPV_PASSES - 1, HTTPV_SKIPS).join(
       "\n",
@@ -474,7 +474,7 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
     assert.deepEqual(failing, ["OPT/ACCESSOR-GET", "OPT/ACCESSOR-LIST"]);
     assert.deepEqual(failing, ACCESSOR_EXPECTED.map((e) => e.id).sort());
     assert.ok(
-      ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "stackumi/restactd#1976"),
+      ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "restact/restactd#1976"),
     );
     assert.equal(ACCESSOR_PASSES, 6);
     assert.equal(ACCESSOR_SKIPS, 0);

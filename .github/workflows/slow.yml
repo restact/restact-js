@@ -33,7 +33,7 @@ cache-mode: none
 jobs:
   interrupt:
     # A fork has no use for it, and its scheduled runs would be billed to the fork's owner.
-    if: github.repository == 'stackumi/restact-js'
+    if: github.repository == 'restact/restact-js'
     runs-on: ubuntu-latest
     # The test's own timeout is 15 minutes; it took about 5 minutes locally under load.
     timeout-minutes: 20

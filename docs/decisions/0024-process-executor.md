@@ -492,7 +492,7 @@ its limit free. The stack limit's figures are from 2026-12-04, a GitHub-hosted r
 the same machine at 8 MiB: five thread stacks at 16 MiB count 40 MiB more than at 8 MiB (computed from libuv's and
 Node's sources), and 37 to 40 MiB more were measured on Node 24 and 35 to 42 on Node 22.
 
-The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/stackumi/restact-js/issues/506).
+The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/restact/restact-js/issues/506).
 
 ## What slice 8 checks
 

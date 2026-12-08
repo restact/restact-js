@@ -249,7 +249,7 @@ describe("the request takes an admission slot charged to its caller, not the acc
   });
 });
 
-describe("no read-before-write oracle through an accessor (stackumi/restactd#1323; #404)", () => {
+describe("no read-before-write oracle through an accessor (restact/restactd#1323; #404)", () => {
   it("dispatch and Allow decide with an object store whose reads throw", async () => {
     let broken = false;
     const wrap = (inner: object) =>
@@ -326,7 +326,7 @@ describe("no read-before-write oracle through an accessor (stackumi/restactd#132
   });
 });
 
-describe("a non-owner cannot bind an accessor on an ancestor and answer its descendants (stackumi/restactd#282)", () => {
+describe("a non-owner cannot bind an accessor on an ancestor and answer its descendants (restact/restactd#282)", () => {
   it("bob's deploy of an accessor above alice's object is refused, and alice's requests run nothing of his", async () => {
     const r = rig({ accessors: true });
     await seed(r.inner, "/pets", { owner: "alice", policy: { read: ["public"] }, members: {} });

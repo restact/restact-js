@@ -8,11 +8,11 @@ descending path order streams like an ascending one. Accepted, approved by Chris
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
-stackumi/restact#63 and stackumi/restact#163 (the absent `order-by` value and the `query-object` and `query-page`
+restact/restact#63 and restact/restact#163 (the absent `order-by` value and the `query-object` and `query-page`
 types).
 
 Draft citations: "l." is draft-byrd-restact-protocol-00.md and "O l." is draft-byrd-restact-objects-00.md, both at
-stackumi/restact a417865. Code references are to main at 7be66fa.
+restact/restact a417865. Code references are to main at 7be66fa.
 
 ## Context
 
@@ -317,24 +317,24 @@ dependency is added.
 
 ## Open questions
 
-Each is filed in stackumi/restact; none is worked around here.
+Each is filed in restact/restact; none is worked around here.
 
-- SQ2 (stackumi/restact#229). O l.659-675 applies the predicate to readable values but does not say how a row is ordered when the caller may
+- SQ2 (restact/restact#229). O l.659-675 applies the predicate to readable values but does not say how a row is ordered when the caller may
   not read its `order-by` property; only sealed values get a rule (O l.920-925). Proposed text: "A row whose
   order-by property the caller may not read is ordered as a row where it is absent, with an order-value of
   text("")." Section 5 implements the proposal. restactd's `query` is to be checked first.
-- SQ3 (stackumi/restact#230). The `query` prefix has no grammar and `query` has no error return. Proposed text: "prefix is empty or ends in
+- SQ3 (restact/restact#230). The `query` prefix has no grammar and `query` has no error return. Proposed text: "prefix is empty or ends in
   /, as the object-listing prefix; any other prefix returns a query-page with no rows and no cursor." Section 3
   implements the proposal.
 - SQ1 (from #162). The draft says nothing about U+0000 or ill-formed text in a path a verb names. Section 3 refuses
   both in a prefix through the SQ3 answer, whatever SQ1 settles.
-- SQ7 (stackumi/restact#231). The draft lets a server bound the children one `shape` call examines (O l.625-631) but names no bound
+- SQ7 (restact/restact#231). The draft lets a server bound the children one `shape` call examines (O l.625-631) but names no bound
   and no answer for the objects one `query` call examines, and `query` has no error return. Proposed text: "A server
   MAY bound the objects one query call examines, at a limit not less than 10,000 (a host option, `queryExaminedLimit`), counting objects the caller may not
   read; a call that cannot produce its page within the bound fails the invocation with 501 (unsupported-feature)."
   Section 6 implements the proposal.
 - `descending` reverses the whole order, the path tie-break included (Nathan, 2026-11-29). Section 5 implements it and
-  stackumi/restact#229 proposes the same text.
+  restact/restact#229 proposes the same text.
 
 ## Slices
 

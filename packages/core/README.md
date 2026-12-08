@@ -218,7 +218,7 @@ and ADR 0015 section 5 the reasoning.
 The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
 control. The Dynamic Workers driver for hosted Cloudflare
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md),
-[#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
+[#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
 `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`. The
 rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
@@ -678,7 +678,7 @@ What is counted:
 The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
 for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.
 Exact caps need a store commit that checks and writes together
-([#264](https://github.com/stackumi/restact-js/issues/264)). Each growing write reads once, so a commit of several
+([#264](https://github.com/restact/restact-js/issues/264)). Each growing write reads once, so a commit of several
 paths reads for each one, and the read goes through the request deadline like any store call.
 
 Without authentication every caller is anonymous, and all of them share one owner's caps, so one caller can use them up
@@ -862,7 +862,7 @@ missing one and the opt-out `objectBinding: "implicit"`:
 
 `memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
 guard scans every object key, so a create under `strict` with authentication costs the number of objects held
-([#304](https://github.com/stackumi/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
+([#304](https://github.com/restact/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
 [README](../store-sql/README.md#object-binding).
 
 A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
@@ -874,8 +874,8 @@ Switching a store that already holds verbs from `implicit` to `strict` checks no
 waits for its anchor to be created. A verb on an object that another principal owns keeps running there, and the
 object's owner can remove neither the verb (that needs the verb owner's authority) nor the object (the cascade refuses)
 until the store is cleaned under `implicit`. An audit helper is tracked in
-[#305](https://github.com/stackumi/restact-js/issues/305), and the spec question is
-[stackumi/restact#207](https://github.com/stackumi/restact/issues/207).
+[#305](https://github.com/restact/restact-js/issues/305), and the spec question is
+[restact/restact#207](https://github.com/restact/restact/issues/207).
 
 ## Verbs: deploy and properties
 
@@ -952,7 +952,7 @@ A component's imports are checked at deploy in this order, before any store call
 is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
-[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
+[wasm-runner host contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request`,
    `response` and, while the [`identity`](#caller-identity) option is configured, `identity` is `403`
@@ -1031,7 +1031,7 @@ list a pin by redeploying while read-only replicas run on another one.
   `ownedByCaller` read `false` for every owner ([ownedByCaller](#ownedbycaller)).
 - The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
   the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
-  [#173](https://github.com/stackumi/restact-js/issues/173).
+  [#173](https://github.com/restact/restact-js/issues/173).
 
 ### The object import
 
@@ -1163,7 +1163,7 @@ verb that appends to a list or keeps a running total has the same problem, and s
 
 A verb makes itself safe to retry. [`Idempotency-Key`](#idempotency-key) covers a lost response when the host sets
 `idempotency`, and it frees the key on every failure, so it does not cover a partial commit. A store commit that spans
-objects ([#264](https://github.com/stackumi/restact-js/issues/264)) may come later. What a verb can do:
+objects ([#264](https://github.com/restact/restact-js/issues/264)) may come later. What a verb can do:
 
 - Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
   `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
@@ -1255,7 +1255,7 @@ The parent receives the child's output, or a refusal `{ code, message }` settled
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
-stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
+restact/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
 receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size the pool's `size` and `maxWorkers` as [Admission](#admission) says.
 
 Every frame of a tree counts as one call against its root caller's `calls` limit, so a `calls` below 8 caps the depth
@@ -1418,7 +1418,7 @@ setter answers `500` `invalid-verb-response` even when the verb catches the thro
 
 The response rules are in `src/http.ts`: baseline statuses per kind (`302` from a function and `303` from an action,
 each only under a redirect grant), `Location`, `Content-Disposition` (an empty file name is dropped, pending
-stackumi/restact#149; a file name is refused when it is over 255 bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp
+restact/restact#149; a file name is refused when it is over 255 bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp
 character, or a Zs character other than U+0020), `Cache-Control` (functions only, `no-store` and `must-revalidate`) and
 `Content-Language` as the only fields, a content type matching a declared type, and 8192 bytes of fields. A refusal is
 `500` `invalid-verb-response` whose detail names the rule and never repeats the value. The verb's fields go out with
@@ -1501,7 +1501,7 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
   only. Declaring them from a verb's author is the post-release work in
-  [#186](https://github.com/stackumi/restact-js/issues/186), after the release. [#185](https://github.com/stackumi/restact-js/issues/185),
+  [#186](https://github.com/restact/restact-js/issues/186), after the release. [#185](https://github.com/restact/restact-js/issues/185),
   which it waited on, is settled by [ADR 0027](../../docs/decisions/0027-object-binding.md).
 
 The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
@@ -2087,9 +2087,9 @@ that is not a positive integer throws a `TypeError` when the store is made.
 
 `memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
 objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL
-([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
-([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
-([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
+([#161](https://github.com/restact/restact-js/issues/161)), MySQL
+([#159](https://github.com/restact/restact-js/issues/159)) and Redis
+([#160](https://github.com/restact/restact-js/issues/160)) are planned for after the first release.
 
 ### The request ledger
 

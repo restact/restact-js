@@ -133,7 +133,7 @@ restact-js has no compute meter to share across a tree, so rule 3 rests on an ar
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
 process the deadline does not preempt a native builtin call: each invocation inside one when the deadline passes can
 finish it, so the overrun is one such call per running frame (new children are refused), not depth times fan-out.
-Composition rule 3 (stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that
+Composition rule 3 (restact/restact be1b753, §composition) accepts a per-invocation cap only from a server that
 terminates a running invocation at the tree deadline: the pool does, the in-process driver cannot, so ADR 0007
 advertises composition only on the pool. The [package README](../../packages/runner/README.md) states the gap, the
 in-process one especially.
@@ -265,7 +265,7 @@ verb, so the core maps that case itself.
 ## Amendment, 2026-11-29 (#15)
 
 Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
-[#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
+[#15](https://github.com/restact/restact-js/issues/15). It takes effect with the pull request that makes
 `createRunner` report `asyncImports: true` (PR-11 of the gap plan). #314 W1 put `Call` behind an import adapter
 under which an import may suspend and added `runOnAsync`; W2 builds `gen/js_runner_jspi` from the pinned bytes with
 its own integrity entry (ADR 0002). This amendment is the in-process use of both. It covers the in-process driver on
@@ -347,7 +347,7 @@ component bound to an async store would get the object tier and then fail `host-
 - (c) No wasm verbs in JSPI mode unless the host forces the synchronous build. It takes in-process components away on
   Node 24, Deno and workerd, and lost for that reason.
 
-What #15 waits for: ADR 0023 PR B and #314 W3 (stackumi/restact-js#343) to merge, and agreement with the #314 session on
+What #15 waits for: ADR 0023 PR B and #314 W3 (restact/restact-js#343) to merge, and agreement with the #314 session on
 any change to `Call`, `runOnAsync` or the import adapter, since its later slices build on them.
 
 Consequences: the revisit "the runner supports JSPI" is met for the in-process driver. The revisit on in-process

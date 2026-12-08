@@ -69,7 +69,7 @@ bearerProvider({
 });
 ```
 
-The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. None is on npm yet,
+The [REST:ACT](https://github.com/restact/restact) core profile in TypeScript, as npm packages. None is on npm yet,
 so the example runs from a checkout of this repository.
 
 - [`@restact/runner`](packages/runner) loads the pinned `js_runner.wasm`, validates verb source and invokes it in
@@ -79,9 +79,9 @@ so the example runs from a checkout of this repository.
 - [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
 - [`@restact/express`](packages/express) mounts a core in an Express 4 or 5 app on Node.
 - [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, on SQLite, Postgres or
-  Cloudflare D1. Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
-  ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
-  ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
+  Cloudflare D1. Durable Object SQL ([#161](https://github.com/restact/restact-js/issues/161)), MySQL
+  ([#159](https://github.com/restact/restact-js/issues/159)) and Redis
+  ([#160](https://github.com/restact/restact-js/issues/160)) are planned for after the first release.
 
 [`examples/two-principal-node`](examples/two-principal-node) runs a core on the Node pool with two callers, one verb
 and the data each caller's policies admit (a public note reaches both, but only its owner may bind a verb under it).
@@ -105,7 +105,7 @@ Preemption: a runner in process cannot end a long native builtin call, and on wo
 a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`,
 for a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. The Dynamic Workers driver for
 hosted Cloudflare ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md),
-[#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
+[#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
 `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`
 ([runner README](packages/runner/README.md#hosted-cloudflare)). See
 [ADR 0019](docs/decisions/0019-trusted-verbs.md).

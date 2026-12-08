@@ -19,7 +19,7 @@ ceilings), #489 (the ledger), ADR 0003 (drivers and bounds), ADR 0010 (compositi
 ledger), ADR 0032 (webhook verification), ADR 0033 (owner quota).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "M l." draft-byrd-restact-mcp-00.md, both at
-stackumi/restact 1abe770. Code references are to main at ecaaed3, and the ledger's to `packages/core/src/admission.ts`
+restact/restact 1abe770. Code references are to main at ecaaed3, and the ledger's to `packages/core/src/admission.ts`
 as #489 holds it at 36ed464.
 
 ## Context
@@ -104,7 +104,7 @@ Admission only admits or refuses. It grants no authority, so nothing it does let
   only on a "nothing ran" `unavailable`; R5 extends that to admission's root `quota`. A child's refusal that its parent
   passes up is "may have written" and carries none (R4, section 10; ADR 0023 section 5).
 - Over `core.invoke`, and in a tool result over `/mcp`, there is no `Retry-After`, and the problem `detail` is the only
-  signal until stackumi/restact#208 (ADR 0023 ruling 31). A `/mcp` request's own admission comes before its body is read
+  signal until restact/restact#208 (ADR 0023 ruling 31). A `/mcp` request's own admission comes before its body is read
   and answers over HTTP, `Retry-After` included (R10, section 16).
 
 ### 6. The ledger, as built

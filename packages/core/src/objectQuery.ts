@@ -141,12 +141,13 @@ export function parseQuery(a: unknown[], maxPathBytes: number): Q | undefined {
     if (!key) return undefined;
     cur = { key, path: c.path };
   }
-  const n = typeof limit === "number" ? Math.floor(limit) : 1;
+  // 0 or no limit is the largest page, as the WIT's `limit` says (ADR 0031 section 5).
+  const n = typeof limit === "number" ? Math.floor(limit) : 0;
   return {
     prefix: pk,
     orderBy: typeof orderBy === "string" ? orderBy : undefined,
     descending: descending === true,
-    eff: Number.isNaN(n) ? 1 : Math.min(PAGE_MAX, Math.max(1, n)),
+    eff: n === 0 ? PAGE_MAX : Number.isNaN(n) ? 1 : Math.min(PAGE_MAX, Math.max(1, n)),
     match,
     cursor: cur,
   };

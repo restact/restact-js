@@ -1120,7 +1120,7 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 - **Predicate.** One `[name, literal]` pair. A readable string matches byte for byte; any other readable value matches
   when its RFC 8785 form equals the literal parsed as JSON. A literal that does not parse matches strings only, and an
   unreadable, reserved or absent name never matches.
-- **Limit.** `limit` is clamped to 1 to 100 (`0` gives 1). A page also stops before a row that would take it past 4 MiB
+- **Limit.** `limit` is clamped to 1 to 100; `0`, or no limit, gives 100. A page also stops before a row that would take it past 4 MiB
   and always holds one row when one remains.
 - **Cursor.** The cursor names the last row returned (or, in ascending path order, the last readable object examined,
   matching or not), as `{ orderValue, path }` with `orderValue` a type tag and the value (`s:`, `n:`, `b:`, `a:`, `o:`).

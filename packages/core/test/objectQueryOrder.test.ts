@@ -203,8 +203,10 @@ describe("predicate (ADR 0031 section 5)", () => {
 });
 
 describe("limit (ADR 0031 section 5)", () => {
+  // 0 is the largest page, as the WIT's `limit` says; below 0 is 1.
   const CASES: [number, number][] = [
-    [0, 1],
+    [0, 100],
+    [-3, 1],
     [1, 1],
     [5, 5],
     [100, 100],
@@ -212,7 +214,7 @@ describe("limit (ADR 0031 section 5)", () => {
     [4294967295, 100],
   ];
   for (const h of HOSTS) {
-    it(`${h.name}: the effective limit is 1 to 100, and a cursor says more remain`, async () => {
+    it(`${h.name}: the effective limit is 1 to 100, 0 or none is 100, and a cursor says more remain`, async () => {
       const r = await mk(h);
       await bulk(r.inner, 150, (i) => `/l/${String(i).padStart(3, "0")}`);
       const out = await as<Record<string, Page>>(r, "bob", async (o) => {
@@ -221,8 +223,27 @@ describe("limit (ADR 0031 section 5)", () => {
           res[`path ${limit}`] = await ask(o, { prefix: "l/", limit });
           res[`n ${limit}`] = await ask(o, { prefix: "l/", orderBy: "n", limit });
         }
+        // No limit at all: `ask` would fill one in, so call the import directly.
+        const q = o.query as (...x: unknown[]) => unknown;
+        for (const [k, orderBy] of [
+          ["path", undefined],
+          ["n", "n"],
+        ] as const)
+          res[`${k} none`] = (await q(
+            "l/",
+            orderBy,
+            false,
+            undefined,
+            undefined,
+            undefined,
+          )) as Page;
         return res;
       });
+      for (const k of ["path", "n"]) {
+        const p = out[`${k} none`] as Page;
+        assert.equal(p.objects.length, 100, `${k} order, no limit`);
+        assert.notEqual(p.cursor, null, `${k} order, no limit: 150 rows, so more remain`);
+      }
       for (const [limit, count] of CASES) {
         for (const k of ["path", "n"]) {
           const p = out[`${k} ${limit}`] as Page;

@@ -130,7 +130,7 @@
       "path": "/dev/null"
     },
     "raw": "restact-limit/1 refuse dev-null-write",
-    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: the shell could not open \"/dev/null\" to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit/1 refuse dev-null-write\""
+    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: \"/dev/null\" is a symbolic link or not a character device, or the shell could not open it to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit/1 refuse dev-null-write\""
   },
   "reach-self-proc-owner": {
     "values": {

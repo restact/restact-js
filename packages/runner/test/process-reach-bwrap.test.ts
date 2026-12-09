@@ -1,5 +1,5 @@
 // Task 6b.6: the reach test under the bubblewrap preset (ADR 0024 sections 6 to 8; design note, "Task 6b.6"). Ids 6b.L01 to
-// 6b.L11 are the note's; each name starts with its id and class. Each W1 test edits the preset's argv once through the
+// 6b.L11 are the note's, and 6b.L13 is the /dev/null type check; each name starts with its id and class. Each W1 test edits the preset's argv once through the
 // launcher's prefix (the shell is never skipped), runs the limit shell with the reporter fixture as Node's stand-in, and
 // checks the shell's refusal set and that every package file keeps its size and mtime.
 //
@@ -73,6 +73,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -377,6 +378,30 @@ test(
       bare,
       [],
       "every stderr line carries the prefix, so no diagnostic reached the host",
+    );
+  },
+);
+
+test(
+  "6b.L13 W1: a 0666 regular file bound over /dev/null: dev-null-write is refused and the file is not opened to truncate",
+  W1,
+  async () => {
+    // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
+    const fake = join(scratch, "l13-not-null");
+    writeFileSync(fake, "kept");
+    chmodSync(fake, 0o666);
+    const host = await hostFacts();
+    const o = await underPreset({
+      host,
+      edit: (p) => swap(p, ["--dev", "/dev"], ["--dev", "/dev", "--bind", fake, "/dev/null"]),
+    });
+    assertRefused(o);
+    assert.deepEqual(o.pairs, [["dev-null-write", "/dev/null"]], "exactly that refusal: " + o.why);
+    assert.equal(o.ran.code, 3, o.why);
+    assert.equal(
+      readFileSync(fake, "utf8"),
+      "kept",
+      "the shell did not open the file to truncate it",
     );
   },
 );

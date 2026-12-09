@@ -1,7 +1,8 @@
 // Pure tests of the limit shell's side modules and its static rules (ADR 0024 slice 6a, task 6a.5): the argv builders,
 // the parse of the shell's report into refusals, the package-file selection, and what limit.sh may contain. No process
 // is spawned and no /proc file is read; limit.sh is read as text. The numbers in the test names are the design note's
-// (6a.L01 to 6a.L08 and 6a.L24, and 6b.L12, the order of the /dev/null check); the live runs are in process-limit-shell.test.ts.
+// (6a.L01 to 6a.L08, 6a.L24 and 6b.L12), plus 6b.L13 for the type test of the /dev/null check; the live runs are in
+// process-limit-shell.test.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -174,14 +175,16 @@ test("6a.L02 the dev-null-write control also tests that /dev/null is writable wi
 // 6b.L12 pure, here with the other static rules of limit.sh. A /dev/null that does not open to write ends a
 // non-interactive shell at the first redirection to it (POSIX 2.8.1, a special builtin), so the shell checks it before any
 // other use and reports it itself: `unset -f ... 2>&-` on line 14 and `cd / 2>&-` do not name it.
-test("6b.L12 the first line of limit.sh that names /dev/null is its check, after cd /, with 2>&-, ending the shell on a failure", () => {
+test("6b.L12 the first line of limit.sh that opens /dev/null is its check, after cd / and the type test, with 2>&-, ending the shell on a failure", () => {
   const code = codeLines(limitScript());
-  const first = code.findIndex((l) => l.includes("/dev/null"));
-  assert.ok(first >= 0, "a code line names /dev/null");
+  const first = code.findIndex((l) => /[<>]\s*\/dev\/null\b/.test(l));
+  assert.ok(first >= 0, "a code line opens /dev/null");
   const check = code[first] as string;
   const cd = code.findIndex((l) => /^\s*cd\s+\/(\s|$)/.test(l));
   assert.ok(cd >= 0, "the cd / line");
-  assert.ok(cd < first, "cd / comes before the first line that names /dev/null: " + check);
+  assert.ok(cd < first, "cd / comes before the first line that opens /dev/null: " + check);
+  const typed = code.findIndex((l) => /(?:\[|\btest)\s+-c\s+\/dev\/null\b/.test(l));
+  assert.ok(typed >= 0 && typed < first, "the type test comes before the open");
   assert.match(
     check,
     /^\{ true 3>\/dev\/null/,
@@ -210,6 +213,24 @@ test("6b.L12 the first line of limit.sh that names /dev/null is its check, after
   assert.ok(
     defined("finish") >= 0 && defined("finish") < first,
     "finish is defined before the check",
+  );
+});
+
+// The open in the check carries O_CREAT|O_TRUNC, so it passes on a regular file and follows a symbolic link; the
+// type test has to come first, in every mode, without a redirection of its own to /dev/null.
+test("6b.L13 before any redirection to /dev/null, limit.sh requires a character device that is no symbolic link, in both modes", () => {
+  const code = codeLines(limitScript());
+  const first = code.findIndex((l) => /[<>]\s*\/dev\/null\b/.test(l));
+  assert.ok(first >= 0, "a code line redirects to or from /dev/null");
+  const cd = code.findIndex((l) => /^\s*cd\s+\/(\s|$)/.test(l));
+  assert.ok(cd >= 0 && cd < first, "cd / comes first");
+  // The type test is the only line before the open that names /dev/null, which covers 2>| and non-redirection uses.
+  const naming = code.slice(0, first).filter((l) => l.includes("/dev/null"));
+  assert.equal(naming.length, 1, "one line before the open names /dev/null: " + naming.join(" | "));
+  assert.match(
+    (naming[0] as string).trim(),
+    /^\{ \[ -c \/dev\/null \] && ! \[ -L \/dev\/null \]; \} 2>&- \|\| \{ refusep dev-null-write \/dev\/null; finish; \}$/,
+    "the type test refuses dev-null-write and ends the shell, in both modes",
   );
 });
 

@@ -43,8 +43,10 @@ that preset. The examples print it at boot (ruling 20).
 One child runs one job, with no reuse option (ruling 1). `size` warm spares that have never run a guest wait; at most
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
 and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
-runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root, and then opens
-`/dev/null` to write, in every mode, before any other use of it. Where the reach test runs, the shell also requires its
+runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root, and then requires
+`/dev/null` to be a character device, not a symbolic link, and opens it to write, in every mode, before any other use
+of it. The open creates a regular file where `/dev` is writable and follows a link, and Node reads `/dev/null` as its
+OpenSSL configuration. Where the reach test runs, the shell also requires its
 own write-access test of the path to agree; where the reach test is skipped, the open alone decides, since a
 write-access test there could refuse a host whose container runtime denies the access system call, and it guards
 nothing in that mode. If the check fails, the shell ends at once with the one refusal `dev-null-write`, which no opt-out
@@ -125,8 +127,8 @@ The limit shell makes every attempt, in every child, just before it becomes Node
 namespaces and mounts, and without Node's permission flags, which hide reach. With no wrapper the child's JavaScript got
 `ERR_ACCESS_DENIED` for the host's `environ` and for a package file, and the shell opened both (measured). JavaScript
 reports its own state alone: versions, descriptors, limits, environment. The first attempt is a check, in both modes:
-`/dev/null` has to open to write, and where the reach test runs the shell's write-access test of it has to agree
-(`dev-null-write`, no opt-out). The attempts keep four rules:
+`/dev/null` has to be a character device, not a symbolic link, and has to open to write, and where the reach test runs
+the shell's write-access test of it has to agree (`dev-null-write`, no opt-out). The attempts keep four rules:
 
 1. Controls have to succeed, among them signal 0 to itself and reading `mountinfo` and each package file, so a blocked
    call or a wrong `/proc` or path fails the start.
@@ -635,3 +637,4 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | the uid range and the helper's details (ruling 15)           | sections 7, 8    |
 | `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
+| the `/dev/null` type check (issue #509)                      | sections 2, 4    |

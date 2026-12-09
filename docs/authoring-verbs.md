@@ -46,8 +46,8 @@ curl -sS "$BASE/v1/counter"
 The request's `Content-Type` says the source is JavaScript: `text/javascript` or `application/javascript`, with
 no charset or `charset=utf-8`. Any other charset is `415`, and so is a request with no `Content-Type`. The `lang`
 parameter is optional; if you send it, it must name a JavaScript type too, or the deploy is `400` with "parameter
-lang does not match the Content-Type". restactd reads the language from `lang` instead, so a deploy that sends both
-works on either server.
+lang does not match the Content-Type". On `POST /v1/modules` restactd reads the language from `lang` instead (its
+`PUT <route>/code` reads `Content-Type`), so a deploy that sends both works on either server.
 
 The server parses the source before it stores it. A script that does not parse is `422` `invalid-source`, with
 the parser's message in `detail`, and nothing is stored. Source over 256 KiB is `413`. Errors that only show up
@@ -120,7 +120,7 @@ caller's own request.
 
 | Global                                                 | Returns                         | Notes                                                                                                                                                                                |
 | ------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `obj.path()`                                           | string or `undefined`           | The concrete path of the bound object, such as `notes/1` for a route `notes/{id}:view`. `undefined` for an unbound verb or one deployed with `object=deny`.                          |
+| `obj.path()`                                           | string or `null`                | The concrete path of the bound object, such as `notes/1` for a route `notes/{id}:view`. `null` for an unbound verb or one deployed with `object=deny`.                               |
 | `obj.get(name)`                                        | value or `undefined`            | A text property reads as a string and a JSON property as its parsed value. `undefined` when the property is absent or the caller may not read it.                                    |
 | `obj.getAt(path, name)`                                | value or `undefined`            | The same, for the object at `path`. An invalid path also reads as `undefined`.                                                                                                       |
 | `obj.set(name, value)`                                 | nothing                         | A string is stored as text and anything else as JSON. `null`, `undefined` or a value with no JSON form throws `invalid-input`.                                                       |
@@ -130,27 +130,32 @@ caller's own request.
 | `obj.setSubject(name)`, `obj.setSubjectAt(path, name)` | nothing                         | Stores the caller's real subject as the property's text. Needs `createCore({identity})`; see [Writing the caller's subject](../packages/core/README.md#writing-the-callers-subject). |
 | `obj.shape()`, `obj.shapeAt(path)`                     | `{properties, children, verbs}` | Arrays of the names the caller may read. At most 1000 children are examined (`maxShapeChildren`).                                                                                    |
 | `obj.query(options?)`                                  | `{objects, cursor}`             | One page of objects under a path prefix. See [Query](#query).                                                                                                                        |
-| `obj.getBytes()`, `obj.getBytesAt(path)`               | `undefined`                     | Binary values are not supported yet, so these always answer `undefined`.                                                                                                             |
+| `obj.getBytes()`, `obj.getBytesAt(path)`               | `undefined`                     | restact-js stores no binary values, so these always answer `undefined`.                                                                                                              |
 
 The writes throw these codes:
 
-| Code                    | Status | When                                                                                                                                                                                                                     |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `forbidden`             | 403    | The object's policy refuses the caller, the verb was deployed with `object=deny`, the path or name is invalid, the write falls outside the caller's `Restact-Write-Scope`, or the server has only the read tier (below). |
-| `forbidden-side-effect` | 403    | The verb is a `function`. A function may not write.                                                                                                                                                                      |
-| `unauthorized`          | 401    | The caller is anonymous.                                                                                                                                                                                                 |
-| `property-final`        | 409    | The property is `final` and already set.                                                                                                                                                                                 |
-| `precondition-failed`   | 412    | `setAtIf` found another value.                                                                                                                                                                                           |
-| `object-too-large`      | 413    | The object would exceed `maxObjectBytes` (1 MiB by default).                                                                                                                                                             |
-| `quota`                 | 429    | The owner's quota is spent.                                                                                                                                                                                              |
-| `invalid-input`         | 422    | The value cannot be stored.                                                                                                                                                                                              |
+| Code                      | Status   | When                                                                                                                                                                                                                     |
+| ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `forbidden`               | 403      | The object's policy refuses the caller, the verb was deployed with `object=deny`, the path or name is invalid, the write falls outside the caller's `Restact-Write-Scope`, or the server has only the read tier (below). |
+| `forbidden-side-effect`   | 403      | The verb is a `function`. A function may not write.                                                                                                                                                                      |
+| `unauthorized`            | 401      | The caller is anonymous, on a server that authenticates callers.                                                                                                                                                         |
+| `property-final`          | 409      | The property is `final` and already set.                                                                                                                                                                                 |
+| `precondition-failed`     | 412      | `setAtIf` found another value.                                                                                                                                                                                           |
+| `unsupported-consistency` | 501      | `setAtIf` in an HTTP verb, whose writes commit only when it returns.                                                                                                                                                     |
+| `conflict`                | 409      | The write kept losing to concurrent writes.                                                                                                                                                                              |
+| `ancestor-claim`          | 409      | Under strict binding, creating the object would place it above an object another owner holds.                                                                                                                            |
+| `unavailable`, `timeout`  | 503, 504 | The store failed, or the request ran out of time.                                                                                                                                                                        |
+| `object-too-large`        | 413      | The object would exceed `maxObjectBytes` (1 MiB by default).                                                                                                                                                             |
+| `quota`                   | 429      | The owner's quota is spent.                                                                                                                                                                                              |
+| `invalid-input`           | 422      | The value cannot be stored.                                                                                                                                                                                              |
 
-A write refused by a property's ACL ends the call, even inside `try`/`catch`, so a verb cannot probe which
-properties it may write.
+A write refused by a property's ACL, or by a `final` property, ends the call with that refusal even if the script
+catches it, so a verb cannot probe which properties it may write.
 
 Writes to the bound object are buffered and committed when `invoke` returns. A throw that ends the call discards
 them, and so does a refused commit, which becomes the call's answer. Reads see the call's own buffered writes.
-Writes to other paths go to the store as each call is made. An HTTP verb buffers every write.
+Writes to other paths, and every `setAtIf`, go to the store as each call is made. An HTTP verb buffers every write
+and refuses `setAtIf`.
 
 All of the writes need a store that can write and list children (`memoryStore()` and `@restact/store-sql` can).
 On a read-only store the reads work, `obj.shape()` answers empty lists and every write throws `forbidden`; see
@@ -162,17 +167,18 @@ On a read-only store the reads work, `obj.shape()` answers empty lists and every
 needs an object store with `scan` (`memoryStore()` and `@restact/store-sql` have it), and the server then
 advertises `verb-object-query`. All options are optional:
 
-| Option       | Type           | Meaning                                                                                   |
-| ------------ | -------------- | ----------------------------------------------------------------------------------------- |
-| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. Any other prefix gives an empty page. |
-| `orderBy`    | string         | The property to order by.                                                                 |
-| `descending` | boolean        | Reverse the order.                                                                        |
-| `limit`      | number         | Page size, clamped to 1 to 100.                                                           |
-| `predicate`  | `{key, value}` | Keep only objects whose property `key` equals `value`.                                    |
-| `cursor`     | object         | The `cursor` of the previous page.                                                        |
+| Option       | Type           | Meaning                                                                                                                                                                  |
+| ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. Any other prefix gives an empty page.                                                                                |
+| `orderBy`    | string         | The property to order by.                                                                                                                                                |
+| `descending` | boolean        | Reverse the order.                                                                                                                                                       |
+| `limit`      | number         | Page size, 1 to 100. Leaving it out, or `0`, gives a page of one object.                                                                                                 |
+| `predicate`  | `{key, value}` | Keep only objects whose property `key` equals `value`. `value` is a string; for a property that is not text it is read as a JSON literal, so `"2"` matches the number 2. |
+| `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
 
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
-A query that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call with `501`. See
+A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call
+with `501`; in path order it returns a short page with a `cursor` instead. See
 [Query](../packages/core/README.md#query) for the order rules.
 
 ### `compose`: calling another verb
@@ -209,17 +215,18 @@ A verb deployed with `http=true`, on a core created with `httpVerbs`, can read d
 shape its own response. See [HTTP verbs](../packages/core/README.md#http-verbs) for the deploy parameters and the
 statuses and fields each kind may send.
 
-| Global                            | Returns               | Notes                                                                                                                             |
-| --------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `request.method()`                | string                | The HTTP method.                                                                                                                  |
-| `request.header(name)`            | string or `undefined` | A field the verb declared in `request_headers`; `undefined` when the request lacks it. An undeclared name throws `invalid-input`. |
-| `response.setStatus(status)`      | nothing               | An integer status the verb's kind may send.                                                                                       |
-| `response.setHeader(name, value)` | nothing               | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location`.                                        |
-| `response.setContentType(type)`   | nothing               | One of the verb's `produces` and `http_produces` types.                                                                           |
+| Global                            | Returns          | Notes                                                                                                                        |
+| --------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `request.method()`                | string           | The HTTP method.                                                                                                             |
+| `request.header(name)`            | string or `null` | A field the verb declared in `request_headers`; `null` when the request lacks it. An undeclared name throws `invalid-input`. |
+| `response.setStatus(status)`      | nothing          | An integer status the verb's kind may send.                                                                                  |
+| `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location`.                                   |
+| `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
 
 A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if
-the script catches it. In a verb deployed without `http=true`, any `request` or `response` call ends the call
-`500` `trap`.
+the script catches it. On a core with `httpVerbs`, any `request` or `response` call in a verb deployed without
+`http=true` ends the call `500` `trap`. On a core without it, `request.method()` ends the call `501`
+`unsupported-feature`, and `request.header()` and the setters throw a catchable `unsupported-feature`.
 
 An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters:
 
@@ -251,9 +258,7 @@ only when its status is below 400.
 ### The language
 
 The runner is QuickJS, with the standard built-ins of current ECMAScript plus `atob`, `btoa`, `performance`,
-`queueMicrotask` and the globals above. There is no `fetch`, `setTimeout`, `setInterval`, `require`, `process`,
-`Buffer`, `TextEncoder`, `TextDecoder`, `URL`, `crypto` or module loader, and `import` and `export` fail. A
-top-level `const` or `let` with the same name as a global hides the global.
+$1
 
 ## Errors
 
@@ -310,15 +315,15 @@ import handed the script during the same call.
 
 ## Limits
 
-| Limit       | Default                    | Set by                                        | When exceeded                                 |
-| ----------- | -------------------------- | --------------------------------------------- | --------------------------------------------- |
-| Wall clock  | 2 s                        | `wall_ms` at deploy, at most 30 s             | `504` `timeout`                               |
-| CPU         | 4,000,000 runner ticks     | `maxTicks` on the runner, lower only          | `429` `cpu-budget`, which `catch` cannot stop |
-| Heap        | 24 MiB                     | `mem_mb` at deploy, lower only, down to 1 MiB | `507` `memory-limit`                          |
-| Input       | 12 MiB                     |                                               | `413` `payload-too-large`                     |
-| Source      | 256 KiB                    |                                               | `413` at deploy                               |
-| One object  | 1 MiB                      | `maxObjectBytes`                              | `413` `object-too-large`                      |
-| Composition | 8 deep, 16 calls per frame |                                               | `508` `composition-cycle`                     |
+| Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                 |
+| ----------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Wall clock  | 2 s                        | `wall_ms` at deploy, at most 30 s                                                                                                      | `504` `timeout`                               |
+| CPU         | 4,000,000 runner ticks     | `maxTicks` on the runner, lower only                                                                                                   | `429` `cpu-budget`, which `catch` cannot stop |
+| Heap        | 24 MiB                     | `mem_mb` at deploy, lower only, down to 1 MiB on a runner with a heap cap (the Node pool has one; elsewhere a value below 24 is `501`) | `507` `memory-limit`                          |
+| Input       | 12 MiB                     |                                                                                                                                        | `413` `payload-too-large`                     |
+| Source      | 256 KiB                    |                                                                                                                                        | `413` at deploy                               |
+| One object  | 1 MiB                      | `maxObjectBytes`                                                                                                                       | `413` `object-too-large`                      |
+| Composition | 8 deep, 16 calls per frame |                                                                                                                                        | `508` `composition-cycle`                     |
 
 A call also ends when its request runs out of time (45 s by default, `requestTimeoutMs`). A stack overflow ends
 the call with `memory-limit` too. The runner README lists built-ins that can run past their tick charge.
@@ -328,9 +333,12 @@ the call with `memory-limit` too. The runner README lists built-ins that can run
 The runner is the same, so a script that uses only what both servers supply behaves the same on both. These are the
 differences:
 
-- **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang`.
+- **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
+  `POST /v1/modules`.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `caller.invoker()` and `caller.actor()`
-  (above). Binary values are not supported, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
+  (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
+- **Query page size.** An `obj.query` with no `limit`, or `0`, returns one object here; restactd returns its largest
+  page, as the WIT's `limit` says.
 - **`runs_as=owner`** is not implemented; every verb runs as its caller, and the parameter is `400`.
 - **Optional parts.** Composition needs the Node pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.

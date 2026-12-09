@@ -154,7 +154,9 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 - Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
 - Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
   database ends it.
-- The store is asynchronous, so object imports work on the Node pool only.
+- The store is asynchronous, so a verb reaches its objects only on a runner that awaits imports: the pool, the workerd
+  driver (`createWorkerdDriver`), or an in-process runner where the engine has JSPI (Node 24 and later, Deno, Bun and
+  workerd). On the synchronous build (Node 22, or `asyncImports: false`) a verb has no object functions over it.
 - A serialization failure (SQLSTATE `40001`) on a conditional write counts as a lost race. Any other driver error
   propagates, and the core answers it `503`.
 - Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts`,

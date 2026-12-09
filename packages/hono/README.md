@@ -130,11 +130,14 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 ## Conformance run
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
-`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` and `OPT/WEBHOOK-`
-checks (HTTP Verbs, the MCP facet and webhook verification) and `OBJ/READ-TIER-GET` against a core with `httpVerbs` and `webhooks` on. It exits 0 only when both runs match their
-expected-red lists in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass
-count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `EXPECTED_SKIPS` or `HTTPV_SKIPS`, or a
-harness fault each fail it. Design:
+`restact-conformance` against it in three passes: `--profile core`; the full profile narrowed to the `OPT/HTTPV-` and
+`OPT/WEBHOOK-` checks (HTTP Verbs, the MCP facet and webhook verification) and `OBJ/READ-TIER-GET`, against a core with
+`httpVerbs` and `webhooks` on; and the full profile narrowed to the accessor checks (`OPT/ACCESSOR-`,
+`OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`), against a core with `accessors: { implicitBinding: "allow" }`
+([ADR 0039](../../docs/decisions/0039-active-properties.md)). It exits 0 only when every run matches its expected-red
+list in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other
+than `EXPECTED_PASSES`, `HTTPV_PASSES` or `ACCESSOR_PASSES`, a skip count other than `EXPECTED_SKIPS`, `HTTPV_SKIPS` or
+`ACCESSOR_SKIPS`, or a harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
 The harness runs the core with `objectBinding: "strict"`, the default under authentication. The runner creates the objects its deploying checks hang from, and the harness creates the ones its own port deploys need.

@@ -5,6 +5,7 @@ Status: Accepted by Nathan, 2026-11-29, for #132. It encodes Nathan's rulings of
 with a bound on the objects one call examines and a fixed refusal past it).
 Amended 2026-12-01, for #395: sections 2 and 6. A store may declare `scanDescending` and walk a scan downward, so a
 descending path order streams like an ascending one. Accepted, approved by Christopher Byrd, 2026-12-01.
+Amended 2026-12-09, for #573: section 5. `0`, or no limit, gives the largest page, as `wit/object.wit` says.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -181,8 +182,8 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
   canonical form equals the literal parsed as JSON. A literal that does not parse matches strings only. An unreadable,
   reserved or absent `key` never matches. A non-matching row is still a row for cursor purposes (below), since the
   verb could read it.
-- Limit. The effective limit is `limit` clamped to 1 to 100; `0` gives 1, so no answer says "no more" when rows
-  remain. A page also stops before a row that would take its encoded size past 4 MiB (the guest heap is 24 MiB), and
+- Limit. The effective limit is `limit` clamped to 1 to 100; `0`, or no limit, gives 100, as the `limit` of the
+  WIT's `query` says, and no answer says "no more" when rows remain. A page also stops before a row that would take its encoded size past 4 MiB (the guest heap is 24 MiB), and
   holds at least one row whenever a row remains, so the budget never stalls paging.
 - Cursor. The returned cursor names the position of the last row the call returned, or, under path order, the last
   candidate examined that gave a row whether or not it matched the predicate. It never names a candidate that gave no

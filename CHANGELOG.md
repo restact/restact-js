@@ -57,6 +57,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Changed
 
+- `query` in `@restact/core` reads a `limit` of `0`, or no limit, as the largest page (100), as the WIT's `limit` says, where it gave a page of one object. A verb that paged one object at a time gets up to 100 per call ([#573](https://github.com/restact/restact-js/issues/573)).
 - `createPool` in `@restact/runner/node` reports `preempts: false` on Deno and Bun, where `terminate()` does not stop a wasm loop or a JS verb kept from the interpreter's interrupt check, so `createCore` refuses it there unless `trustedVerbs: true`. This is breaking for a Deno or Bun host that used the pool for untrusted verbs, and a trusted Deno or Bun pool host also loses composition, and its wasm fuel is clamped to the deadline.
 - A ledger claim that reserves no bytes (`reserveBytes` 0, as a webhook delivery's is) is decided by the count caps alone, even when its owner or the kind is over a byte cap, and `@restact/store-sql` skips the byte `SUM` subqueries for it. `requestLedgerContract` has new cases that a custom `RequestLedger` must now pass: a zero-reserve claim is refused only by the counts, and a reserve past `ownerBytes` is refused. See [ADR 0029](docs/decisions/0029-request-ledger.md) ([#76](https://github.com/stackumi/restact-js/issues/76)).
 - A code-only `PUT .../code` over an existing verb that changes a declaration the writer did not set (a component's

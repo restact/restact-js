@@ -1,139 +1,162 @@
 # restact-js
 
-New here? [Getting started](docs/getting-started.md) takes you from a checkout to a deployed verb.
-Writing a verb? [Authoring JavaScript verbs](docs/authoring-verbs.md) lists what a script can call.
+restact-js is a TypeScript implementation of a [REST:ACT](https://github.com/restact/restact) server. REST:ACT lets a
+client upload a small program, called a verb, to a path in the server's object tree, and lets clients call it with an
+ordinary HTTP request: `GET` for a function, which has no side effects, and `POST` for an action, which may change
+data. restact-js gives you a core that you mount in a Hono or Express app, and it runs each verb in a sandboxed
+JavaScript runner, by default with the caller's permissions, under a deadline and a memory limit.
+
+None of the packages is on npm yet, so the examples run from a checkout of this repository. You need Node 22 or later,
+pnpm 12 and `curl`; `mise install` reads the pinned versions from `mise.toml`.
+
+## Try it
+
+Build the packages and start the example server:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm --filter @restact/example-hono-node start
+```
+
+It listens on `http://127.0.0.1:8787/restact` and prints a bearer token. In another terminal, create an object, deploy
+a function on it and call the function:
+
+```sh
+BASE=http://127.0.0.1:8787/restact
+TOKEN=<the token the server printed>
+curl -sS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{}' "$BASE/v1/demo"
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) { return "hello, " + input; }' \
+  "$BASE/v1/modules?verb=demo:greet&kind=function"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world"
+```
+
+```text
+hello, world
+```
+
+The verb is the JavaScript in the second request: an `invoke` function that takes the input as a string and returns
+the output. The route `demo:greet` names the verb `greet` on the object `demo`. A verb is deployed on an object that
+exists, so the first request creates `demo`.
+
+## Add it to your app
+
+The example server is [`examples/hono-node/src/server.ts`](examples/hono-node/src/server.ts). It signs its own token so
+that it runs without an identity provider. With your own issuer, the lines that add REST:ACT to a Hono app are these:
 
 ```ts
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
-import { createPool } from "@restact/runner/node";
 import { restact } from "@restact/hono";
-import { SignJWT } from "jose";
-
-// A fresh key on every start, so a printed token stops working when the process ends.
-const key = crypto.getRandomValues(new Uint8Array(32));
+import { createPool } from "@restact/runner/node";
 
 const core = createCore({
   basePath: "/restact",
-  runner: createPool({ size: 2 }),
-  ...memoryStore(), // objects, verbs and artifacts, in memory
-  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
-  principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
-  operator: (principal) => principal.sub === "dev-user", // the only subject that may deploy at root scope
+  runner: createPool({ size: 2 }), // runs verbs on Node worker threads
+  ...memoryStore(), // objects, verbs and compiled artifacts, in memory
+  principal: bearerProvider({
+    issuer: "https://issuer.example",
+    audience: "restact",
+    algorithms: ["ES256"],
+    jwksUrl: new URL("https://issuer.example/jwks.json"),
+  }),
+  operator: (principal) => principal.sub === "ops@example.com", // may deploy a verb that reaches every object
 });
 
 const app = new Hono();
 app.all("/restact/*", restact(core));
-serve({ fetch: app.fetch, port: 8787 });
-
-const token = await new SignJWT()
-  .setProtectedHeader({ alg: "HS256" })
-  .setIssuer("local")
-  .setAudience("restact")
-  .setSubject("dev-user")
-  .setExpirationTime("1h")
-  .sign(key);
-console.log(
-  `curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`,
-);
+serve({ fetch: app.fetch, port: 8787, hostname: "127.0.0.1" });
 ```
 
-`basePath` is the prefix the core routes on. Behind a proxy that removes the prefix, set `basePath: ""` and
-`publicBasePath: "/restact"`: the core routes the stripped path and writes the public prefix into the URI references
-it emits. Behind a proxy that rewrites `Host` or ends TLS, also set `publicOrigin` to the public scheme and authority.
-See the [core README](packages/core/README.md#base-path).
+Until you set `etagKey`, a secret of at least 32 bytes, the core logs a warning: its entity tags then change when the
+process restarts.
 
-A verb binds to an object that exists, so create the object, then deploy and call the verb (`$TOKEN` is the token the
-example signs, and `$BASE` is `http://localhost:8787/restact`):
+`core.fetch` takes a standard `Request` and returns a `Response`, so the core runs wherever you can get a `Request`.
+[`@restact/express`](packages/express/README.md) mounts it in Express, and
+[Mounting](docs/getting-started.md#mounting) shows Deno, Bun and Node's own `http` module. Every `createCore` option
+is in the [core README](packages/core/README.md#creating-a-core).
 
-```sh
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
-curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return "hello, " + input; }' "$BASE/v1/modules?verb=demo:greet&kind=function"
-curl -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world" # hello, world
-```
+## Where to go next
 
-Object binding is on by default when a provider is configured; [Object binding](packages/core/README.md#object-binding)
-has the rules, and [Getting started](docs/getting-started.md) walks through the rest.
+- [Getting started](docs/getting-started.md) walks through objects, policies, verbs and the errors a first run can
+  meet.
+- [Authoring JavaScript verbs](docs/authoring-verbs.md) lists what a verb's script can call, its errors and its limits.
+- [`examples/two-principal-node`](examples/two-principal-node) runs a core with two callers and shows which data each
+  caller's policies admit. [`examples/express-node`](examples/express-node/README.md) is the Express version of the
+  example server.
+- The package READMEs are the reference:
+  - [`@restact/core`](packages/core/README.md) is the server as a function from `Request` to `Response`: the object
+    data plane, deploy, discovery, invocation and composition, and every rule they apply.
+  - [`@restact/runner`](packages/runner/README.md) checks verb source and runs it, in process or on a pool of Node
+    worker threads.
+  - [`@restact/hono`](packages/hono/README.md) and [`@restact/express`](packages/express/README.md) mount a core in
+    Hono or Express.
+  - [`@restact/store-sql`](packages/store-sql/README.md) keeps objects, verbs and artifacts in SQLite, Postgres or
+    Cloudflare D1 instead of memory.
+- [Design records](docs/decisions/README.md) explain why the code works the way it does.
 
-The example signs its own token with [`jose`](https://github.com/panva/jose), so it runs without an identity
-provider. In production, give `bearerProvider` your issuer and its key set instead of a key, and drop the signing:
+## Runtimes
 
-```ts
-bearerProvider({
-  issuer: "https://issuer.example",
-  audience: "restact",
-  algorithms: ["ES256"],
-  jwksUrl: new URL("https://issuer.example/jwks.json"),
-});
-```
+The core runs on Node, Deno, Bun and workerd. What a verb can do depends on the runner you give it:
 
-The [REST:ACT](https://github.com/restact/restact) core profile in TypeScript, as npm packages. None is on npm yet,
-so the example runs from a checkout of this repository.
+- **Untrusted-code preemption**: the runner ends a verb at its deadline whatever the verb is doing. Without it,
+  `createCore` throws unless you pass `trustedVerbs: true`, which says that every verb the store can return is your
+  own code ([Trusted verbs](packages/core/README.md#trusted-verbs)).
+- **Composition**: a verb can call other verbs ([Composition](packages/core/README.md#composition)).
+- **Async stores**: a verb can read and write objects in a store that answers with promises, such as Postgres or D1
+  through `@restact/store-sql` ([Grant ceiling](packages/core/README.md#grant-ceiling)).
 
-- [`@restact/runner`](packages/runner) loads the pinned `js_runner.wasm`, validates verb source and invokes it in
-  process or on a Node worker pool.
-- [`@restact/core`](packages/core) is the core profile as `fetch(Request)`: object data plane, deploy, discovery,
-  invocation and composition.
-- [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
-- [`@restact/express`](packages/express) mounts a core in an Express 4 or 5 app on Node.
-- [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, on SQLite, Postgres or
-  Cloudflare D1. Durable Object SQL ([#161](https://github.com/restact/restact-js/issues/161)), MySQL
-  ([#159](https://github.com/restact/restact-js/issues/159)) and Redis
-  ([#160](https://github.com/restact/restact-js/issues/160)) are planned for after the first release.
+| Runtime | Driver                                                 | Untrusted-code preemption | Composition | Async stores              |
+| ------- | ------------------------------------------------------ | ------------------------- | ----------- | ------------------------- |
+| Node    | `createPool` from `@restact/runner/node`               | yes                       | yes         | yes                       |
+| Node    | `createRunner` from `@restact/runner/node`, in process | no [^in-process]          | no          | Node 24 and later [^sync] |
+| Deno    | `createRunner` from `@restact/runner`, or `createPool` | no [^pool]                | no          | yes                       |
+| Bun     | `createRunner` from `@restact/runner`, or `createPool` | no [^pool]                | no          | yes                       |
+| workerd | `createRunner` from `@restact/runner`, in process      | no [^workerd]             | no          | yes                       |
+| workerd | `createWorkerdDriver` from `@restact/runner/workerd`   | no [^driver]              | no          | yes                       |
 
-[`examples/two-principal-node`](examples/two-principal-node) runs a core on the Node pool with two callers, one verb
-and the data each caller's policies admit (a public note reaches both, but only its owner may bind a verb under it).
+[^in-process]: In process, the deadline ends a JavaScript loop, but a few native builtins do not check it, and a long call into one runs past the deadline and holds the thread.
+
+[^sync]: Node 22 lacks the WebAssembly feature the runner needs to wait on a promise, so the runner uses a synchronous build there. A verb on it reads objects only from a store that answers synchronously, such as `memoryStore()` or SQLite, and writes objects only when the verb store answers synchronously too.
+
+[^pool]: `createPool` starts on Deno and Bun, but a terminated worker thread there can keep running, so the pool reports that it cannot preempt and `createCore` needs `trustedVerbs: true` as it does in process.
+
+[^workerd]: workerd's clock does not advance while a verb runs synchronously, so the deadline does not fire. The platform's CPU limit ends a runaway verb instead, and the caller gets no `504`.
+
+[^driver]: The Dynamic Workers driver runs verbs in Workers apart from yours, on Cloudflare. In this version it reports that it cannot preempt, so `createCore` needs `trustedVerbs: true`. The [runner README](packages/runner/README.md#hosted-cloudflare) shows how to deploy it.
+
+The [runner README](packages/runner/README.md#runtime-matrix) has the limits each driver applies and how CI tests it.
 
 ## Status
 
 Private and pre-release. Nothing is published on npm, and the packages have no stable public API yet.
 
-What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the core
-on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
-verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner has
-`wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, including as HTTP verbs, in mode `0x03`), an MCP endpoint
-(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, active properties (accessor verbs that serve an object path) when it gets `accessors` ([ADR 0039](docs/decisions/0039-active-properties.md)), the `Restact-Write-Scope` request field (`invocation-write-scope`, always advertised), which bounds the object writes of one verb invocation ([write scope](packages/core/README.md#write-scope)), the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
-artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
-`restact-conformance` against the core in CI, in three passes: `--profile core`, the HTTP Verbs checks, and the accessor checks ([ADR 0039](docs/decisions/0039-active-properties.md)).
-The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
-While verbs are writable, each discovery entry carries `ownedByCaller` (token `verb-owned-by-caller`); the rule is in the
-[core README](packages/core/README.md#ownedbycaller) and [ADR 0034](docs/decisions/0034-owned-by-caller-writers.md).
+What works today:
 
-Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
-a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`,
-for a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. The Dynamic Workers driver for
-hosted Cloudflare ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md),
-[#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
-`preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`
-([runner README](packages/runner/README.md#hosted-cloudflare)). See
-[ADR 0019](docs/decisions/0019-trusted-verbs.md).
+- The REST:ACT core profile over any object store, verb store and principal provider. `memoryStore()` and a JWT bearer
+  provider ship with the core, and [`@restact/store-sql`](packages/store-sql/README.md) adds SQLite, Postgres and
+  Cloudflare D1.
+- JavaScript verbs, and [WebAssembly component verbs](packages/core/README.md#webassembly-components) when the runner
+  has `wasmVerbs` and `createCore` gets an `artifacts` store.
+- Optional features that a `createCore` option turns on: [HTTP verbs](packages/core/README.md#http-verbs)
+  (`httpVerbs`), an [MCP endpoint](packages/core/README.md#mcp) (`mcp`), a write-only
+  [secrets mount](packages/core/README.md#secrets-mount) (`secrets`), [active properties](packages/core/README.md#accessor-names)
+  (`accessors`) and [caller identity](packages/core/README.md#caller-identity) (`identity`).
+- The `Restact-Write-Scope` request field, which limits the objects one call may write
+  ([Write scope](packages/core/README.md#write-scope)).
+- CI runs restactd's conformance suite against the core
+  ([Conformance run](packages/hono/README.md#conformance-run)).
 
-What is not there yet:
-
-- Composition in process. A verb composes only on a driver that ends a tree at its deadline: the pool on Node,
-  the process executor, Dynamic Workers on hosted Cloudflare, and a driver that preempts on Deno and Bun (ADR 0023). The
-  Node pool ships today; the others land with #247, #314 and #263. The in-process driver, which runs trusted verbs only, does not compose on any
-  runtime or store, and a deploy there that declares `calls` is refused: see
-  [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
-- The object imports `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md).
-  `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
-  ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
-  `forbidden`. In process, where the engine has JSPI (Node 24 and later, Deno, Bun, workerd), a verb reads and writes over any ObjectStore; on
-  the synchronous build (Node 22, or `asyncImports: false`) it reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,
-  `remove`, `removeAt`),
-  `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
-  the full tier: a writable store with `children` and, on the synchronous build, a `sync` VerbStore. Without it a verb has the read
-  tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
-  [ADR 0025](docs/decisions/0025-effective-grants.md).
-
-Design records are in [docs/decisions](docs/decisions/README.md).
+Not there yet: composition outside the Node pool (see [Runtimes](#runtimes)), and binary object values in verbs, so
+`getBytes` and `getBytesAt` return nothing ([The object import](packages/core/README.md#the-object-import)).
 
 ## Develop
 
-The toolchain is pinned in `mise.toml` (Node 22.23.4, pnpm 12.15.0). From the repository root:
+From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -143,10 +166,7 @@ pnpm build
 pnpm test
 ```
 
-`pnpm conformance` runs restactd's conformance binary against the core; see
-[packages/hono/README.md](packages/hono/README.md).
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) to report a
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) to report a
 vulnerability.
 
 ## Licence

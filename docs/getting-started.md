@@ -190,12 +190,10 @@ that do the same thing. The three arguments:
 - `request` is the `Request`, unread.
 - `host` is whatever your principal provider wants to look at. `bearerProvider` reads nothing from it, so `{}` is
   enough; an adapter passes the framework's context.
-- `target` is the request-target as the server received it, or `null`. The core refuses a `.` or `..` segment
-  (percent-encoded too) and a `\` in the path, but URL parsing removes dot segments before a `Request` exists, so a
-  server that has the raw target passes it, and one that only has a `Request` passes `null` and the core reads the
-  `Request`'s own `url`. Deno and workerd hand over `url` as received, so `null` still catches those paths there. Bun
-  normalizes the URL first, so with `null` the core serves the path as Bun normalized it. Node's `req.url` is the raw
-  target, so Node passes it. [Dot segments](../packages/core/README.md#dot-segments) has the detail.
+- `target` is the request-target as the server received it, or `null` when you have only the `Request`. The core
+  refuses a path with a `.` or `..` segment, and URL parsing removes those before a `Request` exists, so pass the raw
+  target when you have it. Node does (`req.url`); Deno and Bun pass `null`.
+  [Dot segments](../packages/core/README.md#dot-segments) says what each runtime hands over.
 
 The snippets share one module. Put these files in a new directory, `examples/hono-node/mount`, which already has
 the packages they import. The first file builds the core, the same one as in the example, and the runner and
@@ -217,8 +215,8 @@ export function makeCore(
   return createCore({
     basePath: "/restact",
     runner,
-    // The host's assertion that every verb this store can return is its own code. createCore requires it for a
-    // runner that cannot preempt.
+    // Says every verb the store can return is your own code. createCore requires it for a runner that cannot stop
+    // a verb at its deadline.
     trustedVerbs: options.trustedVerbs ?? false,
     ...memoryStore(),
     etagKey: crypto.getRandomValues(new Uint8Array(32)),
@@ -235,10 +233,10 @@ export const token = await new SignJWT()
   .sign(key);
 ```
 
-Deno and Bun run the in-process runner from `@restact/runner`, which has no `node:` imports and cannot preempt a
-verb, so they pass `trustedVerbs: true`: the option asserts that every verb the store can return is the operator's own.
-These servers bind loopback, and only the holder of the printed token can deploy, so that is true of them. Start each
-in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root. The worker pool is no way round it: `createPool` reports `preempts: false` on Deno and Bun, so `createCore` needs `trustedVerbs: true` there too.
+Deno and Bun use the in-process runner from `@restact/runner`, which has no `node:` imports. On those runtimes
+neither it nor `createPool` can stop a verb at its deadline (see [Runtimes](../README.md#runtimes)), so they pass
+`trustedVerbs: true`. These servers bind loopback, and only the holder of the printed token can deploy, so every verb
+is yours. Start each in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
 
 ### Deno
 
@@ -339,9 +337,9 @@ The Node server uses the worker pool, as the example does. On Node 22 `node node
 
 ### Calling each one
 
-Each prints `TOKEN=...` when it is ready. In process, a long call into a native builtin runs past the deadline,
-so Deno and Bun serve only code you trust (the pool reports `preempts: false` there too); the Node server's pool ends such a call at the deadline. Trust in the code
-does not bound a caller's input: a call sized by the input still blocks every other request in process. Set
+Each prints `TOKEN=...` when it is ready. Trusting the code does not bound the input: on Deno and Bun a verb given a
+large input can still hold the thread past its deadline and block every other request
+([Trusted verbs](../packages/core/README.md#trusted-verbs)). The Node server's pool ends such a call at the deadline. Set
 `BASE` to the server's port (8789 for Deno, 8790 for Bun, 8791 for Node) and `TOKEN` to its token, then deploy and
 call the same function as above:
 
@@ -362,9 +360,9 @@ Deno and Bun printed this:
 hello, world
 ```
 
-Node `http` printed the same, except that its `capabilities` also list `rest-act:plugin/compose`. The core advertises
-composition, and so lists `compose`, only for a runner that preempts, which the Node worker pool does and the in-process
-runner does not (see [Composition](../packages/core/README.md#composition)). Stop each server with Ctrl-C.
+Node `http` printed the same, except that its `capabilities` also list `rest-act:plugin/compose`: on the Node worker
+pool a verb can call other verbs, and in process it cannot (see [Composition](../packages/core/README.md#composition)).
+Stop each server with Ctrl-C.
 
 ## When the first call fails
 

@@ -101,7 +101,8 @@ export function refuseRootScope(
   refuseSlash(pattern);
   if (!ctx.provider.configured || !isRootScope(pattern) || isOperator(ctx, principal)) return null;
   return problem(403, "forbidden", PRIVATE(ctx), {
-    detail: "a verb at root scope reaches every object; only an operator may define or replace one",
+    detail:
+      "a verb at root scope reaches every object, so only an operator may define or replace one; deploy it under an object path, or set the operator option of createCore to accept this caller",
   });
 }
 
@@ -124,7 +125,7 @@ export type Binding =
 // One body for an absent anchor and for one the caller may not read, so the two cannot be told apart.
 const unbound = (ctx: ObjectsCtx, anchor: string) =>
   problem(409, "object-binding", PRIVATE(ctx), {
-    detail: `no object exists at ${anchor}; create it first`,
+    detail: `no object exists at ${anchor}; create it first with PUT /v1${anchor}`,
   });
 
 // Under strict, for a define, replace, policy write ("bind") or code delete ("remove"). An unanchored pattern ("")

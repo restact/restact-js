@@ -27,6 +27,11 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
         "object-binding",
       );
       assert.match(String(b.detail), /\/animals\/dogs\/fido/);
+      assert.match(
+        String(b.detail),
+        /PUT \/v1\/animals\/dogs\/fido/,
+        "names the request that creates it",
+      );
       assert.deepEqual(await stored(r), []);
     });
   }

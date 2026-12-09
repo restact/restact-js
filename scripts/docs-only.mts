@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 // check:pack and the tarball smoke check that each tarball ships it. No paths is no evidence, so everything runs.
 export function isDocsOnly(paths: string[]): boolean {
   const changed = paths.filter((p) => p !== "");
-  const isDoc = (p: string) => p.startsWith("docs/") || (p.endsWith(".md") && !p.startsWith("packages/"));
+  const isDoc = (p: string) =>
+    p.startsWith("docs/") || (p.endsWith(".md") && !p.startsWith("packages/"));
   return changed.length > 0 && changed.every(isDoc);
 }
 

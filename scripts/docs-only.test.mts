@@ -61,7 +61,8 @@ test("a path that only resembles docs or Markdown is not docs-only", () => {
 
 // ci.yml compares the CLI's whole stdout to "docs_only=true", so stray output must not appear.
 const script = fileURLToPath(new URL("./docs-only.mts", import.meta.url));
-const cli = (input: string) => spawnSync(process.execPath, [script], { input, encoding: "utf8" }).stdout;
+const cli = (input: string) =>
+  spawnSync(process.execPath, [script], { input, encoding: "utf8" }).stdout;
 
 test("the CLI prints exactly one docs_only line", () => {
   assert.equal(cli("docs/a.md\n"), "docs_only=true\n");

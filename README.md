@@ -1,6 +1,7 @@
 # restact-js
 
 New here? [Getting started](docs/getting-started.md) takes you from a checkout to a deployed verb.
+Writing a verb? [Authoring JavaScript verbs](docs/authoring-verbs.md) lists what a script can call.
 
 ```ts
 import { serve } from "@hono/node-server";

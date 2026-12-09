@@ -7,6 +7,9 @@ pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second p
 (#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225), and 2026-12-06 for the third pass over the accessor
 checks (#532).
 
+Amended by ADR 0001 (2026-12-08), for #567: the branch rule requires `conformance` alone, which the
+`!cancelled()` condition makes safe.
+
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
 Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.

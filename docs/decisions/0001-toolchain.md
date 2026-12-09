@@ -9,8 +9,8 @@ Amended 2026-12-04 for #499 (approved by Chris): the Node 24 run is a job of its
 Amended 2026-12-08 for #565: CI runs on `ubuntu-26.04`, and the runner reasoning no longer rests on billing.
 See the amendment at the end.
 
-Amended 2026-12-08 for #567: a classify job replaces the workflow's paths filter, so `ci`, `test-node24` and
-`conformance` can be required checks. See the second amendment at the end.
+Amended 2026-12-08 for #567: a classify job replaces the workflow's paths filter, so `ci`, `test-node24`,
+`conformance` and `lint` can be required checks. See the amendment of 2026-12-08 (#567) at the end.
 
 ## Context
 
@@ -155,16 +155,19 @@ CI hygiene, with no change to what the jobs test.
 
 ## Amendment, 2026-12-08 (#567)
 
-Required checks on `main`, with no change to what the jobs test. The amendment line above awaits Nathan's approval, as
-the first one does.
+Required checks on `main`, with no change to what the jobs test.
 
 - The workflow had `paths-ignore` for `docs/**` and `**/*.md` on both triggers. That cannot stay once checks are
   required: a workflow that does not start leaves its required checks pending on a docs-only pull request. It also meant
   a docs-only pull request never ran Biome, which checks Markdown (#326).
 - A `classify` job (5-minute timeout, no install) lists the changed paths and runs `scripts/docs-only.mts`, whose own
-  tests run first on every run. A change is docs-only when every path is under `docs/` or is Markdown. `LICENSE` is not
-  docs-only, since `check:pack` and the tarball smoke look for it in each tarball. An empty list, a first push, a
-  history that lacks the base commit or any git error gives "false".
+  tests run first on every run. A change is docs-only when every path is under `docs/` or is Markdown outside
+  `packages/`. Nothing under `packages/` is docs: a package README ships in its tarball and `check:pack` requires it,
+  and package tests list some fixture directories. `LICENSE` is not docs-only either, since `check:pack` and the tarball
+  smoke look for it in each tarball. An empty list, a first push, a history that lacks the base commit or any git error
+  gives "false". So does a pull request whose base is not `main`: changing a pull request's base starts no new run, so
+  checks classified against another base would follow it to main. Git runs with `core.quotePath=false`, so a non-ASCII
+  path is classified by its real name.
 - `ci`, `test-node24`, `restactd-asset` and `conformance` need `classify` and run unless it says "true", also when it
   failed or an earlier job failed (`!cancelled()`). A skipped required job reports as passing, so a skip must come only
   from a docs-only answer. `conformance` also needs `restactd-asset`; if that one fails, `conformance` fails at the

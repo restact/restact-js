@@ -1,9 +1,9 @@
 name: CI
 
-# There is no paths filter on the triggers: ci, test-node24 and conformance are required checks on main (ADR 0001),
-# and a workflow that never starts would leave them pending on a docs-only change. The classify job decides instead,
-# and the heavy jobs skip when it says docs-only; a skipped job reports as passing. lint runs on every change, since
-# Biome checks Markdown too (#326).
+# There is no paths filter on the triggers: ci, test-node24, conformance and lint are required checks on main (ADR
+# 0001), and a workflow that never starts would leave them pending on a docs-only change. The classify job decides
+# instead, and the heavy jobs skip when it says docs-only; a skipped job reports as passing. lint runs on every
+# change, since Biome checks Markdown too (#326).
 on:
   pull_request:
   push:
@@ -57,19 +57,24 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           BEFORE_SHA: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
         run: |
           range=""
           case "$EVENT" in
-            pull_request) range="$BASE_SHA...$HEAD_SHA" ;;
+            pull_request)
+              # Only a pull request into main may skip: retargeting a PR starts no new run, so checks classified
+              # against another base would follow it to main.
+              if [ "$BASE_REF" = main ]; then range="$BASE_SHA...$HEAD_SHA"; fi
+              ;;
             push)
               # A new branch or a force-push leaves "before" all zeros or outside the history: no range.
               if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then range="$BEFORE_SHA..$PUSH_SHA"; fi
               ;;
           esac
           docs_only=false
-          if [ -n "$range" ] && paths=$(git diff --name-only --no-renames "$range") \
+          if [ -n "$range" ] && paths=$(git -c core.quotePath=false diff --name-only --no-renames "$range") \
             && [ "$(printf '%s\n' "$paths" | node scripts/docs-only.mts)" = "docs_only=true" ]; then
             docs_only=true
           fi

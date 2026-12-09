@@ -52,6 +52,12 @@ describe("Host allowlist", () => {
     const b = await assertProblem(res, 403, "forbidden");
     assert.equal(principal.calls, 0);
     assert.match(String(b.detail), /hosts option of createCore/);
+    for (const listed of ["localhost", "127.0.0.1", "::1"]) {
+      assert.ok(
+        !JSON.stringify(b).includes(listed),
+        `the allowlist entry ${listed} is not revealed`,
+      );
+    }
     assert.ok(!JSON.stringify(b).includes("evil.example"), "the refused host name is not echoed");
   });
 

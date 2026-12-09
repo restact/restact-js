@@ -45,7 +45,7 @@ bob   GET  /v1/notes:mine
 alice GET  /.well-known/restact
       200  :mine has host, object
 bob   POST /v1/modules?verb=notes/alice:peek&kind=function
-      409  object-binding: no object exists at /notes/alice; create it first with PUT /v1/notes/alice
+      409  object-binding: no object exists at /notes/alice; create it first with PUT /restact/v1/notes/alice
 bob   POST /v1/modules?verb=notes/shared:peek&kind=function
       403  forbidden: only the owner of /notes/shared, with write access to it, may bind or change a verb there
 alice POST /v1/modules?verb=notes/alice:peek&kind=function

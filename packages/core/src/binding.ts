@@ -125,7 +125,7 @@ export type Binding =
 // One body for an absent anchor and for one the caller may not read, so the two cannot be told apart.
 const unbound = (ctx: ObjectsCtx, anchor: string) =>
   problem(409, "object-binding", PRIVATE(ctx), {
-    detail: `no object exists at ${anchor}; create it first with PUT /v1${anchor}`,
+    detail: `no object exists at ${anchor}; create it first with PUT ${ctx.publicBase}/v1${anchor}`,
   });
 
 // Under strict, for a define, replace, policy write ("bind") or code delete ("remove"). An unanchored pattern ("")

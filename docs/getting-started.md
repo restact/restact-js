@@ -55,52 +55,6 @@ Content-Length: 88
 {"type":"about:blank","title":"Unauthorized","status":401,"restact_code":"unauthorized"}
 ```
 
-## When the first call fails
-
-With a bearer provider configured, the secure defaults are on, and a first run can meet four of them. Each of the first
-three answers with a `detail` that names the fix; the fourth is thrown by `createCore` before the server starts.
-
-| What you see                                                                                                  | Cause                                                                                                                                                                      | Fix                                                                                                                                                                    |
-| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `409` `object-binding`, "no object exists at /demo; create it first with PUT /v1/demo"                        | The verb binds to an object that does not exist yet. A caller who may not read the object gets the same answer.                                                            | `PUT $BASE/v1/demo` with `{}`, then deploy again. See [Create the object](#create-the-object).                                                                         |
-| `403` `forbidden`, "a verb at root scope reaches every object, so only an operator may define or replace one" | The route has no object (`:ping`) or starts with `{id}`, and the caller is not the operator.                                                                               | Deploy under an object path such as `demo:ping`, or have the host's `operator` function accept this caller.                                                            |
-| `403` `forbidden`, "the request's host is not in this server's hosts list"                                    | The request reached the server through a name that is not in `hosts`, which defaults to `localhost`, `127.0.0.1` and `[::1]`: a LAN address, a container name or a tunnel. | Add the name clients use to `hosts` in `createCore`, or call the server by `localhost`. See [Host allowlist](../packages/core/README.md#host-allowlist).               |
-| `TypeError` from `createCore`: "the runner cannot preempt a running verb"                                     | The runner (the in-process one that Deno and Bun use) cannot stop a verb that outruns its deadline, and `trustedVerbs` is not `true`.                                      | Use the Node pool (`createPool` from `@restact/runner/node`), or set `trustedVerbs: true` when every verb the store can return is your own. See [Mounting](#mounting). |
-
-Against the example server, with the printed token, the first and third rows reproduce as shown. The `409` is a deploy
-to an object that was not created:
-
-```sh
-curl -sS -i -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return input; }' "$BASE/v1/modules?verb=nope:greet&kind=function"
-```
-
-```text
-HTTP/1.1 409 Conflict
-content-type: application/problem+json
-
-{"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /nope; create it first with PUT /v1/nope"}
-```
-
-The `403` for the host comes from any name outside `hosts`; `curl` sends the `Host` you give it:
-
-```sh
-curl -sS -i -H 'Host: 192.168.1.5' "$BASE/.well-known/restact"
-```
-
-```text
-HTTP/1.1 403 Forbidden
-content-type: application/problem+json
-
-{"type":"about:blank","title":"Forbidden","status":403,"restact_code":"forbidden","detail":"the request's host is not in this server's hosts list; add the name clients use to the hosts option of createCore"}
-```
-
-The root-scope `403` does not reproduce against this server: its `operator` function admits `dev-user`, the subject
-of the only token it prints, and an anonymous caller is refused `401` before the scope is checked. The
-[two-principal example](../examples/two-principal-node/README.md) shows it for a second caller. The `TypeError` needs
-a runner that does not preempt, which the Node pool is not; the [Mounting](#mounting) section has the setup for Deno
-and Bun.
-
 ## Create the object
 
 A verb binds to an object, so the object has to exist before the verb is deployed. A core with a principal provider
@@ -411,6 +365,56 @@ hello, world
 Node `http` printed the same, except that its `capabilities` also list `rest-act:plugin/compose`. The core advertises
 composition, and so lists `compose`, only for a runner that preempts, which the Node worker pool does and the in-process
 runner does not (see [Composition](../packages/core/README.md#composition)). Stop each server with Ctrl-C.
+
+## When the first call fails
+
+With a bearer provider configured, the secure defaults are on, and a first run can meet four of them. Each of the first
+three answers with a `detail` that names the fix; the fourth is thrown by `createCore` before the server starts.
+
+| What you see                                                                                                  | Cause                                                                                                                                                                                 | Fix                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `409` `object-binding`, "no object exists at /demo; create it first with PUT /restact/v1/demo"                | The verb binds to an object that does not exist yet. A caller who may not read the object gets the same answer.                                                                       | `PUT $BASE/v1/demo` with `{}`, then deploy again. See [Create the object](#create-the-object).                                                                                                                                 |
+| `403` `forbidden`, "a verb at root scope reaches every object, so only an operator may define or replace one" | The route has no object (`:ping`) or starts with `{id}`, and the caller is not the operator.                                                                                          | Deploy under an object path such as `demo:ping`, or have the host's `operator` function accept this caller. A route that starts with `{id}` needs an object path even for the operator, since strict binding answers it `409`. |
+| `403` `forbidden`, "the request's host is not in this server's hosts list"                                    | The request reached the server through a name that is not in `hosts`. The default is `localhost`, `127.0.0.1` and `[::1]`. A LAN address, a container name or a tunnel is outside it. | Add the name clients use to `hosts` in `createCore`, or call the server by `localhost`. See [Host allowlist](../packages/core/README.md#host-allowlist).                                                                       |
+| `TypeError` from `createCore`: "the runner cannot preempt a running verb"                                     | The runner cannot stop a verb that outruns its deadline, and `trustedVerbs` is not `true`. The in-process runner never can, and `createPool` cannot on Deno and Bun.                  | On Node, use the pool (`createPool` from `@restact/runner/node`). On Deno and Bun, or with another runner, set `trustedVerbs: true` only when every verb the store can return is your own. See [Mounting](#mounting).          |
+
+Against the example server, with the printed token, the first and third rows reproduce as shown. The `409` is a deploy
+to an object that was not created:
+
+```sh
+curl -sS -i -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) { return input; }' "$BASE/v1/modules?verb=nope:greet&kind=function"
+```
+
+```text
+HTTP/1.1 409 Conflict
+cache-control: private
+content-type: application/problem+json
+vary: authorization
+Content-Length: 172
+
+{"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /nope; create it first with PUT /restact/v1/nope"}
+```
+
+The `403` for the host comes from any name outside `hosts`; `curl` sends the `Host` you give it:
+
+```sh
+curl -sS -i -H 'Host: 192.168.1.5' "$BASE/.well-known/restact"
+```
+
+```text
+HTTP/1.1 403 Forbidden
+content-type: application/problem+json
+Content-Length: 207
+
+{"type":"about:blank","title":"Forbidden","status":403,"restact_code":"forbidden","detail":"the request's host is not in this server's hosts list; add the name clients use to the hosts option of createCore"}
+```
+
+The root-scope `403` does not reproduce against this server: its `operator` function admits `dev-user`, the subject
+of the only token it prints, and an anonymous caller is refused `401` before the scope is checked. The
+[two-principal example](../examples/two-principal-node/README.md) shows it for a second caller. The `TypeError` needs
+a runner that does not preempt, which the pool on Node is not; the [Mounting](#mounting) section has the setup for Deno
+and Bun.
 
 ## Where next
 

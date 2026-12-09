@@ -385,6 +385,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     writable: objectsWritable,
     quota,
     binding,
+    publicBase,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
       ...new Map([

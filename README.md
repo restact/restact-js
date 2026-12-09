@@ -6,7 +6,7 @@ ordinary HTTP request: `GET` for a function, which has no side effects, and `POS
 data. restact-js gives you a core that you mount in a Hono or Express app, and it runs each verb in a sandboxed
 JavaScript runner, by default with the caller's permissions, under a deadline and a memory limit.
 
-None of the packages is on npm yet, so the examples run from a checkout of this repository. You need Node 22 or later,
+None of the packages is on npm yet, so the examples run from a checkout of this repository. You need Node 22.18 or later,
 pnpm 12 and `curl`; `mise install` reads the pinned versions from `mise.toml`.
 
 ## Try it
@@ -25,17 +25,22 @@ a function on it and call the function:
 ```sh
 BASE=http://127.0.0.1:8787/restact
 TOKEN=<the token the server printed>
-curl -sS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{}' "$BASE/v1/demo"
-curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return "hello, " + input; }' \
+curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: text/javascript' --data 'function invoke(input) { return "hello, " + input; }' \
   "$BASE/v1/modules?verb=demo:greet&kind=function"
 curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world"
 ```
 
 ```text
+201
+201
 hello, world
 ```
+
+Each `201` says the object or the verb was created. Any other status comes with a JSON body that says what went wrong,
+and [When the first call fails](docs/getting-started.md#when-the-first-call-fails) lists the usual ones.
 
 The verb is the JavaScript in the second request: an `invoke` function that takes the input as a string and returns
 the output. The route `demo:greet` names the verb `greet` on the object `demo`. A verb is deployed on an object that
@@ -58,6 +63,7 @@ const core = createCore({
   basePath: "/restact",
   runner: createPool({ size: 2 }), // runs verbs on Node worker threads
   ...memoryStore(), // objects, verbs and compiled artifacts, in memory
+  etagKey: process.env.ETAG_KEY, // at least 32 bytes, the same on every instance that serves one store
   principal: bearerProvider({
     issuer: "https://issuer.example",
     audience: "restact",
@@ -72,8 +78,7 @@ app.all("/restact/*", restact(core));
 serve({ fetch: app.fetch, port: 8787, hostname: "127.0.0.1" });
 ```
 
-Until you set `etagKey`, a secret of at least 32 bytes, the core logs a warning: its entity tags then change when the
-process restarts.
+Without `etagKey` the core logs a warning and its entity tags change when the process restarts.
 
 `core.fetch` takes a standard `Request` and returns a `Response`, so the core runs wherever you can get a `Request`.
 [`@restact/express`](packages/express/README.md) mounts it in Express, and
@@ -103,21 +108,21 @@ is in the [core README](packages/core/README.md#creating-a-core).
 
 The core runs on Node, Deno, Bun and workerd. What a verb can do depends on the runner you give it:
 
-- **Untrusted-code preemption**: the runner ends a verb at its deadline whatever the verb is doing. Without it,
+- Untrusted-code preemption: the runner ends a verb at its deadline whatever the verb is doing. Without it,
   `createCore` throws unless you pass `trustedVerbs: true`, which says that every verb the store can return is your
   own code ([Trusted verbs](packages/core/README.md#trusted-verbs)).
-- **Composition**: a verb can call other verbs ([Composition](packages/core/README.md#composition)).
-- **Async stores**: a verb can read and write objects in a store that answers with promises, such as Postgres or D1
+- Composition: a verb can call other verbs ([Composition](packages/core/README.md#composition)).
+- Async stores: a verb can read and write objects in a store that answers with promises, such as Postgres or D1
   through `@restact/store-sql` ([Grant ceiling](packages/core/README.md#grant-ceiling)).
 
-| Runtime | Driver                                                 | Untrusted-code preemption | Composition | Async stores              |
-| ------- | ------------------------------------------------------ | ------------------------- | ----------- | ------------------------- |
-| Node    | `createPool` from `@restact/runner/node`               | yes                       | yes         | yes                       |
-| Node    | `createRunner` from `@restact/runner/node`, in process | no [^in-process]          | no          | Node 24 and later [^sync] |
-| Deno    | `createRunner` from `@restact/runner`, or `createPool` | no [^pool]                | no          | yes                       |
-| Bun     | `createRunner` from `@restact/runner`, or `createPool` | no [^pool]                | no          | yes                       |
-| workerd | `createRunner` from `@restact/runner`, in process      | no [^workerd]             | no          | yes                       |
-| workerd | `createWorkerdDriver` from `@restact/runner/workerd`   | no [^driver]              | no          | yes                       |
+| Runtime | Driver                                                                             | Untrusted-code preemption | Composition | Async stores              |
+| ------- | ---------------------------------------------------------------------------------- | ------------------------- | ----------- | ------------------------- |
+| Node    | `createPool` from `@restact/runner/node`                                           | yes                       | yes         | yes                       |
+| Node    | `createRunner` from `@restact/runner/node`, in process                             | no [^in-process]          | no          | Node 24 and later [^sync] |
+| Deno    | `createRunner` from `@restact/runner`, or `createPool` from `@restact/runner/node` | no [^in-process] [^pool]  | no          | yes                       |
+| Bun     | `createRunner` from `@restact/runner`, or `createPool` from `@restact/runner/node` | no [^in-process] [^pool]  | no          | yes                       |
+| workerd | `createRunner` from `@restact/runner`, in process                                  | no [^workerd]             | no          | yes                       |
+| workerd | `createWorkerdDriver` from `@restact/runner/workerd`                               | no [^driver]              | no          | yes                       |
 
 [^in-process]: In process, the deadline ends a JavaScript loop, but a few native builtins do not check it, and a long call into one runs past the deadline and holds the thread.
 
@@ -137,7 +142,9 @@ Private and pre-release. Nothing is published on npm, and the packages have no s
 
 What works today:
 
-- The REST:ACT core profile over any object store, verb store and principal provider. `memoryStore()` and a JWT bearer
+- The part of REST:ACT every server implements, which the specification calls the core profile: objects and their
+  policies, deploying and calling verbs, and the discovery document. It works over any object store and verb store, and
+  any principal provider, the function that tells the core who the caller is. `memoryStore()` and a JWT bearer
   provider ship with the core, and [`@restact/store-sql`](packages/store-sql/README.md) adds SQLite, Postgres and
   Cloudflare D1.
 - JavaScript verbs, and [WebAssembly component verbs](packages/core/README.md#webassembly-components) when the runner
@@ -151,7 +158,7 @@ What works today:
 - CI runs restactd's conformance suite against the core
   ([Conformance run](packages/hono/README.md#conformance-run)).
 
-Not there yet: composition outside the Node pool (see [Runtimes](#runtimes)), and binary object values in verbs, so
+Not there yet: composition anywhere but the pool on Node (see [Runtimes](#runtimes)), and binary object values in verbs, so
 `getBytes` and `getBytesAt` return nothing ([The object import](packages/core/README.md#the-object-import)).
 
 ## Develop

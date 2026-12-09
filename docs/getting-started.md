@@ -5,8 +5,8 @@ write an object and restrict who can read it. Every command below was run agains
 shown is what it printed. Response headers such as `Date` are left out, and a token or an `ETag` differs on every
 run.
 
-None of the packages is on npm yet, so everything runs from a checkout of this repository. You need Node 22 and
-pnpm 12 (`mise install` reads the versions from `mise.toml`) and `curl`.
+None of the packages is on npm yet, so everything runs from a checkout of this repository. You need Node 22.18 or
+later, pnpm 12 (`mise install` reads the versions from `mise.toml`) and `curl`.
 
 ## Install and start the server
 
@@ -192,7 +192,8 @@ that do the same thing. The three arguments:
   enough; an adapter passes the framework's context.
 - `target` is the request-target as the server received it, or `null` when you have only the `Request`. The core
   refuses a path with a `.` or `..` segment, and URL parsing removes those before a `Request` exists, so pass the raw
-  target when you have it. Node does (`req.url`); Deno and Bun pass `null`.
+  target when you have it. Node does (`req.url`); Deno and Bun pass `null`. Deno hands the core the URL as received,
+  so the check still works there; Bun normalizes the URL first, so the core serves the path as Bun normalized it.
   [Dot segments](../packages/core/README.md#dot-segments) says what each runtime hands over.
 
 The snippets share one module. Put these files in a new directory, `examples/hono-node/mount`, which already has
@@ -215,8 +216,8 @@ export function makeCore(
   return createCore({
     basePath: "/restact",
     runner,
-    // Says every verb the store can return is your own code. createCore requires it for a runner that cannot stop
-    // a verb at its deadline.
+    // Says every verb the store can return is your own code. createCore requires it for a runner that cannot always
+    // stop a verb at its deadline.
     trustedVerbs: options.trustedVerbs ?? false,
     ...memoryStore(),
     etagKey: crypto.getRandomValues(new Uint8Array(32)),
@@ -234,7 +235,7 @@ export const token = await new SignJWT()
 ```
 
 Deno and Bun use the in-process runner from `@restact/runner`, which has no `node:` imports. On those runtimes
-neither it nor `createPool` can stop a verb at its deadline (see [Runtimes](../README.md#runtimes)), so they pass
+neither it nor `createPool` can always stop a verb at its deadline (see [Runtimes](../README.md#runtimes)), so they pass
 `trustedVerbs: true`. These servers bind loopback, and only the holder of the printed token can deploy, so every verb
 is yours. Start each in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
 

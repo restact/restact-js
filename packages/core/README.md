@@ -215,8 +215,9 @@ MiB of its own, so size it as 4 x ceiling + 64 MiB of runner linear memory per c
 and frame buffers come on top); the [runner README](../runner/README.md#the-memory-ceiling-option) has a worked example
 and ADR 0015 section 5 the reasoning.
 
-The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. The Dynamic Workers driver for hosted Cloudflare
+On Node, the pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
+control. On Deno and Bun the pool reports `preempts: false`, because a terminated worker thread there can keep running,
+so it needs `trustedVerbs: true` like the in-process runner. The Dynamic Workers driver for hosted Cloudflare
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md),
 [#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
 `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`. The
@@ -276,8 +277,8 @@ The ceiling only withholds. `"allow"` leaves the kind to what the runner and the
 for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
 The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
-What the host can grant depends on the runner and the stores. For compose, the Node pool grants it and in process
-nothing does. For object, "in process, with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any
+What the host can grant depends on the runner and the stores. For compose, the pool on Node grants it; the pool on Deno and
+Bun, which reports `preempts: false`, and every in-process runner do not. For object, "in process, with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any
 store, as the pool does, and is the default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising`
 (Node 24 and later, Deno, Bun and workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is
 the synchronous build:
@@ -943,7 +944,7 @@ is `403` `forbidden` on the pool. In process a compose call from a component is 
 stores another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
 preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
-`maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
+`maxComputeUnits` only on a core that does not compose: a composing core (the pool on Node) omits it, since each frame gets
 its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record on a
 core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of
 this.
@@ -1206,9 +1207,9 @@ commit answers as it finished, a true answer that wrote nothing.
 
 ### Composition
 
-`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
-`@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
-the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
+`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the pool of
+`@restact/runner/node` on Node. A runner without either field gets none, so the pool on Deno and Bun, which reports
+`preempts: false`, gets none either. In process (`createRunner`, on any runtime) the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
 `calls`, `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
 `unsupported-feature`, for a declared edge too. A component's compose call in process is the compose stub's: `403`
 `forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies compose, where the binding is

@@ -32,9 +32,9 @@ cache-mode: none
 
 jobs:
   interrupt:
-    # A fork has no use for it, and its scheduled runs would spend the fork owner's Actions minutes.
+    # A fork has no use for it, and a fork with Actions enabled would run this 20-minute test every week.
     if: github.repository == 'restact/restact-js'
-    # ubuntu-26.04, not ubuntu-latest: see ADR 0001, CI runners.
+    # Pinned as in ci.yml: see ADR 0001, CI runners.
     runs-on: ubuntu-26.04
     # The test's own timeout is 15 minutes; it took about 5 minutes locally under load.
     timeout-minutes: 20

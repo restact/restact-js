@@ -6,7 +6,8 @@ Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amend
 
 Amended 2026-12-04 for #499 (approved by Chris): the Node 24 run is a job of its own, beside the coverage run.
 
-Amended 2026-12-08 for #565: CI runs on `ubuntu-26.04`, and the runner reasoning no longer rests on billing. See the amendment at the end.
+Amended 2026-12-08 for #565: CI runs on `ubuntu-26.04`, and the runner reasoning no longer rests on billing.
+See the amendment at the end.
 
 ## Context
 
@@ -28,7 +29,7 @@ Node:
   compilation, worker `terminate()` and JSPI are engine behaviour that differs between majors, and the pool's
   deadline depends on them. The Node 22 run (with coverage) is in the `ci` job and the Node 24 run is the
   `test-node24` job, side by side. Each takes about 16 minutes on a hosted runner, so in one job they came close
-  to the timeout; as two jobs the second setup adds about two minutes in all.
+  to the timeout; as two jobs the second setup costs about half a minute and one more of the org's concurrent jobs.
   Work of a minute or less (the runtime and tarball smokes) stays a step of `ci`, since a job of its own would repeat
   checkout, setup and install for it.
 
@@ -67,14 +68,15 @@ embedder wired for its caller. A compromised dependency release waits out the 3-
 ## CI runners
 
 CI runs on GitHub-hosted `ubuntu-26.04` (Chris, 2026-11-08; the label pinned 2026-12-08). The repository is public, so
-hosted minutes are not billed and the org has no self-hosted runner set for it. The real-time deadline tests here
-need a runner with more than one shared CPU, which the hosted image gives.
+hosted minutes are not billed. The org has no self-hosted runner set for it. The real-time deadline tests here
+need a runner with more than one shared CPU, which a hosted runner on a public repository gives (4 vCPUs).
 
-`.github/workflows/slow.yml` runs the runner's `RESTACT_SLOW` interrupt test on `ubuntu-26.04`, outside pull request CI: when
-the pinned runner or the test changes on main, weekly, and on demand.
+`.github/workflows/slow.yml` runs the runner's `RESTACT_SLOW` interrupt test on `ubuntu-26.04`, outside pull request CI:
+when the pinned runner or the test changes on main, weekly, and on demand.
 
-The label is pinned so that GitHub moving `ubuntu-latest` to a new image never changes the toolchain under a pull
-request; a move to the next image is one PR that changes the label and shows the run.
+The label is pinned because the process executor's tests depend on the image: its AppArmor user-namespace setting
+and the busybox and bubblewrap it serves (ADR 0024). A move to the next image is one PR that changes the label and
+shows the run.
 
 ## Dependabot
 
@@ -95,8 +97,7 @@ security updates for those two packages on. Actions are pinned by commit SHA wit
 - Both runs as steps of one job: about 31 minutes in series, close to any timeout that still catches a hang.
 - A matrix over Node versions: the Node 22 leg also carries the lint, pack and runtime smokes, so the two legs
   are not the same job; two named jobs say so.
-- A self-hosted runner: one shared CPU under real-time deadline tests, and a guard step per job to keep private-repo
-  runners from picking up public work.
+- A self-hosted runner: the restact org has none, and on a public repository it would run fork pull requests' code.
 
 ## Consequences
 
@@ -140,8 +141,11 @@ runtime lacks JSPI.
 
 CI hygiene, with no change to what the jobs test.
 
-- The repository is public, so hosted jobs are not billed, and arc-restact is gone. The limit that remains is the org's
+- The repository is public, so hosted jobs are not billed. The arc-light move is dropped: arc-light serves only the
+  stackumi org, and the restact org has no self-hosted runners. The limit that remains is the org's
   20-concurrent-job cap, which argues the same way as the billed minute did: fewer, longer jobs, so the cheap smokes
   stay steps of `ci`.
 - `runs-on` is `ubuntu-26.04` in `ci.yml` and `slow.yml`, instead of `ubuntu-latest`.
-- The ShellCheck download retries, and the apt installs retry and carry a 5-minute step timeout. Tests are never retried.
+- The ShellCheck download retries and has a transfer deadline. The apt steps carry a 5-minute timeout and keep the
+  runner image's own retry and mirror-failover settings: the image sets a low retry count and a 15 s timeout on purpose,
+  so a stalled mirror fails over fast. Tests are never retried.

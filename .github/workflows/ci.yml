@@ -34,7 +34,8 @@ cache-mode: none
 
 jobs:
   ci:
-    # A pinned runner image, so a new ubuntu-latest does not change the toolchain under a pull request (ADR 0001, CI runners).
+    # Pinned: the bubblewrap and limit-shell tests depend on the image's AppArmor user-namespace setting and its busybox
+    # (ADR 0001, CI runners).
     runs-on: ubuntu-26.04
     # Stops a hang once the job runs; a queued job is not covered. The coverage run on Node 22 takes about 16 minutes on a
     # hosted runner and the job about 18 (#499); the plain run on Node 24 is the test-node24 job.
@@ -72,7 +73,7 @@ jobs:
       - name: Install the pinned ShellCheck
         run: |
           asset="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$asset" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$asset"
+          curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$asset" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$asset"
           echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/$asset" | sha256sum -c -
           mkdir "$RUNNER_TEMP/shellcheck"
           tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/shellcheck" --strip-components=1
@@ -82,8 +83,8 @@ jobs:
       - name: Install busybox and bubblewrap for the process executor's tests
         timeout-minutes: 5
         run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends busybox bubblewrap
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox bubblewrap
           test -x /usr/bin/busybox
           test -x /usr/bin/bwrap
           bwrap --version
@@ -156,8 +157,8 @@ jobs:
         timeout-minutes: 5
         run: |
           if [ ! -x /usr/bin/busybox ]; then
-            sudo apt-get -o Acquire::Retries=3 update
-            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends busybox
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends busybox
           fi
           test -x /usr/bin/busybox
       # The examples' tests import the built packages.
@@ -179,7 +180,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET"
+          for try in 1 2 3; do
+            rm -f "$RESTACT_CONFORMANCE_ASSET"
+            gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" && break
+            if [ "$try" = 3 ]; then exit 1; fi
+            sleep 10
+          done
           echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | sha256sum -c -
           mkdir restact-conformance
           tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C restact-conformance --strip-components=1

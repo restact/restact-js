@@ -435,7 +435,7 @@ Revisit when, besides the list above:
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.
-- The jobs move to self-hosted runners (ADR 0001's `runs-on` change): the isolation rests on each job having a runner
+- The jobs move to self-hosted runners: the isolation rests on each job having a runner
   of its own, so those runners must be ephemeral and take one job each.
 
 ### Tests for the harness

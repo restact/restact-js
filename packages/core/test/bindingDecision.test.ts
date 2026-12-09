@@ -27,9 +27,23 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
         "object-binding",
       );
       assert.match(String(b.detail), /\/animals\/dogs\/fido/);
+      assert.match(
+        String(b.detail),
+        /create it first with PUT \/restact\/v1\/animals\/dogs\/fido$/,
+      );
       assert.deepEqual(await stored(r), []);
     });
   }
+  // The fix is a request the client can send, so it carries the prefix clients use, not the routing base.
+  it("the detail names the request with publicBasePath, not the routing base", async () => {
+    const r = strictRig({ publicBasePath: "/pub" });
+    const b = await problem(
+      await deploy(r, "animals/dogs/fido:noise", { as: "bob" }),
+      409,
+      "object-binding",
+    );
+    assert.match(String(b.detail), /create it first with PUT \/pub\/v1\/animals\/dogs\/fido$/);
+  });
   it("a parent object does not stand in for the anchor", async () => {
     const r = strictRig();
     await anchor(r, "/animals/dogs", "bob");

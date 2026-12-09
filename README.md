@@ -6,8 +6,8 @@ ordinary HTTP request: `GET` for a function, which has no side effects, and `POS
 data. restact-js gives you a core that you mount in a Hono or Express app, and it runs each verb in a sandboxed
 JavaScript runner, by default with the caller's permissions, under a deadline and a memory limit.
 
-None of the packages is on npm yet, so the examples run from a checkout of this repository. You need Node 22.18 or later,
-pnpm 12 and `curl`; `mise install` reads the pinned versions from `mise.toml`.
+None of the packages is on npm yet, so the examples run from a checkout of this repository. You need Node 22.18 or
+later, pnpm 12 and `curl`; `mise install` reads the pinned versions from `mise.toml`.
 
 ## Try it
 
@@ -158,8 +158,8 @@ What works today:
 - CI runs restactd's conformance suite against the core
   ([Conformance run](packages/hono/README.md#conformance-run)).
 
-Not there yet: composition anywhere but the pool on Node (see [Runtimes](#runtimes)), and binary object values in verbs, so
-`getBytes` and `getBytesAt` return nothing ([The object import](packages/core/README.md#the-object-import)).
+Not there yet: composition anywhere but the pool on Node (see [Runtimes](#runtimes)), and binary object values in verbs,
+so `getBytes` and `getBytesAt` return nothing ([The object import](packages/core/README.md#the-object-import)).
 
 ## Develop
 

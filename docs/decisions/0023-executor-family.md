@@ -342,7 +342,7 @@ sustained load on the Deno and Bun pools, macOS, other Linux hosts, and all of w
 Each takes effect with the slice named, the one that makes it true.
 
 - 0001 (slice 8): CI runners: the job of ADR 0024 slice 8 needs a VM with user namespaces, sudo and a container engine,
-  so the arc-light move keeps it on a VM.
+  which the hosted runner is.
 - 0002: the second `gen/` build's entry (slice 11) and the child's own hash check (slice 7).
 - 0003 (slices 2, 3, 5, 9 and 12): Drivers (table, order of worker replacement), Composition and deadlines (`maxQueue`,
   "only on the pool"), Failure and shutdown (failed start, replacement, `close()`), Node entry, Minted codes,

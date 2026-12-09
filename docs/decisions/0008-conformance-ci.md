@@ -7,6 +7,9 @@ pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second p
 (#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225), and 2026-12-06 for the third pass over the accessor
 checks (#532).
 
+Amended by ADR 0001 (2026-12-08), for #567: the branch rule requires `conformance` alone, which the
+`!cancelled()` condition makes safe.
+
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
 Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.
@@ -435,7 +438,7 @@ Revisit when, besides the list above:
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.
-- The jobs move to self-hosted runners (ADR 0001's `runs-on` change): the isolation rests on each job having a runner
+- The jobs move to self-hosted runners: the isolation rests on each job having a runner
   of its own, so those runners must be ephemeral and take one job each.
 
 ### Tests for the harness

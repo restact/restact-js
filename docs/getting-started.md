@@ -368,6 +368,7 @@ runner does not (see [Composition](../packages/core/README.md#composition)). Sto
 
 ## Where next
 
+- [Authoring JavaScript verbs](authoring-verbs.md) lists the globals a verb can call, its errors and its limits.
 - [`packages/core`](../packages/core/README.md) is the reference for every rule the core applies.
 - [`packages/runner`](../packages/runner/README.md) covers the runners and their limits.
 - [`packages/store-sql`](../packages/store-sql/README.md) keeps data in SQL instead of memory.

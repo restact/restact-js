@@ -34,8 +34,8 @@ cache-mode: none
 
 jobs:
   ci:
-    # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).
-    runs-on: ubuntu-latest
+    # A pinned runner image, so a new ubuntu-latest does not change the toolchain under a pull request (ADR 0001, CI runners).
+    runs-on: ubuntu-26.04
     # Stops a hang once the job runs; a queued job is not covered. The coverage run on Node 22 takes about 16 minutes on a
     # hosted runner and the job about 18 (#499); the plain run on Node 24 is the test-node24 job.
     timeout-minutes: 30
@@ -72,7 +72,7 @@ jobs:
       - name: Install the pinned ShellCheck
         run: |
           asset="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          curl -fsSL -o "$RUNNER_TEMP/$asset" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$asset"
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$asset" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$asset"
           echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/$asset" | sha256sum -c -
           mkdir "$RUNNER_TEMP/shellcheck"
           tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/shellcheck" --strip-components=1
@@ -80,9 +80,10 @@ jobs:
       # The limit shell's tests run the script under busybox too, and the bubblewrap preset's tests start /usr/bin/bwrap;
       # the runner image has no bubblewrap and not always busybox (runner-images README, read 2026-12-04).
       - name: Install busybox and bubblewrap for the process executor's tests
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox bubblewrap
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends busybox bubblewrap
           test -x /usr/bin/busybox
           test -x /usr/bin/bwrap
           bwrap --version
@@ -104,7 +105,7 @@ jobs:
       # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
       # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host;
       # #133: a verb on the object import).
-      # Steps in this job, not a job of their own, for the billing reason in ADR 0001.
+      # Steps in this job, not a job of their own: each job repeats checkout, setup and install (ADR 0001).
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.7 # matches mise.toml
@@ -123,7 +124,7 @@ jobs:
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
   # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
   test-node24:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016). Keep the
     # image digest in step with the ci job's; Dependabot does not bump service images.
@@ -152,10 +153,11 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - name: Install busybox for the limit shell's tests
+        timeout-minutes: 5
         run: |
           if [ ! -x /usr/bin/busybox ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends busybox
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends busybox
           fi
           test -x /usr/bin/busybox
       # The examples' tests import the built packages.
@@ -168,7 +170,7 @@ jobs:
   # Runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action; it runs no npm, cargo or repository
   # code. restactd is public, so the job's own read-only token reads the release.
   restactd-asset:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -192,7 +194,7 @@ jobs:
   # (ADR 0008). Its own job so a conformance red does not hide the unit tests.
   conformance:
     needs: restactd-asset
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # The harness kills the binary at 5 minutes per pass, so a hung check fails there first.
     timeout-minutes: 15
     steps:

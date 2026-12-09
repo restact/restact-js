@@ -71,7 +71,7 @@ The smoke needs `pnpm build` first, the npm registry for the examples' third-par
 ### CI
 
 The smoke is one step of the `ci` job, after `check:pack`, with a 5-minute timeout. It is a step and not a job for
-the billing reason in ADR 0001: a hosted job bills by the rounded-up minute. It runs on every pull request and push to
+the reason in ADR 0001: a job of its own would repeat checkout, setup and install for under a minute of work. It runs on every pull request and push to
 `main` that is not docs-only, because a packaging break enters with a change to a package, its manifest or the build.
 
 ## Consequences

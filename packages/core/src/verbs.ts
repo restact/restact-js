@@ -364,7 +364,7 @@ function calleeKind(h: Head, ctx: VerbsCtx): { kind: unknown } | Unread {
   }
 }
 
-// webhook-verification is never advertised, so a stored record that carries `verify` is not rewritten (ADR 0025
+// Without webhook-verification, a stored record that carries `verify` is not rewritten (ADR 0025
 // section 7): a replacement would drop the declaration or leave a verb that runs without the check.
 // A record whose declarations are malformed cannot carry `verify`, so a repair over it proceeds; one whose getters
 // throw is refused as a failed read, so a trap cannot hide the declaration.

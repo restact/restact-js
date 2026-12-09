@@ -35,7 +35,7 @@ export type ObjectsCtx = {
   vary: string;
   etag: ReturnType<typeof etagMaker>;
   binding: BindingConfig;
-  // The path prefix clients use, written into a refusal that names the request to send.
+  // The prefix clients see, for URI references the core writes and refusals that name a request; `base` routes.
   publicBase: string;
   // ADR 0033: the owner caps, frozen at construction.
   quota: Quota;

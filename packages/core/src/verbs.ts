@@ -115,8 +115,6 @@ export type VerbsCtx = ObjectsCtx & {
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;
-  // The prefix clients see, for URI references the core writes; `base` is for routing.
-  publicBase: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
   // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).

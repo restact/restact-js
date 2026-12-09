@@ -368,7 +368,7 @@ runner does not (see [Composition](../packages/core/README.md#composition)). Sto
 
 ## When the first call fails
 
-With a bearer provider configured, the secure defaults are on, and a first run can meet four of them. Each of the first
+Start the example server again if you stopped it. With a bearer provider configured, the secure defaults are on, and a first run can meet four of them. Each of the first
 three answers with a `detail` that names the fix; the fourth is thrown by `createCore` before the server starts.
 
 | What you see                                                                                                  | Cause                                                                                                                                                                                 | Fix                                                                                                                                                                                                                            |

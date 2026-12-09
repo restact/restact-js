@@ -516,7 +516,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
     base,
-    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts

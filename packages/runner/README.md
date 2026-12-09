@@ -592,11 +592,14 @@ failure. The browser row has no test.
 
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
 pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll
-the interrupt too (restactd ADR-0182), so a looped sort, `JSON.stringify` or `JSON.parse`, `repeat`, `replace`, a
+the interrupt too (restactd ADR-0182), so a looped sort, `JSON.stringify` of a large object or `JSON.parse`, `repeat`, `replace`, a
 backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll still runs
 past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, a 100,000-deep prototype chain
 overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `TypedArray.prototype.sort` is not charged by the
-tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.now()` and `Date.now()` are frozen during
+tick cap (restactd#1675), so only the deadline ends it. `JSON.stringify` of a long string charges no ticks
+(restactd#2042): a loop of such calls reads the clock about once every 10,000 calls, so with a 1 MiB string a verb can
+run tens of seconds past its deadline. 27 other builtin families charge nothing per call (restactd#2046); each call is
+bounded, at worst about 0.2 s. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 Node pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`

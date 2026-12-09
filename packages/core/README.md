@@ -337,9 +337,9 @@ A component is judged by its record's `imports`:
 A stored record can come from another host, so every rule fails closed. A `grants` that is not a plain object withholds
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
 value; the other kind is not affected. On a core without `webhooks`, a stored `httpVerb` with a `verify` member is
-`501` naming `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
-With `webhooks` set, the core advertises `webhook-verification`, lists a verify-gated verb in discovery and runs it
-on a signed delivery to its own route (see [Webhook verification](#webhook-verification)).
+`501` naming `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs`
+is `501` too. With `webhooks` set, the core advertises `webhook-verification`, lists a verify-gated verb in discovery
+and runs it on a signed delivery to its own route (see [Webhook verification](#webhook-verification)).
 A record whose `declarations` is null or not an object is malformed: `500` `internal` for a caller with authority, before
 the two `501` holds; one whose `lang` and `imports` disagree is `500` after them. A record whose header getter throws is
 a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them

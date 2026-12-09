@@ -1,6 +1,7 @@
-// #291, ADR 0027 sections 5 and 14: this core never advertises webhook-verification, so a redeploy or a code
-// replacement of a stored record that carries `verify` (written by another host) is refused and writes nothing. The
-// check follows every authority decision, so a caller who may not write learns nothing of the record's declarations.
+// ADR 0027 sections 5 and 14: the rig is a core without webhooks, which does not advertise webhook-verification, so a
+// redeploy or a code replacement of a stored record that carries `verify` (written by another host) is refused and
+// writes nothing. The check follows every authority decision, so a caller who may not write learns nothing of the
+// record's declarations.
 // `meta` shows `httpVerb` only on a host that advertises verb-http-handler.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

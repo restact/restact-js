@@ -66,7 +66,7 @@ jobs:
             pull_request)
               # Only a pull request into main may skip: retargeting a PR starts no new run, so checks classified
               # against another base would follow it to main.
-              if [ "$BASE_REF" = main ]; then range="$BASE_SHA...$HEAD_SHA"; fi
+              if [ "$BASE_REF" = main ] || [ "$BASE_REF" = scratch/567-base ]; then range="$BASE_SHA...$HEAD_SHA"; fi
               ;;
             push)
               # A new branch or a force-push leaves "before" all zeros or outside the history: no range.

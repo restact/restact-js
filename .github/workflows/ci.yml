@@ -182,7 +182,7 @@ jobs:
         run: |
           for try in 1 2 3; do
             rm -f "$RESTACT_CONFORMANCE_ASSET"
-            gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" && break
+            timeout 60 gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" && break
             if [ "$try" = 3 ]; then exit 1; fi
             sleep 10
           done

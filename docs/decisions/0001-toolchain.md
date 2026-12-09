@@ -9,6 +9,9 @@ Amended 2026-12-04 for #499 (approved by Chris): the Node 24 run is a job of its
 Amended 2026-12-08 for #565: CI runs on `ubuntu-26.04`, and the runner reasoning no longer rests on billing.
 See the amendment at the end.
 
+Amended 2026-12-08 for #567: a classify job replaces the workflow's paths filter, so `ci`, `test-node24` and
+`conformance` can be required checks. See the second amendment at the end.
+
 ## Context
 
 restact-js runs untrusted verbs (QuickJS compiled to wasm, restactd's `js_runner.wasm`) for untrusted callers,
@@ -149,3 +152,27 @@ CI hygiene, with no change to what the jobs test.
 - The ShellCheck download retries and has a transfer deadline. The apt steps carry a 5-minute timeout and keep the
   runner image's own retry and mirror-failover settings: the image sets a low retry count and a 15 s timeout on purpose,
   so a stalled mirror fails over fast. Tests are never retried.
+
+## Amendment, 2026-12-08 (#567)
+
+Required checks on `main`, with no change to what the jobs test. The amendment line above awaits Nathan's approval, as
+the first one does.
+
+- The workflow had `paths-ignore` for `docs/**` and `**/*.md` on both triggers. That cannot stay once checks are
+  required: a workflow that does not start leaves its required checks pending on a docs-only pull request. It also meant
+  a docs-only pull request never ran Biome, which checks Markdown (#326).
+- A `classify` job (5-minute timeout, no install) lists the changed paths and runs `scripts/docs-only.mts`, whose own
+  tests run first on every run. A change is docs-only when every path is under `docs/` or is Markdown. `LICENSE` is not
+  docs-only, since `check:pack` and the tarball smoke look for it in each tarball. An empty list, a first push, a
+  history that lacks the base commit or any git error gives "false".
+- `ci`, `test-node24`, `restactd-asset` and `conformance` need `classify` and run unless it says "true", also when it
+  failed or an earlier job failed (`!cancelled()`). A skipped required job reports as passing, so a skip must come only
+  from a docs-only answer. `conformance` also needs `restactd-asset`; if that one fails, `conformance` fails at the
+  artifact download instead of being skipped.
+- A `lint` job runs `biome check .` on every pull request and push, docs included. `ci` still runs `pnpm lint`, which
+  adds the shell lint, so Biome runs twice on a code change at a cost of seconds.
+- A push to `main` is classified against the previous head of `main`: a docs-only push skips the four heavy jobs and
+  runs `classify` and `lint`. `slow.yml` has its own path filter, a weekly schedule and no required check, so it is
+  unchanged.
+- The required checks are the job names `ci`, `test-node24`, `conformance` and `lint`, set in the `main` ruleset after
+  this change merges.

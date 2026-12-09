@@ -1,13 +1,13 @@
 name: CI
 
-# paths-ignore on both triggers: remove it if this job becomes a required check on main, because a
-# skipped required check leaves docs-only PRs pending.
+# There is no paths filter on the triggers: ci, test-node24 and conformance are required checks on main (ADR 0001),
+# and a workflow that never starts would leave them pending on a docs-only change. The classify job decides instead,
+# and the heavy jobs skip when it says docs-only; a skipped job reports as passing. lint runs on every change, since
+# Biome checks Markdown too (#326).
 on:
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**/*.md"]
 
 concurrency:
   # PR runs share a group per PR; each push to main has its own group, so none is cancelled or replaced.
@@ -33,7 +33,72 @@ env:
 cache-mode: none
 
 jobs:
+  # Says whether the change touches docs/ and Markdown only (scripts/docs-only.mts, which tests itself here on every
+  # run). Any doubt, such as a failed diff, a first push or an unknown event, is "false", so the heavy jobs run.
+  # They run when this job fails too: it leaves the output unset, and they start unless it is exactly "true".
+  classify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: node --test scripts/docs-only.test.mts
+      - name: Classify the changed paths
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          range=""
+          case "$EVENT" in
+            pull_request) range="$BASE_SHA...$HEAD_SHA" ;;
+            push)
+              # A new branch or a force-push leaves "before" all zeros or outside the history: no range.
+              if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then range="$BEFORE_SHA..$PUSH_SHA"; fi
+              ;;
+          esac
+          docs_only=false
+          if [ -n "$range" ] && paths=$(git diff --name-only --no-renames "$range") \
+            && [ "$(printf '%s\n' "$paths" | node scripts/docs-only.mts)" = "docs_only=true" ]; then
+            docs_only=true
+          fi
+          echo "range: ${range:-none}; docs_only=$docs_only"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
+  # Markdown is checked too, so this runs on docs-only changes as well (#326). ci repeats it inside `pnpm lint`, which
+  # also runs the shell lint; the second Biome run costs seconds.
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec biome check .
+
+  # The four jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
+  # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
+  # restactd-asset failed: it then fails at the download, which is red.
   ci:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned: the bubblewrap and limit-shell tests depend on the image's AppArmor user-namespace setting and its busybox
     # (ADR 0001, CI runners).
     runs-on: ubuntu-26.04
@@ -125,6 +190,8 @@ jobs:
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
   # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
   test-node24:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016). Keep the
@@ -171,6 +238,8 @@ jobs:
   # Runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action; it runs no npm, cargo or repository
   # code. restactd is public, so the job's own read-only token reads the release.
   restactd-asset:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -199,7 +268,8 @@ jobs:
   # restact-conformance against this repository's core, in three passes: --profile core, the HTTP Verbs checks, then the accessor checks
   # (ADR 0008). Its own job so a conformance red does not hide the unit tests.
   conformance:
-    needs: restactd-asset
+    needs: [classify, restactd-asset]
+    if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     # The harness kills the binary at 5 minutes per pass, so a hung check fails there first.
     timeout-minutes: 15

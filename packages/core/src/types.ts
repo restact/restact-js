@@ -309,6 +309,8 @@ export type VerbRunner = {
   // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
+  // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
+  readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
   // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since

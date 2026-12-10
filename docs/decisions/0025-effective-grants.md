@@ -22,7 +22,7 @@ On main at d1e82e1 the core decides what discovery lists and what a run is given
   `verb-http-handler` is advertised. It treats a record with an `imports` array as a component and lists its imports.
 - `createCore` (`core.ts`) advertises `object-data-access`, `object-self-path`, `object-cas` and `object-remove` for
   a writable ObjectStore with `children` when the runner has `asyncImports` or both stores are `sync`, and
-  `composition` when the runner has `asyncImports` and `preempts`.
+  `composition` when the runner has `asyncImports` and `preempts` and does not report `composes: false`.
 - `objectImport` (`objectImport.ts`) gives every frame `path`, gives it the seven functions that reach a store (`get`,
   `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`) whenever
   `runner.asyncImports === true || objects.sync === true`, and gives `shape` and `shapeAt` only where
@@ -191,7 +191,7 @@ type EffectiveGrants = Readonly<{
 function checkGrants(raw: unknown): Ceiling; // throws TypeError
 function hostGrants(o: {
   ceiling: Ceiling;
-  runner: Pick<VerbRunner, "asyncImports" | "preempts">;
+  runner: Pick<VerbRunner, "asyncImports" | "preempts" | "composes">;
   objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;

@@ -283,8 +283,8 @@ The ceiling only withholds. `"allow"` leaves the kind to what the runner and the
 for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
 The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
-What the host can grant depends on the runner and the stores. For compose, only the pool grants it, on Node, Deno and Bun. No
-in-process runner does. For object, "in process,
+What the host can grant depends on the runner and the stores. For compose, only the pool on Node grants it. The pool on Deno and Bun reports `composes: false` and grants none, and
+neither does any in-process runner. For object, "in process,
 with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any store, as the pool does, and is the
 default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising` (Node 24 and later, Deno, Bun and
 workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is the synchronous build:
@@ -945,7 +945,7 @@ it recompiles, and the build must hash to the hash the record lists for this run
 nothing is stored or run. The run frame always expects that hash, so a planted artifact is refused (`500`). The verb is
 given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP verb's
 frame whose record imports them, each as the host grants it (see [Grant ceiling](#grant-ceiling)). `compose=deny` is
-`403` `forbidden` on the pool. In process, a compose call from a component is
+`403` `forbidden` on the pool on Node. In process, or on the pool on Deno and Bun, a compose call from a component is
 the compose stub's answer (see the [grant ceiling](#grant-ceiling)). Memory is 32 MiB unless the record stores another
 value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component that
 replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot preempt
@@ -1213,14 +1213,15 @@ commit answers as it finished, a true answer that wrote nothing.
 ### Composition
 
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the pool of
-`@restact/runner/node` on Node, Deno and Bun. A runner without either field gets none. In process (`createRunner`, on any runtime) the
+`@restact/runner/node` on Node. The pool on Deno and Bun reports `composes: false` and gets none, as does a runner
+without either field. In process (`createRunner`, on any runtime) the
 core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming `calls`,
 `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
 `unsupported-feature`, for a declared edge too. A component's compose call in process
 is the compose stub's: `403` `forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies
 compose, where the binding is `none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives
-the pool the same answers. The store makes no difference either way: on the pool a verb composes over a
-synchronous or an async store, and in process it composes over neither until the
+the pool on Node the same answers. The store makes no difference either way: on the pool on Node a verb composes over a
+synchronous or an async store, and in process, or on the pool on Deno and Bun, it composes over neither until the
 preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold, JSPI or not.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`

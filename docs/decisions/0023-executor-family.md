@@ -236,7 +236,8 @@ The pool is the driver: `createPool` is the same call on Deno 2.9.7 and Bun 1.4.
 driver on Deno and Bun (ruling 6). A Web Worker driver is no fallback, since its `terminate()` does not stop a looping
 wasm module either (below), so there a slot is a child process of the host's own runtime, not a thread (the amendment of
 2026-12-09 below). The pool reports `preempts: true` there, `createCore` takes it without `trustedVerbs`, and, with
-`asyncImports` also `true`, it composes (`grants.ts`).
+`asyncImports` also `true`, it could compose (`grants.ts`), but it reports `composes: false`, so the core advertises no
+composition there (the amendment below).
 
 Before that amendment the pool ran worker threads on Deno and Bun and reported `preempts: false`. Each case below ended
 with the outcome the contract suite expects, but `terminate()` did not always reclaim the worker (#487). Measured
@@ -338,7 +339,7 @@ seam is not exported.
 The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
 contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
 `networkAccess: "none"` is the grant to a verb in its engine; the last column is what an escape reaches. All but the
-first compose; workerd on hosted Cloudflare composes under ruling 25. The in-process
+first compose, except the pool on Deno and Bun; workerd on hosted Cloudflare composes under ruling 25. The in-process
 driver stays as it is, for trusted verbs and for runtimes without worker threads. Browsers are not a shipped host (#155).
 
 ## Evidence
@@ -625,10 +626,14 @@ template, and the change claims only the pool's row in the Runtimes table.
 - **Slot.** One reusable child process of the host's own runtime (`process.execPath`), serving one job at a time. The
   scheduler's deadline timer ends it with `SIGKILL` and starts a replacement, so a wasm loop, a JS verb that escapes
   QuickJS's interrupt and a hung import all end as `timeout` with nothing left running, and `terminate()`'s leaks (#487)
-  do not arise. The pool reports `preempts: true`; `createCore` takes it without `trustedVerbs`, and composition is
-  advertised because `preempts` and `asyncImports` are both `true`. Chris's 2026-11-10 ruling named the Node pool
-  for composition, and slice 12 asks for ADR 0008's conformance run against a Deno and a Bun host first; neither is done,
-  so composition is advertised on those pools without that run, which a maintainer's ruling still has to accept.
+  do not arise. The pool reports `preempts: true`; `createCore` takes it without `trustedVerbs`.
+- **Composition.** Chris's 2026-11-10 ruling names the Node pool for composition, so the pool reports `composes: false`
+  on Deno and Bun and the core advertises none there (`VerbRunner.composes`, which only `false` acts on). The driver
+  itself composes: the contract suite's composition checks pass in each smoke, and ADR 0008's conformance run, with the
+  harness started under Deno 2.9.7 and under Bun 1.4.4 over the child-process pool, passes the same cells as under Node
+  (the composition cells of the core, HTTP verbs and accessor passes). That run is not in CI. Advertising composition on
+  these pools waits on a ruling and on a scheduler change: concurrent composing calls can fill the pool with parents
+  ([#586](https://github.com/restact/restact-js/issues/586), below).
 - **Wire.** One JSON object per line on the child's stdin and stdout, bytes as base64, so a diagnostic cannot split a frame
   and the child writes only frames to stdout. The scheduler's dispatch module re-checks every decoded message as it does
   a thread's, and a line that does not decode, or exceeds 128 MiB, is a protocol breach. The child's imports are JSPI
@@ -647,7 +652,8 @@ template, and the change claims only the pool's row in the Runtimes table.
   70 MB idle and 140 to 380 MB used, and a process starts only for a call that needs one. A composition tree `n` frames
   deep holds `n + 1` slots, so a tree deeper than `maxWorkers - 1` waits for a slot its own ancestors hold until its
   deadline. Concurrency has the same limit: concurrent composing calls can fill the pool with parents, and then every
-  one ends as `timeout` (nine calls that compose once, at the default). The scheduler does this on Node too.
+  one ends as `timeout` (nine calls that compose once, at the default). The scheduler does this on Node too, and
+  [#586](https://github.com/restact/restact-js/issues/586) tracks the scheduler rule that would end it.
 - **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
   `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary
@@ -688,8 +694,8 @@ Slices 5 to 9 are in ADR 0024.
     subpaths), with no module-level `cloudflare:` import, since the smoke imports every entry on Node. CHANGELOG.
 12. Deno and Bun: the suite in each smoke, composition included, the least Deno permissions, `createCore` without
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
-    server) before the docs list composition there, or this record says that composition is advertised there without a
-    conformance run, and why. CHANGELOG.
+    server) before the docs list composition there. Composition is not listed there (the amendment of 2026-12-09), so
+    the conformance job waits for the ruling that would list it. CHANGELOG.
 13. Fair queueing per caller key (ruling 33, #301): the shared tree parser, `tree` and `maxRunningPerKey` on
     `createPool` and the scheduler's share and pick, then the core's tree on its four calls. `createProcessPool`'s two
     options are slice 7 (ADR 0024). It needs #248's wiring (ADR 0036) for `callerKey` and is independent of slices 5 to

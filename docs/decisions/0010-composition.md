@@ -174,8 +174,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 
 ### 7. Discovery and features
 
-- `composition` is advertised when `runner.asyncImports === true && runner.preempts === true`. `createPool` sets
-  `preempts: true`; `createRunner` sets `preempts: false`. A host's own runner without the field gets no composition.
+- `composition` is advertised when `runner.asyncImports === true && runner.preempts === true && runner.composes !== false`.
+  `createPool` sets `preempts: true`, and `composes: false` over child processes (Deno and Bun); `createRunner` sets `preempts: false`. A host's own runner without the field gets no composition.
   `asyncImports` alone would admit a JSPI driver (#15), which cannot end a running invocation (ADR 0005).
 - With it: `calls` is recognised, `requires=composition` deploys, and each verb with edges shows `callGraph`.
 - Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No depth or fan-out member is added
@@ -243,8 +243,9 @@ may see the verb, and says nothing about the caller.
 
 ## Runtimes
 
-The pool advertises composition on Node, and on Deno and Bun, where its slots are child processes (ADR 0023 section 7).
-The in-process driver on every runtime and workerd do not, and answer a compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
+The Node pool advertises composition. The pool on Deno and Bun, whose slots are child processes (ADR 0023 section 7),
+reports `composes: false` and does not advertise it. The in-process driver on any runtime and workerd do not either.
+Each answers a compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
 the full suite; Deno, Bun and workerd run a smoke.
 
 ## Alternatives considered

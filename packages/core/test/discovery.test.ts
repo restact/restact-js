@@ -171,6 +171,18 @@ describe("discovery: the service object (draft Discovery)", () => {
     assert.ok(!(await featuresOf({ asyncImports: true, preempts: false })).includes("composition"));
   });
 
+  it("advertises no composition for a runner that says composes: false, whatever else it reports", async () => {
+    const featuresOf = async (flags: { composes?: boolean }) =>
+      (await doc(composeRig({ flags: { asyncImports: true, preempts: true, ...flags } }))).service
+        .features as string[];
+    assert.ok(
+      (await featuresOf({})).includes("composition"),
+      "control: the same runner without the flag",
+    );
+    assert.ok((await featuresOf({ composes: true })).includes("composition"));
+    assert.ok(!(await featuresOf({ composes: false })).includes("composition"));
+  });
+
   it("states no compute limit, as the core sets none per verb (draft l.1137)", async () => {
     const caps = (await doc(rig())).service.defaultCapabilities as Record<string, unknown>;
     assert.equal("maxComputeUnits" in caps, false);

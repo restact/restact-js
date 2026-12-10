@@ -641,14 +641,18 @@ takes it without `trustedVerbs`, and the contract suite passes.
 
 What differs from the thread pool:
 
-- **`maxWorkers` defaults to 9**, as on Node, so a composition tree of depth 8 fits. A slot is a whole process, about 54
+- **`maxWorkers` defaults to 9**, as on Node. A slot is a whole process, about 54
   to 70 MB idle and 140 to 380 MB once it has served calls (measured on Deno 2.9 and Bun 1.4), and a process starts only
   for a call that needs one, so that memory is paid under real concurrency. Lower `maxWorkers` on a small host.
-- **Composition has a concurrency limit as well as a depth limit.** Each frame holds its slot while its children run, so
-  a tree `n` frames deep holds `n + 1` slots, and a call that finds none free waits until its own deadline. When
-  concurrent calls that compose fill the pool with parents, none of their children can start and every one ends as
-  `timeout`: with the default of 9, nine concurrent calls that each compose once do. The scheduler does this on Node
-  too; it is not particular to child processes.
+- **Composition is not advertised on these pools.** `createPool` reports `composes: false` there, so `createCore` lists
+  no `composition` token and a script's compose call answers `501` `unsupported-feature`, as in process. The driver itself
+  composes: it passes the contract suite's composition checks and the conformance suite's composition cells, run against
+  a Deno host and a Bun host. Two things hold the advertisement back. A maintainer ruling (ADR 0010, 2026-11-10) names the
+  Node pool for it. And composition has a concurrency limit as well as a depth limit: each frame holds its slot while its
+  children run, so a tree `n` frames deep holds `n + 1` slots, and concurrent composing calls can fill the pool with
+  parents, after which none of their children can start and every one ends as `timeout` (nine concurrent calls that each
+  compose once, at the default of 9). The scheduler does this on Node too; it is not particular to child processes, and
+  [#586](https://github.com/restact/restact-js/issues/586) tracks the scheduler change that would end it.
 - **The first wasm call on a new slot costs 50 to 90 ms more**, since compiled modules cannot be shared between
   processes. A replacement after a kill pays it again.
 - **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's

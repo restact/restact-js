@@ -46,6 +46,13 @@ export async function preemptsSmoke(): Promise<string[]> {
     check("reports preempts true", (pool as { preempts?: unknown }).preempts === true, {
       preempts: (pool as { preempts?: unknown }).preempts,
     });
+    check(
+      "reports composes false, so the core advertises no composition there",
+      (pool as { composes?: unknown }).composes === false,
+      {
+        composes: (pool as { composes?: unknown }).composes,
+      },
+    );
     check("the in-process runner still reports preempts false", inproc.preempts === false, {
       preempts: inproc.preempts,
     });
@@ -82,6 +89,21 @@ export async function preemptsSmoke(): Promise<string[]> {
         null,
       );
       const text = await inv.text();
+      const disc = await core.fetch(
+        new Request("http://localhost/restact/.well-known/restact"),
+        {},
+        null,
+      );
+      const features =
+        ((await disc.json()) as { service?: { features?: string[] } }).service?.features ?? [];
+      check(
+        "discovery lists no composition token",
+        disc.status === 200 && !features.includes("composition"),
+        {
+          status: disc.status,
+          features,
+        },
+      );
       check(
         "an untrusted verb runs through a core built without trustedVerbs",
         dep.status === 201 && inv.status === 200 && text.includes("up"),

@@ -6,6 +6,12 @@ the webhook replay guard of #76 on the seam this record defines.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line under "Context" that restact-js does not advertise the write scope is replaced, as marked there.
 
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: in section 2, a request that dispatches to an
+accessor is a bare-path request, so `Idempotency-Key` is ignored on it, including on `POST` to a `create` accessor.
+
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in
+that record's ruling of the same date; this record's sections are unchanged.
+
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
@@ -14,11 +20,14 @@ Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-04), for #76: secti
 live entries of its own kind against the caps it passes, so webhook deliveries never refuse a keyed request. Ruled by
 Christopher Byrd, 2026-12-04.
 
+Amended 2026-12-04, for #447: sections 1, 5 and 7 and the threat model, the split reservation. Ruled by
+Christopher Byrd, 2026-12-04.
+
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "H l." is draft-byrd-restact-http-verbs-00.md, both
-at stackumi/restact a417865. Code references are to main at 7be66fa.
+at restact/restact a417865. Code references are to main at 7be66fa.
 
 ## Context
 
@@ -41,8 +50,8 @@ What the draft requires of a server that honors `Idempotency-Key`:
   `invocation-write-scope` (ADR 0035, 2026-12-04): the ledger stores the response with the field applied, a replay sets
   it from the record, and a repeat with another scope replays.
 
-No feature token says that a server honors the header (SQ6 below). The conformance check `REC/IDEM-01` skips on
-restact-js today with "the repeat re-executed" (ADR 0008).
+Before this decision no feature token said that a server honors the header, and the conformance check `REC/IDEM-01`
+skipped on restact-js with "the repeat re-executed" (ADR 0008). SQ6 below records the token since registered.
 
 What main does: `answer` in `invoke.ts` never reads `Idempotency-Key` (ADR 0009 section 6). No store keeps a
 record of a request. The core README tells a verb to make itself safe to retry, and #243 settled that as the release
@@ -115,6 +124,7 @@ interface RequestLedger {
     scope: string,
     holder: string,
     retainUntil: number,
+    caps: LedgerCaps,
     result?: Replay,
     opts?: CallOpts,
   ): MaybePromise<boolean>;
@@ -139,10 +149,18 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   `in-flight` for a live claim, or `done` with the stored result.
 - The caps count live entries (claimed or done, not expired) of the claim's own kind: the owner's entries of that kind
   against the owner caps, and every entry of that kind against the total caps. For each kind, the owner's count and
-  bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against both byte
-  caps; `accept` replaces the reservation with the stored result's size. A store may exceed a cap by at most the number
-  of claims racing for its last free place (section 7 of this record names store-sql's case); a sequential caller never
-  sees one exceeded.
+  bytes and the total count and bytes each stay at or below their cap. A claim reserves `reserveBytes` against the
+  owner's byte cap and counts one entry against the total count; the total byte cap counts stored results only, and a
+  claim needs `reserveBytes` of it free. A claim that reserves no bytes (`reserveBytes` 0, as a webhook delivery's is)
+  is decided by the count caps alone, even when the owner or the kind is already over a byte cap. Such a claim adds no
+  bytes, and the only caller that makes one (a webhook delivery) stores no result; a caller that stores a result
+  reserves for it (idempotency reserves `maxResultBytes`, at least 1). Skipping the byte check also spares store-sql's
+  byte sums, which scan every live row of the owner or the kind. `accept` replaces the owner's reservation with the
+  stored result's size and stores the result only if it fits the total byte cap, which the caller passes to `accept` as
+  `caps`, else it removes the claim and answers `false` (section 5); a result-less `accept` stores nothing and skips
+  that check. A store may exceed a cap by at most the number of claims racing for its last free place (section 7 of this
+  record names store-sql's case); the total byte cap, by the results racing in `accept` for its last room (section 7). A
+  sequential caller never sees one exceeded.
 - `accept` and `release` act only on a live claim held by `holder`, and answer `false` otherwise, so a holder whose
   claim lapsed and was claimed again cannot finish the newer claim. `accept` turns the claim into a done entry with an
   optional result and the given `retainUntil`; `release` removes it.
@@ -247,11 +265,17 @@ amends ADR 0022 section 5 when accepted.
 - `maxResultBytes`: 1048576 by default, at most `MAX_INPUT`. A committed result larger than it is not stored:
   the core calls `release` instead of `accept`, so the key is free at once, an eviction the draft allows (amended
   2026-12-03). The response to the first request is unaffected. The README says a key guards results up to this size.
-- `caps`: per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all overridable. Every claim
-  reserves `maxResultBytes`, so the byte caps bound what the ledger can hold whatever the results turn out to be.
+- `caps` (amended 2026-12-04, #447): per owner, 1024 entries and 16 MiB; in total, 65536 entries and 256 MiB, all
+  overridable. A claim reserves `maxResultBytes` against its owner's byte cap and counts one entry against both count
+  caps. The total byte cap counts stored results at their real size, and a claim is refused while less than
+  `maxResultBytes` of it is free. A claim that reserves no bytes is decided by the counts alone (section 1). `accept`
+  takes the caps and stores a result only if it fits the total byte cap; otherwise the claim is released, as for a
+  result over `maxResultBytes`.
 
-A caller that fills its own caps gets `503` for its own keyed requests and for nobody else's until its entries
-expire. The total caps bound the keyed entries for all callers. Webhook deliveries count against ADR 0032's
+A caller that fills its own caps gets `503` for its own keyed requests. Other callers are refused only when the total
+caps are full: by stored results (16 callers at their own byte caps, at the defaults) or by 65536 claims in flight (4096
+callers at 16 each). Under a burst, a result that no longer fits the total is not stored, so a retry of that request
+runs again; the response to the first request is unaffected. Webhook deliveries count against ADR 0032's
 `webhooks.caps` alone, so they never fill these caps.
 
 ### 6. The replay
@@ -278,7 +302,10 @@ subqueries in the same statement, each over the rows of the claim's `kind`, foll
 changed, which classifies the answer.
 SQLite and D1 serialise writers, so their caps are exact. Postgres at `READ COMMITTED` lets two racing claims both
 pass a count, so its caps can be exceeded by the number of claims racing for the last place; the contract allows that
-(section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `charge` is an
+(section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `accept` is
+conditioned on the stored total (done rows) plus the result fitting the `caps.totalBytes` it is passed, except for a
+result-less accept, which stores nothing and skips the total; when it does not fit, `accept` deletes the claim. Results
+racing for the last room at `READ COMMITTED` can each pass and overshoot, as claims can. `charge` is an
 upsert conditioned on `count < bound` and on fewer than two newer windows of the owner, in the same statement. The SQL
 sweep deletes only windows with three newer windows, one more than `charge` refuses: at `READ COMMITTED` a charge's
 snapshot can miss one newer window, and the third window keeps the row it conflicts on; that row is gone only if two
@@ -287,7 +314,8 @@ single-statement driver is enough.
 
 ### 8. Discovery and conformance
 
-Nothing is advertised: no token exists (SQ6). The conformance harness (ADR 0008) configures `idempotency` with the
+With `idempotency` set, discovery advertises `idempotency-key` (SQ6); without it the token is absent, since the core
+then ignores the header. The conformance harness (ADR 0008) configures `idempotency` with the
 store it already uses, and `REC/IDEM-01` moves from the skip list to the expected passes.
 
 ### 9. Options
@@ -298,17 +326,17 @@ non-durable ledger is accepted here: the draft allows eviction, and a restart is
 
 ## Threat model
 
-| Attacker controls                                      | Gains                                                        | Why it stays within the caller's authority                                                                               |
-| ------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| a request's key                                        | a replay of its own earlier result on the same route         | the scope binds the subject and the request's route; another caller's key is a distinct request (P l.795-797)            |
-| a request's key, guessed or stolen from another caller | nothing                                                      | the guesser's subject is in the scope, so its request is a new one and runs under its own authority                      |
-| a repeat after revocation                              | nothing                                                      | resolution and the execute policy run before the claim (section 3)                                                       |
-| the anonymous principal                                | nothing new                                                  | the key is ignored for it, so no shared identity replays a result to another caller                                      |
-| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound each kind's entries; reservations bound bytes before a result exists                |
-| a verb's code                                          | what its own outcome stores, once, for the caller who ran it | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
-| a verb that writes then fails                          | a second run on a repeat                                     | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
-| a payload swapped under one key                        | `422`                                                        | the fingerprint covers the method, the content type and the input                                                        |
-| an object value                                        | nothing                                                      | no object value reaches the ledger                                                                                       |
+| Attacker controls                                      | Gains                                                                                                                                                                  | Why it stays within the caller's authority                                                                               |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| a request's key                                        | a replay of its own earlier result on the same route                                                                                                                   | the scope binds the subject and the request's route; another caller's key is a distinct request (P l.795-797)            |
+| a request's key, guessed or stolen from another caller | nothing                                                                                                                                                                | the guesser's subject is in the scope, so its request is a new one and runs under its own authority                      |
+| a repeat after revocation                              | nothing                                                                                                                                                                | resolution and the execute policy run before the claim (section 3)                                                       |
+| the anonymous principal                                | nothing new                                                                                                                                                            | the key is ignored for it, so no shared identity replays a result to another caller                                      |
+| many keys                                              | `503` for its own keyed requests; with accounts enough to fill the total: other callers' `503`, or, under a burst, their results not stored, so their retry runs again | the owner caps; the total caps bound each kind's entries and stored bytes; reservations bound an owner's bytes           |
+| a verb's code                                          | what its own outcome stores, once, for the caller who ran it                                                                                                           | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
+| a verb that writes then fails                          | a second run on a repeat                                                                                                                                               | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
+| a payload swapped under one key                        | `422`                                                                                                                                                                  | the fingerprint covers the method, the content type and the input                                                        |
+| an object value                                        | nothing                                                                                                                                                                | no object value reaches the ledger                                                                                       |
 
 Stored results sit in the host's store beside object data and need the same protection; a result is the response the
 same caller already received. The ledger key holds no subject or key in clear: the scope is a hash, and `owner`
@@ -355,10 +383,9 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
 
 ## Open questions
 
-- SQ6 (plan section 6, optional), filed as stackumi/restact#235: no
-  feature token tells a client that a server honors `Idempotency-Key`. Proposed: register `idempotency-key`
-  (provisional) for "the server honors Idempotency-Key as the taxonomy section requires". restact-js does not wait for
-  it, and advertises `idempotency-key` once the token is registered.
+- SQ6 (plan section 6, optional), restact/restact#235: the token `idempotency-key` (provisional) tells a client that
+  a server honors `Idempotency-Key` as the taxonomy section requires. The core advertises it with `idempotency`
+  (section 8).
 - Accepted (Nathan, 2026-11-29), no spec change: the limits of section 5 (1024 entries and 16 MiB per caller, 65536
   entries and 256 MiB in total, `maxResultBytes` 1 MiB with eviction above it), the `400` for a malformed key
   (section 2) and the bounded overshoot on Postgres (section 7).
@@ -393,6 +420,8 @@ The L3 build (#265) and the sweep rule of #368. Where the sections above differ,
 
 - Section 1: `accept` and `release` take `now` after the holder, as `RequestLedger` in `types.ts` has them; the sketch above
   left it out.
+- Section 1, `accept` takes `caps` after `retainUntil` (#447), the same caps its `claim` carries, so the
+  total byte cap is judged at `accept`.
 - Section 3, a done entry without a result. A `done` answer whose `result` is absent is a store fault: the core answers
   `503` `unavailable` and the verb does not run. Running it would repeat a verb on a store that has lost what it
   promised to keep.

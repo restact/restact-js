@@ -1,8 +1,9 @@
 // ADR 0036 section 17: a webhook delivery's body read is charged to the sender's key before its first byte, and its run
-// to the verb owner's key once the signature verifies, after step 6 and before the replay claim.
+// to the verb owner's webhook account once the signature verifies, after step 6 and before the replay claim.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { adm, eventually, MiB, refusedRoot, spyBody, until } from "./admission.helpers.ts";
+import { MAY_HAVE_WRITTEN, WEBHOOK_FULL } from "./clientTexts.helpers.ts";
 import { type Rig, seed } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
@@ -159,9 +160,9 @@ describe("a delivery refused at steps 2 to 6", () => {
   });
 });
 
-describe("a verified delivery's run is charged to the verb owner", () => {
-  it("at the owner's call limit is 429 quota after step 6, with no claim and no account charge, and a resend later runs", async () => {
-    // The anonymous bucket has room, so only the owner's single call can refuse.
+describe("a verified delivery's run is charged to the verb owner's webhook account", () => {
+  it("at the webhook account's call limit is 429 quota after step 6, with no claim and no account charge, and a resend later runs", async () => {
+    // The anonymous bucket has room, so only the webhook account's single call can refuse.
     const r = pipeRig({ admission: adm({ calls: 1, anonCalls: 8 }) });
     await ready(r);
     const open = holdRuns(r);
@@ -215,7 +216,7 @@ describe("a verified delivery's run is charged to the verb owner", () => {
     await assertProblem(await send(r), 401, "unauthorized");
   });
 
-  it("charges a composed child to the owner: at calls 1 the child is refused, at calls 2 it runs", async () => {
+  it("charges a composed child to the owner's webhook account, not her own key: at calls 1 the child is refused with the account's text while her own call is admitted, at calls 2 it runs", async () => {
     const deployPair = async (r: PRig) => {
       await putRef(r as unknown as Rig);
       const parent = await dep(r as unknown as Rig, {
@@ -232,9 +233,10 @@ describe("a verified delivery's run is charged to the verb owner", () => {
       });
       assert.equal(child.status, 201, await child.clone().text());
     };
-    const composing = (r: PRig) =>
-      r.run((_o, c) => {
+    const composing = (r: PRig, gate?: Promise<void>) =>
+      r.run(async (_o, c) => {
         if (c.source !== "PARENT") return "ok";
+        await gate;
         const imp = (
           c.opts.imports as {
             compose: { invoke(r: string, i: Uint8Array, o: unknown): Promise<unknown> };
@@ -247,8 +249,32 @@ describe("a verified delivery's run is charged to the verb owner", () => {
     // The anonymous bucket has room, so only the owner's single call can refuse the child.
     const one = pipeRig({ admission: adm({ calls: 1, anonCalls: 8 }) });
     await deployPair(one);
-    composing(one);
-    await assertProblem(await send(one, { id: id(1), body: msg(1) }), 429, "quota");
+    const own = await deploy(one, "g/h:o", {
+      as: "alice",
+      kind: "action",
+      query: "http=true&exec=public",
+      src: "OWN",
+    });
+    assert.equal(own.status, 201, await own.clone().text());
+    let open: () => void = () => {};
+    const gate = new Promise<void>((res) => {
+      open = res;
+    });
+    setTimeout(() => open(), 3000).unref();
+    composing(one, gate);
+    const first = send(one, { id: id(1), body: msg(1) });
+    await until(() => one.runs.length === 1, "the parent holds the webhook account's one call");
+    // Her own key is free: the parent is charged to the webhook account, so her own call runs.
+    const ownCall = await one.call("POST", "/g/h:o", { as: "alice", body: "x" });
+    assert.equal(ownCall.status, 200, "her own call is not refused by the delivery");
+    open();
+    const refused = await first;
+    const b = await assertProblem(refused, 429, "quota");
+    assert.ok(
+      String(b.detail).includes(WEBHOOK_FULL),
+      `detail names the webhook account: ${b.detail}`,
+    );
+    assert.ok(String(b.detail).includes(MAY_HAVE_WRITTEN), `the parent had begun: ${b.detail}`);
     assert.equal(childRuns(one), 0, "the child never ran");
 
     const two = pipeRig({ admission: adm({ calls: 2, anonCalls: 8 }) });

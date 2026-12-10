@@ -79,7 +79,7 @@ since it can fail a custom driver that passed before.
 
 ### 3. The import bridge
 
-A thread blocks in `Atomics.wait` (`worker.ts:51`), a process in `readSync` on stdin, and a Dynamic Worker would
+A thread blocks in `Atomics.wait` (`worker.ts:61`), a process in `readSync` on stdin, and a Dynamic Worker would
 suspend by JSPI on one RPC method. ADR 0003's rules hold on each, from one dispatch module without `node:` imports
 (today `pool.ts:328-369`):
 
@@ -232,11 +232,29 @@ that comment.
 
 ### 7. Deno and Bun
 
-The pool is the driver, exported and tested as it is: `createPool` ran unchanged on Deno 2.9.7 and Bun 1.4.4 and ended a
-loop, a builtin and a hung import, with no thread or CPU use left. It needs no opt-out there or on Node, being the only
-planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
-composition on them, once slice 12 passes. If load shows a `terminate()` that does not stop the thread, the fallback is
-a Web Worker driver on the same scheduler.
+The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
+is the only planned driver on Deno and Bun (ruling 6). It reports `preempts: false` there, so `createCore` needs
+`trustedVerbs: true`, and a runner that does not preempt does not compose (`grants.ts`). A Web Worker driver is no
+fallback, since its `terminate()` does not stop a looping wasm module either (below).
+
+On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always
+reclaim the worker (#487). Measured through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the
+kill); the slice 12 smokes hold each leak as an expected failure:
+
+| Case                                                         | Deno 2.9.7                                                                          | Bun 1.4.4                                                               | Node 22 |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------- |
+| Wasm loop                                                    | `timeout`, then the thread spins at about 0.6 of a core                             | the same, and the executor counts as lost                               | clean   |
+| JS verb that keeps QuickJS from reaching its interrupt check | `timeout`, then the thread spins at 0.6 to 0.7 of a core                            | `timeout`, then 0.9 of a core spins on, and the executor counts as lost | clean   |
+| Hung import                                                  | clean: the pool wakes the worker parked in `Atomics.wait` before it ends it (below) | clean                                                                   | clean   |
+| Memory bomb                                                  | clean                                                                               | clean                                                                   | clean   |
+
+On Deno, `terminate()` stops no code that does not yield; on Bun it does not stop a wasm loop
+([oven-sh/bun#44886](https://github.com/oven-sh/bun/issues/44886)), and the JS runner is itself wasm. Outside the pool,
+a Web Worker's `terminate()` does not stop a looping wasm module on either runtime. The options are on #263.
+
+Deno's `terminate()` also does not end a worker blocked in `Atomics.wait`, which is where a hung import parks it. So
+the thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
+exits without reading the port (#494).
 
 ### 8. Where ADR 0022 and #248 attach
 
@@ -285,7 +303,7 @@ a Web Worker driver on the same scheduler.
 One scheduler serves the pool and the process executor, so a fault in it affects both. Ruling 33's per-key share lives
 in it too, so both keep it once each forwards a call's `tree`. It drives an internal executor seam: start, send one job,
 messages, and an end that is proven or lost, reusable for a thread and one-shot for a child. The scheduler and the
-dispatch module live outside `src/node/`, without `node:` imports, so section 7's Web Worker fallback reuses them; the
+dispatch module live outside `src/node/`, without `node:` imports, so a driver for another runtime can reuse them; the
 seam is not exported.
 
 ## Threat model
@@ -307,7 +325,7 @@ seam is not exported.
 | Driver                                                   | Runtimes              | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
 | -------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | In process                                               | all                   | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
-| Pool                                                     | Node, Deno, Bun       | yes                                                                                                                      | no                                                                                                | no                                                                                                                                                                  |
+| Pool                                                     | Node, Deno, Bun       | yes on Node, no on Deno and Bun (#487)                                                                                   | no                                                                                                | no                                                                                                                                                                  |
 | Process executor, bubblewrap preset                      | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
 | Process executor, uid preset                             | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
 | Process executor, an operator's argv (`trustedLauncher`) | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
@@ -318,8 +336,8 @@ seam is not exported.
 The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
 contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
 `networkAccess: "none"` is the grant to a verb in its engine; the last column is what an escape reaches. All but the
-first compose, workerd on hosted Cloudflare under ruling 25. The in-process driver stays as it is, for trusted verbs and for runtimes without
-worker threads. Browsers are not a shipped host (#155).
+first compose, except the pool on Deno and Bun; workerd on hosted Cloudflare composes under ruling 25. The in-process
+driver stays as it is, for trusted verbs and for runtimes without worker threads. Browsers are not a shipped host (#155).
 
 ## Evidence
 
@@ -331,7 +349,7 @@ sustained load on the Deno and Bun pools, macOS, other Linux hosts, and all of w
 Each takes effect with the slice named, the one that makes it true.
 
 - 0001 (slice 8): CI runners: the job of ADR 0024 slice 8 needs a VM with user namespaces, sudo and a container engine,
-  so the arc-light move keeps it on a VM.
+  which the hosted runner is.
 - 0002: the second `gen/` build's entry (slice 11) and the child's own hash check (slice 7).
 - 0003 (slices 2, 3, 5, 9 and 12): Drivers (table, order of worker replacement), Composition and deadlines (`maxQueue`,
   "only on the pool"), Failure and shutdown (failed start, replacement, `close()`), Node entry, Minted codes,
@@ -361,7 +379,7 @@ Each takes effect with the slice named, the one that makes it true.
 ## Amendment, 2026-11-29
 
 Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
-[#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675)), and the design is the new
+[#16](https://github.com/restact/restact-js/issues/16#issuecomment-7260582675)), and the design is the new
 [ADR 0026](0026-dynamic-workers-executor.md). This record changed as follows, in place:
 
 - Section 1, promise 2: the two-part form for a driver whose platform cannot end a running guest at an instant.
@@ -379,7 +397,7 @@ Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
 ## Amendment, 2026-11-29: slices 1 to 4 and rulings 30 to 32
 
 Nathan Byrd ruled the four points the build of slices 1 to 4 raised (rulings 30 to 32, posted on
-[#262](https://github.com/stackumi/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
+[#262](https://github.com/restact/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
 this section says what holds now and where the code is.
 
 - Section 3, "Any other claim becomes `false`" (ruling 30): a `minted` claim of `unavailable` that the host did not hand
@@ -395,7 +413,7 @@ this section says what holds now and where the code is.
   not a usable number. The all-slots-lost case and any code an executor claimed never carry it. Every other sentence of
   section 5 about "nothing ran" and "may have written" holds as written.
 - Section 5, `Retry-After` over `/mcp` and `core.invoke` (ruling 31): there is no `Retry-After` member on either; the
-  problem `detail` is the signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208).
+  problem `detail` is the signal until [restact/restact#208](https://github.com/restact/restact/issues/208).
 - Section 5, `correlationId` and `executorContext` (ruling 32): the core passes `correlationId` in the options of
   `invoke`, `validate`, `compile` and the component driver's `invoke`, and `core.executorContext(id)` maps it to
   `{ route, depth, owner, caller }` for live calls and the last 256 settled ones. The pool takes the option on its four
@@ -405,7 +423,7 @@ this section says what holds now and where the code is.
   executor behind the internal seam. "Today `pool.ts:328-369`", `pool.ts:217-223` (blocked executors) and `pool.ts:228`
   (the failed start) describe the code before slice 2: the id and message checks are in `dispatch.ts`, blocked executors
   and `maxWorkers` in `scheduler.ts` (`occupied`), and the failed start in `scheduler.ts` (`start-failed`, then the
-  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:58`. The `pool.ts` lines in section 8 (`:413`,
+  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:61`. The `pool.ts` lines in section 8 (`:413`,
   `:455`, `:465`, `:506`, `:546`) describe the code before slice 3: the reservations are in `scheduler.ts` (`reserve`,
   `wouldWait`) and the copies follow them in `pool.ts` (`submit`).
 - Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in
@@ -415,7 +433,7 @@ this section says what holds now and where the code is.
   to a prefix of at most 4,096 UTF-8 bytes on a code point boundary and is not escaped, so a shorter message passes
   unchanged. `given` and `minted` are decided on the whole message first. In
   process a verb's own message is passed whole. The cut is `cutMessage` in `packages/runner/src/dispatch.ts`.
-- Sections 3 and 5, a breach before ready ([#352](https://github.com/stackumi/restact-js/issues/352)): section 3 ends an
+- Sections 3 and 5, a breach before ready ([#352](https://github.com/restact/restact-js/issues/352)): section 3 ends an
   executor that breaks the protocol and fails its call `host-error`, and the section 5 table says the same. An executor
   that breaks the protocol before it has reported ready is a failed start instead. `onMessage` in
   `packages/runner/src/scheduler.ts` sends a breach verdict on a slot whose ready has not resolved to `breachAtStart`:
@@ -580,6 +598,13 @@ one that must wait), `wouldWait` per tree, `maxRunningPerKey`, and a malformed t
 default-pool todo test in `admissionReal.test.ts` becomes a real test, with a two-key variant, and the tree on each of
 the four calls.
 
+## Amendment, 2026-12-05
+
+On Deno and Bun the pool reports `preempts: false` until a preempting driver lands (#263), because `terminate()` leaves
+the spins of #487 running. `createCore` then accepts it there only with ADR 0019's `trustedVerbs: true`, and it does
+not compose. For those runtimes this amends ruling 6's "the thread pool stays accepted with no opt-out", and slice
+12's "`createCore` without `trustedVerbs`" and its composition there. Pending the maintainers' approval (#524).
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no
@@ -620,13 +645,13 @@ Slices 5 to 9 are in ADR 0024.
 
 ### As built, slices 1 to 4
 
-- Slice 1: [#328](https://github.com/stackumi/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
-- Slices 2 and 4: [#350](https://github.com/stackumi/restact-js/pull/350). One scheduler and one dispatch module outside
+- Slice 1: [#328](https://github.com/restact/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
+- Slices 2 and 4: [#350](https://github.com/restact/restact-js/pull/350). One scheduler and one dispatch module outside
   `src/node/`, a thread executor behind the internal seam, `onEvent` and `pool.executors`, section 3's re-checks with
   `protocol-breach`, `compile` that never rejects, the core's client texts, `Retry-After`, `correlationId` and
   `core.executorContext`. The suite has 29 checks: slice 1's 14, the 14 signal
   checks and `p1-compile-never-rejects`; the four cold checks need `makeGated`.
-- Slice 3: [#362](https://github.com/stackumi/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
+- Slice 3: [#362](https://github.com/restact/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
   counts queued calls and calls waiting on the cold load, and `maxQueuedBytes` counts their bytes. Both are reserved
   before any copy, calls sent in one turn included, as section 8 says. One case is narrower: a call whose executor is
   taken between its reservation and its submit waits in the queue, or, when the queue is full, is refused after its
@@ -636,22 +661,22 @@ What stays for later slices. Promise 5 (a slot is free once the executor's end i
 black-box check until slice 7. An abort during the run of `validate` or `compile` has no check, since neither takes an
 import to park in. The suite's four cold checks need `makeGated`, and without it the suite is not ok.
 
-Follow-ups, each a GitHub issue: [#330](https://github.com/stackumi/restact-js/issues/330) (promise 4 at
-`concurrency: 1`), [#331](https://github.com/stackumi/restact-js/issues/331) (a driver whose `validate` or `close`
-getter throws), [#351](https://github.com/stackumi/restact-js/issues/351) (cap an executor's error message),
-[#352](https://github.com/stackumi/restact-js/issues/352) (a breach before the first ready),
-[#353](https://github.com/stackumi/restact-js/issues/353) (one `unsupported-feature` wording),
-[#354](https://github.com/stackumi/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
-[#355](https://github.com/stackumi/restact-js/issues/355) (vary the abort delay),
-[#356](https://github.com/stackumi/restact-js/issues/356) (`artifactOf`'s root argument),
-[#357](https://github.com/stackumi/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
-[#358](https://github.com/stackumi/restact-js/issues/358) (four tests fail on a loaded machine),
-[#361](https://github.com/stackumi/restact-js/issues/361) (an artifact's size before the reservation),
-[#365](https://github.com/stackumi/restact-js/issues/365) (the operator refusal before the ceilings),
-[#366](https://github.com/stackumi/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
-[#367](https://github.com/stackumi/restact-js/issues/367) (the `ci` job's time),
-[#376](https://github.com/stackumi/restact-js/issues/376) (refuse before the copy during a backoff),
-[#377](https://github.com/stackumi/restact-js/issues/377) (no refill to `size` after a crash).
+Follow-ups, each a GitHub issue: [#330](https://github.com/restact/restact-js/issues/330) (promise 4 at
+`concurrency: 1`), [#331](https://github.com/restact/restact-js/issues/331) (a driver whose `validate` or `close`
+getter throws), [#351](https://github.com/restact/restact-js/issues/351) (cap an executor's error message),
+[#352](https://github.com/restact/restact-js/issues/352) (a breach before the first ready),
+[#353](https://github.com/restact/restact-js/issues/353) (one `unsupported-feature` wording),
+[#354](https://github.com/restact/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
+[#355](https://github.com/restact/restact-js/issues/355) (vary the abort delay),
+[#356](https://github.com/restact/restact-js/issues/356) (`artifactOf`'s root argument),
+[#357](https://github.com/restact/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
+[#358](https://github.com/restact/restact-js/issues/358) (four tests fail on a loaded machine),
+[#361](https://github.com/restact/restact-js/issues/361) (an artifact's size before the reservation),
+[#365](https://github.com/restact/restact-js/issues/365) (the operator refusal before the ceilings),
+[#366](https://github.com/restact/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
+[#367](https://github.com/restact/restact-js/issues/367) (the `ci` job's time),
+[#376](https://github.com/restact/restact-js/issues/376) (refuse before the copy during a backoff),
+[#377](https://github.com/restact/restact-js/issues/377) (no refill to `size` after a crash).
 
 ## Test matrix
 
@@ -750,8 +775,8 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     never on the development machine; the exact commands are still shown to Nathan when slice 8 is written (2026-11-28).
 25. Question 1: on hosted Cloudflare the Dynamic Workers driver reports `preempts: true` under promise 2's two-part form
     (section 1, section 6, ADR 0026), and so may advertise composition under ruling 8 once its hosted contract run
-    passes, provided stackumi/restact accepts the reading of composition rule 3 asked in S2
-    ([stackumi/restact#221](https://github.com/stackumi/restact/issues/221)). If it does not, a driver fact
+    passes, provided restact/restact accepts the reading of composition rule 3 asked in S2
+    ([restact/restact#221](https://github.com/restact/restact/issues/221)). If it does not, a driver fact
     `boundsGuest` (a proposed name) is added to ADR 0019 by its own amendment, the driver reports it in place of
     `preempts`, and it does not compose. Answers ruling 2 and replaces ruling 19. Nathan Byrd, 2026-11-29.
 26. Isolates are reused only within one tenant's slots; the anonymous bucket gets a fresh isolate per call where that is
@@ -762,7 +787,7 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
 28. The driver reports `preempts: true` only when the host has stated containment and its clock stood still at
     construction (Nathan Byrd, 2026-11-29).
 29. Self-hosted workerd has no untrusted path at this ruling; an external executor is designed under
-    [#319](https://github.com/stackumi/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
+    [#319](https://github.com/restact/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
 30. An executor's own `unavailable` claim after it reported ready is a minted `host-error` (500, "may have
     written"). A setup failure before ready is a failed start, `unavailable` with nothing run. Amends section 3's
     "Any other claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
@@ -770,7 +795,7 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     it on a call it refuses during a failed-start backoff; the core sends the remaining whole seconds, and 1 where the
     field is absent; it is never set on the operator case or on a code an executor claimed.
     Amends section 5's "with no new driver field", for `Retry-After` only. Over `/mcp` and `core.invoke` the problem
-    `detail` is the only signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208) (Nathan
+    `detail` is the only signal until [restact/restact#208](https://github.com/restact/restact/issues/208) (Nathan
     Byrd, 2026-11-29).
 32. `correlationId`, a call option on the four driver calls that the core mints, and `Core.executorContext(id)` are
     accepted as the way an event reaches its route, owner and caller (section 5); the names are proposals (Nathan Byrd,
@@ -782,7 +807,7 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     [#301](https://github.com/stackumi/restact-js/issues/301)).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
-#247](https://github.com/stackumi/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
+#247](https://github.com/restact/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
 option B. A separate process with memory and time limits and a launcher hook; the child gets an empty environment, and
 the operator can wrap it in bubblewrap, a container or another uid. Containment is documented and tested with one
 reference wrapper, but not required. A missing memory limit is refused at startup.

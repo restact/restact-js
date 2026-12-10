@@ -45,13 +45,13 @@ bob   GET  /v1/notes:mine
 alice GET  /.well-known/restact
       200  :mine has host, object
 bob   POST /v1/modules?verb=notes/alice:peek&kind=function
-      409  object-binding: no object exists at /notes/alice; create it first
+      409  object-binding: no object exists at /notes/alice; create it first with PUT /restact/v1/notes/alice
 bob   POST /v1/modules?verb=notes/shared:peek&kind=function
       403  forbidden: only the owner of /notes/shared, with write access to it, may bind or change a verb there
 alice POST /v1/modules?verb=notes/alice:peek&kind=function
       201  deployed notes/alice:peek
 bob   POST /v1/modules?verb=:mine&kind=function
-      403  forbidden: a verb at root scope reaches every object; only an operator may define or replace one
+      403  forbidden: a verb at root scope reaches every object, so only an operator may define or replace one; deploy it under an object path, or set the operator option of createCore to accept this caller
 alice GET  /v1/notes:mine
       200  ["notes/alice","notes/shared"]
 ```

@@ -6,10 +6,10 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/stackumi/restact-js.git",
+    "url": "git+https://github.com/restact/restact-js.git",
     "directory": "packages/runner"
   },
-  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/runner#readme",
+  "homepage": "https://github.com/restact/restact-js/tree/main/packages/runner#readme",
   "keywords": [
     "restact",
     "rest",
@@ -28,7 +28,7 @@
     "typecheck": "node scripts/ensure-gen.ts && tsc --noEmit",
     "test": "node scripts/ensure-gen.ts && node scripts/run-tests.ts",
     "test:coverage": "node scripts/ensure-gen.ts && node scripts/run-tests.ts --experimental-test-coverage --test-coverage-include=\"src/**\"",
-    "smoke:deno": "node scripts/ensure-gen.ts && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts proto-chain && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts wasm-loop",
+    "smoke:deno": "node scripts/ensure-gen.ts && deno run --allow-read=gen,src,../core/src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts proto-chain && deno run --allow-read=gen,src,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts wasm-loop",
     "smoke:bun": "node scripts/ensure-gen.ts && bun test/smoke/bun.ts",
     "smoke:workerd": "node scripts/ensure-gen.ts && node --disable-warning=ExperimentalWarning test/smoke/workerd.ts",
     "bench": "node --expose-gc test/bench/instantiate.ts",

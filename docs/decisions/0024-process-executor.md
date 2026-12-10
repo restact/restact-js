@@ -6,7 +6,9 @@ ruled by Nathan, 2026-11-28 (rulings 16 to 24). The range of `memoryLimitBytes` 
 #424 (section 5). The limit shell's kind amended by Nathan, 2026-12-03, issue #434 (sections 2, 4 and 7), with a probe
 that would let busybox stay left to issue #435, for slice 8. The growers' stop and the data-limit comparison of
 section 6 amended by Nathan, 2026-12-04, issue #247. The stack limit and the `proof-memory-start` refusal ruled by
-Nathan, 2026-12-04, issue #247 (sections 2 and 6).
+Nathan, 2026-12-04, issue #247 (sections 2 and 6). The bubblewrap preset's status stream (`--json-status-fd`), its
+tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #247 (sections 7 and 8, and the
+Proposals).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -262,7 +264,7 @@ The package owns the bubblewrap preset's argv, and spawns it with an empty envir
 
 ```text
 /usr/bin/bwrap --unshare-user --disable-userns --unshare-all --unshare-cgroup --die-with-parent --new-session
-  --cap-drop ALL --info-fd <fd>
+  --cap-drop ALL --json-status-fd <fd>
   <system directories>
   --ro-bind <Node> /opt/restact/node --ro-bind <package> /opt/restact/runner
   --proc /proc --dev /dev --remount-ro / --chdir / --
@@ -282,7 +284,8 @@ Support is found by starting it: no version is compared, since one, 0.13.1, has 
 goes into the error, and the README lists the versions CI ran. An absent file, an unknown option and no user namespace
 left, all measured, reject at startup with their own line, the first with how to install it. No user namespace because
 of AppArmor has its own line, chosen by `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` and the failure at the
-user-namespace step, never by bwrap's text. It tells Ubuntu 24.04 from 26.04, where by reading a shipped profile makes
+user-namespace step, never by bwrap's text. A setting that cannot be read is reported as unreadable and treated as
+the restricted case (1). The line tells Ubuntu 24.04 from 26.04, where by reading a shipped profile makes
 the sysctl moot, and names the per-binary `bwrap-userns-restrict` profile only if slice 8 shows the preset starts under
 it, never an unconfined profile or the machine-wide sysctl. Where by reading the preset cannot start, with a bubblewrap
 before 0.8.0 (Ubuntu 22.04, Debian 11, RHEL 9) or in default Docker, the line names the uid preset (with `--init`) or a
@@ -296,7 +299,7 @@ bound writable, and could `chmod` `/dev/null` and `/dev/urandom` closed to the m
 could also write `kernel/modprobe`, whose program the kernel runs as root (source). Such a host takes a uid of its own,
 the uid preset (not measured there) or an opt-out.
 
-What was measured in the preset, without `--unshare-cgroup` and `--disable-userns`, which are not run, and in its
+What was measured in the preset, without `--unshare-cgroup` and `--disable-userns`, which are not run then, and in its
 reference form is in #247.
 
 In the uid preset a child runs as the uid of its slot, on the host's own paths, with an empty environment:
@@ -367,14 +370,19 @@ has exited 0, both (for the init's and the helper's kill, the `/proc` checks bel
 what a client started, and a daemon's restart ends clients and fails `end` together. After the group `SIGKILL` only an
 `end` started after the exit counts, not a first one that exits 0 late.
 
-The bubblewrap preset passes `--info-fd` and reads `child-pid`, the namespace's init, cross-checked as the outer
-process's child (`PPid`, `NSpid` ending in 1), never by command line; the host records its start time from its own
+The bubblewrap preset passes `--json-status-fd` (descriptor 4) and reads `child-pid`, the namespace's init, cross-checked
+as the outer process's child (`PPid`, `NSpid` ending in 1), never by command line; the host records its start time from its own
 `/proc` before the job is sent. At the end the host re-checks the start time and sends that init `SIGKILL` first, while
 the outer process is alive and unreaped; the group `SIGKILL` is the fallback after 1 s. By reading of the kernel source,
 not run, that ends every process in the namespace, traced or not, and the outer reaps the init. The slot is free once
 the outer process has exited and the init is gone from the host's `/proc`; if the outer exits before the kill, none is
-sent blind, the slot waits on the init's pid by start time, and after 1 s the child is lost, as below. A bubblewrap
-without `--info-fd` refuses it at startup. Residual: a pid reused between the re-check and the kill.
+sent blind, the slot waits on the init's pid by start time, and after 1 s the child is lost, as below. The stream also
+carries an `exit-code` object, written only after the command was exec'd and exited: it is the one text-free way to tell a
+sandbox that never set up from a shell or Node that failed after, and a first start that exits before its hello is
+classified by it, never by bubblewrap's text. Readers ignore objects and members they do not know, as bubblewrap's
+manual asks. Every bubblewrap that takes `--disable-userns` (0.8.0 and later) has the option, so none is refused for
+lacking it. Cost: the host holds one descriptor a child for its life, nine at the default `maxProcesses`, where
+`--info-fd` closes at once. Residual: a pid reused between the re-check and the kill.
 
 The uid preset ends a child by a helper under the range's spare uid (ruling 15; its details are proposed): one Node
 process a pool, started before any canary and the range scan of section 7 and kept until every end is known, by section
@@ -484,21 +492,23 @@ its limit free. The stack limit's figures are from 2026-12-04, a GitHub-hosted r
 the same machine at 8 MiB: five thread stacks at 16 MiB count 40 MiB more than at 8 MiB (computed from libuv's and
 Node's sources), and 37 to 40 MiB more were measured on Node 24 and 35 to 42 on Node 22.
 
+The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/restact/restact-js/issues/506).
+
 ## What slice 8 checks
 
-| Assumption                                                                                                                                                                              | If it fails                                                                              |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| The whole bubblewrap argv, `--disable-userns` and `--unshare-cgroup` included, starts on `ubuntu-24.04` with `bwrap-userns-restrict` loaded and on stock `ubuntu-26.04`                 | drop the option, say that section 6's cgroup risk returns, and go back to Nathan         |
-| On stock `ubuntu-24.04` the preset refuses with the AppArmor line                                                                                                                       | the line is keyed on the failure seen there                                              |
-| `--info-fd` works on bubblewrap 0.8.0 without reaching the command; one child tracing the init at Yama scope 0, no fork loop, leaves nothing of the namespace 1 s after the init's kill | the threat model keeps the survivor; a bubblewrap without `--info-fd` refuses at startup |
-| The bubblewrap preset's pid-1 check (section 6) works under a reaping pid 1                                                                                                             | ruling 17 goes back to Nathan                                                            |
-| A root host is refused by section 4's privilege attempts                                                                                                                                | refuse uid 0 of the initial user namespace by `uid_map` at startup                       |
-| The real runner starts at a `taskLimit` of 16 and 32, and forks with zombies stop at it                                                                                                 | raise the floor                                                                          |
-| dash's `ulimit -p` works                                                                                                                                                                | refuse dash                                                                              |
-| `-f` 0, set after the reach test's writes, leaves Node and the compile working, and writes fail with `EFBIG`                                                                            | leave it out                                                                             |
-| The helper holds against fork chains, killers at the task and pid limits, several slots at once, its death and start at the pid limit, and a host that dies                             | the uid preset is not exported; back to Nathan                                           |
-| The uid preset runs in rootful Docker as in rootless podman                                                                                                                             | the docs do not name Docker                                                              |
-| `unshare -U true` as a slot uid fails (the exit alone recorded)                                                                                                                         | section 7's limits name a nested user namespace                                          |
+| Assumption                                                                                                                                                                                     | If it fails                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| The whole bubblewrap argv, `--disable-userns` and `--unshare-cgroup` included, starts on `ubuntu-24.04` with `bwrap-userns-restrict` loaded and on stock `ubuntu-26.04`                        | drop the option, say that section 6's cgroup risk returns, and go back to Nathan                |
+| On stock `ubuntu-24.04` the preset refuses with the AppArmor line                                                                                                                              | the line is keyed on the failure seen there                                                     |
+| `--json-status-fd` works on bubblewrap 0.8.0 without reaching the command; one child tracing the init at Yama scope 0, no fork loop, leaves nothing of the namespace 1 s after the init's kill | the threat model keeps the survivor; a bubblewrap without `--json-status-fd` refuses at startup |
+| The bubblewrap preset's pid-1 check (section 6) works under a reaping pid 1                                                                                                                    | ruling 17 goes back to Nathan                                                                   |
+| A root host is refused by section 4's privilege attempts                                                                                                                                       | refuse uid 0 of the initial user namespace by `uid_map` at startup                              |
+| The real runner starts at a `taskLimit` of 16 and 32, and forks with zombies stop at it                                                                                                        | raise the floor                                                                                 |
+| dash's `ulimit -p` works                                                                                                                                                                       | refuse dash                                                                                     |
+| `-f` 0, set after the reach test's writes, leaves Node and the compile working, and writes fail with `EFBIG`                                                                                   | leave it out                                                                                    |
+| The helper holds against fork chains, killers at the task and pid limits, several slots at once, its death and start at the pid limit, and a host that dies                                    | the uid preset is not exported; back to Nathan                                                  |
+| The uid preset runs in rootful Docker as in rootless podman                                                                                                                                    | the docs do not name Docker                                                                     |
+| `unshare -U true` as a slot uid fails (the exit alone recorded)                                                                                                                                | section 7's limits name a nested user namespace                                                 |
 
 Each probe is bounded, writes nothing, and runs only on an ephemeral VM, inside process and memory limits that it
 verifies first. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
@@ -615,3 +625,4 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | `-f` 0 in the limit shell, if slice 8 passes it              | sections 2, 5    |
 | the uid range and the helper's details (ruling 15)           | sections 7, 8    |
 | `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |
+| `RESTACT_BWRAP`: name                                        | slice 6b         |

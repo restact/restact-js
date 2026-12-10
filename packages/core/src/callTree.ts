@@ -6,6 +6,9 @@ import { sha256Hex } from "./json.ts";
 
 export type CallTree = { token: string; tenant: string; nested?: boolean };
 
+// What a driver accepts: a runner reads an absent tenant as the anonymous one (the workerd front does).
+export type DriverTree = { token: string; tenant?: string; nested?: boolean };
+
 const enc = new TextEncoder();
 
 // Absent on a host with no principal provider (ADR 0036 R2): there are no callers to tell apart.

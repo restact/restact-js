@@ -2,6 +2,7 @@
 // caller through it), so each rule fails closed, and no detail repeats a value, only the rule and the field name.
 
 import { MEDIA_TYPE } from "./objects.ts";
+import { ACCESSOR } from "./path.ts";
 import type { CoreOptions } from "./types.ts";
 
 export type Kind = "function" | "action";
@@ -33,9 +34,22 @@ const REFUSED: [RegExp, string][] = [
 ];
 
 // H§http-status: the status a verb may set, per kind and grant.
-export function checkStatus(kind: Kind, grant: Grant, status: number): Checked<number> {
+// An accessor name narrows it (H l.450-452): no 3xx, 201 only from create, 204 only from create, update, set and delete.
+export function checkStatus(
+  kind: Kind,
+  grant: Grant,
+  status: number,
+  name?: string,
+): Checked<number> {
   if (!Number.isInteger(status) || status < 100 || status > 599) {
     return no("status: not an integer from 100 to 599");
+  }
+  if (name !== undefined && ACCESSOR.test(name)) {
+    if (status >= 300 && status < 400) return no(`status: an accessor never answers a 3xx`);
+    if (status === 201 && name !== "create") return no("status: only create may answer 201");
+    if (status === 204 && !["create", "update", "set", "delete"].includes(name)) {
+      return no(`status: ${name} may not answer 204`);
+    }
   }
   const own = kind === "function" ? 302 : 303;
   const other = kind === "function" ? 303 : 302;
@@ -188,7 +202,7 @@ function contentDisposition(value: string, f: string): Checked<string> {
         "a control or format character, or a space other than U+0020",
     );
   }
-  // N13: an empty name is dropped, as restactd does, until stackumi/restact answers whether to refuse it.
+  // N13: an empty name is dropped, as restactd does, until restact/restact answers whether to refuse it.
   const name = star || plain || undefined;
   if (name === undefined) return ok(type);
   return ok(

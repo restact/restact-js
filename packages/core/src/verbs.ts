@@ -52,10 +52,12 @@ import {
 } from "./objects.ts";
 import {
   ACCESSOR,
+  ACCESSOR_KIND,
   bestHead,
   concreteRoute,
   type ObjectRoute,
   parseRoute,
+  RESERVED,
   routeKey,
 } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
@@ -114,8 +116,6 @@ export type VerbsCtx = ObjectsCtx & {
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;
-  // The prefix clients see, for URI references the core writes; `base` is for routing.
-  publicBase: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
   // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
@@ -128,6 +128,8 @@ export type VerbsCtx = ObjectsCtx & {
   // One invocation tree's log budget (ADR 0007).
   maxTreeLogLines: number;
   maxTreeLogBytes: number;
+  // ADR 0039: the six accessor names are routes, not reserved words.
+  accessors: boolean;
   // Present when the host configured `idempotency` (ADR 0029).
   idempotency?: IdemCtx;
   // Absent when the host turned admission off (ADR 0036).
@@ -188,14 +190,34 @@ const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redire
 // Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
 const formDecode = (raw: string) => new URLSearchParams(`x=${raw}`).get("x") as string;
 
+// URLSearchParams turns bytes that are not UTF-8 into U+FFFD, which would deploy a route or text never sent; a
+// malformed escape such as %zz is not bytes and stays literal.
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+function isUtf8Param(raw: string): boolean {
+  try {
+    for (const run of raw.match(/(?:%[0-9a-fA-F]{2})+/g) ?? []) {
+      utf8Strict.decode(Uint8Array.from(run.slice(1).split("%"), (h) => Number.parseInt(h, 16)));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The query's pairs as still-percent-encoded [key, value] text; a pair with no "=" has an empty value.
+function rawPairs(url: string): [string, string][] {
+  return new URL(url).search
+    .slice(1)
+    .split("&")
+    .map((pair) => {
+      const eq = pair.indexOf("=");
+      return eq < 0 ? [pair, ""] : [pair.slice(0, eq), pair.slice(eq + 1)];
+    });
+}
+
 // A parameter's value still percent-encoded; the caller has refused a repeated name already.
 function rawParam(url: string, name: string): string | undefined {
-  for (const pair of new URL(url).search.slice(1).split("&")) {
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? pair : pair.slice(0, eq);
-    if (formDecode(key) === name) return eq < 0 ? "" : pair.slice(eq + 1);
-  }
-  return undefined;
+  return rawPairs(url).find(([key]) => formDecode(key) === name)?.[1];
 }
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
@@ -223,6 +245,7 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
+const UI_TYPE = "application/vnd.restact.ui+json";
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 const entryOf = (h: Head, ctx: VerbsCtx) => {
   // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives
@@ -231,7 +254,16 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
   const eff = effectiveGrants(h, ctx.grants);
   // Copied key by key, so a throwing `httpVerb` getter is never read here (listedTo and runVerb hold such a record).
   const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
-  const taken = ["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"];
+  // `role` is only ever computed, so a stored one never passes through.
+  const taken = [
+    "httpVerb",
+    "grants",
+    "world",
+    "imports",
+    "capabilities",
+    "requiresFeatures",
+    "role",
+  ];
   const rest = Object.fromEntries(
     Object.keys(h.declarations)
       .filter((k) => !taken.includes(k))
@@ -259,11 +291,19 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
         ].sort(),
       }
     : {};
+  // A view is a stored function that produces the UI type. The name check keeps a record written around the deploy
+  // route from tagging an accessor or a lifecycle hook as a navigation entry.
+  const view =
+    h.declarations.kind === "function" &&
+    typeof h.declarations.produces === "string" &&
+    essence(h.declarations.produces) === UI_TYPE &&
+    !RESERVED.test(h.name);
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
       ...rest,
+      ...(view ? { role: "view" } : {}),
       ...req,
       // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.
       ...(eff.httpVerb && ctx.features.includes("verb-http-handler")
@@ -325,8 +365,9 @@ function calleeKind(h: Head, ctx: VerbsCtx): { kind: unknown } | Unread {
   }
 }
 
-// webhook-verification is never advertised, so a stored record that carries `verify` is not rewritten (ADR 0025
-// section 7): a replacement would drop the declaration or leave a verb that runs without the check.
+// Without webhook-verification, or with it where the stored `verify` is malformed, a stored record that carries
+// `verify` is not rewritten (ADR 0025 section 7): a replacement would drop the declaration or leave a verb that runs
+// without the check.
 // A record whose declarations are malformed cannot carry `verify`, so a repair over it proceeds; one whose getters
 // throw is refused as a failed read, so a trap cannot hide the declaration.
 function verifyHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
@@ -663,7 +704,8 @@ function webhookParams(
       "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
     );
   }
-  return { mode: "set", scheme: v as Scheme, secret: s };
+  // The draft asks only for a path under the secrets mount; restactd writes object paths without the leading "/".
+  return { mode: "set", scheme: v as Scheme, secret: s.startsWith("/") ? s : `/${s}` };
 }
 
 // Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
@@ -1004,8 +1046,13 @@ async function modules(
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
+  // Only recognized keys remain here; a key that is not UTF-8 was refused above as unrecognized.
+  for (const [key, value] of rawPairs(req.url)) {
+    const k = formDecode(key);
+    if (seen.has(k) && !isUtf8Param(value)) return bad(k, `parameter ${k} is not valid UTF-8`);
+  }
   const verb = q.get("verb") ?? "";
-  const route = parseRoute(verb, ctx.maxPathBytes);
+  const route = parseRoute(verb, ctx.maxPathBytes, ctx.accessors);
   if (route && "tooLong" in route) return bad("verb", route.tooLong);
   if (!route) {
     // An accessor name is refused as a route; H§http-deploy has a redirect grant on one refused naming `redirects`.
@@ -1029,6 +1076,21 @@ async function modules(
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind must be action or function");
+  if (ACCESSOR.test(route.name)) {
+    // Only reachable with `accessors` on: the name is a route then. The kind is checked before any store read, so
+    // a binding 409 can never mask it.
+    const want = ACCESSOR_KIND[route.name as keyof typeof ACCESSOR_KIND];
+    if (kind !== want) {
+      return bad(
+        "kind",
+        `accessor ${route.name} must be ${want === "function" ? "a function" : "an action"}`,
+      );
+    }
+    const redirects = q.get("redirects");
+    if (redirects !== null && redirects !== "none") {
+      return bad("redirects", "parameter redirects must be none on an accessor name");
+    }
+  }
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
   let memTooSmall = false;
@@ -1066,6 +1128,15 @@ async function modules(
   const http = httpDeclaration(ctx, q, produces);
   if (http instanceof Response) return http;
   if (http) decl.httpVerb = http;
+  // Only a function may send the UI type, in produces or in any http_produces entry; essence closes case and
+  // parameter bypasses.
+  if (kind !== "function") {
+    const sends = (t: string) => essence(t) === UI_TYPE;
+    const carrier = produces && sends(produces) ? "produces" : undefined;
+    const extra = q.get("http_produces")?.split(",").some(sends) ? "http_produces" : undefined;
+    const named = carrier ?? extra;
+    if (named) return bad(named, `parameter ${named} ${UI_TYPE} needs kind=function`);
+  }
   const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
   if (hook instanceof Response) return hook;
   const description = q.get("description");
@@ -1100,7 +1171,7 @@ async function modules(
   const entries = rawCalls ? rawCalls.split(",").map(formDecode) : [];
   const edges = new Map<string, { pattern: string; name: string }>();
   for (const e of entries) {
-    const r = e.includes("*") ? undefined : concreteRoute(e, ctx.maxPathBytes);
+    const r = e.includes("*") ? undefined : concreteRoute(e, ctx.maxPathBytes, ctx.accessors);
     if (!r || entries.length > MAX_CALLS) {
       return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
     }
@@ -1144,7 +1215,7 @@ async function modules(
   );
   if (code instanceof Response) return code;
   const over = code && slot?.need(code.length);
-  if (over) return refusalResponse(over, true);
+  if (over) return refusalResponse(over, true, slot?.cell);
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   const frame = deployFrame(route, p);
@@ -1317,7 +1388,7 @@ async function verbPath(
   if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
   // The route grammar's 400 comes before authentication's 401 (§grammar).
   if (prop === "code" && m === "PUT") {
-    const g = parseRoute(routeKey(r), ctx.maxPathBytes);
+    const g = parseRoute(routeKey(r), ctx.maxPathBytes, ctx.accessors);
     if (!g || "tooLong" in g) return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
@@ -1357,7 +1428,7 @@ async function verbPath(
     );
     if (code instanceof Response) return code;
     const over = code && slot?.need(code.length);
-    if (over) return refusalResponse(over, true);
+    if (over) return refusalResponse(over, true, slot?.cell);
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     const frame = deployFrame(r, p);
     let built: Component | undefined;
@@ -1451,6 +1522,13 @@ async function verbPath(
           rec = rest;
         }
       } else {
+        // A code write carries no kind, so it can only create an action; get and list must be functions.
+        if (
+          ACCESSOR.test(r.name) &&
+          ACCESSOR_KIND[r.name as keyof typeof ACCESSOR_KIND] !== "action"
+        ) {
+          return bad("kind", `accessor ${r.name} must be a function`);
+        }
         rec = {
           pattern: r.pattern,
           name: r.name,

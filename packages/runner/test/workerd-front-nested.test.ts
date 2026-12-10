@@ -1,5 +1,5 @@
 // `nested` on the workerd front's tree (ADR 0023 amendment 2026-12-04, #301): the front accepts a boolean and refuses anything
-// else as host-error before any RPC, like every other malformed part of a tree. It does not use the flag.
+// else as host-error before any RPC, like every other malformed part of a tree.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IN, isErr, mk, okRun, SRC, TENANT, wasmCall } from "./workerd-front-helpers.ts";
@@ -34,9 +34,9 @@ test("workerd front: a non-boolean nested is host-error before any RPC, on all f
   assert.deepEqual(fake.log, [], "a malformed tree reached the namespace");
 });
 
-test("workerd front: a boolean nested is accepted and the tree still takes one session", async () => {
+test("workerd front: a root marked nested: false is accepted and takes its own session", async () => {
   const { driver, fake } = await mk({ run: () => okRun() });
-  for (const nested of [true, false]) {
+  for (const nested of [false]) {
     const o = await driver.invoke(
       SRC,
       IN,
@@ -44,9 +44,5 @@ test("workerd front: a boolean nested is accepted and the tree still takes one s
     );
     assert.equal(o.ok, true, "nested " + nested + ": " + JSON.stringify(o));
   }
-  assert.equal(
-    fake.sessions.length,
-    2,
-    "each tree is its own session; nested does not change slot admission",
-  );
+  assert.equal(fake.sessions.length, 1, "the root takes one session");
 });

@@ -32,9 +32,10 @@ cache-mode: none
 
 jobs:
   interrupt:
-    # A fork has no use for it, and its scheduled runs would be billed to the fork's owner.
-    if: github.repository == 'stackumi/restact-js'
-    runs-on: ubuntu-latest
+    # A fork has no use for it, and a fork with Actions enabled would run this 20-minute test every week.
+    if: github.repository == 'restact/restact-js'
+    # Pinned as in ci.yml: see ADR 0001, CI runners.
+    runs-on: ubuntu-26.04
     # The test's own timeout is 15 minutes; it took about 5 minutes locally under load.
     timeout-minutes: 20
     steps:

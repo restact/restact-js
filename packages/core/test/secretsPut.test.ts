@@ -79,7 +79,7 @@ describe("refusals that depend on nothing stored (section 4 step 1)", () => {
     assert.deepEqual(r.b.ops, []);
   });
 
-  // A string only (Nathan, 2026-11-29; restactd's behaviour; proposed to the draft as stackumi/restact#234).
+  // A string only (Nathan, 2026-11-29; restactd's behaviour; proposed to the draft as restact/restact#234).
   it("a value that is not a string is 400 invalid-input", async () => {
     const r = mounted();
     for (const v of [5, true, ["a"], { k: 1 }]) {

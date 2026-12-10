@@ -163,6 +163,8 @@ export function rig(
     webhooks?: unknown;
     // ADR 0029: the idempotency option; unknown so a test can pass a malformed one.
     idempotency?: unknown;
+    // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
+    accessors?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -224,6 +226,9 @@ export function rig(
     ...((over.idempotency === undefined
       ? {}
       : { idempotency: over.idempotency }) as Partial<CoreOptions>),
+    ...((over.accessors === undefined
+      ? {}
+      : { accessors: over.accessors }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),

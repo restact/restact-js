@@ -20,7 +20,6 @@ const BAD_TREES: [string, unknown][] = [
   ["an empty token", { token: "", tenant: "anon" }],
   ["a token over 128 characters", { token: "x".repeat(129), tenant: "anon" }],
   ["a token with a newline", { token: "line\nbreak", tenant: "anon" }],
-  ["no tenant", { token: "ok" }],
   ["an uppercase tenant", { token: "ok", tenant: "ANON" }],
   ["a tenant of 15 hex characters", { token: "ok", tenant: "a".repeat(15) }],
   ["a tenant of 65 hex characters", { token: "ok", tenant: "a".repeat(65) }],
@@ -31,6 +30,7 @@ const BAD_TREES: [string, unknown][] = [
 ];
 const GOOD_TREES: [string, unknown][] = [
   ["anon", { token: "t1", tenant: "anon" }],
+  ["no tenant, read as anon", { token: "t0" }],
   ["hex", { token: "t2", tenant: HEX_A }],
   ["nested", { token: "t3", tenant: HEX_A, nested: true }],
   ["nested false", { token: "t4", tenant: HEX_A, nested: false }],

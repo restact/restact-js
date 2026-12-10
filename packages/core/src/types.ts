@@ -1,5 +1,5 @@
 import type { AdmissionOptions } from "./admit.ts";
-import type { CallTree } from "./callTree.ts";
+import type { DriverTree } from "./callTree.ts";
 import type { ExecutorContext } from "./executors.ts";
 
 export type { ExecutorContext };
@@ -189,16 +189,21 @@ export interface RequestLedger {
   // The largest result, counted as maxResultBytes counts it, that one entry can store; createCore refuses a larger
   // maxResultBytes. Absent: the ledger sets no bound of its own.
   readonly maxResultBytes?: number;
-  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
+  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent. A claim with
+  // reserveBytes 0 is decided by the count caps alone, so a caller that stores a result must reserve for it.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
-  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result
-  // larger than the claim's reserveBytes can take the owner and the total past their byte caps; the caller bounds it.
+  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false
+  // otherwise. A result larger than the claim's reserveBytes can take the owner past its byte cap;
+  // the caller bounds it. A result that would take the stored total past caps.totalBytes is not
+  // stored: accept removes the claim and answers false (ADR 0029 section 5). A result-less accept
+  // stores nothing and is not judged by the total.
   accept(
     kind: LedgerKind,
     scope: string,
     holder: string,
     now: number,
     retainUntil: number,
+    caps: LedgerCaps,
     result?: LedgerReplay,
     opts?: CallOpts,
   ): MaybePromise<boolean>;
@@ -267,7 +272,7 @@ export type WasmVerbDriver = {
       signal?: AbortSignal;
       correlationId?: string;
       // Who the call is for, so a runner can share its places between callers.
-      tree?: CallTree;
+      tree?: DriverTree;
     },
   ): Promise<
     WasmOutcome<{
@@ -293,7 +298,7 @@ export type WasmVerbDriver = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
-      tree?: CallTree;
+      tree?: DriverTree;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -313,7 +318,7 @@ export type VerbRunner = {
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string; tree?: CallTree },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: DriverTree },
   ): Promise<{ ok: true } | { ok: false; error: DriverError }>;
   invoke(
     source: string,
@@ -331,7 +336,7 @@ export type VerbRunner = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
-      tree?: CallTree;
+      tree?: DriverTree;
     },
   ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
 };
@@ -434,6 +439,10 @@ export type CoreOptions<H = unknown> = {
   // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
   // 65536 entries and 256 MiB in total.
   idempotency?: IdempotencyOptions;
+  // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
+  // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
+  // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.
+  accessors?: boolean | { implicitBinding: "allow" };
   // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
   // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
   // default); deliveriesPerDay a safe integer from 1 (default 65536).

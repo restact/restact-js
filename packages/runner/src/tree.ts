@@ -10,6 +10,6 @@ export { ANON, isId, parseTree, type Tree } from "./workerd/slots.ts";
 export const badTree = () =>
   failed(
     "host-error",
-    "tree must be { token, tenant, nested? }: a printable ASCII token, a tenant of anon or lowercase hex, a boolean nested",
+    "tree must be { token, tenant?, nested? }: a printable ASCII token, a tenant of anon or lowercase hex, a boolean nested",
   );
 export const checkTree = (tree: unknown) => (parseTree(tree) === null ? badTree() : null);

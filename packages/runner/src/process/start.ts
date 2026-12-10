@@ -1,6 +1,8 @@
 // The classification of a canary's start (ADR 0024 sections 3 and 8, slice 6a): what the host saw of a first child, as
 // one outcome, and the refusals it gives. Pure: no node: import. Everything in an outcome came from a child that is not
 // yet trusted (its stderr, its first bytes), so each value goes into a refusal as data and the text escapes it.
+
+import { type BwrapStatus, classifyPresetStart, type HostUserns } from "./bubblewrap.ts";
 import type { NotStarted } from "./channel.ts";
 import type { Refusal } from "./refusals.ts";
 import { parseShellReport, type ShellInput, shellRefusals } from "./shell.ts";
@@ -21,7 +23,12 @@ function status(code: number | null, signal: string | null): string {
 
 export function classifyStart(
   o: StartOutcome,
-  c: { shell: ShellInput; userNamespace: boolean },
+  // preset: what a bubblewrap launcher's outer wrote and the host's own sysctl readings; it applies to a start that exited.
+  c: {
+    shell: ShellInput;
+    userNamespace: boolean;
+    preset?: { status: BwrapStatus; host: HostUserns };
+  },
 ): readonly Refusal[] {
   switch (o.k) {
     case "ready":
@@ -38,6 +45,12 @@ export function classifyStart(
         },
       ];
     case "exited": {
+      // Before the shell's lines: a child that never ran cannot have written a report, so the stream decides first, and
+      // bubblewrap's own text is carried only as the raw line of bwrap-setup.
+      if (c.preset !== undefined) {
+        const r = classifyPresetStart(c.preset.status, c.preset.host, o.stderrHead);
+        if (r !== "ran") return [r];
+      }
       // The shell's lines mean something only from a child that exited before its hello, which is the only way to land
       // here. A line it did not write, or a lone end line, is no report: it falls through to the plain exit.
       const report = parseShellReport(o.stderrHead, { helloSeen: false });

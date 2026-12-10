@@ -7,7 +7,7 @@ import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
-import type { Tree } from "./tree.ts";
+import { ANON, type Tree } from "./tree.ts";
 
 // Imports may be async: they run on the host's main thread.
 export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> };
@@ -393,6 +393,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return slot;
   };
 
+  // A tree that names no tenant is the anonymous caller's, as the workerd front reads it.
+  const keyOf = (tree: Tree): string => tree.tenant ?? ANON;
   const tenantOf = (key: string | undefined): Tenant => {
     let t = tenants.get(key);
     if (!t) {
@@ -672,7 +674,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (lostCount() === maxWorkers) return false;
     // A root of a tenant at its share waits whatever is free. Whether the queue is empty says nothing: it may hold only
     // jobs that cannot start.
-    if (capped(tree, tree && tenants.get(tree.tenant))) return true;
+    if (capped(tree, tree && tenants.get(keyOf(tree)))) return true;
     const lives = live();
     // The same test step() applies, so the answer matches where the job would land: executors the size bound leaves,
     // limited to the idle and the startable ones. A call in transit takes one of them before this call does.
@@ -691,8 +693,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (waits) waitPlaces++;
     else {
       transitRuns++;
-      if (tree && tree.nested !== true && !tenants.get(tree.tenant)?.held.has(tree.token)) {
-        counted = tenantOf(tree.tenant);
+      if (tree && tree.nested !== true && !tenants.get(keyOf(tree))?.held.has(tree.token)) {
+        counted = tenantOf(keyOf(tree));
         counted.transit++;
       }
     }
@@ -737,7 +739,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     const reservation = held ?? reserve(spec.bytes ?? 0, false);
     if (!reservation) return Promise.resolve(failed("unavailable", "the pool is at capacity"));
     // The tenant's record is held by the queue before the reservation lets go of it, so its order survives.
-    const tenant = tenantOf(spec.tree?.tenant);
+    const tenant = tenantOf(spec.tree && keyOf(spec.tree));
     tenant.queued++;
     reservation.enter();
     // Built here, outside the promise's executor, so that the executor does not close over `spec`.

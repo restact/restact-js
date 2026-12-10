@@ -6,9 +6,15 @@ Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 20
 2026-11-12; amended 2026-11-14 for `interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin
 nightly-20261114 (ADR 0002).
 
-Amended 2026-11-15: stackumi/restact#131, #134 and #142 were answered (restact#135 and #145), which supersedes N6 and
+Amended 2026-11-15: restact/restact#131, #134 and #142 were answered (restact#135 and #145), which supersedes N6 and
 the non-HTTP part of N11 and N12. Sections 4, 5 and 11, the rulings and the tests below describe the answered state; the
 rulings keep their words and are marked. See "Amendment, 2026-11-15" before the tests.
+
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: with the `accessors` option on, accessor names
+can be deployed and bare object paths dispatch to them. Section 9's "accessor dispatch is not served" and the accessor
+notes in the deploy section hold only with the option off, except the status rule: the frame checks a status against the
+verb's name whatever the option (ADR 0039 section 5), so "cannot arise" in the accessor rules is false with the option
+off too, for a record another writer stored at an accessor name.
 
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
@@ -28,7 +34,7 @@ pass (ADR 0008, #191); it selects none for `webhook-verification`.
 
 References: "H§x" is a section of `draft-byrd-restact-http-verbs-00.md`, "§x" one of
 `draft-byrd-restact-protocol-00.md` and "C§x" one of `draft-byrd-restact-connectors-00.md`, all by section anchor at
-stackumi/restact 254f20b. restactd references are to `wit/http.wit`,
+restact/restact 254f20b. restactd references are to `wit/http.wit`,
 `spec/decisions/0161-http-shaped-verbs-in-the-reference-host.md` (ADR-0161) and its plan
 `spec/decisions/board-0161/plan.md` at 2bfea3d7.
 
@@ -347,7 +353,8 @@ H§http-entries, H§http-request, H§http-features.
 - A stored HTTP verb on a core that does not advertise the token, as in a store shared with another host, is `501`
   `unsupported-feature` naming `verb-http-handler` on every entry, at the `requires` step, and is left out of
   discovery (H§http-features). Amended by ADR 0025 (2026-11-25): the hold comes after authority and before the `requires` check, and a null-`declarations` `500` comes before it.
-- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served. Each gives an HTTP verb the
+- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served (accessor dispatch is served with the
+  `accessors` option, ADR 0039, amended 2026-12-06). Each gives an HTTP verb the
   synthetic view and the table's code for `400` or more when it arrives.
 - Amended 2026-11-19 for #107: the MCP facet now serves an HTTP verb through `invoke_verb`, with the result form of
   ADR 0017 section 6.
@@ -419,8 +426,8 @@ store is configured (H§http-features). The decisions the program starts from:
   computed over the content as received. A runtime that decodes `Content-Encoding` before the application sees the
   body fails such a delivery closed, with `mismatch`.
 
-The pipeline's order (H§http-verify-order steps 1 to 9), the deployment invariants of H§http-verify-deploy, the
-failure answers and the audit record get their own record when the program starts.
+The pipeline's order, the deployment invariants, the failure answers and the audit record are in
+[ADR 0032](0032-webhook-verification.md).
 
 ## Threat model
 
@@ -521,20 +528,20 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14, N13 on 2026-11
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
   that.
 - N6 (superseded 2026-11-15, see the amendment): a declared non-list field whose combined value contains `, ` counts
-  as repeated (section 5) until stackumi/restact#131 is answered: it fails closed and answers the same on every runtime,
+  as repeated (section 5) until restact/restact#131 is answered: it fails closed and answers the same on every runtime,
   and a rare single-line value is refused.
 - N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
 - N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
-  carry stackumi/restactd#975 task T12).
+  carry restact/restactd#975 task T12).
 - N11 (Nathan, 2026-11-14; the non-HTTP part superseded 2026-11-15): `request.method()` throws in a frame of a verb
   that is not an HTTP verb, as an absent import would (section 4).
 - N12 (Nathan, 2026-11-14, two rulings; the non-HTTP part superseded 2026-11-15): a verb that is not an HTTP verb and
   calls `request.method()` keeps N11's refusal detail, and the refusal is the frame's answer. Second ruling: that answer
   is `422` `invalid-input`, not `500` `invalid-verb-response`, because protocol §errors has a refused capability call
-  raise its refusal's code in the tree (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught
+  raise its refusal's code in the tree (restact/restact#142). `header()` of an undeclared name is the same, so uncaught
   it answers `422` `invalid-input` with its detail.
 - N13 (Nathan, 2026-11-15): an empty `Content-Disposition` file name is dropped, as restactd does, until
-  stackumi/restact#149 answers whether the draft refuses or drops it.
+  restact/restact#149 answers whether the draft refuses or drops it.
 
 ## Amendment, 2026-11-15
 
@@ -559,7 +566,7 @@ Rulings N6, N11 and N12 held until the spec answered. It answered on 2026-11-15,
 
 ## Spec questions
 
-Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3); all three are closed, answered by restact#135
+Filed on restact/restact as #131 (Q1), #132 (Q2) and #133 (Q3); all three are closed, answered by restact#135
 (2026-11-15), and N12 raised #142 (`method()` in a verb that is not an HTTP verb), closed 2026-11-15 and answered by
 restact#145. The text below is what was asked.
 

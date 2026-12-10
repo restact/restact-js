@@ -34,7 +34,7 @@ Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. 
 file, use WAL and a busy timeout. One file serves one machine.
 
 Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
-artifact stays until it is put again, so a sweep deletes both ([#173](https://github.com/stackumi/restact-js/issues/173)):
+artifact stays until it is put again, so a sweep deletes both ([#173](https://github.com/restact/restact-js/issues/173)):
 
 - Orphan chunk rows: rows of a generation no head names, once their `put_at` is older than `orphanAfterMs` (default 1
   hour). The rows of the generation a head names are never swept, however old, and a `put` in progress is newer than
@@ -154,7 +154,9 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 - Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
 - Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
   database ends it.
-- The store is asynchronous, so object imports work on the Node pool only.
+- The store is asynchronous, so a verb reaches its objects only on a runner that awaits imports: the pool, the workerd
+  driver (`createWorkerdDriver`), or an in-process runner where the engine has JSPI (Node 24 and later, Deno, Bun and
+  workerd). On the synchronous build (Node 22, or `asyncImports: false`) a verb has no object functions over it.
 - A serialization failure (SQLSTATE `40001`) on a conditional write counts as a lost race. Any other driver error
   propagates, and the core answers it `503`.
 - Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts`,
@@ -220,7 +222,7 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   its policy are each capped, and its declarations have no total cap, so the figure does not cover the whole verb row. A
   write past the limit gets the driver's error, which the core answers `503`. Artifacts are stored in 1 MiB chunks,
   which fit. A run of plain SQL against real D1 on the free plan on 2026-11-28
-  ([#187](https://github.com/stackumi/restact-js/issues/187)) stored and read back single BLOBs of 4,000,000 and
+  ([#187](https://github.com/restact/restact-js/issues/187)) stored and read back single BLOBs of 4,000,000 and
   8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
   one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
   date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
@@ -232,7 +234,7 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   follows a put that completed, and the bound stops a run of puts from holding a reader; a damaged head gets one retry
   and then `undefined`. A retry spends queries, so a large artifact can reach the invocation's query limit first, and
   then the driver's error propagates. Faster BLOB reads on D1 are tracked in
-  [#179](https://github.com/stackumi/restact-js/issues/179). In the same run, requests of 51 and 55 plain D1 queries and
+  [#179](https://github.com/restact/restact-js/issues/179). In the same run, requests of 51 and 55 plain D1 queries and
   a 51-query artifact read succeeded on the free plan; that is an observation, and the documented limits stay the bound.
 - Artifact reads inside a deployed Worker on the Workers Free plan, measured on 2026-11-28: 1, 5 and 20 MiB came back
   byte-exact on all 3 reads each (4, 8 and 23 queries). At 44 MiB and at 48 MiB, 1 of 2 reads each ended with
@@ -241,10 +243,10 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   on the free plan, not limits, and they say nothing about the paid plan, where artifact reads were not measured. Wasm
   verbs on Workers need the paid plan. At the ratio ADR 0015's calibration measured at 10 MiB (about 1.7 times the
   component, [ADR 0015](../../docs/decisions/0015-wasm-verbs.md) section 8), the default 1 MiB component cap gives an
-  artifact of about 1.7 MiB. See [#302](https://github.com/stackumi/restact-js/issues/302).
+  artifact of about 1.7 MiB. See [#302](https://github.com/restact/restact-js/issues/302).
 - The automated tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does
   not enforce the 2,000,000-byte limit. A manual run on 2026-11-28
-  ([#285](https://github.com/stackumi/restact-js/issues/285)) ran the store code on Node against real D1 through a
+  ([#285](https://github.com/restact/restact-js/issues/285)) ran the store code on Node against real D1 through a
   remote binding: `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under
   miniflare, with the same `rows_read` and `rows_written` counts. The same run deployed `d1Store` in a Worker: every
   `verbs.candidates` answer matched the expected headers, with at most 4 queries per request.
@@ -372,11 +374,16 @@ the exported schema as a migration before it uses `ledger`; until then every led
 `@restact/store-sql: schema 2 is not installed under prefix <prefix>; run the exported schema`.
 
 `claim` is one insert-or-update statement with the cap checks as subqueries, so it needs no interactive transaction.
-SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing for
-the last free place can each pass the count and exceed a cap by the number of racers. `accept` and `release` take `now` and
-match only a live claim held by `holder`. A host on more than one instance gives every instance the same database.
+SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing
+for the last free place can each pass the count and exceed a cap by the number of racers; results racing for the last
+room of `totalBytes` in `accept` can overshoot it the same way. `accept` and `release` take `now` and match only a live
+claim held by `holder`. A claim counts one entry against the total count and its `reserveBytes` against the owner's byte
+cap only; a claim that reserves 0 bytes skips the byte caps and the byte subqueries. The total byte cap sums done rows. `accept` takes the caps and is one update conditioned on the stored total
+plus the result fitting `caps.totalBytes`. A result that does not fit deletes the claim and answers `false`. A host on
+more than one instance gives every instance the same database.
 
-- The total caps count live rows per namespace, and `memoryLedger` has no namespaces.
+- The total count cap counts live rows per namespace, the total byte cap only done rows, and `memoryLedger` has no
+  namespaces.
 - Nothing in the store removes a row once it expires. A core with `idempotency` set starts `ledger.sweep(now, 1000)` from a
   keyed request at most once per 60 s, without waiting for it, and ignores its errors
   ([core README](../core/README.md#idempotency-key)). A host that wants a bound whatever its traffic calls
@@ -387,7 +394,7 @@ match only a live claim held by `holder`. A host on more than one instance gives
   reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
   index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
   (#373).
-- A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the byte caps.
+- A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the owner's byte cap.
 - On D1 a row is limited to 2,000,000 bytes (see above). The D1 store's `ledger.maxResultBytes` is 1,868,928, which
   leaves 131,072 bytes for the row's other columns (the core counts the headers in the result, as JSON), so
   `createCore` refuses an `idempotency.maxResultBytes` above it. The default of 1 MiB fits. The owner column holds the
@@ -493,16 +500,16 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 
 ### Planned for after the first release
 
-- Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)).
-- MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
-- Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
-- An ETag key kept in the store ([#165](https://github.com/stackumi/restact-js/issues/165)).
+- Durable Object SQL ([#161](https://github.com/restact/restact-js/issues/161)).
+- MySQL ([#159](https://github.com/restact/restact-js/issues/159)).
+- Redis ([#160](https://github.com/restact/restact-js/issues/160)).
+- An ETag key kept in the store ([#165](https://github.com/restact/restact-js/issues/165)).
 
 ### Waiting on other work
 
 - `query`, which the store interface does not have yet.
-- A cache in front of the artifact store, and the artifact key format ([#27](https://github.com/stackumi/restact-js/issues/27)).
-- Publishing to npm, which is blocked on stackumi/restactd#476.
+- A cache in front of the artifact store, and the artifact key format ([#27](https://github.com/restact/restact-js/issues/27)).
+- Publishing to npm, which is blocked on restact/restactd#476.
 
 ### Not planned
 

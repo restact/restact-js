@@ -119,7 +119,7 @@ export async function artifactOf(
     const size = rec.code.length;
     const over = slot?.charge(size);
     if (over) {
-      const res = refusalResponse(over, root);
+      const res = refusalResponse(over, root, slot?.cell);
       if (root) ranOrNot.add(res);
       return res;
     }

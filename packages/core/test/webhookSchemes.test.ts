@@ -16,7 +16,7 @@ import {
 } from "../src/webhook.ts";
 
 // Vectors are the four rows and the grammar table of the webhook-schemes registry
-// (stackumi/restact registries/webhook-schemes.md). The expected values below were recomputed with
+// (restact/restact registries/webhook-schemes.md). The expected values below were recomputed with
 // node:crypto createHmac, never with the code under test; the "registry's expected values match an
 // independent HMAC" test repeats that computation so a retyped digit fails here first.
 

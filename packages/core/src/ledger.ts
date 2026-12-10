@@ -20,11 +20,9 @@ type Entry = {
 
 const enc = new TextEncoder();
 const live = (e: Entry, now: number) => e.retainUntil > now && (e.done || e.leaseUntil > now);
+// Counted as store-sql stores it: the body plus the headers as JSON text (ADR 0029 section 5).
 const sizeOf = (r: LedgerReplay | undefined) =>
-  r === undefined
-    ? 0
-    : r.body.length +
-      r.headers.reduce((n, [k, v]) => n + enc.encode(k).length + enc.encode(v).length, 0);
+  r === undefined ? 0 : r.body.length + enc.encode(JSON.stringify(r.headers)).length;
 // A copy in each direction, so no caller's buffer is shared with a stored result.
 const copy = (r: LedgerReplay): LedgerReplay => ({
   status: r.status,
@@ -51,7 +49,8 @@ export function memoryLedger(): RequestLedger {
       }
       if (e.kind !== kind) continue;
       t.tc++;
-      t.tb += e.bytes;
+      // Only stored results count against the total's bytes; a claim in flight counts one entry (ADR 0029 section 5).
+      if (e.done) t.tb += e.bytes;
       if (e.owner === owner) {
         t.oc++;
         t.ob += e.bytes;
@@ -91,11 +90,13 @@ export function memoryLedger(): RequestLedger {
       }
       const t = totals(c.now, c.kind, c.owner);
       const { caps } = c;
+      // A claim that reserves no bytes is decided by the counts alone, as in store-sql (ADR 0029 section 1).
+      const byBytes = c.reserveBytes > 0;
       if (
         t.oc + 1 > caps.ownerCount ||
-        t.ob + c.reserveBytes > caps.ownerBytes ||
+        (byBytes && t.ob + c.reserveBytes > caps.ownerBytes) ||
         t.tc + 1 > caps.totalCount ||
-        t.tb + c.reserveBytes > caps.totalBytes
+        (byBytes && t.tb + c.reserveBytes > caps.totalBytes)
       ) {
         return { state: "full" };
       }
@@ -113,14 +114,21 @@ export function memoryLedger(): RequestLedger {
       });
       return { state: "claimed" };
     },
-    accept(kind, scope, holder, now, retainUntil, result) {
+    accept(kind, scope, holder, now, retainUntil, caps, result) {
       // Live means unexpired and unlapsed, so a holder past its lease cannot add an entry the caps no longer count.
       const e = entries.get(at(kind, scope));
       if (e === undefined || e.done || e.holder !== holder || !live(e, now)) return false;
+      const size = sizeOf(result);
+      // The claim is not stored yet, so the stored total excludes it. A result that no longer fits frees the key.
+      // A result-less accept stores nothing, so it is never refused for a total that is already over the cap.
+      if (size > 0 && totals(now, kind, e.owner).tb + size > caps.totalBytes) {
+        entries.delete(at(kind, scope));
+        return false;
+      }
       e.done = true;
       e.retainUntil = retainUntil;
       e.result = result === undefined ? undefined : copy(result);
-      e.bytes = sizeOf(result);
+      e.bytes = size;
       return true;
     },
     release(kind, scope, holder, now) {

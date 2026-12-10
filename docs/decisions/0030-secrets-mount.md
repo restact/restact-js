@@ -8,10 +8,10 @@ step 4 follows the quota check.
 Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
-stackumi/restactd ADR-0087 (its backend trait and mount).
+restact/restactd ADR-0087 (its backend trait and mount).
 
 Draft citations: "C l." is draft-byrd-restact-connectors-00.md, "O l." is draft-byrd-restact-objects-00.md and "l." is
-draft-byrd-restact-protocol-00.md, all at stackumi/restact a417865. Code references are to main at 7be66fa.
+draft-byrd-restact-protocol-00.md, all at restact/restact a417865. Code references are to main at 7be66fa.
 
 ## Context
 
@@ -295,23 +295,23 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
 
 ## Open questions
 
-These are spec questions of the gap plan (section 6) and one new one. Each is filed in stackumi/restact (SQ4 as #232,
+These are spec questions of the gap plan (section 6) and one new one. Each is filed in restact/restact (SQ4 as #232,
 SQ5 as #233, the `value` type as #234); none is worked around here, and each recommendation can change with the
-answer. restactd aligns in stackumi/restactd#1850.
+answer. restactd aligns in restact/restactd#1850.
 
 1. SQ4. C l.149 and l.161 refuse a client `version` write but give no status or code. Proposed: `400`
    `invalid-input`, the code of the neighbouring `null`-member rule. restactd ADR-0087 R1 refuses it without naming a
-   status in the record; Filed as stackumi/restact#232.
+   status in the record; Filed as restact/restact#232.
 2. SQ5. C l.154, "born with an explicit owner-only `$policy` established in its creating write", does not say whether
    the server imposes the policy or refuses a creating write without it, nor whether it binds a create without
    `value` or a verb's create. Proposed: the server imposes it when the write carries none, refuses a broader one
-   with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as stackumi/restact#233.
+   with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as restact/restact#233.
 3. New. C l.149 does not say which JSON types `value` may hold, while `secret-not-utf8` (C l.286) implies a stored
    value can be other than text. Decided by Nathan on 2026-11-29: `value` is a JSON string only, and a mount refuses
-   any other type with `400` `invalid-input`, as restactd does (section 2). Filed as stackumi/restact#234 for the
+   any other type with `400` `invalid-input`, as restactd does (section 2). Filed as restact/restact#234 for the
    draft to say so.
 4. Version identifiers. restactd writes `version` as a decimal counter from "1"; this record mints random identifiers
-   (section 3). Raised in stackumi/restact#232.
+   (section 3). Raised in restact/restact#232.
 
 ## Slices
 

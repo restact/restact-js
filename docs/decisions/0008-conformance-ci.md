@@ -34,9 +34,8 @@ The binary:
 
 - CI downloads a pinned restactd release asset, the conformance binary with its fixtures, and checks it
   against a sha256 committed with the workflow before running it. A mismatch fails the job.
-- The job waits on restactd#485. While the repositories are private it needs a CI secret holding a
-  fine-grained token with `Contents: read` on restactd alone. GitHub grants release assets under that
-  permission, so the token reads restactd's code as well as its releases; it writes to neither repository.
+- The release asset is public, so the job downloads it with its own `github.token` (`contents: read`) and holds no
+  secret.
 - restactd is not built from source in CI. As Chris ruled, the one exception is #33 being otherwise ready
   before restactd#485 ships a release: a cargo build from a pinned commit then stands in until the release
   exists.
@@ -86,9 +85,8 @@ that passes, so the list shrinks as fixes land.
 
 ## Threat model
 
-The binary comes from another repository's release, so the sha256 check runs before it executes. The token can
-read restactd's code and releases and cannot write to either repository; it is scoped to restactd alone. The
-run talks to a server on `127.0.0.1` and holds no long-lived signing secret, since the HS256 secret lives for
+The binary comes from another repository's release, so the sha256 check runs before it executes. The job holds
+no secret beyond its own `github.token`. The run talks to a server on `127.0.0.1` and holds no long-lived signing secret, since the HS256 secret lives for
 one run. A port that drifted from its fixture could hide a failure. The wasm checks stay red rather than
 skipped, and once #27 lands the runner's own fixtures run.
 
@@ -106,8 +104,7 @@ skipped, and once #27 lands the runner's own fixtures run.
 
 ## Consequences
 
-- The job cannot run until restactd#485 ships and the read token exists. Until then the core's own black-box
-  tests are the gate.
+- The job runs the pinned release asset; the core's own black-box tests are the other gate.
 - The ports can drift from the fixtures they copy, so a check can pass on a port that would fail on the
   fixture.
 - The expected-red list is part of the job and changes in the same PR as the fix that turns a check green.
@@ -119,7 +116,6 @@ Revisit when:
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
 - restactd#1239 is fixed and re-pinned (#17, done 2026-11-25): `CORE/LIM-01` left the list.
-- The repositories become public: drop the token.
 
 ## Amendment, 2026-11-12: the stopgap build and the harness (#33)
 
@@ -132,14 +128,13 @@ are those of `restact-conformance --profile core` at restactd 3f510bd, from a ru
 
 Amendment line, 2026-11-12 (#59): the job runs the pinned nightly asset of restact/restactd#1445, release
 `nightly-20261112`, checked by the sha256 in the workflow `env`. `restactd-asset` replaces `restactd-source`: it
-holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then uploads the extracted directory.
+runs `gh release download`, `sha256sum -c` and `tar`, then uploads the extracted directory.
 `conformance` downloads it, restores the execute bit and runs `pnpm conformance` with `RESTACT_CONFORMANCE_BIN` and
 `RESTACT_CONFORMANCE_FIXTURES`, the real wasm files and `counter.js` of the asset. `RESTACTD_DIR` stays for a
-developer with a built checkout; the harness requires exactly one binary and exits 2 otherwise. The token isolation
-ruling above stands.
+developer with a built checkout; the harness requires exactly one binary and exits 2 otherwise.
 `RESTACTD_REF` is gone from the workflow. The sections "The CI job" and "Threat model" below are the record of the
 retired cargo job, not of the local mode or the asset job; "The stopgap binary" describes the local mode.
-The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
+The asset job's threat model: the job runs the runner image's `gh`, `sha256sum` and `tar`, then
 `actions/upload-artifact`; the bytes are restactd's own build, pinned by sha256.
 
 Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261114`, asset
@@ -225,7 +220,7 @@ same PR. The first two passes are unchanged.
   nothing here repeats it. The job runs `rustup toolchain install --profile minimal --no-self-update` in the
   checkout, which with no toolchain named installs the one that file names, with the components and target it
   lists, and leaves the image's rustup as it is.
-- The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. Any code that
+- The retired cargo job used a read-only token in the secret `RESTACTD_READ_TOKEN`. Any code that
   runs later in a job that referenced a secret can recover it from the runner's memory with sudo (GitHub,
   "compromised runners"), so the job that holds it runs nothing else (Nathan, 2026-11-12). `restactd-source` is
   `actions/checkout` of restactd at `RESTACTD_REF` with the token and `persist-credentials: false`, then
@@ -563,5 +558,9 @@ SKIP; `EXPECTED_SKIPS` is 72. The four expected reds of the write-scope checks (
 second pass is unchanged at 26 PASS, 0 FAIL and 2 SKIP.
 
 Amendment line, 2026-12-08: restactd is public, so the `restactd-asset` job reads the release with the job's own
-`github.token` (`contents: read`) and no secret. The `RESTACTD_READ_TOKEN` secret is no longer used; the job still runs
-only `gh release download`, `sha256sum`, tar and the upload action.
+`github.token` (`contents: read`) and no secret; the job runs only `gh release download`, `sha256sum`, tar and the
+upload action.
+
+Amendment line, 2026-12-09 (#114): the read token and its threat model are retired. Neither the Actions nor the
+Dependabot secret `RESTACTD_READ_TOKEN` exists, and no fine-grained token for it remains. The text above that names
+the token describes the retired cargo job (`restactd-source`), not the asset job.

@@ -8,6 +8,12 @@ Amended 2026-12-05, for #76: Chris's ruling of 2026-12-05 on section 17 (R11): a
 bytes are charged to the verb owner's webhook account key, a key of its own with a caller-sized share, not to the
 owner's own key.
 
+Amended 2026-12-10, for #301, with ruling 33 of ADR 0023 (its Amendment, 2026-12-04; Nathan agreed 2026-12-09): fair
+queueing in the scheduler closes the default-pool gap for one key. The places that called the runner tenant-blind now
+say what holds: Ruling C, section 7's tenant-limits bullet and "Why A", the fourth residual risk, the Alternatives
+entry on a tenant-aware runner ceiling, and the Consequences sizing bullet, which also says what stays open. The rulings
+are unchanged.
+
 Sections 1 to 6 record what was decided before the nine choices, each with its source. Sections 7 to 15 are the nine
 choices posted on #248, in the same order, as ruled. Section 16 is the `/mcp` body within choice 6, ruled again, and
 sections 17 and 18 are two choices that the review of this record raised. The options that lost are under Alternatives
@@ -55,7 +61,8 @@ no feature token. Its off-switch is the option of section 7.
 
 Ruling C (Nathan, 2026-11-24, on #230 item 14 and on #248): "an admission controller in the core, in front of every
 driver, accounting bytes and tenant". Only the core knows the verified caller. "The low-level runner keeps a global
-ceiling of its own" (the same ruling); #362 built it, and it stays blind to tenants (ADR 0023 section 8).
+ceiling of its own" (the same ruling); #362 built it, and its queue and byte
+limits stay blind to tenants (ADR 0023 section 8; the scheduler's share per key, ruling 33, aside).
 
 Admission only admits or refuses. It grants no authority, so nothing it does lets a call exceed its caller's.
 
@@ -84,7 +91,8 @@ Admission only admits or refuses. It grants no authority, so nothing it does let
 
 - The tenant limits bound "the executor slots and starts that one root principal's trees, and anonymous callers
   together, may hold at once, counted in the core's admission over each root's slot-holding frames; the runner's ceiling
-  stays blind to tenants" (ADR 0023 section 8, #301).
+  stays blind to tenants" (ADR 0023 section 8, #301; ruling 33 gives the scheduler a tenant for its share, not
+  for the queue and byte limits).
 - Starts are bounded through slots: a frame holds one executor, and the process executor starts one child for it (ADR
   0024 section 1). A warm spare has never run a guest (the same section), so it counts against no key.
 - Executors are not such a ceiling. A call that finds none free queues under its deadline, a composed child too (ADR
@@ -162,9 +170,9 @@ therefore counts the anonymous bucket as a caller. A `calls` below 8 caps that c
 can bind before `calls` does: a component's frame holds its artifact and its input (section 12), so 64 MiB holds 8
 frames of a component whose artifact and input come to 8 MiB, and fewer of a larger one.
 
-Why A: the bound #301 asks for holds on every host that does not opt out and sizes its pool for the shares in use, at
-defaults that still let one caller's deepest tree run. It does not hold at the default pool: the default `size` of 2 lets
-two spinning calls hold every running place, and admission's counts do not bound them (Consequences).
+Why A: the bound #301 asks for holds on every host that does not opt out, at defaults that still let one caller's
+deepest tree run. Admission's counts alone do not keep one key from holding the default pool: two spinning calls fill
+its `size` of 2. The scheduler's share per key does (Consequences).
 
 ### 8. Anonymous callers
 
@@ -454,8 +462,8 @@ Residual risks:
 - The counts live in one core's memory, so N processes or N cores admit N times each limit (Consequences).
 - On workerd the count is advisory until #316 holds the bound in the executors (ADR 0023 ruling 27).
 - Under R2, an open host bounds no caller's calls.
-- The limits are per key: at the default pool `size` of 2, any two calls, from one key or two, hold every running place,
-  and admission alone does not close that (Consequences).
+- The limits are per key, and so is the scheduler's share: the keys in use can together hold every running place
+  (Consequences).
 - `calls` bounds starts in flight, not their rate: a caller at its limit can keep starting children back to back, each
   about 200 ms of CPU on the process executor.
 - Under R3, calls that hold no executor are counted, so the bound is conservative on the in-process runner and while a
@@ -492,8 +500,9 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
 - Option A of #230's item 14: the pool's byte and pending-load limits plus a core `tenantLimit`, overload `503`. Lost to
   ruling C, since only the core knows the tenant; the pool half became #362.
 - Option B of #230's item 14: the same with `429`. Lost with it.
-- A tenant-aware runner ceiling, with the caller handed to the driver. ADR 0023 section 8 keeps the runner blind to
-  tenants, and a custom driver would then hold the bound. Lost.
+- A tenant-aware runner ceiling, with the caller handed to the driver. A custom driver would then hold the bound, so
+  the core keeps it. Lost as the bound. Ruling 33 of ADR 0023 hands the pool a tenant only so its scheduler shares
+  places per key; the queue and byte limits stay blind to it.
 - Executors as the ceiling, refusing a call when none is free. ADR 0023 section 8 and ADR 0003 queue such a call under
   its deadline. Lost.
 - Charging the verb owner. Ruling C charges the caller. Charging the owner would let the callers of a popular verb
@@ -561,17 +570,39 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
 - The counts are per core instance. A deployment of N processes, or of N cores in one process, admits N times each limit
   and N times `maxBytes`, so an operator divides the figures by N for a deployment-wide bound. On workerd the count is
   advisory, and the bound is #316's.
-- Sizing: the pool's `size`, the number of calls it runs at once, at `calls` for each key that may run at once, plus 1,
-  where the anonymous bucket counts as a key on a host with a principal provider (R2), and a `w:` key counts as a key of
-  its own. At the defaults that is 17 for one identified caller beside anonymous callers, and 25 for two. An owner that
-  also receives deliveries adds a key, so 25 for one such caller, since the owner signs its own deliveries (section 17).
-  Under admission a key holds at most `calls` executors whatever its trees, so this rule takes over from "about 8 per
-  concurrent tree" (ADR 0010 section 4, ADR 0024 Consequences), which still holds for a host that turns admission off.
-  `maxWorkers` and `maxProcesses` only let a composing tree's waiting parents go beyond `size`. Admission alone closes
-  "one caller holds the pool" only when `size` exceeds the shares in use: at the default `size` of 2 two calls hold the
-  pool, so the gap stays open there. It closes there only with a larger default `size` or fair queueing per caller key
-  in the scheduler, which is a runner change (ADR 0023). The limits are per key, not per attacker, so any keys that
-  together may run `size` calls can shut another out (section 7).
+- Sizing: `size` is the number of calls the pool runs at once. Size it for throughput, since the share keeps one key
+  from filling it: `calls` for each key that may run at once, plus 1, where the anonymous bucket counts as a key on a
+  host with a principal provider (R2), and a `w:` key counts as a key of its own. At the defaults that is 17 for one
+  identified caller beside anonymous callers, and 25 for two. An owner that also receives deliveries adds a key, so 25
+  for one such caller, since the owner signs its own deliveries (section 17). Under admission a key holds at most
+  `calls` executors whatever its trees, so this rule takes over from "about 8 per concurrent tree" (ADR 0010 section
+  4, ADR 0024 Consequences), which still holds for a host that turns admission off. The 17 and 25 are throughput
+  figures. The extra 1 is there because a key gets `size` - 1 places, so a lone caller sets `size` one above the calls
+  it wants to run at once; it also leaves a place for a third key. `maxWorkers` and `maxProcesses` only let a
+  composing tree's waiting parents go beyond `size`. Admission's counts do not stop one key from holding a small pool,
+  but the scheduler does (ADR 0023 ruling 33, Amendment 2026-12-04): it runs at most `maxRunningPerKey` trees of one
+  caller key at once, `size` - 1 by default (`scheduler.ts`), and gives a free place to the key whose last start is
+  oldest. So on the Node pool, and on the pool on Deno and Bun that shares the scheduler, at the default `size` of 2,
+  one call of a key runs, its second waits, and another caller's call runs (`admissionReal.test.ts`, on the Node
+  pool). That needs a principal provider, since the core hands the scheduler a tenant only then; `admission: false`
+  does not change it. It costs throughput: one key alone gets `size` - 1 places, so at the default a lone caller, or
+  all anonymous traffic, runs one call at a time. It does not hold, or holds only in part, in these cases:
+  - An open host has no caller key, so its calls carry no tenant and the pool keeps first-in, first-out order.
+  - `admission: false` keeps the share for plain calls but lets one caller's composing tree hold every executor.
+  - `maxRunningPerKey` set to `size`, and `size` 1, leave no place kept free.
+  - The share is per key, not per attacker: keys that together may run `size` calls can make another wait one run,
+    and so can the anonymous bucket beside one account (section 7).
+  - The scheduler's tenant for a verified webhook delivery is `anon`, not the `w:` account admission charges, since
+    the run executes as the anonymous principal. Deliveries share the anonymous tenant's place with every anonymous
+    caller, and an owner that signs its own deliveries holds its own tenant and `anon` at once.
+  - A cold component build runs outside the share.
+  - A key new to the scheduler can start ahead of a key that holds a tree, for a while; a nested frame of a tree
+    rooted on another scheduler never waits on the cap; and with `admission: false` capped roots can hold queue places.
+    ADR 0023's Amendment, 2026-12-04, Residual risk has the rest.
+  - Concurrent composing calls can fill the pool with parents and end as `timeout` (#586), which the share does not
+    prevent.
+  - The process executor (ADR 0024) does not take `tree` or `maxRunningPerKey` until its slice 7, so the share is
+    not there yet.
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of
   admitted calls and those of queued jobs, and both hold.
 - Three answers share `429` `quota`: admission's root refusal carries `Retry-After` and "nothing ran", while ADR 0033's

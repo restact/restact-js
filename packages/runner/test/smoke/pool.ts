@@ -116,12 +116,16 @@ export async function poolSmoke(only?: string): Promise<string[]> {
   };
   // 1.5 s after the kill the runner's own limits have ended the call: nothing counted lost and the process is idle.
   // `base` is the CPU over one second before the case, so a thread an earlier case left spinning is not counted.
+  // A spinner (continuous or short-period) is loud in every second; a one-off burst is not, so one loud second passes
+  // when the two after it are quiet.
   const idle = async (pool: Pool, base = 0, settle = 1_500): Promise<Result> => {
     await sleep(settle);
-    const cpuMs = await cpuOver(1_000);
+    const quiet = (ms: number) => ms < base + 200;
+    const first = await cpuOver(1_000);
+    const after = quiet(first) ? [] : [await cpuOver(1_000), await cpuOver(1_000)];
     return [
-      pool.executors.lost === 0 && cpuMs < base + 200,
-      { executors: pool.executors, cpuMs, base },
+      pool.executors.lost === 0 && (quiet(first) || after.every(quiet)),
+      { executors: pool.executors, cpuMs: [first, ...after], base },
     ];
   };
   // Closes the pool, then expects the signals read before the close (`seen`) to show a leak (leaky) or none.

@@ -1,6 +1,9 @@
-// The pool on Deno and Bun cannot stop a wasm loop or a JS verb kept from QuickJS's interrupt check at its deadline
-// (#487), so it reports preempts: false and createCore refuses it unless the host vouches for every verb (#524).
+// The pool on Deno and Bun runs each slot as a child process that is killed at the deadline, so it reports
+// preempts: true and createCore takes it without trustedVerbs. The in-process runner still cannot preempt, so the
+// core still refuses it unless the host vouches for every verb (ADR 0019): that refusal is checked here too, so the
+// acceptance of the pool is not a core that accepts everything.
 import { createCore, memoryStore } from "../../../core/src/index.ts";
+import { createRunner } from "../../src/index.ts";
 import { createPool } from "../../src/node/index.ts";
 
 const body = (code: string): string => `function invoke(input) { ${code} }`;
@@ -13,60 +16,57 @@ const principal = {
       principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() },
     }),
 };
+const coreOver = (runner: unknown, trustedVerbs?: boolean) => {
+  const m = memoryStore();
+  return createCore({
+    basePath: "/restact",
+    runner: runner as never,
+    ...(trustedVerbs === undefined ? {} : { trustedVerbs }),
+    objects: m.objects,
+    verbs: m.verbs,
+    artifacts: m.artifacts,
+    principal,
+  });
+};
+const attempt = (fn: () => unknown): unknown => {
+  try {
+    return fn();
+  } catch (e) {
+    return e;
+  }
+};
 
 export async function preemptsSmoke(): Promise<string[]> {
   const log: string[] = [];
   const check = (name: string, pass: boolean, detail: unknown) =>
     log.push(`${pass ? "ok" : "FAIL"} pool ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
   const pool = createPool({ size: 1, maxWorkers: 1 });
+  const inproc = createRunner();
   try {
-    check("reports preempts false", (pool as { preempts?: unknown }).preempts === false, {
+    check("reports preempts true", (pool as { preempts?: unknown }).preempts === true, {
       preempts: (pool as { preempts?: unknown }).preempts,
     });
-    const make = (trustedVerbs?: boolean) => {
-      const m = memoryStore();
-      return createCore({
-        basePath: "/restact",
-        runner: pool,
-        ...(trustedVerbs === undefined ? {} : { trustedVerbs }),
-        objects: m.objects,
-        verbs: m.verbs,
-        artifacts: m.artifacts,
-        principal,
-      });
-    };
-    let refusal: unknown;
-    try {
-      make();
-    } catch (e) {
-      refusal = e;
+    check("the in-process runner still reports preempts false", inproc.preempts === false, {
+      preempts: inproc.preempts,
+    });
+    const refused = (e: unknown) => e instanceof TypeError && /cannot preempt/.test(e.message);
+    for (const over of [undefined, false]) {
+      const e = attempt(() => coreOver(inproc, over));
+      check(
+        `createCore still refuses the in-process runner with trustedVerbs: ${over}`,
+        refused(e),
+        String(e),
+      );
     }
+    // Reached through a constructed core only when the pool is accepted, which is the passing state.
+    const built = attempt(() => coreOver(pool));
     check(
-      "createCore refuses it without trustedVerbs",
-      refusal instanceof TypeError && /cannot preempt/.test(refusal.message),
-      String(refusal),
+      "createCore takes the pool without trustedVerbs",
+      !(built instanceof Error),
+      String(built),
     );
-    let refusalFalse: unknown;
-    try {
-      make(false);
-    } catch (e) {
-      refusalFalse = e;
-    }
-    check(
-      "createCore refuses it with trustedVerbs: false",
-      refusalFalse instanceof TypeError && /cannot preempt/.test(refusalFalse.message),
-      String(refusalFalse),
-    );
-    // Only reached when the refusal above is absent, which is the failing state; the run is the trusted path.
-    const core = (() => {
-      try {
-        return make(true);
-      } catch (e) {
-        check("createCore constructs with trustedVerbs: true", false, String(e));
-        return undefined;
-      }
-    })();
-    if (core) {
+    if (!(built instanceof Error)) {
+      const core = built as ReturnType<typeof coreOver>;
       const dep = await core.fetch(
         new Request("http://localhost/restact/v1/modules?verb=smoke%2Fp%3Av&kind=action", {
           method: "POST",
@@ -83,13 +83,14 @@ export async function preemptsSmoke(): Promise<string[]> {
       );
       const text = await inv.text();
       check(
-        "a verb runs through a trusted core",
+        "an untrusted verb runs through a core built without trustedVerbs",
         dep.status === 201 && inv.status === 200 && text.includes("up"),
         { dep: dep.status, inv: inv.status, text },
       );
     }
   } finally {
     await pool.close();
+    inproc.close();
   }
   return log;
 }

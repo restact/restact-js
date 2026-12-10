@@ -59,6 +59,22 @@ export async function waitChildren(
   }
 }
 
+// CPU seconds (whole, as ps counts them) per live child of `parent`, keyed by pid.
+export function childCpu(parent: number = process.pid): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const [pid, p] of procs())
+    if (p.ppid === parent && !p.state.startsWith("Z")) out.set(pid, p.cpuSeconds);
+  return out;
+}
+
+// What the children used between two readings: a pid read twice counts its gain, a pid that is new counts what it has
+// used, and one that is gone counts nothing (a killed process took its history with it).
+export function cpuGain(before: Map<number, number>, after: Map<number, number>): number {
+  let sum = 0;
+  for (const [pid, s] of after) sum += s - (before.get(pid) ?? 0);
+  return sum;
+}
+
 // Waits until a child is using CPU, so a check that follows sees the runaway running, not still loading. ps counts
 // whole seconds, so a spinning process shows one more over a window a little longer than a second.
 export async function busyChildren(ms: number, parent: number = process.pid): Promise<number[]> {

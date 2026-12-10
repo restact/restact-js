@@ -2,7 +2,8 @@
 // at the deadline and replaced, so every runaway stops at the pool's boundary. Shared by both smokes; the Deno one runs
 // it with the permissions its package script lists, and nothing here needs more. In this order:
 //   0. the preempts report (true) and createCore taking the pool without trustedVerbs;
-//   1. a loop and a memory bomb, which the runner ends itself, then a hung import;
+//   1. a loop and a memory bomb, which the runner ends itself, each followed by idle CPU in the host and the slots,
+//      then a hung import;
 //   2. the contract suite over createPool, as it stands (preempts: true);
 //   3. a JS verb that escapes the QuickJS interrupt (a prototype-chain loop) and a wasm loop, which only a kill ends:
 //      the call ends as timeout, the slot's process is gone, and the pool serves the next call;
@@ -12,7 +13,15 @@
 import { readFile } from "node:fs/promises";
 import { runContract } from "../../src/contract/index.ts";
 import { createPool } from "../../src/node/index.ts";
-import { alive, childrenOf, sleep, survivors, waitChildren } from "./child-proc.ts";
+import {
+  alive,
+  childCpu,
+  childrenOf,
+  cpuGain,
+  sleep,
+  survivors,
+  waitChildren,
+} from "./child-proc.ts";
 import { childPoolSmoke } from "./pool-child.ts";
 import { preemptsSmoke } from "./pool-preempts.ts";
 
@@ -104,11 +113,36 @@ export async function poolSmoke(): Promise<string[]> {
       { children: childrenOf(), spinning },
     );
   };
+  const cpuOver = async (ms: number) => {
+    const c0 = process.cpuUsage();
+    await sleep(ms);
+    const c1 = process.cpuUsage(c0);
+    return Math.round((c1.user + c1.system) / 1000);
+  };
+  // 1.5 s after the case nothing is counted lost and nothing is spinning, in the host or in a slot's process.
+  // The host: `base` is its CPU over one second before the case. A spinner is loud in every second and a one-off burst is
+  // not, so one loud second passes when the two after it are quiet.
+  // The slots: ps counts whole seconds, so they are read over 3 s and may gain one in total (a spinner gains about 3);
+  // a child that is new in the window counts what it has used, which is only its start.
+  const idle = async (pool: Pool, base = 0, settle = 1_500): Promise<[boolean, unknown]> => {
+    await sleep(settle);
+    const k0 = childCpu();
+    const quiet = (ms: number) => ms < base + 200;
+    const first = await cpuOver(1_000);
+    const host = quiet(first) ? [first] : [first, await cpuOver(1_000), await cpuOver(1_000)];
+    if (host.length === 1) await sleep(2_000);
+    const children = cpuGain(k0, childCpu());
+    return [
+      pool.executors.lost === 0 && (quiet(first) || host.slice(1).every(quiet)) && children <= 1,
+      { executors: pool.executors, hostCpuMs: host, base, childCpuSeconds: children },
+    ];
+  };
   const warm = (p: Pool) => p.invoke(verb("return ''"), enc.encode(""), { deadlineMs: 30_000 });
 
   // 1. The runner's interrupt ends a plain loop, and the heap cap ends a memory bomb: nothing is lost, and the
   // process count stays at the pool's own.
   {
+    const base = await cpuOver(1_000);
     const p = make(opts);
     await warm(p);
     await ends(p, "a loop", "for (;;) {}", "timeout");
@@ -119,11 +153,11 @@ export async function poolSmoke(): Promise<string[]> {
       "memory-limit",
       { deadlineMs: 30_000, heapBytes: 4 << 20 },
     );
-    await sleep(1_000);
+    const [pass, detail] = await idle(p, base);
     check(
-      "after a loop and a memory bomb: no executor is lost and no more processes than maxWorkers",
-      p.executors.lost === 0 && childrenOf().length <= opts.maxWorkers,
-      { executors: p.executors, children: childrenOf() },
+      "after a loop and a memory bomb: no executor is lost, no more processes than maxWorkers, and no CPU is used while idle",
+      pass && childrenOf().length <= opts.maxWorkers,
+      { ...(detail as object), children: childrenOf() },
     );
     await p.close();
   }
@@ -177,6 +211,7 @@ export async function poolSmoke(): Promise<string[]> {
 
   // 3. A JS verb the QuickJS interrupt cannot end for seconds: reads through a 100,000-deep prototype chain.
   {
+    const base = await cpuOver(1_000);
     const cp = make(single);
     await warm(cp);
     await killed(cp, "a prototype-chain loop", () =>
@@ -189,6 +224,8 @@ export async function poolSmoke(): Promise<string[]> {
         { deadlineMs: 1_500 },
       ),
     );
+    const [pass, detail] = await idle(cp, base);
+    check("after a prototype-chain loop: no executor is lost and no CPU is used", pass, detail);
     await cp.close();
   }
 
@@ -197,6 +234,7 @@ export async function poolSmoke(): Promise<string[]> {
     const probe = new Uint8Array(
       await readFile(new URL("../fixtures/wasm/probe.wasm", import.meta.url)),
     );
+    const base = await cpuOver(1_000);
     const wp = make(single);
     const compiled = await wp.wasmVerbs.compile(probe, { recompile: false });
     check("wasm probe compiles", compiled.ok, compiled);
@@ -209,6 +247,8 @@ export async function poolSmoke(): Promise<string[]> {
           deadlineMs: 1_500,
         }),
       );
+      const [pass, detail] = await idle(wp, base);
+      check("after a wasm loop: no executor is lost and no CPU is used", pass, detail);
     }
     await wp.close();
     check(

@@ -245,7 +245,8 @@ availability, never authority.
 ## Alternatives considered
 
 - Reusing instances: faster, but breaks per-instance `MINTED` and statelessness.
-- A pool on every runtime: workerd has no threads to terminate, and the pool is untested on Deno and Bun.
+- A pool on every runtime: workerd has no threads to terminate. Deno and Bun run the pool with child processes as slots,
+  since `terminate()` does not stop a looping module there (ADR 0023 section 7).
 - Retrying after a crash: repeats side effects and gives a hostile verb another attempt.
 
 ## Consequences

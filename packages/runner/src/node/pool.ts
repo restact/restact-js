@@ -1,6 +1,7 @@
-// The Node worker pool (ADR 0003): modules compiled once on the main thread, one in-process driver per worker
-// thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate(). The
-// queue, the slots, the backoff and the events are the scheduler's; this file keeps the options and the four calls.
+// The worker pool (ADR 0003, ADR 0023 section 7): modules compiled once on the main thread, one in-process driver per
+// slot, imports run on the main thread through a blocking bridge, and the deadline enforced by ending the slot (terminate()
+// on a Node thread, SIGKILL on a Deno or Bun child process). The queue, the slots, the backoff and the events are the
+// scheduler's; this file keeps the options and the four calls.
 import { pin, wasmCompiler, wasmRunner } from "../../gen/integrity.js";
 import type { ExecutorCounts, ExecutorEvent } from "../events.ts";
 import { heapCapToSend, MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
@@ -26,6 +27,7 @@ import type { LogEntry } from "../stubs.ts";
 import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
+import { checkChildSupport, createChildFactory } from "./childproc.ts";
 import { nodeSource } from "./source.ts";
 import { createThreadFactory } from "./thread.ts";
 
@@ -80,7 +82,8 @@ export type Pool = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
-  readonly preempts: boolean; // terminate() ends a running invocation at its deadline, on Node only
+  readonly composes: boolean; // false over child processes: composition is advertised on the Node pool only (ADR 0010 section 7)
+  readonly preempts: true; // the deadline ends a running invocation: terminate() on Node, SIGKILL of a child process on Deno and Bun
   readonly wasmVerbs: PoolWasmVerbs;
   close(): Promise<void>;
 };
@@ -115,11 +118,43 @@ const badCorrelation = (id: unknown) =>
     ? undefined
     : failed("host-error", "correlationId must be 1 to 128 printable ASCII characters");
 
-// On Deno and Bun terminate() does not stop a wasm loop or a JS verb kept from QuickJS's interrupt check (#487), so the
-// pool cannot promise to end a verb at its deadline there. Read per createPool call so a test can fake the runtime.
-function lacksPreemption(): boolean {
+// On Deno and Bun terminate() does not stop a wasm loop or a JS verb kept from QuickJS's interrupt check (#487), so a slot
+// there is a child process that is killed at the deadline (ADR 0023 section 7). Read per createPool call.
+function usesChildProcesses(): boolean {
   const g = globalThis as { Deno?: unknown; Bun?: unknown };
   return g.Deno !== undefined || g.Bun !== undefined || process.versions.bun !== undefined;
+}
+
+// A slot is a process of the host's own runtime, so a Deno host must be allowed to run it. Asked up front, because the
+// scheduler reports a failed spawn only as a failed start and the flag is what the operator needs to read. A permission
+// that would prompt is not refused here: the spawn asks.
+function checkDenoRun(): void {
+  const deno = (
+    globalThis as {
+      Deno?: {
+        permissions?: {
+          querySync?(d: { name: "run"; command: string }): { state: string };
+          requestSync?(d: { name: "run"; command: string }): { state: string };
+        };
+      };
+    }
+  ).Deno;
+  const query = deno?.permissions?.querySync;
+  if (!query) return;
+  const descriptor = { name: "run" as const, command: process.execPath };
+  let state: string | undefined;
+  try {
+    state = query.call(deno?.permissions, descriptor).state;
+    // Not granted yet: under --no-prompt asking answers denied at once, and otherwise the spawn would prompt for the same
+    // permission, so the prompt comes here, once.
+    if (state === "prompt") state = deno?.permissions?.requestSync?.(descriptor).state;
+  } catch {
+    return; // an engine that cannot answer is left to the spawn
+  }
+  if (state !== undefined && state !== "granted")
+    throw new Error(
+      `createPool starts one child process per slot on Deno and needs --allow-run=${process.execPath}`,
+    );
 }
 
 export function createPool(opts: PoolOptions = {}): Pool {
@@ -130,8 +165,17 @@ export function createPool(opts: PoolOptions = {}): Pool {
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("onEvent must be a function");
   const memoryCeiling = checkMemoryOption(opts.wasmMaxMemoryBytes) ?? MAX_MEMORY;
+  // The seam makes Node start child-process slots too, so the driver is tested where the Deno and Bun one runs.
+  const children =
+    usesChildProcesses() || (opts as { __childSlots?: unknown }).__childSlots === true;
+  if (children) {
+    checkChildSupport();
+    checkDenoRun();
+  }
   const size = Math.max(1, opts.size ?? 2);
-  const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
+  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A deeper tree than maxWorkers - 1
+  // stalls until its deadline, as every call does that waits for a slot its own ancestors hold.
+  const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
   const maxRunningPerKey = opts.maxRunningPerKey; // read once
@@ -188,15 +232,17 @@ export function createPool(opts: PoolOptions = {}): Pool {
   };
 
   const sched = createScheduler({
-    factory: createThreadFactory({
-      modules: () => {
-        if (!modulesReady) throw new Error("the runner is not loaded");
-        return modulesReady;
-      },
-      memoryCeiling,
-      maxTicks,
-      seams,
-    }),
+    factory: children
+      ? createChildFactory({ memoryCeiling, maxTicks })
+      : createThreadFactory({
+          modules: () => {
+            if (!modulesReady) throw new Error("the runner is not loaded");
+            return modulesReady;
+          },
+          memoryCeiling,
+          maxTicks,
+          seams,
+        }),
     size,
     maxWorkers,
     maxQueue,
@@ -451,7 +497,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     httpFrames: true,
     heapCap: true,
     asyncImports: true,
-    preempts: !lacksPreemption(),
+    preempts: true,
+    composes: !children,
     get executors() {
       return sched.executors;
     },

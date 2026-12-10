@@ -220,9 +220,10 @@ MiB of its own, so size it as 4 x ceiling + 64 MiB of runner linear memory per c
 and frame buffers come on top); the [runner README](../runner/README.md#the-memory-ceiling-option) has a worked example
 and ADR 0015 section 5 the reasoning.
 
-On Node, the pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. On Deno and Bun the pool reports `preempts: false`, because a terminated worker thread there can keep running,
-so it needs `trustedVerbs: true` like the in-process runner. The Dynamic Workers driver for hosted Cloudflare
+The pool (`createPool` from `@restact/runner/node`) preempts on Node, Deno and Bun and needs no option; use it for verbs you
+do not control. On Deno and Bun its slots are child processes that are killed at the deadline, and Deno needs
+`--allow-run` for it ([the pool on Deno and Bun](../runner/README.md#the-pool-on-deno-and-bun)). The in-process runner
+needs `trustedVerbs: true` on every runtime. The Dynamic Workers driver for hosted Cloudflare
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md),
 [#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
 `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`. The
@@ -282,8 +283,8 @@ The ceiling only withholds. `"allow"` leaves the kind to what the runner and the
 for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
 The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
-What the host can grant depends on the runner and the stores. For compose, only the pool on Node grants it. The pool on
-Deno and Bun reports `preempts: false` and grants none, and neither does any in-process runner. For object, "in process,
+What the host can grant depends on the runner and the stores. For compose, only the pool on Node grants it. The pool on Deno and Bun reports `composes: false` and grants none, and
+neither does any in-process runner. For object, "in process,
 with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any store, as the pool does, and is the
 default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising` (Node 24 and later, Deno, Bun and
 workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is the synchronous build:
@@ -1212,11 +1213,11 @@ commit answers as it finished, a true answer that wrote nothing.
 ### Composition
 
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the pool of
-`@restact/runner/node` on Node. A runner without either field gets none, so the pool on Deno and Bun, which reports
-`preempts: false`, gets none either. In process (`createRunner`, on any runtime), and on the pool on Deno and Bun, the
+`@restact/runner/node` on Node. The pool on Deno and Bun reports `composes: false` and gets none, as does a runner
+without either field. In process (`createRunner`, on any runtime) the
 core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming `calls`,
 `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
-`unsupported-feature`, for a declared edge too. A component's compose call in process, or on the pool on Deno and Bun,
+`unsupported-feature`, for a declared edge too. A component's compose call in process
 is the compose stub's: `403` `forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies
 compose, where the binding is `none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives
 the pool on Node the same answers. The store makes no difference either way: on the pool on Node a verb composes over a

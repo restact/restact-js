@@ -47,7 +47,7 @@ const isRefusal = (e: unknown): e is Refusal =>
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
-export type Flags = { asyncImports?: boolean; preempts?: boolean };
+export type Flags = { asyncImports?: boolean; preempts?: boolean; composes?: boolean };
 const BOTH: Flags = { asyncImports: true, preempts: true };
 export const IN_PROCESS: Flags = { asyncImports: false, preempts: false };
 

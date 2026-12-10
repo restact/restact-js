@@ -35,5 +35,5 @@ const known =
   fails[0].includes('"code":"trap"');
 if (!known)
   console.error("expected exactly one failure: the stack overflow check resolving trap (#80)");
-// Unconditional: a leaked wasm thread keeps Bun from exiting after close().
+// Unconditional: an exit that waits on a handle a failed check left open would hide the failure.
 process.exit(known ? 0 : 1);

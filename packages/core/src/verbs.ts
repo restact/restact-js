@@ -7,6 +7,7 @@ import {
   refuseRootScope,
   refuseUnanchorable,
 } from "./binding.ts";
+import { rootTree } from "./callTree.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
@@ -133,6 +134,8 @@ export type VerbsCtx = ObjectsCtx & {
   idempotency?: IdemCtx;
   // Absent when the host turned admission off (ADR 0036).
   admission?: AdmissionCtx;
+  // True when a principal provider is configured, so driver calls carry a caller tree; independent of `admission`.
+  keyed?: boolean;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
@@ -455,8 +458,10 @@ async function checkSource(
     const c = ctx.executors.begin({ ...base, depth: 0 });
     call = c;
     calls.push(c.id);
+    // The deployer, as a root: the key the deploy's admission charges.
+    const tree = await rootTree(ctx.keyed, base.caller, c.id);
     const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: c.id }),
+      validate.call(ctx.runner, source, { ...o, correlationId: c.id, tree }),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -890,8 +895,14 @@ async function validated(
     const c = ctx.executors.begin({ ...base, depth: 0 });
     call = c;
     calls.push(c.id);
+    const tree = await rootTree(ctx.keyed, base.caller, c.id);
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: c.id }),
+      wasm.driver.compile(code, {
+        recompile: false,
+        signal: o.signal,
+        correlationId: c.id,
+        tree,
+      }),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");

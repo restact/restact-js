@@ -3,7 +3,8 @@
 Status: Accepted by Nathan, 2026-11-28, for #262, with [ADR 0024](0024-process-executor.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd, 2026-11-29 (rulings 25 to 29), with the
-new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29.
+new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
+agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04.
 
 ## Context
 
@@ -286,6 +287,10 @@ exits without reading the port (#494).
   for the root principal, S per tenant (2, and 4 for the anonymous bucket), one tree per slot, and a Durable Object name
   is a global singleton, so the bound holds across isolates and locations. #301 gains a Workers half (#316).
 - Admission, the core half of #248 with #301, is [ADR 0036](0036-admission.md), accepted 2026-12-04.
+- Amendment, 2026-12-04 (ruling 33): the runner's ceiling is no longer blind to the caller. A call that carries the
+  core's `tree` counts against its key's share of the running places, `size` - 1 by default, and a free place goes to
+  the key whose last start is oldest. On the pool and the process executor this replaces the clause above that the
+  runner's ceiling stays blind to tenants; Amendment, 2026-12-04 has the design.
 
 ### 9. Approaches
 
@@ -295,10 +300,11 @@ exits without reading the port (#494).
 | workerd imports     | JSPI                                                                | replay until each import is known: quadratic. None: no object access                                                                                                |
 | Self-hosted workerd | a statement by the host, which cannot be checked                    | document only, as for the pool, whose level is one on every host: here it changes with the deployment and nothing refuses. Detecting Cloudflare: no signal is known |
 
-One scheduler serves the pool and the process executor, so a fault in it affects both. It drives an internal executor
-seam: start, send one job, messages, and an end that is proven or lost, reusable for a thread and one-shot for a child.
-The scheduler and the dispatch module live outside `src/node/`, without `node:` imports, so a driver for another
-runtime can reuse them; the seam is not exported.
+One scheduler serves the pool and the process executor, so a fault in it affects both. Ruling 33's per-key share lives
+in it too, so both keep it once each forwards a call's `tree`. It drives an internal executor seam: start, send one job,
+messages, and an end that is proven or lost, reusable for a thread and one-shot for a child. The scheduler and the
+dispatch module live outside `src/node/`, without `node:` imports, so a driver for another runtime can reuse them; the
+seam is not exported.
 
 ## Threat model
 
@@ -310,7 +316,8 @@ runtime can reuse them; the seam is not exported.
   Cloudflare the platform claims the machine and other customers, not the executor script's other callers' frames
   (section 6, ADR 0026); the executor holds only the loader, so the front's bindings stay out of reach.
 - An escaped compile can forge an artifact for its own component only, which runs where the deployer's verb runs. A
-  caller or an object value reaches the executor as capped bytes, and a caller spends starts, at most `size` at once. An
+  caller or an object value reaches the executor as capped bytes, and a caller spends starts, at most `size` at once;
+  under ruling 33 one caller key's trees run in at most `maxRunningPerKey` of those places, `size` - 1 by default. An
   escaped executor can answer its own call with a code the server attests (section 3).
 
 ## Runtimes
@@ -364,6 +371,11 @@ Each takes effect with the slice named, the one that makes it true.
 - "Pool only" wording (slices 9 and 12): `SECURITY.md` (wasm verb path), `docs/getting-started.md` (lines 206 to 226,
   235 and 252, which have Deno and Bun hosts set `trustedVerbs`, and Calling each one), and the root, core, runner, hono
   and store-sql READMEs.
+- 0036 (slice 13, ruling 33): ADR 0036's Alternatives, where a tenant-aware runner ceiling lost, and its Consequences
+  sizing rule, which sized `size` at `calls` per key plus 1 for isolation; with the share `size` is sized for
+  throughput. 0024 (slice 7, which forwards `tree`): its last Consequences bullet: with admission off the share still
+  keeps one key's plain calls from holding the process pool, and only a composing tree's executors remain (Amendment,
+  2026-12-04, Residual risk).
 
 ## Amendment, 2026-11-29
 
@@ -435,6 +447,166 @@ this section says what holds now and where the code is.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
 
+## Amendment, 2026-12-04: fair queueing per caller key
+
+Chris Byrd ruled [#301](https://github.com/restact/restact-js/issues/301) (ruling 33), and Nathan Byrd agreed on
+2026-12-09 (his answers on #301): the tree option, the process pool's part, the cost below, that a composed child waits in
+line like any other call, and the key format. The text above is kept as decided; this section says what holds once slice
+13 lands. The names it introduces are under Proposals.
+
+The ruling: the scheduler (`packages/runner/src/scheduler.ts`) runs at most `size` - 1 plain calls per caller key at
+once. The key is admission's (`callerKey` in `packages/core/src/admission.ts`, ADR 0036), and the anonymous bucket is
+one key. No one key holds every running place, and at `size` 2 a second caller always gets a place.
+
+### How the key reaches the scheduler
+
+- The call option is ADR 0026's `tree`, `{ token, tenant }`, with one optional boolean, `nested`. The four driver
+  calls that take `correlationId` take it (ruling 32): the runner's `invoke` and `validate`, and the component driver's
+  `compile` and `invoke`. The pool hands it to the scheduler with the job. No executor receives it, so no worker or
+  child sees a tenant.
+- The core mints `token` once per root call (ruling 32's id rule) and derives `tenant` from the key admission charges:
+  `anon` for the anonymous bucket, else the first 32 lowercase hex characters of SHA-256 over the key framed with the
+  domain string `restact-js/tree-tenant/v1` (the core's `framed`, 4-byte length prefixes, empty body), so the tenant is
+  never the bare hash of the key (ADR 0026). It never reads either from
+  request input, a verb's output or compose arguments. A composed frame passes its root's tree with `nested: true`. The
+  key is the one admission charges: a call's root caller, the deployer for a deploy's `validate` and `compile`, the call
+  that leads a cold build (the flight takes the leader's token and tenant and is always `nested`, so a build is counted
+  under the leader's key but never waits on its cap), and the principal the run executes as for a webhook run: once
+  the signature verifies that is the anonymous principal, so the run and every composed frame of it carry the `anon`
+  tenant. Admission still charges the verb owner's webhook account.
+- With no principal provider configured, `callerKey` is `null` (ADR 0036 R2) and the core passes a tree with the
+  root's token and no tenant on every driver call, nested frames included. The scheduler reads a tree with no tenant as
+  keyless, so an open host keeps first-in, first-out order and no per-key share. (The workerd front reads an absent
+  tenant as `anon` for its own isolation; that is separate.) `admission: false` does not change what the core passes:
+  the key follows the provider, not admission.
+- A malformed `tree` (a token that breaks the id rule, a tenant that is neither `anon` nor 16 to 64 lowercase hex
+  characters, a `nested` that is not a boolean) resolves `host-error` before anything runs, on every driver. One parser,
+  re-exported by `tree.ts` from `workerd/slots.ts`, which the workerd front already holds, serves them all, and `tree.ts`
+  stays out of the front's closure.
+- A call with no tree, or a tree with no tenant, joins one keyless group with no cap. A pool that is never given a
+  tenant, by an embedder or by the core on an open host, keeps first-in, first-out order exactly.
+
+### What counts against the cap
+
+- A tree is held while any job that carries its token is assigned to an executor, running or blocked in the bridge. A
+  key's count is its held trees, plus its roots that reserved a place without waiting and have not yet reached submit.
+- A job waits on its key's cap only when it has a tree with a tenant, is not `nested`, its token is not held, and its key's count is
+  at `maxRunningPerKey`. Every other job is eligible at once: a keyless job, a later frame of a tree held here, and a
+  nested frame whose root runs on another driver.
+- A frame has at most one child at a time, so a held tree has at most one running frame, and one key's running frames
+  number at most its cap. A child never waits on its own key's cap, so it cannot deadlock behind its blocked parent.
+  `nested` keeps that true when the parent runs on another scheduler (two pools behind one core), where "token held
+  here" cannot see the parent.
+- `maxRunningPerKey` is a pool option: an integer from 1 to `size`, default the larger of 1 and `size` - 1; a value
+  that is not of type number throws a `TypeError` from `createPool` and any other value a `RangeError`. At `size` the
+  cap is off and only the pick below remains. At `size` 1 the cap equals `size`, so no place is guaranteed, but the
+  pick still gives the next free place to a key that has waited longest.
+
+### The pick
+
+- When a running place and an executor are both free, the scheduler starts an eligible job of the key whose last start
+  is oldest, and the oldest eligible job within a key. A key whose record went idle keeps its last start in a bounded
+  memory (`maxQueue` + `maxWorkers` entries when finite, else 1024; only the hashed tenant and a counter). When the
+  memory is full its oldest entry is evicted and a watermark rises to that entry's last start; the watermark never
+  falls. A key with neither a record nor an entry ranks at the watermark, so once the watermark passes a held tree's last
+  start, that key beats every newcomer. Without the watermark, rotating newcomers would starve a held tree's child. Ties go to the
+  older job. A job of a key at its cap is skipped, so it blocks nothing behind it. The keyless group is one key in this
+  order.
+- A key's record (its last start and its held trees) lives while it has a queued, in-transit or assigned job, so there
+  are at most `maxQueue` + `maxWorkers` + the calls in transit. A pick scans the queue, at most `maxQueue` jobs.
+
+### What does not change
+
+- A skipped job keeps its own deadline timer and abort, and leaves the queue as `timeout` at its deadline like any
+  queued job. `maxQueue`, `maxQueuedBytes`, `maxWorkers`, `close()`, the eight event kinds and the counts are unchanged,
+  and no event names a tenant.
+- `wouldWait` and `reserve` take the call's tree. A non-empty queue no longer means a new call waits, since the queue
+  may hold only capped jobs while a place is free: a call waits when its key is at its cap, or when no place is free
+  beyond the calls in transit. The re-check at submit stays, so a wrong guess costs a copy, never a bound.
+
+### Drivers
+
+- The Node pool, and the Deno and Bun hosts that run it: everything above, in `scheduler.ts` and `node/pool.ts`.
+- The process executor (ADR 0024) shares the scheduler. `createProcessPool`, when it lands, takes `tree` on its four
+  calls and `maxRunningPerKey` as an option and passes both to the shared scheduler as `node/pool.ts` does. It throws
+  a `TypeError` for a `maxRunningPerKey` of the wrong type and a `RangeError` for one out of range, matching ADR 0024,
+  and a malformed `tree` resolves `host-error` before anything runs.
+- In process there is no queue: the runner validates `tree` and otherwise ignores it. It reports `preempts: false`, so
+  it has no untrusted path to protect.
+- workerd (ADR 0026) is unchanged. It holds the bound with S slots per tenant (2, and 4 for `anon`), one tree per slot,
+  and validates `nested` without using it, since every frame of a tree reaches the same front. The core's tree serves
+  this record and ADR 0026 W6 (#316); whichever lands first carries it.
+
+### Admission
+
+Admission (ADR 0036) bounds the calls and bytes one key holds, queued time included, and refuses past them at once. This
+bounds how many of one key's admitted trees run at once, and orders them. Both charge a composed call to its root, so
+with admission on one key holds at most `calls` frames, 8 by default, fewer than `maxWorkers`, 9: one key's deepest
+admissible tree leaves an executor for another key.
+
+### Threat model
+
+- The tree comes from the authenticated principal, so a verb, an object value or a request cannot choose it, raise its
+  key's share or mark a job `nested`; only a frame below a held root, or that root's own cold build, is nested, and
+  that tree is already counted. The option changes when a call starts, never what it may do, so no capability changes.
+- One key gains at most `maxRunningPerKey` running places. A key that waits takes the next free place before any key
+  that started more recently, so at `size` 2 a second key gets a place at once beside one busy key, and waits at most
+  one run, the wall limit (up to 30 s), behind two.
+
+### Residual risk
+
+- Newcomers can go ahead of a held tree's key until the watermark passes its last start: at most about `maxQueue` +
+  `maxWorkers` newcomer starts, plus up to `maxQueue` jobs queued before the eviction. The delay is bounded, not zero.
+- Per key, not per attacker, as for admission: an attacker with several identities, or anonymous callers beside one
+  identity, holds a place per key. Two keys fill `size` 2, and a third waits one run.
+- A cold build runs nested, outside the cap, so one key's concurrent first calls to cold components can hold every
+  place for one compile; admission still bounds how many builds a caller leads (`calls`, and the artifact bytes).
+- Not work-conserving: one key alone gets `size` - 1 places. At the default, all anonymous traffic on a host with a
+  provider, or a host that serves one caller, runs one call at a time. `size` buys the throughput back;
+  `maxRunningPerKey: size` does too on a single-tenant host, and reopens #301 there.
+- With `admission: false`, one key's composing tree holds up to depth + 1 executors, all 9 of `maxWorkers` at depth 8,
+  and other keys find a running place but no executor until it ends. The ruling covers plain calls; admission on, or
+  `maxWorkers` above 9, closes this.
+- A nested frame of a tree rooted on another scheduler never waits on the cap here, so a key's running frames here can
+  pass its cap by the trees it roots elsewhere, bounded by that scheduler's cap.
+- Capped roots stay queued longer. With `admission: false` one key can fill `maxQueue` with them and other keys' calls
+  that must wait are refused `unavailable`, as under first-in, first-out; with admission on, a key holds at most `calls`
+  queue places.
+- A cold build counts against its leader's key until it ends, past the leader's own deadline when that comes first,
+  since the build runs under the driver's limit (ADR 0022 ruling 7).
+  It is always `nested`: a same-caller child that leads a build would otherwise wait on its own parent's cap until a
+  504, and a leader's build would hold back the callers who join it.
+
+### Alternatives considered
+
+- A plain caller-key string option: puts subjects in the runner, and cannot tell a child from a root, so children wait
+  behind their own key. Lost.
+- A running cap in the core, in front of the driver: the core cannot see `size`, blocked parents or free executors, and
+  would keep a second copy of the scheduler's state on every driver. Lost.
+- Executors partitioned per key: idle places, and the set of keys is not known. Lost.
+- Counting running frames only, so a blocked parent frees its key's place: a key starts a new root whenever its parents
+  block, so its trees multiply up to `maxWorkers`, and its children wait behind its own new roots. Lost.
+- Counting every frame, blocked ones included: a child waits behind its own blocked parent until the deadline. Lost.
+- Exempting a child only by its token being held here: two schedulers behind one core can each hold a key's cap while
+  that key's children wait on the other. Lost; `nested` closes it.
+- Oldest eligible job first: keys that queued early keep every freed place from a newcomer, the #301 shape with two
+  keys. Lost.
+- A ring of keys with newcomers at the tail: a newcomer waits one run per active key, about 60 s at `size` 2 behind two
+  spinning keys, past the 45 s request deadline. Lost.
+- Shares weighted by run time: a run's length is known only after it ends, and the cap already bounds a key's share of
+  the running places. Lost.
+- Borrowing, where a lone key may take every place and a waiting key gets the next one to free: a newcomer then waits up
+  to the wall limit beside a single busy key, against the ruling's "always gets a place". Lost.
+
+### Tests
+
+Written first, slice 13. In `packages/runner/test`: the skip, first-in, first-out within a key, the pick against a
+newcomer, a nested child and a held-token child at the cap at `size` 1 and 2 (no deadlock), keyless first-in, first-out,
+a capped job's deadline, `maxQueue` with capped jobs (a free place still takes a new call, a full queue still refuses
+one that must wait), `wouldWait` per tree, `maxRunningPerKey`, and a malformed tree. In `packages/core/test`: the
+default-pool todo test in `admissionReal.test.ts` becomes a real test, with a two-key variant, and the tree on each of
+the four calls.
+
 ## Amendment, 2026-12-05
 
 On Deno and Bun the pool reports `preempts: false` until a preempting driver lands (#263), because `terminate()` leaves
@@ -475,6 +647,10 @@ Slices 5 to 9 are in ADR 0024.
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
     server) before the docs list composition there, or this record says that composition is advertised there without a
     conformance run, and why. CHANGELOG.
+13. Fair queueing per caller key (ruling 33, #301): the shared tree parser, `tree` and `maxRunningPerKey` on
+    `createPool` and the scheduler's share and pick, then the core's tree on its four calls. `createProcessPool`'s two
+    options are slice 7 (ADR 0024). It needs #248's wiring (ADR 0036) for `callerKey` and is independent of slices 5 to
+    12. CHANGELOG.
 
 ### As built, slices 1 to 4
 
@@ -529,6 +705,7 @@ ADR 0024 adds the checks that only a process has.
 | An abort at entry, in the queue, on a cold load and during the run of each of the four calls ends `timeout` within promise 1's second                                                                                                 | yes                              | yes               | per ADR 0026    |
 | Composition to depth 8, a full driver, two composes in a row, a parent lost while its child runs                                                                                                                                      | yes                              | yes               | if it composes  |
 | Byte and load ceilings under a cold start; `close` with a hung call and a queue                                                                                                                                                       | yes                              | yes               | yes             |
+| Fair queueing per caller key: the skip, first-in, first-out within a key and with no tree, the pick, a nested child at the cap, `maxQueue` with capped jobs                                                                           | yes                              | yes, with `tree`  | per ADR 0026    |
 
 ## Consequences
 
@@ -632,6 +809,11 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
 32. `correlationId`, a call option on the four driver calls that the core mints, and `Core.executorContext(id)` are
     accepted as the way an event reaches its route, owner and caller (section 5); the names are proposals (Nathan Byrd,
     2026-11-29).
+33. The scheduler runs at most `size` - 1 plain calls per caller key at once, the key being admission's (`callerKey`,
+    the anonymous bucket one key), so no one key holds every running place and at `size` 2 a second caller always gets a
+    place. Amends section 8's "the runner's ceiling stays blind to tenants" and the Threat model's "at most `size` at
+    once" (Chris Byrd, 2026-12-04; agreed by Nathan Byrd, 2026-12-09, on
+    [#301](https://github.com/restact/restact-js/issues/301)).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
 #247](https://github.com/restact/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
@@ -647,7 +829,8 @@ interim under ruling 2, and ruling 20 is under ruling 6. Ruling 21 amends accept
 settles three names. Ruling 25 answers ruling 2 and replaces ruling 19; ruling 26 amends section 6; ruling 27 amends
 section 8; rulings 28 and 29 are under ruling 25. Their text is in the amendment below and in ADR 0026. Ruling 30 amends
 section 3, ruling 31 amends section 5 (`Retry-After` only), and ruling 32 adds to section 5 and the Proposals
-table; the second amendment below has their text.
+table; the second amendment below has their text. Ruling 33 amends section 8 and the Threat model; Amendment,
+2026-12-04 has its design.
 
 ## Open questions
 
@@ -678,3 +861,6 @@ Proposed in this record and not ruled.
 | the eight event kinds                                    | section 5; slice 2            | proposed                     |
 | `executors`: `live`, `spare`, `lost`, `backingOff`       | section 5; slice 2            | proposed                     |
 | `maxQueuedBytes`: default 268,435,456, floor 16,777,216  | section 8; slice 3            | a choice                     |
+| `tree.nested`: name and member                           | Amendment, 2026-12-04         | proposed                     |
+| `maxRunningPerKey`: name, default `size` - 1             | Amendment, 2026-12-04         | proposed                     |
+| the pick: the key whose last start is oldest goes first  | Amendment, 2026-12-04         | proposed                     |

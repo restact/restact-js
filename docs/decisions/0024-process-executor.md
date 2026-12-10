@@ -530,7 +530,9 @@ implementation.
    6b the bubblewrap preset; 6c the uid preset and the helper; 6d an operator's launcher, `end` and `trustedLauncher`.
 7. The process driver over slices 2, 5 and 6: one job, versions, end, loss, attribution, the suite; measure the 128 MiB,
    a 2 MiB compile, and time to ready and CPU for each kind of job (JS run, wasm run, compile), the `gen/` hash check
-   included, and choose between spares per kind and lazy module compiles.
+   included, and choose between spares per kind and lazy module compiles. It takes `tree` on its four calls and
+   `maxRunningPerKey` on `createProcessPool` and passes both to the shared scheduler (ADR 0023, Amendment 2026-12-04);
+   a wrong-typed `maxRunningPerKey` is a `TypeError` and an out-of-range one a `RangeError`.
 8. The presets' own tests and the deployment docs (`docs/process-executor.md`, linked from the runner README,
    `SECURITY.md` and the catalogue): the container and uid recipes, a testing section, and where each preset starts,
    each cell "by reading" until CI measures it. Its gating set fails, not skips, without bubblewrap: each preset's

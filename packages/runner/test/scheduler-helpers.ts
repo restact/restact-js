@@ -7,6 +7,11 @@
 //   job:     { kind: "run", source, input, imports?, correlationId?, deadlineMs, signal?, bytes? }
 // Slice 3 adds options.maxQueuedBytes and job.bytes: a job counts `bytes` from the moment it is admitted until it is
 // handed to an executor or settles; a job that would take the total over maxQueuedBytes is refused unavailable.
+// Fair queueing per caller key (ADR 0023 amendment 2026-12-04, #301) adds, all ASSUMED the same way:
+//   options.maxRunningPerKey    integer 1..size, default max(1, size - 1)
+//   job.tree                    { token, tenant, nested? }; a job without one is in a single keyless group
+//   reserve(bytes, waits, tree?) and wouldWait(tree?) take the call's tree
+// A job is told apart by its `source`, which the fake executor records (WorkerJob has no correlation id).
 // The factory's start(slot) returns an executor or throws. An executor has
 //   ready: Promise<void>        resolves when the worker is up; never rejects (an exit before it goes to onExit)
 //   send(job)                   one job; the scheduler may call it before ready (the worker queues it)
@@ -32,7 +37,9 @@ export type Ev = {
   untrustedHead?: string;
 };
 export type Counts = { live: number; spare: number; lost: number; backingOff: number };
+export type Tree = { token: string; tenant: string; nested?: boolean };
 export type JobSpec = {
+  tree?: Tree;
   deadlineMs?: number;
   correlationId?: string;
   source?: string;
@@ -228,6 +235,7 @@ export type MakeOpts = {
   maxWorkers?: number;
   maxQueue?: number;
   maxQueuedBytes?: number; // ASSUMED: a scheduler option; absent means no byte ceiling at the scheduler
+  maxRunningPerKey?: number; // ASSUMED: the per-key running share; absent means the scheduler's default
   factory: Factory;
   clock: FakeClock;
   onEvent?: ((e: Ev) => void) | null; // null: leave the option out, so the default sink runs
@@ -246,6 +254,7 @@ export async function makeSched(o: MakeOpts) {
   };
   if (o.maxQueue !== undefined) opts.maxQueue = o.maxQueue;
   if (o.maxQueuedBytes !== undefined) opts.maxQueuedBytes = o.maxQueuedBytes;
+  if (o.maxRunningPerKey !== undefined) opts.maxRunningPerKey = o.maxRunningPerKey;
   if (o.onEvent !== null) {
     opts.onEvent = (e: Ev) => {
       events.push({ ...e, at: o.clock.now() });
@@ -264,18 +273,18 @@ export async function makeSched(o: MakeOpts) {
       signal: j.signal,
       bytes: j.bytes, // ASSUMED: a job's byte cost, counted by the scheduler while the job is queued
       reservation: j.reservation,
+      tree: j.tree,
     } as never);
     return watch(p);
   };
   return {
     s,
     submit,
-    reserve: (n: number, waits = false) =>
-      (s as unknown as { reserve(n: number, w: boolean): Reservation | undefined }).reserve(
-        n,
-        waits,
-      ),
-    wouldWait: () => (s as unknown as { wouldWait(): boolean }).wouldWait(),
+    reserve: (n: number, waits = false, tree?: Tree) =>
+      (
+        s as unknown as { reserve(n: number, w: boolean, t?: Tree): Reservation | undefined }
+      ).reserve(n, waits, tree),
+    wouldWait: (tree?: Tree) => (s as unknown as { wouldWait(t?: Tree): boolean }).wouldWait(tree),
     events,
     counts: () => ({ ...s.executors }) as Counts,
     close: () => s.close(),
@@ -302,3 +311,32 @@ export async function finish(t: { close(): Promise<void> }, clock: FakeClock) {
 }
 
 export const kinds = (evs: { kind: string }[]) => evs.map((e) => e.kind);
+
+// A fake factory that also logs which job each executor was handed, in the order the scheduler started them. A job is
+// named by its source, so a test says submit({ source: "a1" }) and reads starts() back.
+export function tracedFactory(o: FactoryOpts = {}) {
+  const f = fakeFactory(o);
+  const log: string[] = [];
+  const start = f.start.bind(f);
+  f.start = (slot: number) => {
+    const e = start(slot);
+    const send = e.send.bind(e);
+    e.send = (job: unknown) => {
+      log.push((job as { source: string }).source);
+      send(job);
+    };
+    return e;
+  };
+  return {
+    f,
+    starts: () => [...log],
+    // The executor that holds the named job now.
+    execOf(name: string) {
+      const e = f.execs.find(
+        (x) => x.busy && (x.sent.at(-1) as { source: string }).source === name,
+      );
+      assert.ok(e, "no executor holds " + name + "; started: " + log.join(","));
+      return e;
+    },
+  };
+}

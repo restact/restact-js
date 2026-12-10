@@ -9,6 +9,9 @@ import { adm } from "./admission.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
+// The rig knows alice, bob and carol by name; any other subject is passed as the JSON the rig's provider reads.
+const who = (sub: string) => JSON.stringify({ sub });
+
 describe("admission on the real pool", () => {
   it("twelve concurrent anonymous spinning calls on a pool sized for them: eight run, four are 429 quota, and an identified caller still gets an executor (#301)", async () => {
     // Flat calls run `size` at a time (the default is 2); `maxWorkers` only lets a composing tree's blocked parents
@@ -22,7 +25,11 @@ describe("admission on the real pool", () => {
       // The refused four answer at once; the admitted eight spin until their wall.
       await new Promise((f) => setTimeout(f, 1500));
       const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
-      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      assert.equal(
+        alice.status,
+        200,
+        `an identified caller still gets an executor: ${alice.status}`,
+      );
       assert.equal(await alice.text(), "up");
       const answers = await Promise.all(spins);
       const refused = answers.filter((x) => x.status === 429);
@@ -38,19 +45,69 @@ describe("admission on the real pool", () => {
     }
   });
 
-  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", {
-    todo: "open: the default size of 2 lets two calls hold the pool, and admission's shares do not bound them; closing it needs fair queueing per caller in the scheduler or a larger default size",
-  }, async () => {
+  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", async () => {
+    // Both spins are one key, so the second place is alice's; she answers while both spins are still running.
     const pool = await makePool();
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
       await put(r, "up:v", { src: verb("return 'up'") });
-      const spins = [0, 1].map(() => r.call("POST", "/spin:v", { as: "mallory", body: "x" }));
+      const ends: number[] = [];
+      const spins = [0, 1].map(() =>
+        r
+          .call("POST", "/spin:v", { as: who("mallory"), body: "x" })
+          .finally(() => ends.push(performance.now())),
+      );
       await new Promise((f) => setTimeout(f, 500));
       const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
-      assert.equal(alice.status, 200, "an identified caller still gets an executor");
+      assert.equal(
+        alice.status,
+        200,
+        `an identified caller still gets an executor: ${alice.status}`,
+      );
+      // A first-in first-out queue answers her only after a spin's wall; a key's share leaves her a place at once.
+      assert.equal(ends.length, 0, "alice was answered while neither spin had ended");
       await Promise.all(spins);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("two callers each sending two spinning calls at the default pool size: an identified caller is served ahead of their queued second spins (#301)", async () => {
+    // One place per key: mallory and eve each run one spin (2 s wall) and queue a second (5 s wall, counted from its
+    // request). First-in first-out serves alice only when the second spins end near 5 s; the key order serves her
+    // when the first spins free their places near 2 s.
+    const pool = await makePool();
+    try {
+      const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
+      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
+      await put(r, "slow:v", { src: verb("while (true) {}"), query: "wall_ms=5000" });
+      // A long wall of its own: a wall counts from the request, so a slow respawn of the two killed spins under load
+      // would time alice out while she waits, and the order assertion below is the only proof wanted.
+      await put(r, "up:v", { src: verb("return 'up'"), query: "wall_ms=20000" });
+      const ends: Record<string, number> = {};
+      const spin = (route: string, as: string) =>
+        r
+          .call("POST", `/${route}`, { as: who(as), body: "x" })
+          .finally(() => (ends[`${route}/${as}`] = performance.now()));
+      const spins = [spin("spin:v", "mallory"), spin("spin:v", "eve")];
+      // The 2 s spins are in the pool before the 5 s ones queue, so the queued ones are older than alice's call.
+      await new Promise((f) => setTimeout(f, 150));
+      spins.push(spin("slow:v", "mallory"), spin("slow:v", "eve"));
+      await new Promise((f) => setTimeout(f, 150));
+      const alice = await r.call("POST", "/up:v", { as: "alice", body: "x" });
+      const aliceEnd = performance.now();
+      assert.equal(
+        alice.status,
+        200,
+        `an identified caller still gets an executor: ${alice.status}`,
+      );
+      await Promise.all(spins);
+      const firstSlow = Math.min(ends["slow:v/mallory"] as number, ends["slow:v/eve"] as number);
+      assert.ok(
+        aliceEnd < firstSlow,
+        "alice was answered before the first queued 5 s spin ended: first-in first-out would serve them first",
+      );
     } finally {
       await pool.close();
     }

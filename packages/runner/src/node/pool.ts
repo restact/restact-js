@@ -23,6 +23,7 @@ import {
 } from "../scheduler.ts";
 import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
+import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
 import { nodeSource } from "./source.ts";
@@ -37,6 +38,10 @@ export type PoolOptions = {
   // default 268,435,456. A call counts its input, its component or artifact and twice its source length. A call over
   // it, or over maxQueue, is unavailable.
   maxQueuedBytes?: number;
+  // Most trees of one tenant (a call's `tree.tenant`) that hold a worker at once: an integer from 1 to `size`, else a
+  // RangeError. Default size - 1, at least 1, so a second tenant's call always finds a place; `size` turns the share off.
+  // A free place goes to the tenant whose last call started longest ago. Calls with no `tree` are one group with no share.
+  maxRunningPerKey?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
   // Lowers the runner's per-call tick cap in every worker (see RunnerOptions).
@@ -52,7 +57,7 @@ export type PoolImports = SchedulerImports;
 export type Pool = {
   validate(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: Tree },
   ): ReturnType<Runner["validate"]>;
   invoke(
     source: string,
@@ -66,6 +71,8 @@ export type Pool = {
       signal?: AbortSignal; // #240
       // Names the call in the pool's events: 1 to 128 printable ASCII characters, else the call is host-error.
       correlationId?: string;
+      // See CallOptions; the pool counts it against its tenant's share and never sends it to a worker.
+      tree?: Tree;
     },
   ): Promise<Outcome<Uint8Array>>;
   // A fresh frozen snapshot of the executors' counts.
@@ -83,12 +90,15 @@ export type WasmJob = SchedulerWasmJob;
 export type PoolWasmVerbs = Omit<WasmVerbs, "invoke" | "compile"> & {
   compile(
     component: Uint8Array,
-    opts: Parameters<WasmVerbs["compile"]>[1] & { correlationId?: string },
+    opts: Parameters<WasmVerbs["compile"]>[1] & { correlationId?: string; tree?: Tree },
   ): ReturnType<WasmVerbs["compile"]>;
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,
-    opts: Omit<WasmCall, "imports"> & { imports?: PoolImports; correlationId?: string },
+    opts: Omit<WasmCall, "imports"> & {
+      imports?: PoolImports;
+      correlationId?: string;
+    },
   ): Promise<Outcome<Uint8Array>>;
 };
 
@@ -124,6 +134,14 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
+  const maxRunningPerKey = opts.maxRunningPerKey; // read once
+  if (maxRunningPerKey !== undefined && typeof maxRunningPerKey !== "number")
+    throw new TypeError("maxRunningPerKey must be a number");
+  if (
+    maxRunningPerKey !== undefined &&
+    (!Number.isInteger(maxRunningPerKey) || maxRunningPerKey < 1 || maxRunningPerKey > size)
+  )
+    throw new RangeError("maxRunningPerKey must be an integer from 1 to size");
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
@@ -183,6 +201,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     maxWorkers,
     maxQueue,
     maxQueuedBytes,
+    maxRunningPerKey,
     onEvent,
     onLog: opts.onLog,
   });
@@ -201,6 +220,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       wasm,
       signal,
       correlationId,
+      tree,
     }: {
       onLog?: (e: LogEntry) => void;
       http?: boolean;
@@ -213,6 +233,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       };
       signal?: AbortSignal;
       correlationId?: string;
+      tree?: Tree; // already parsed
     } = {},
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
@@ -240,11 +261,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
     const waits =
       modulesReady === undefined ||
       (wasm !== undefined && !builtReady.has(wasm.build)) ||
-      sched.wouldWait();
+      sched.wouldWait(tree);
     const wasmBytes = wasm?.bytes.byteLength ?? 0; // read once
     const reservation = sched.reserve(
       (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
       waits,
+      tree,
     );
     if (!reservation) {
       startLoads(wasm?.build);
@@ -306,6 +328,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         reservation,
         imports,
         correlationId,
+        tree,
         deadlineMs: Math.max(0, deadlineAt - performance.now()),
         signal,
         onLog,
@@ -339,6 +362,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
         if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
         const bad = badCorrelation(correlationId);
         if (bad) return bad;
+        const tree = parseTree(o.tree);
+        if (tree === null) return badTree();
         if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
         // The cap comes first: nothing over it is fetched or compiled (H12).
         try {
@@ -357,6 +382,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           },
           signal,
           correlationId,
+          tree,
         });
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
@@ -380,10 +406,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
           signal,
           correlationId,
         } = o;
+        const tree = parseTree(o.tree);
         const badCall = checkCallOptions(input, ms, onLog, signal);
         if (badCall) return badCall;
         const bad = badCorrelation(correlationId);
         if (bad) return bad;
+        if (tree === null) return badTree();
         if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
         if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
         // The header is checked before anything loads: a refused one fetches no module (H11).
@@ -407,6 +435,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           },
           signal,
           correlationId,
+          tree,
         });
         // Copied by submit; see compile.
         artifact = input = undefined as unknown as Uint8Array;
@@ -429,13 +458,16 @@ export function createPool(opts: PoolOptions = {}): Pool {
     validate: async (source, o) => {
       const signal = o?.signal; // read once
       const correlationId = o?.correlationId;
+      const tree = parseTree(o?.tree);
       if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
       const bad = badCorrelation(correlationId);
       if (bad) return bad;
+      if (tree === null) return badTree();
       try {
         const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, {
           signal,
           correlationId,
+          tree,
         });
         return r.ok ? { ok: true, value: undefined } : r;
       } catch {
@@ -450,10 +482,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const http = o?.http === true;
         const signal = o?.signal;
         const correlationId = o?.correlationId;
+        const tree = parseTree(o?.tree);
         const badCall = checkCallOptions(input, ms, onLog, signal);
         if (badCall) return badCall;
         const bad = badCorrelation(correlationId);
         if (bad) return bad;
+        if (tree === null) return badTree();
         const heapBytes = o?.heapBytes; // read once; checked in submit, after the size caps, as in process
         const pending = submit("run", source, input as Uint8Array, imports, ms, {
           onLog,
@@ -461,6 +495,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           heapBytes,
           signal,
           correlationId,
+          tree,
         });
         // Copied by submit; the caller's reference ends with the hand-over, not with the call.
         input = undefined as unknown as typeof input;

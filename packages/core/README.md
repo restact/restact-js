@@ -177,14 +177,19 @@ a body with none is charged as it arrives and the read stops at the first chunk 
 limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
 `detail` is the signal. The details name no principal and no figure.
 
-**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each key that may
-run at once, plus 1. The anonymous bucket and a `w:` webhook account each count as a key on a host with a principal
-provider, and an owner that signs its own deliveries holds both its own key and one. At the defaults that is 17 for one
-identified caller beside anonymous callers, and 25 for two or for one that also receives deliveries. `maxWorkers`, or
-`maxProcesses` for the process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds
-what a caller may hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold
-every running place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A
-host with `admission: false` sizes at about 8 per concurrent tree.
+**Sizing.** The pool runs `size` calls at once (2 by default), and at most `size` - 1 of them for one caller: one
+verified caller, or every anonymous caller together. **So at the default, one caller, or all anonymous traffic together, runs one call at a time; a public host should
+raise `size`.** A call from a second caller runs beside one caller's calls, and a free place goes to the caller whose
+last call started longest ago. A cold component build runs outside the share, so a caller's concurrent first calls to
+cold verbs can hold every place for one compile. Size `size` for throughput:
+a host whose traffic is mostly one caller, or mostly anonymous, runs `size` - 1 calls at once, so it sets `size` one
+above the calls it wants to run. `maxWorkers`, or `maxProcesses` for the process executor, only lets a composing
+tree's waiting parents go beyond `size`; keep it above `calls` so one caller's deepest tree leaves an executor for
+another (the defaults, `maxWorkers` 9 against `calls` 8, do). The share is per caller, not per person: a caller with several identities, or
+anonymous callers beside an identified one, holds a place for each, and two such callers fill a default pool until
+one call ends. A host with `admission: false` keeps the share for plain calls, but one caller's composing tree can
+then hold every executor, so it sizes `maxWorkers` at about 8 per concurrent tree. On an open host (no principal provider) the calls carry no tenant and
+the pool keeps first-in, first-out order with no share.
 
 The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
 bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core
@@ -1951,6 +1956,7 @@ The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUI
 the composition tree (0 for the root), the verb's owner and the caller's subject, or `undefined` for an id the core does
 not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
 component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
+With a principal provider the same calls also carry `tree: { token, tenant, nested? }`, which tells a runner whose call it is (the tenant is a hash of the caller key, never the subject) so it can share its places between callers; a cold build runs nested under its leader's tree.
 
 ```ts
 const pool = createPool({

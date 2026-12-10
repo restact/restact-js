@@ -515,6 +515,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(identity ? { identity } : {}),
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
+    ...(provider.configured === true ? { keyed: true } : {}),
     base,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.

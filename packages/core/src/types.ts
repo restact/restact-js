@@ -1,4 +1,5 @@
 import type { AdmissionOptions } from "./admit.ts";
+import type { DriverTree } from "./callTree.ts";
 import type { ExecutorContext } from "./executors.ts";
 
 export type { ExecutorContext };
@@ -266,7 +267,13 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+    opts: {
+      recompile: boolean;
+      signal?: AbortSignal;
+      correlationId?: string;
+      // Who the call is for, so a runner can share its places between callers.
+      tree?: DriverTree;
+    },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -291,6 +298,7 @@ export type WasmVerbDriver = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
+      tree?: DriverTree;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -310,7 +318,7 @@ export type VerbRunner = {
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: DriverTree },
   ): Promise<{ ok: true } | { ok: false; error: DriverError }>;
   invoke(
     source: string,
@@ -328,6 +336,7 @@ export type VerbRunner = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
+      tree?: DriverTree;
     },
   ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
 };

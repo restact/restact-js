@@ -52,6 +52,7 @@ import {
   type Place,
   suspendable,
 } from "./suspend.ts";
+import { checkTree, type Tree } from "./tree.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
 
@@ -114,6 +115,10 @@ export type CallOptions = {
   signal?: AbortSignal;
   // Names the call in a pool's events; accepted and ignored in process.
   correlationId?: string;
+  // The call's place in a tree of composed calls and the tenant it is charged to (ADR 0026, ADR 0023 amendment
+  // 2026-12-04). A pool shares its places between tenants by it; the in-process runner checks it and ignores it. A
+  // malformed one is host-error.
+  tree?: Tree;
   // Lowers this call's QuickJS heap below the runner's 24 MiB (restactd ADR-0171): an integer of at least 1 MiB, else
   // the call is host-error. Omitted, or at or above 24 MiB, the call gets the 24 MiB heap.
   heapBytes?: number;
@@ -136,7 +141,7 @@ export class RunnerNotReadyError extends Error {
 export type Runner = {
   validate(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: Tree },
   ): Promise<Outcome<void>>;
   // `imports` may return promises where `asyncImports` is true; on the synchronous build a promise is host-error.
   invoke(source: string, input: Uint8Array, opts: AsyncCallOptions): Promise<Outcome<Uint8Array>>;
@@ -429,6 +434,8 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     if (typeof source !== "string") return badSource;
     const signal = o?.signal;
     if (notSignal(signal)) return badSignal;
+    const badTree = checkTree(o?.tree);
+    if (badTree) return badTree;
     const frame = () => encodeFrame(FRAME_VALIDATE, encodeSource(source));
     const r = jspi
       ? await runAsync(frame, undefined, Number.POSITIVE_INFINITY, undefined, signal, false)
@@ -444,7 +451,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     const signal = o?.signal;
     const mode = o?.http === true ? FRAME_HTTP : FRAME_RUN;
     const heapBytes = o?.heapBytes;
-    const bad = checkCallOptions(input, deadlineMs, sink, signal);
+    const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(o?.tree);
     if (bad) return bad;
     return {
       frame: () => {

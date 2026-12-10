@@ -18,11 +18,11 @@
 // that. Its line does not start with FAIL.
 // How a leak shows. Deno denies a script the read of /proc/self (even with --allow-read=/proc/self/task), so the
 // process's threads cannot be counted there; on Bun the count after close is the same as before. So a leak is read
-// from CPU against the second before the case (base), where one loud idle second followed by two quiet ones is a
-// burst, not a leak; from executors.lost (Bun); and for the hung import, which uses no CPU, from memory growth (2 MiB
-// on Bun, 0 on Node and Deno). Two spinning threads fill a 2 vCPU runner, so on Deno the spinning cases of 4 run one
-// per process (an argument names the case), where no earlier leak holds a core. On Bun the slot-lost log comes from
-// the contract's own wasm loop and from the smoke's wasm loop and prototype-chain loop (a warning only).
+// from CPU against the second before the case (base), from executors.lost (Bun), and for the hung import, which
+// uses no CPU, from memory growth (2 MiB on Bun, 0 on Node and Deno). Two spinning threads fill a 2 vCPU
+// runner, so on Deno the spinning cases of 4 run one per process (an argument names the case), where no earlier
+// leak holds a core. On Bun the slot-lost log comes from the contract's own wasm loop and from the smoke's wasm loop
+// and prototype-chain loop (a warning only).
 import { readFile } from "node:fs/promises";
 import { runContract } from "../../src/contract/index.ts";
 import { createPool } from "../../src/node/index.ts";
@@ -116,15 +116,15 @@ export async function poolSmoke(only?: string): Promise<string[]> {
   };
   // 1.5 s after the kill the runner's own limits have ended the call: nothing counted lost and the process is idle.
   // `base` is the CPU over one second before the case, so a thread an earlier case left spinning is not counted.
-  // A spinning thread uses CPU in every second; work the runtime put off (a GC, a compile, page reclaim on a loaded
-  // machine) lands in one. So a loud second is forgiven when the two after it are quiet.
+  // A spinner (continuous or short-period) is loud in every second; a one-off burst is not, so one loud second passes
+  // when the two after it are quiet.
   const idle = async (pool: Pool, base = 0, settle = 1_500): Promise<Result> => {
     await sleep(settle);
     const quiet = (ms: number) => ms < base + 200;
     const first = await cpuOver(1_000);
     const after = quiet(first) ? [] : [await cpuOver(1_000), await cpuOver(1_000)];
     return [
-      pool.executors.lost === 0 && after.every(quiet),
+      pool.executors.lost === 0 && (quiet(first) || after.every(quiet)),
       { executors: pool.executors, cpuMs: [first, ...after], base },
     ];
   };

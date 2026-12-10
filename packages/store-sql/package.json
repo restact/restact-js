@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "description": "Object, verb and artifact stores for @restact/core that keep their data in SQLite, Postgres or Cloudflare D1.",
   "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

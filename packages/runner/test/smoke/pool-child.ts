@@ -74,9 +74,18 @@ export async function childPoolSmoke(): Promise<string[]> {
   {
     const pool = createPool({ size: 2, maxWorkers: 3 });
     const stop = new AbortController();
-    const busy = pool
-      .invoke(heldVerb, enc.encode(""), { deadlineMs: 60_000, imports: hold, signal: stop.signal })
-      .catch(() => {});
+    // Two held calls: a pool starts a process for a call, not ahead of one.
+    const busy = Promise.all(
+      [0, 1].map(() =>
+        pool
+          .invoke(heldVerb, enc.encode(""), {
+            deadlineMs: 60_000,
+            imports: hold,
+            signal: stop.signal,
+          })
+          .catch(() => {}),
+      ),
+    );
     const seen = (await waitChildren((c) => c.length >= 2, 20_000)) ?? [];
     check(
       "the pool started its processes before close (the cell observes them)",

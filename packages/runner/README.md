@@ -110,7 +110,7 @@ A composed wasm verb runs on the fuel its own record sets (restactd's per-frame 
 whole tree's compute, and fuel only ends a frame sooner.
 
 Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
-runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool
+runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the pool
 only: in process, on Node, Deno, Bun or workerd, nothing the core controls ends an escaped verb's loop. `createCore`
 refuses an in-process runner unless the host sets `trustedVerbs: true`
 ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)).
@@ -216,7 +216,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
   `invokeSync`.
-- `preempts`: `true` on the Node pool, which terminates a worker at the deadline, `false` on the pool under Deno and Bun, where `terminate()` leaves some threads running, and `false` in process, where a pure-JS
+- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun, and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
   does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
@@ -575,8 +575,10 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | ----------------------- | -------------------------------------- | ----------------------- | -------------------------------------- | --------------------------------- |
 | Node pool               | `terminate()` at the deadline          | yes, through the bridge | yes                                    | Node 22 and 24                    |
 | Node in process         | deadline at interrupt ticks            | Node 24 and later       | yes                                    | Node 22 and 24                    |
-| Deno                    | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
-| Bun                     | deadline at interrupt ticks            | yes                     | yes                                    | smoke, known gap (#80)            |
+| Deno pool               | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke                             |
+| Deno in process         | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
+| Bun pool                | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke, known gap (#80)            |
+| Bun in process          | deadline at interrupt ticks            | yes                     | yes                                    | smoke, known gap (#80)            |
 | workerd in process      | platform CPU limit                     | yes                     | module names only                      | smoke                             |
 | workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted: #318 |
 | browser                 | deadline at interrupt ticks            | with JSPI               | yes                                    | no                                |
@@ -589,13 +591,13 @@ nested level; the in-process runner keeps every level in one thread, so a nested
 `smoke:workerd` in this package): one `validate`, one `invoke` round trip and a stack-overflow verb that must come back
 `memory-limit` with a working call after it. The Deno and Bun smokes then run the pool: its contract suite, the ways a
 verb is ended at its limit (a loop, a memory bomb, a hung import, a wasm loop) with a check that the pool serves the
-next call, and composition to depth 8, two calls in a row and a parent lost while its child runs. `terminate()` leaves
-some of those threads running on Deno and Bun (a wasm loop, a script that escapes the interrupt), which the smokes
-record as expected failures ([#487](https://github.com/restact/restact-js/issues/487)). A worker blocked in an import
-is woken to exit before it is terminated, because Deno's `terminate()` does not end a thread blocked in
-`Atomics.wait`. A lost parent is parked in the same wait while its child runs, so the wake ends it too.
-The Deno pool smoke runs its two spinning cases in processes of their own, so that earlier leaks do not fill the cores
-of a small runner. The pool is not yet a listed driver on Deno or Bun, and it reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. Apart from those leaks, Deno and workerd pass. On
+next call, and composition to depth 8, two calls in a row and a parent lost while its child runs. Each ended call is
+checked by process: the slot's pid was seen running it and is gone, and nothing but its replacement is left. The smokes
+also check the default `maxWorkers`, that `close()` and a killed host leave no process behind, and (Deno) that a host
+without `--allow-run` is told so. On Deno and Bun the pool's slots are child processes (see
+[The pool on Deno and Bun](#the-pool-on-deno-and-bun)), so a wasm loop and a script that escapes the interrupt are
+ended by the kill. A pool of threads would leave them running ([#487](https://github.com/restact/restact-js/issues/487)).
+Deno and workerd pass. On
 Bun a guest stack overflow resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after
 it works ([#80](https://github.com/restact/restact-js/issues/80)); its smoke passes only while that is the sole
 failure. The browser row has no test.
@@ -613,7 +615,7 @@ that charge nothing per call; apart from the long string, each gap between clock
 instructions at worst, about 10 ms measured on Node. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request with
 no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
-Node pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
+pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
 requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver keeps promise 2 once the hosted
 contract job passes; it is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in
 process the overrun is a native builtin call per frame (ADR 0003).
@@ -624,6 +626,45 @@ Deno needs two permissions:
   resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
 - `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
   call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files.
+
+The pool on Deno also needs `--allow-run=<the Deno binary>`, as [the next section](#the-pool-on-deno-and-bun) says.
+
+## The pool on Deno and Bun
+
+`createPool` is the same call on every runtime. On Node a slot is a worker thread. A thread cannot be ended reliably on
+Deno and Bun: `terminate()` does not stop a looping wasm module or a script that escapes the interrupt, and a thread
+blocked in an import can outlive it ([#487](https://github.com/restact/restact-js/issues/487)). There a slot is a child
+process of the same runtime, started with `process.execPath`, and the deadline ends it with `SIGKILL`. The pool starts a
+replacement, which serves the next call about 80 to 150 ms later. The pool reports `preempts: true`, so `createCore`
+takes it without `trustedVerbs`, and the contract suite passes.
+
+What differs from the thread pool:
+
+- **`maxWorkers` defaults to `min(4, cores / 2)`** (and never less than `size`), not 9, because a slot is a whole
+  process: about 54 to 70 MB idle and 140 to 380 MB once it has served calls, measured on Deno 2.9 and Bun 1.4. Raise it
+  for a deeper composition tree: a tree `n` frames deep holds `n + 1` slots at once, and a call that finds none free
+  waits until its own deadline, as it does on Node with a smaller `maxWorkers`.
+- **The first wasm call on a new slot costs 50 to 90 ms more**, since compiled modules cannot be shared between
+  processes. A replacement after a kill pays it again.
+- **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's
+  own load of the modules finishes; it cannot reach the child.
+- **Deno needs `--allow-run=<the Deno binary>`** (`Deno.execPath()`), and `createPool` throws an error that names the
+  flag when the permission is denied. Nothing else is needed beyond the permissions above: the child is started with
+  `--no-prompt`, read access to the package's own directory, `--allow-env=JCO_DEBUG` and an empty environment, so it has no
+  network, write, run or ffi access and sees none of the host's variables. Bun has no permission flags.
+- **A host that dies leaves no child behind.** Each child runs a watchdog thread that polls its parent's pid every 100 ms
+  and kills the whole process when the parent is gone, even while a verb spins the child's main thread. A child also exits
+  when its pipe closes. On Linux the child could instead ask the kernel for a death signal, but that needs another binary
+  (`setpriv`), which the least Deno permissions do not allow.
+- **The wire is one JSON object per line** on the child's stdin and stdout, with bytes as base64. The host decodes and
+  re-checks every message as it does for a thread, and a line that is not valid, or grows past 128 MiB, is a protocol
+  breach that replaces the slot. The child writes nothing else to stdout. A binary frame would cut the cost of large
+  inputs; none is used yet.
+- **Memory is bounded by the runner's own caps and by the deadline, not by the pool.** A verb that allocates outside
+  them runs until the deadline kills the process, and a process can reach several hundred MB in that time.
+
+The smokes (`pnpm smoke:deno`, `pnpm smoke:bun`) run on Linux. A slot is the same process on macOS and Windows, but the
+watchdog's parent check and the smoke's `ps` counts are untested there.
 
 ## Hosted Cloudflare
 

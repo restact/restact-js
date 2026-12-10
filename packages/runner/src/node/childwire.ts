@@ -7,6 +7,23 @@ import { Buffer } from "node:buffer";
 // host's memory.
 export const MAX_LINE_BYTES = 128 * 1024 * 1024;
 
+// Splits the child's stdin into lines. A line is joined once, when its newline arrives: a scan of the whole buffer per chunk
+// would make a 12 MiB job cost seconds.
+export function lineReader(onLine: (line: string) => void): (chunk: string) => void {
+  let parts: string[] = [];
+  return (d) => {
+    let from = 0;
+    for (let i = d.indexOf("\n"); i >= 0; i = d.indexOf("\n", from)) {
+      parts.push(d.slice(from, i));
+      const line = parts.length === 1 ? (parts[0] as string) : parts.join("");
+      parts = [];
+      from = i + 1;
+      onLine(line);
+    }
+    if (from < d.length) parts.push(d.slice(from));
+  };
+}
+
 type Holder = Record<string, unknown>;
 
 function replacer(this: Holder, key: string, value: unknown): unknown {

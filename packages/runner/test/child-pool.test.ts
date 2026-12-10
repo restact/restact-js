@@ -1,6 +1,6 @@
 // ADR 0023 section 7: the child-process slots of Deno and Bun, driven on Node through the pool's internal seam
-// (__childSlots), so the executor, the line wire and the watchdog run in the Node suite too. The Deno and Bun smokes run the
-// same driver on its own runtimes.
+// (__childSlots), so the executor, the line wire and the slot's driver run in the Node suite too. The watchdog is proved by
+// the Deno and Bun smokes (a killed host), which run the same driver on its own runtimes.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -99,6 +99,27 @@ test("a loop only a kill ends is a timeout, the process is gone, and the next ca
     const next = await pool.invoke(verb("return 'again'"), enc.encode(""), { deadlineMs: 30_000 });
     assert.ok(next.ok && dec.decode(next.value) === "again", JSON.stringify(next));
     assert.ok(children().length <= 1);
+  } finally {
+    await pool.close();
+  }
+});
+
+// The core's largest input crosses the pipe as one line. The reader's own cost is checked in child-framing.test.ts and, at a
+// one-second deadline, in the Deno and Bun smokes; this one proves the whole call on a loaded Node test run.
+test("an input at the core's cap is read whole", {
+  skip: !linux,
+}, async () => {
+  const pool = make({ maxWorkers: 1 });
+  try {
+    const warm = await pool.invoke(verb("return 'warm'"), enc.encode(""), { deadlineMs: 30_000 });
+    assert.ok(warm.ok);
+    const o = await pool.invoke(
+      verb("return String(input.length)"),
+      new Uint8Array(12 * 1024 * 1024),
+      { deadlineMs: 10_000 },
+    );
+    assert.ok(o.ok, JSON.stringify(o));
+    assert.equal(dec.decode(o.value), String(12 * 1024 * 1024));
   } finally {
     await pool.close();
   }

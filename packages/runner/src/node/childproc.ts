@@ -4,6 +4,7 @@
 // thread pool's.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
@@ -18,19 +19,39 @@ export type ChildConfig = { memoryCeiling: number; maxTicks: number | undefined 
 const isDeno = (): boolean => (globalThis as { Deno?: unknown }).Deno !== undefined;
 
 // The command that starts a slot. Deno gets the least it needs: the package's files and the one variable the runner reads,
-// and no network, write, run or ffi. Bun has no permission flags.
+// and no network, write, run or ffi. --no-config keeps a deno.json above the package (import map, lock, unstable flags)
+// from reaching the child, which looks upward from the package's directory. Bun has no permission flags.
 export function childCommand(cfg: ChildConfig): [string, string[]] {
   const arg = JSON.stringify({ ...cfg, ppid: process.pid });
   return isDeno()
     ? [
         process.execPath,
-        ["run", "--no-prompt", `--allow-read=${root}`, "--allow-env=JCO_DEBUG", entry, arg],
+        [
+          "run",
+          "--no-prompt",
+          "--no-config",
+          "--no-lock",
+          "--no-remote",
+          `--allow-read=${root}`,
+          "--allow-env=JCO_DEBUG",
+          entry,
+          arg,
+        ],
       ]
     : [process.execPath, [entry, arg]];
 }
 
+// In a `deno compile` or `bun build --compile` executable process.execPath is the application, not a runtime, and the
+// package's files are not on disk, so a slot would start a second copy of the host with the slot's arguments.
+export function checkChildSupport(file: string = entry): void {
+  if (!existsSync(file))
+    throw new Error(
+      `createPool starts its slots from the runner package's files, which are not on disk at ${file}; a compiled executable (deno compile, bun build --compile) is not supported`,
+    );
+}
+
 // What the executor needs of a process, so Deno's own spawn and node:child_process sit behind one shape.
-type Proc = {
+export type Proc = {
   write(line: string): void;
   kill(): void; // SIGKILL, and the end of the pipes
   onData(cb: (chunk: Uint8Array) => void): void;
@@ -150,14 +171,15 @@ export function createChildFactory(cfg: ChildConfig): ExecutorFactory {
   return {
     start(): Executor {
       const [file, args] = childCommand(cfg);
-      // The host's own environment (secrets among it) is not inherited. cwd is the package, not the host's directory, so a
-      // config file there cannot change how the child starts.
+      // The host's own environment (secrets among it) is not inherited, and cwd is the package, not the host's directory.
+      // Deno's config lookup is switched off by flag, since it searches upward from the package.
       return child(isDeno() ? spawnDeno(file, args) : spawnNode(file, args));
     },
   };
 }
 
-function child(proc: Proc): Executor {
+// Exported for the framing tests, which drive it with a fake process.
+export function child(proc: Proc): Executor {
   let onMsg: ((m: unknown) => void) | undefined;
   let onExit: ((e: ExecutorExit) => void) | undefined;
   let up!: () => void;

@@ -49,24 +49,39 @@ export async function childPoolSmoke(): Promise<string[]> {
     return peak;
   };
 
-  // The default is a memory number on these runtimes (a slot is a whole process): min(4, cores / 2), and never fewer
-  // than the pool's size of 2.
-  const cores = navigator.hardwareConcurrency;
-  const wantDefault = Math.max(2, Math.min(4, Math.floor(cores / 2)));
+  // The default is the thread pool's 9, so a depth-8 composition tree fits.
   {
     const pool = createPool({});
     const peak = await fleet(pool, 12);
-    check(
-      `the default maxWorkers is min(4, cores / 2): ${wantDefault} processes of ${cores} cores`,
-      peak === wantDefault,
-      { peak, wantDefault, cores },
-    );
+    check("the default maxWorkers is 9 processes, as on Node", peak === 9, { peak });
     await pool.close();
   }
   {
     const pool = createPool({ size: 1, maxWorkers: 3 });
     const peak = await fleet(pool, 8);
     check("an explicit maxWorkers still sets the number of processes", peak === 3, { peak });
+    await pool.close();
+  }
+
+  // The largest input the core accepts, read by the child inside a one-second deadline: a read that rescans its buffer
+  // per chunk costs seconds there.
+  {
+    const pool = createPool({ size: 1, maxWorkers: 1 });
+    const warm = await pool.invoke("function invoke(i) { return 'w'; }", enc.encode(""), {
+      deadlineMs: 30_000,
+    });
+    const t = Date.now();
+    const o = await pool.invoke(
+      "function invoke(i) { return String(i.length); }",
+      new Uint8Array(12 * 1024 * 1024),
+      { deadlineMs: 1_000 },
+    );
+    const text = o.ok ? new TextDecoder().decode(o.value) : undefined;
+    check(
+      "a 12 MiB input is read inside a one-second deadline",
+      warm.ok && o.ok && text === String(12 * 1024 * 1024),
+      { warm, o, ms: Date.now() - t },
+    );
     await pool.close();
   }
 
@@ -79,7 +94,7 @@ export async function childPoolSmoke(): Promise<string[]> {
       [0, 1].map(() =>
         pool
           .invoke(heldVerb, enc.encode(""), {
-            deadlineMs: 60_000,
+            deadlineMs: 10_000,
             imports: hold,
             signal: stop.signal,
           })

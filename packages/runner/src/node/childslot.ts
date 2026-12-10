@@ -8,7 +8,7 @@ import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WorkerJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
-import { decode, encode } from "./childwire.ts";
+import { decode, encode, lineReader } from "./childwire.ts";
 import { nodeSource } from "./source.ts";
 
 type Config = { memoryCeiling: number; maxTicks?: number; ppid: number };
@@ -139,15 +139,7 @@ function onLine(line: string): void {
     });
 }
 
-let buf = "";
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", (d: string) => {
-  buf += d;
-  for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
-    const line = buf.slice(0, i);
-    buf = buf.slice(i + 1);
-    onLine(line);
-  }
-});
+process.stdin.on("data", lineReader(onLine));
 // The host went away, or closed the pipe.
 process.stdin.on("end", () => process.exit(0));

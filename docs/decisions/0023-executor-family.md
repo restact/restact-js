@@ -235,7 +235,7 @@ that comment.
 The pool is the driver: `createPool` is the same call on Deno 2.9.7 and Bun 1.4.4 as on Node. It is the only planned
 driver on Deno and Bun (ruling 6). A Web Worker driver is no fallback, since its `terminate()` does not stop a looping
 wasm module either (below), so there a slot is a child process of the host's own runtime, not a thread (the amendment of
-2026-12-10 below). The pool reports `preempts: true` there, `createCore` takes it without `trustedVerbs`, and, with
+2026-12-09 below). The pool reports `preempts: true` there, `createCore` takes it without `trustedVerbs`, and, with
 `asyncImports` also `true`, it composes (`grants.ts`).
 
 Before that amendment the pool ran worker threads on Deno and Bun and reported `preempts: false`. Each case below ended
@@ -327,7 +327,7 @@ seam is not exported.
 | Driver                                                   | Runtimes              | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
 | -------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | In process                                               | all                   | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
-| Pool                                                     | Node, Deno, Bun       | yes: a thread on Node, a killed child process on Deno and Bun                                                            | no                                                                                                | no                                                                                                                                                                  |
+| Pool                                                     | Node, Deno, Bun       | yes: a thread on Node, a killed child process on Deno and Bun (Deno needs `--allow-run=<the Deno binary>`)               | no                                                                                                | no                                                                                                                                                                  |
 | Process executor, bubblewrap preset                      | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
 | Process executor, uid preset                             | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
 | Process executor, an operator's argv (`trustedLauncher`) | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
@@ -615,9 +615,9 @@ On Deno and Bun the pool reports `preempts: false` until a preempting driver lan
 the spins of #487 running. `createCore` then accepts it there only with ADR 0019's `trustedVerbs: true`, and it does
 not compose. For those runtimes this amends ruling 6's "the thread pool stays accepted with no opt-out", and slice
 12's "`createCore` without `trustedVerbs`" and its composition there. Pending the maintainers' approval (#524). The
-amendment of 2026-12-10 below ends it for the pool.
+amendment of 2026-12-09 below ends it for the pool.
 
-## Amendment, 2026-12-10
+## Amendment, 2026-12-09
 
 On Deno and Bun the pool's slots are child processes (#263, option B). The thread pool and its contract suite are the
 template, and the change claims only the pool's row in the Runtimes table.
@@ -639,13 +639,17 @@ template, and the change claims only the pool's row in the Runtimes table.
   The child also exits when its stdin closes. A death signal from the kernel (`setpriv --pdeathsig`) is not used: it
   needs another binary, which the least Deno permissions do not allow.
 - **Deno permissions.** The host needs `--allow-run=<the Deno binary>`, and with the permission denied `createPool` throws
-  an error naming that flag. The child runs with `--no-prompt`, read access to the runner package only,
-  `--allow-env=JCO_DEBUG` and an empty environment. The host spawns through `Deno.Command`, since
+  an error naming that flag. That grant lets the host's own code run `deno run -A`, so the host's Deno sandbox no longer
+  confines it. The child runs with `--no-prompt`, `--no-config`, `--no-lock`, `--no-remote`, read access to the runner
+  package only, `--allow-env=JCO_DEBUG` and an empty environment; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
   `node:child_process` reads `NODE_V8_COVERAGE` on every spawn. Bun has no flags.
-- **Default size.** `maxWorkers` defaults to `min(4, cores / 2)` on Deno and Bun (never below `size`), since a slot is
-  54 to 70 MB idle and 140 to 380 MB used. It stays 9 on Node. A composition tree `n` frames deep holds `n + 1` slots,
-  so a tree deeper than `maxWorkers - 1` waits for a slot its own ancestors hold until its deadline: the default there
-  covers depth 3, where Node's covers 8.
+- **Default size.** `maxWorkers` is 9 on Deno and Bun, as on Node (never below `size`), so depth 8 fits. A slot is 54 to
+  70 MB idle and 140 to 380 MB used, and a process starts only for a call that needs one. A composition tree `n` frames
+  deep holds `n + 1` slots, so a tree deeper than `maxWorkers - 1` waits for a slot its own ancestors hold until its
+  deadline. Concurrency has the same limit: concurrent composing calls can fill the pool with parents, and then every
+  one ends as `timeout` (nine calls that compose once, at the default). The scheduler does this on Node too.
+- **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
+  `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary
   frame. The smokes run on Linux only. A custom `wasm` source on the pool does not reach the child, which loads the
   package's own `gen/` files.
@@ -745,6 +749,13 @@ ADR 0024 adds the checks that only a process has.
 | Composition to depth 8, a full driver, two composes in a row, a parent lost while its child runs                                                                                                                                      | yes                              | yes               | if it composes  |
 | Byte and load ceilings under a cold start; `close` with a hung call and a queue                                                                                                                                                       | yes                              | yes               | yes             |
 | Fair queueing per caller key: the skip, first-in, first-out within a key and with no tree, the pick, a nested child at the cap, `maxQueue` with capped jobs                                                                           | yes                              | yes, with `tree`  | per ADR 0026    |
+
+Child-process slots (Deno and Bun) run the Threads column's checks with `SIGKILL` as the end, in the Deno and Bun smokes
+(`pnpm smoke:deno`, `pnpm smoke:bun`): the contract suite, a runaway killed with its pid gone and the next call served,
+`close` and a killed host leaving no child, the default and explicit `maxWorkers`, and a 12 MiB input inside a one-second
+deadline. The framing checks (a line over the cap, a line that is not JSON, a frame split across chunks, a first message
+that is not a ready, a frame after `end()`, a large frame) run in the Node suite against a fake process, and the same
+driver runs there through the pool's internal seam. Deno's missing `--allow-run` is Deno-only.
 
 ## Consequences
 

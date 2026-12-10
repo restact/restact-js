@@ -1,6 +1,7 @@
-// The Node worker pool (ADR 0003): modules compiled once on the main thread, one in-process driver per worker
-// thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate(). The
-// queue, the slots, the backoff and the events are the scheduler's; this file keeps the options and the four calls.
+// The worker pool (ADR 0003, ADR 0023 section 7): modules compiled once on the main thread, one in-process driver per
+// slot, imports run on the main thread through a blocking bridge, and the deadline enforced by ending the slot (terminate()
+// on a Node thread, SIGKILL on a Deno or Bun child process). The queue, the slots, the backoff and the events are the
+// scheduler's; this file keeps the options and the four calls.
 import { pin, wasmCompiler, wasmRunner } from "../../gen/integrity.js";
 import type { ExecutorCounts, ExecutorEvent } from "../events.ts";
 import { heapCapToSend, MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
@@ -26,7 +27,7 @@ import type { LogEntry } from "../stubs.ts";
 import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
-import { createChildFactory } from "./childproc.ts";
+import { checkChildSupport, createChildFactory } from "./childproc.ts";
 import { nodeSource } from "./source.ts";
 import { createThreadFactory } from "./thread.ts";
 
@@ -155,10 +156,6 @@ function checkDenoRun(): void {
     );
 }
 
-// A slot there is a whole process: min(4, cores / 2) of them, never fewer than the pool's size.
-const childDefaultWorkers = (): number =>
-  Math.min(4, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 2) / 2));
-
 export function createPool(opts: PoolOptions = {}): Pool {
   // Read once: a getter must not change between the check and the use.
   const maxTicks = opts.maxTicks;
@@ -170,11 +167,14 @@ export function createPool(opts: PoolOptions = {}): Pool {
   // The seam makes Node start child-process slots too, so the driver is tested where the Deno and Bun one runs.
   const children =
     usesChildProcesses() || (opts as { __childSlots?: unknown }).__childSlots === true;
-  if (children) checkDenoRun();
+  if (children) {
+    checkChildSupport();
+    checkDenoRun();
+  }
   const size = Math.max(1, opts.size ?? 2);
-  // Thread pool: depth 8 + 1, so one deepest composition tree fits. A deeper tree than maxWorkers - 1 stalls until its
-  // deadline, as every call does that waits for a slot its own ancestors hold.
-  const maxWorkers = Math.max(opts.maxWorkers ?? (children ? childDefaultWorkers() : 9), size, 1);
+  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A deeper tree than maxWorkers - 1
+  // stalls until its deadline, as every call does that waits for a slot its own ancestors hold.
+  const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
   const maxRunningPerKey = opts.maxRunningPerKey; // read once

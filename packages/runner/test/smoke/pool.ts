@@ -220,7 +220,7 @@ export async function poolSmoke(): Promise<string[]> {
 
   // 4. Composition at depth 8 needs nine slots at once (each parent holds its own while its child runs).
   {
-    const kp = make({ maxWorkers: 9 });
+    const kp = make({});
     const text = (o: { ok: boolean; value?: Uint8Array }) =>
       o.ok && o.value ? dec.decode(o.value) : o;
     const seen: number[] = [];

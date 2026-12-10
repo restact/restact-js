@@ -640,18 +640,29 @@ takes it without `trustedVerbs`, and the contract suite passes.
 
 What differs from the thread pool:
 
-- **`maxWorkers` defaults to `min(4, cores / 2)`** (and never less than `size`), not 9, because a slot is a whole
-  process: about 54 to 70 MB idle and 140 to 380 MB once it has served calls, measured on Deno 2.9 and Bun 1.4. Raise it
-  for a deeper composition tree: a tree `n` frames deep holds `n + 1` slots at once, and a call that finds none free
-  waits until its own deadline, as it does on Node with a smaller `maxWorkers`.
+- **`maxWorkers` defaults to 9**, as on Node, so a composition tree of depth 8 fits. A slot is a whole process, about 54
+  to 70 MB idle and 140 to 380 MB once it has served calls (measured on Deno 2.9 and Bun 1.4), and a process starts only
+  for a call that needs one, so that memory is paid under real concurrency. Lower `maxWorkers` on a small host.
+- **Composition has a concurrency limit as well as a depth limit.** Each frame holds its slot while its children run, so
+  a tree `n` frames deep holds `n + 1` slots, and a call that finds none free waits until its own deadline. When
+  concurrent calls that compose fill the pool with parents, none of their children can start and every one ends as
+  `timeout`: with the default of 9, nine concurrent calls that each compose once do. The scheduler does this on Node
+  too; it is not particular to child processes.
 - **The first wasm call on a new slot costs 50 to 90 ms more**, since compiled modules cannot be shared between
   processes. A replacement after a kill pays it again.
 - **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's
   own load of the modules finishes; it cannot reach the child.
 - **Deno needs `--allow-run=<the Deno binary>`** (`Deno.execPath()`), and `createPool` throws an error that names the
-  flag when the permission is denied. Nothing else is needed beyond the permissions above: the child is started with
-  `--no-prompt`, read access to the package's own directory, `--allow-env=JCO_DEBUG` and an empty environment, so it has no
-  network, write, run or ffi access and sees none of the host's variables. Bun has no permission flags.
+  flag when the permission is denied. Granting it lets any code in the host run `deno run -A`, which is Deno's own
+  warning about `--allow-run`: the host's Deno sandbox no longer confines the host itself, so grant it only to a host
+  whose own code you trust. Nothing else is needed beyond the permissions above. The child is started with
+  `--no-prompt`, `--no-config` (a `deno.json` above the package does not apply), `--no-lock`, `--no-remote`, read access to
+  the package's own directory, `--allow-env=JCO_DEBUG` and an empty environment, so it has no network, write, run or ffi
+  access and sees none of the host's variables. It does inherit the host's open file descriptors (Deno passes them on;
+  Node and Bun close them), which is no more than the in-process runner has. Bun has no permission flags.
+- **A compiled executable is not supported.** Under `deno compile` or `bun build --compile`, `process.execPath` is the
+  application itself and the package's files are not on disk, so `createPool` throws an error that says so instead of
+  starting a second copy of the host for every slot.
 - **A host that dies leaves no child behind.** Each child runs a watchdog thread that polls its parent's pid every 100 ms
   and kills the whole process when the parent is gone, even while a verb spins the child's main thread. A child also exits
   when its pipe closes. On Linux the child could instead ask the kernel for a death signal, but that needs another binary

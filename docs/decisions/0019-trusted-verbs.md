@@ -45,7 +45,8 @@ With a writable store, `trustedVerbs: true` also says that everyone policy lets 
 
 ## Consequences
 
-- Deno, Bun, workerd and Node in process need `trustedVerbs: true`, and serve only code the operator trusts.
+- workerd (until its hosted contract job passes) and the in-process runner on every runtime need `trustedVerbs: true`, and
+  serve only code the operator trusts. The pool preempts on Node, Deno and Bun (ADR 0023 section 7) and needs none.
 - ADR 0015 places untrusted wasm verbs on the pool or on workerd. This record narrows that to a preempting runner:
   fuel bounds a wasm RUN, but the core's deadline ends neither an in-process compile nor an escaped verb. On workerd
   only the platform's CPU limit does, and it ends the request with no `504`.

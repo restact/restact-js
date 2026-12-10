@@ -243,8 +243,8 @@ may see the verb, and says nothing about the caller.
 
 ## Runtimes
 
-The Node pool advertises composition. The in-process driver on Node, Deno, Bun and workerd does not, and answers a
-compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
+The pool advertises composition on Node, and on Deno and Bun, where its slots are child processes (ADR 0023 section 7).
+The in-process driver on every runtime and workerd do not, and answer a compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
 the full suite; Deno, Bun and workerd run a smoke.
 
 ## Alternatives considered

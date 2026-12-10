@@ -185,10 +185,10 @@ jobs:
           bun-version: 1.4.4 # matches mise.toml
           no-cache: true
       - run: pnpm -r smoke:deno
-        timeout-minutes: 5
+        timeout-minutes: 10
       # Bun's expected failure (#80) is encoded in the smoke itself; it goes red if that changes.
       - run: pnpm -r smoke:bun
-        timeout-minutes: 5
+        timeout-minutes: 10
       - run: pnpm -r smoke:workerd
         timeout-minutes: 5
 

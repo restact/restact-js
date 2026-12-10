@@ -625,7 +625,8 @@ Deno needs two permissions:
 - `--allow-env=JCO_DEBUG`: jco's glue reads that variable on every call, and without the permission every call
   resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
 - `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
-  call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files.
+  call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files. The pool on Deno also reads the runner package's
+  own directory (`src` or `dist`), so grant `--allow-read` there too.
 
 The pool on Deno also needs `--allow-run=<the Deno binary>`, as [the next section](#the-pool-on-deno-and-bun) says.
 
@@ -655,14 +656,16 @@ What differs from the thread pool:
 - **Deno needs `--allow-run=<the Deno binary>`** (`Deno.execPath()`), and `createPool` throws an error that names the
   flag when the permission is denied. Granting it lets any code in the host run `deno run -A`, which is Deno's own
   warning about `--allow-run`: the host's Deno sandbox no longer confines the host itself, so grant it only to a host
-  whose own code you trust. Nothing else is needed beyond the permissions above. The child is started with
+  whose own code you trust. The host also needs `--allow-read` on the runner package's directory (`src` or `dist`), where `createPool` looks for the
+  child's entry and the child reads its files. The child is started with
   `--no-prompt`, `--no-config` (a `deno.json` above the package does not apply), `--no-lock`, `--no-remote`, read access to
   the package's own directory, `--allow-env=JCO_DEBUG` and an empty environment, so it has no network, write, run or ffi
   access and sees none of the host's variables. It does inherit the host's open file descriptors (Deno passes them on;
   Node and Bun close them), which is no more than the in-process runner has. Bun has no permission flags.
 - **A compiled executable is not supported.** Under `deno compile` or `bun build --compile`, `process.execPath` is the
   application itself and the package's files are not on disk, so `createPool` throws an error that says so instead of
-  starting a second copy of the host for every slot.
+  starting a second copy of the host for every slot. It also throws when the executable's name is not `deno`, `bun` or
+  `node`, which catches a compiled application that can still see the package's files.
 - **A host that dies leaves no child behind.** Each child runs a watchdog thread that polls its parent's pid every 100 ms
   and kills the whole process when the parent is gone, even while a verb spins the child's main thread. A child also exits
   when its pipe closes. On Linux the child could instead ask the kernel for a death signal, but that needs another binary

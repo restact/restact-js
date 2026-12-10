@@ -5,6 +5,7 @@
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { basename } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
@@ -21,7 +22,7 @@ const isDeno = (): boolean => (globalThis as { Deno?: unknown }).Deno !== undefi
 // The command that starts a slot. Deno gets the least it needs: the package's files and the one variable the runner reads,
 // and no network, write, run or ffi. --no-config keeps a deno.json above the package (import map, lock, unstable flags)
 // from reaching the child, which looks upward from the package's directory. Bun has no permission flags.
-export function childCommand(cfg: ChildConfig): [string, string[]] {
+export function childCommand(cfg: ChildConfig, script: string = entry): [string, string[]] {
   const arg = JSON.stringify({ ...cfg, ppid: process.pid });
   return isDeno()
     ? [
@@ -34,19 +35,21 @@ export function childCommand(cfg: ChildConfig): [string, string[]] {
           "--no-remote",
           `--allow-read=${root}`,
           "--allow-env=JCO_DEBUG",
-          entry,
+          script,
           arg,
         ],
       ]
-    : [process.execPath, [entry, arg]];
+    : [process.execPath, [script, arg]];
 }
 
 // In a `deno compile` or `bun build --compile` executable process.execPath is the application, not a runtime, and the
-// package's files are not on disk, so a slot would start a second copy of the host with the slot's arguments.
-export function checkChildSupport(file: string = entry): void {
-  if (!existsSync(file))
+// package's files are not on disk, so a slot would start a second copy of the host with the slot's arguments. A compiled
+// application can still see the files when they sit outside its compile root, so the executable's name is checked too.
+export function checkChildSupport(file: string = entry, execPath: string = process.execPath): void {
+  const runtime = /^(deno|bun|node)(\.exe)?$/i.test(basename(execPath.replaceAll("\\", "/")));
+  if (!existsSync(file) || !runtime)
     throw new Error(
-      `createPool starts its slots from the runner package's files, which are not on disk at ${file}; a compiled executable (deno compile, bun build --compile) is not supported`,
+      `createPool starts its slots from the runner package's files and the host's own runtime (${execPath}); a compiled executable (deno compile, bun build --compile) is not supported`,
     );
 }
 

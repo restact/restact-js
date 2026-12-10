@@ -121,6 +121,13 @@ test("slots refuse to start where the package's files are not on disk (a compile
   assert.throws(() => checkChildSupport("/$bunfs/root/childslot.js"), /compiled executable/);
 });
 
+test("slots refuse to start under an executable that is not a runtime, even when the files are on disk", () => {
+  for (const ok of ["/usr/bin/node", "/home/u/.deno/bin/deno", "C:\\bun\\bun.exe", "/opt/bun"])
+    assert.doesNotThrow(() => checkChildSupport(undefined, ok), ok);
+  for (const app of ["/srv/my-server", "/srv/denoserver", "C:\\app\\server.exe"])
+    assert.throws(() => checkChildSupport(undefined, app), /compiled executable/, app);
+});
+
 test("the child's line reader joins a line once: a 32 MiB line in 64 KiB chunks costs linear time", () => {
   const got: number[] = [];
   const read = lineReader((l) => got.push(l.length));

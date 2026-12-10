@@ -1,6 +1,9 @@
 // What is particular to a pool whose slots are child processes (Deno and Bun): how many it starts, that none outlives
 // its host or the pool, and the permission Deno needs to start one. Each case holds or intercepts something, and says
 // so in its check, so a cell that stops observing fails instead of passing.
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { childCommand } from "../../src/node/childproc.ts";
 import { createPool } from "../../src/node/index.ts";
 import {
   alive,
@@ -176,6 +179,24 @@ export async function childPoolSmoke(): Promise<string[]> {
       "without --allow-run the pool fails and names --allow-run=<deno binary>",
       denied.r !== undefined && denied.r.ok === false && /--allow-run=/.test(text),
       denied,
+    );
+
+    // A deno.json above the package must not reach a slot. The probe resolves its one import only through the deno.json
+    // beside it, so a command that lets the config in prints the marker; the control drops --no-config and must print it.
+    const probe2 = fileURLToPath(new URL("../fixtures/child-config/probe.js", import.meta.url));
+    const [bin, args] = childCommand({ memoryCeiling: 0, maxTicks: undefined }, probe2);
+    const run = (a: string[]) => spawnSync(bin, a, { encoding: "utf8", env: {}, timeout: 30_000 });
+    const withFlag = run(args);
+    const control = run(args.filter((a) => a !== "--no-config"));
+    check(
+      "a slot starts with --no-config, so a deno.json above the package does not apply",
+      !withFlag.stdout.includes("config applied") && withFlag.status !== 0,
+      { status: withFlag.status, out: withFlag.stdout, err: withFlag.stderr.slice(0, 300) },
+    );
+    check(
+      "without --no-config the same probe reads that deno.json (the cell observes the config)",
+      control.stdout.includes("config applied"),
+      { status: control.status, out: control.stdout, err: control.stderr.slice(0, 300) },
     );
   }
   return log;

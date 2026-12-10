@@ -66,6 +66,39 @@ test("fair: calls with no tree start in submit order, as before", async () => {
   await finish(t, clock);
 });
 
+// An open host (no principal provider) sends a token and no tenant: there are no callers to tell apart, so no per-key cap.
+const openTree = (token: string, nested?: boolean) =>
+  (nested === undefined ? { token } : { token, nested }) as unknown as Tree;
+
+test("fair: roots whose tree names no tenant are not capped: at size 2 two start at once, in submit order", async () => {
+  const { clock, tf, t, go, end } = await setup({ size: 2 });
+  const jobs = [go("o1", openTree("to1")), go("o2", openTree("to2"))];
+  await flush();
+  assert.deepEqual(tf.starts(), ["o1", "o2"], "a tenant-less root waited on a per-key share");
+  await end("o1");
+  await end("o2");
+  assert.deepEqual(
+    jobs.map((j) => code(j.value)),
+    ["ok", "ok"],
+  );
+  await finish(t, clock);
+});
+
+test("fair: a tenant-less root does not hold the anonymous tenant's share", async () => {
+  const { clock, tf, t, go, end } = await setup({ size: 2 });
+  go("o1", openTree("to1"));
+  go("n1", tree("anon", "tn1"));
+  await flush();
+  assert.deepEqual(
+    tf.starts(),
+    ["o1", "n1"],
+    "the anonymous tenant was charged for an open host's root",
+  );
+  await end("o1");
+  await end("n1");
+  await finish(t, clock);
+});
+
 test("fair: the keyless calls are one group in the order, so a key that never started goes ahead of them", async () => {
   const { clock, tf, t, go, end } = await setup({ size: 1 });
   go("k1");

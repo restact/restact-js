@@ -7,7 +7,7 @@ import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
-import { ANON, type Tree } from "./tree.ts";
+import type { Tree } from "./tree.ts";
 
 // Imports may be async: they run on the host's main thread.
 export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> };
@@ -393,8 +393,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return slot;
   };
 
-  // A tree that names no tenant is the anonymous caller's, as the workerd front reads it.
-  const keyOf = (tree: Tree): string => tree.tenant ?? ANON;
+  // A tree that names no tenant (an open host) is keyless: no per-key share, first in, first out.
+  const keyOf = (tree: Tree): string | undefined => tree.tenant;
   const tenantOf = (key: string | undefined): Tenant => {
     let t = tenants.get(key);
     if (!t) {
@@ -435,6 +435,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const capped = (tree: Tree | undefined, t: Tenant | undefined) =>
     tree !== undefined &&
     tree.nested !== true &&
+    tree.tenant !== undefined &&
     t !== undefined &&
     !t.held.has(tree.token) &&
     standing(t) >= maxPerKey;
@@ -693,7 +694,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (waits) waitPlaces++;
     else {
       transitRuns++;
-      if (tree && tree.nested !== true && !tenants.get(keyOf(tree))?.held.has(tree.token)) {
+      if (
+        tree &&
+        tree.tenant !== undefined &&
+        tree.nested !== true &&
+        !tenants.get(keyOf(tree))?.held.has(tree.token)
+      ) {
         counted = tenantOf(keyOf(tree));
         counted.transit++;
       }

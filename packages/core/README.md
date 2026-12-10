@@ -178,7 +178,7 @@ limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same 
 `detail` is the signal. The details name no principal and no figure.
 
 **Sizing.** The pool runs `size` calls at once (2 by default), and at most `size` - 1 of them for one caller: one
-verified caller, or every anonymous caller together. So at the default a call from a second caller runs beside one
+verified caller, or every anonymous caller together. So at the default, one caller, or all anonymous traffic together, runs one call at a time; a public host raises `size`. A call from a second caller runs beside one
 caller's calls, and a free place goes to the caller whose last call started longest ago. A cold component build runs
 outside the share, so a caller's concurrent first calls to cold verbs can hold every place for one compile. Size `size` for throughput:
 a host whose traffic is mostly one caller, or mostly anonymous, runs `size` - 1 calls at once, so it sets `size` one
@@ -187,8 +187,8 @@ tree's waiting parents go beyond `size`; keep it above `calls` so one caller's d
 another (the defaults, `maxWorkers` 9 against `calls` 8, do). The share is per caller, not per person: a caller with several identities, or
 anonymous callers beside an identified one, holds a place for each, and two such callers fill a default pool until
 one call ends. A host with `admission: false` keeps the share for plain calls, but one caller's composing tree can
-then hold every executor, so it sizes `maxWorkers` at about 8 per concurrent tree. On an open host every caller is
-the same anonymous caller and the pool keeps first-in, first-out order.
+then hold every executor, so it sizes `maxWorkers` at about 8 per concurrent tree. On an open host (no principal provider) the calls carry no tenant and
+the pool keeps first-in, first-out order with no share.
 
 The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
 bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core

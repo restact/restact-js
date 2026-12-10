@@ -2,25 +2,30 @@
 // The tenant is a hash of the caller key admission charges, so no subject text reaches a runner; the token is the root
 // frame's own correlation id, minted by the core, never a value a request sent.
 import { callerKey } from "./admission.ts";
-import { sha256Hex } from "./json.ts";
+import { framed, sha256Hex } from "./json.ts";
 
-export type CallTree = { token: string; tenant: string; nested?: boolean };
-
-// What a driver accepts: a runner reads an absent tenant as the anonymous one (the workerd front does).
+// What a driver accepts. The tenant is absent on a host with no principal provider: a pool reads that as keyless (no
+// per-key share), the workerd front as the anonymous caller.
 export type DriverTree = { token: string; tenant?: string; nested?: boolean };
+export type CallTree = DriverTree;
 
-const enc = new TextEncoder();
-
-// Absent on a host with no principal provider (ADR 0036 R2): there are no callers to tell apart.
+// No tenant on a host with no principal provider (ADR 0036 R2): there are no callers to tell apart.
 export async function rootTree(
   keyed: boolean | undefined,
   sub: string | null,
   token: string,
-): Promise<CallTree | undefined> {
-  if (!keyed) return undefined;
-  // The "anon" tenant is the anonymous bucket alone; a verified subject of that name hashes like any other.
+): Promise<CallTree> {
+  if (!keyed) return { token };
+  // The "anon" tenant is the anonymous bucket alone; a verified subject of that name hashes like any other. The
+  // domain-separated hash keeps the tenant from equalling the bare hash of the caller key anything else may derive.
   const tenant =
-    sub === null ? "anon" : (await sha256Hex(enc.encode(callerKey({ sub }, true)))).slice(0, 32);
+    sub === null
+      ? "anon"
+      : (
+          await sha256Hex(
+            framed(["restact-js/tree-tenant/v1", callerKey({ sub }, true)], new Uint8Array()),
+          )
+        ).slice(0, 32);
   return { token, tenant };
 }
 

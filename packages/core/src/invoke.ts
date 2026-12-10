@@ -814,9 +814,10 @@ async function frameBody(
       owner: rec.owner,
       caller: p.sub,
     });
-    // A root's token is its own call id; a webhook run is the verb owner's, the key admission charges it to.
+    // A root's token is its own call id; a webhook run executes as anonymous once verified, so its tenant is the
+    // anonymous bucket (admission still charges the owner's webhook account).
     if (!place.tree)
-      place.tree = await rootTree(ctx.keyed, verified !== undefined ? rec.owner : p.sub, exec.id);
+      place.tree = await rootTree(ctx.keyed, verified !== undefined ? null : p.sub, exec.id);
     const tree = optionOf(place.tree, at.depth);
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(

@@ -448,9 +448,10 @@ this section says what holds now and where the code is.
 
 ## Amendment, 2026-12-04: fair queueing per caller key
 
-Chris Byrd ruled [#301](https://github.com/stackumi/restact-js/issues/301) (ruling 33); Nathan Byrd's agreement is asked
-there. The text above is kept as decided; this section says what holds once slice 13 lands. The names it introduces are
-under Proposals.
+Chris Byrd ruled [#301](https://github.com/stackumi/restact-js/issues/301) (ruling 33), and Nathan Byrd agreed on
+2026-12-09 (his answers on #301): the tree option, the process pool's part, the cost below, that a composed child waits in
+line like any other call, and the key format. The text above is kept as decided; this section says what holds once slice
+13 lands. The names it introduces are under Proposals.
 
 The ruling: the scheduler (`packages/runner/src/scheduler.ts`) runs at most `size` - 1 plain calls per caller key at
 once. The key is admission's (`callerKey` in `packages/core/src/admission.ts`, ADR 0036), and the anonymous bucket is
@@ -463,26 +464,32 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
   `compile` and `invoke`. The pool hands it to the scheduler with the job. No executor receives it, so no worker or
   child sees a tenant.
 - The core mints `token` once per root call (ruling 32's id rule) and derives `tenant` from the key admission charges:
-  `anon` for the anonymous bucket, else a lowercase-hex SHA-256 prefix of the key (ADR 0026). It never reads either from
+  `anon` for the anonymous bucket, else the first 32 lowercase hex characters of SHA-256 over the key framed with the
+  domain string `restact-js/tree-tenant/v1` (the core's `framed`, 4-byte length prefixes, empty body), so the tenant is
+  never the bare hash of the key (ADR 0026). It never reads either from
   request input, a verb's output or compose arguments. A composed frame passes its root's tree with `nested: true`. The
   key is the one admission charges: a call's root caller, the deployer for a deploy's `validate` and `compile`, the call
   that leads a cold build (the flight takes the leader's token and tenant and is always `nested`, so a build is counted
-  under the leader's key but never waits on its cap), and the verb owner for a
-  webhook run.
-- With no principal provider configured, `callerKey` is `null` (ADR 0036 R2) and the core passes no tree. `admission:
-  false` does not change what it passes: the key follows the provider, not admission.
+  under the leader's key but never waits on its cap), and the principal the run executes as for a webhook run: once
+  the signature verifies that is the anonymous principal, so the run and every composed frame of it carry the `anon`
+  tenant. Admission still charges the verb owner's webhook account.
+- With no principal provider configured, `callerKey` is `null` (ADR 0036 R2) and the core passes a tree with the
+  root's token and no tenant on every driver call, nested frames included. The scheduler reads a tree with no tenant as
+  keyless, so an open host keeps first-in, first-out order and no per-key share. (The workerd front reads an absent
+  tenant as `anon` for its own isolation; that is separate.) `admission: false` does not change what the core passes:
+  the key follows the provider, not admission.
 - A malformed `tree` (a token that breaks the id rule, a tenant that is neither `anon` nor 16 to 64 lowercase hex
   characters, a `nested` that is not a boolean) resolves `host-error` before anything runs, on every driver. One parser,
   re-exported by `tree.ts` from `workerd/slots.ts`, which the workerd front already holds, serves them all, and `tree.ts`
   stays out of the front's closure.
-- A call with no tree joins one keyless group with no cap. A pool that is never given a tree, by an embedder or by the
-  core on an open host, keeps today's first-in, first-out order exactly.
+- A call with no tree, or a tree with no tenant, joins one keyless group with no cap. A pool that is never given a
+  tenant, by an embedder or by the core on an open host, keeps first-in, first-out order exactly.
 
 ### What counts against the cap
 
 - A tree is held while any job that carries its token is assigned to an executor, running or blocked in the bridge. A
   key's count is its held trees, plus its roots that reserved a place without waiting and have not yet reached submit.
-- A job waits on its key's cap only when it has a tree, is not `nested`, its token is not held, and its key's count is
+- A job waits on its key's cap only when it has a tree with a tenant, is not `nested`, its token is not held, and its key's count is
   at `maxRunningPerKey`. Every other job is eligible at once: a keyless job, a later frame of a tree held here, and a
   nested frame whose root runs on another driver.
 - A frame has at most one child at a time, so a held tree has at most one running frame, and one key's running frames
@@ -519,9 +526,10 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
 ### Drivers
 
 - The Node pool, and the Deno and Bun hosts that run it: everything above, in `scheduler.ts` and `node/pool.ts`.
-- The process executor (ADR 0024) shares the scheduler. It keeps the share once `createProcessPool` takes `tree` on its
-  four calls and `maxRunningPerKey` as an option and forwards both as `node/pool.ts` does; until then its calls are
-  keyless and first-in, first-out.
+- The process executor (ADR 0024) shares the scheduler. `createProcessPool`, when it lands, takes `tree` on its four
+  calls and `maxRunningPerKey` as an option and passes both to the shared scheduler as `node/pool.ts` does. It throws
+  a `TypeError` for a `maxRunningPerKey` of the wrong type and a `RangeError` for one out of range, matching ADR 0024,
+  and a malformed `tree` resolves `host-error` before anything runs.
 - In process there is no queue: the runner validates `tree` and otherwise ignores it. It reports `preempts: false`, so
   it has no untrusted path to protect.
 - workerd (ADR 0026) is unchanged. It holds the bound with S slots per tenant (2, and 4 for `anon`), one tree per slot,
@@ -566,7 +574,7 @@ admissible tree leaves an executor for another key.
 - A cold build counts against its leader's key until it ends, past the leader's own deadline when that comes first,
   since the build runs under the driver's limit (ADR 0022 ruling 7).
   It is always `nested`: a same-caller child that leads a build would otherwise wait on its own parent's cap until a
-  504, and a leader's build would hold back the callers who join it. Pending Nathan.
+  504, and a leader's build would hold back the callers who join it.
 
 ### Alternatives considered
 

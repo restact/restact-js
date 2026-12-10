@@ -135,12 +135,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
   const maxRunningPerKey = opts.maxRunningPerKey; // read once
+  if (maxRunningPerKey !== undefined && typeof maxRunningPerKey !== "number")
+    throw new TypeError("maxRunningPerKey must be a number");
   if (
     maxRunningPerKey !== undefined &&
-    (typeof maxRunningPerKey !== "number" ||
-      !Number.isInteger(maxRunningPerKey) ||
-      maxRunningPerKey < 1 ||
-      maxRunningPerKey > size)
+    (!Number.isInteger(maxRunningPerKey) || maxRunningPerKey < 1 || maxRunningPerKey > size)
   )
     throw new RangeError("maxRunningPerKey must be an integer from 1 to size");
   const inflight = new Set<Promise<unknown>>();

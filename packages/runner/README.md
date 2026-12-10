@@ -260,12 +260,14 @@ if (!out.ok && out.error.code === "unavailable") {
 }
 ```
 
-`createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
-is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
-limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
+`createPool` options: `size` (default 2) caps how many workers run a verb at once. **For calls that carry a
+`tree`, as the core sends, the default runs one caller, or all anonymous traffic together, one call at a time**:
+`size` 2 gives `maxRunningPerKey` 1, so a public host raises `size`. A bare pool whose calls carry no `tree` runs
+`size` at once. A worker waiting on an import is not counted, so up to `maxWorkers` (default 9, never below `size`)
+calls can be in flight. A call over that limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
 and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
-until it has; a refused call still starts the load. A call the pool can see will wait, because a
-queue exists or no executor is free or can be started, takes its place before its data is copied, calls sent in the
+until it has; a refused call still starts the load. A call the pool can see will wait, because its caller is
+at its share or no executor is free or can be started, takes its place before its data is copied, calls sent in the
 same turn included, and gives it back when it is handed to a worker; a call that finds a free executor on a loaded
 pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`)
 counts the bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
@@ -283,7 +285,7 @@ call over either ceiling resolves `unavailable` with the message "the pool is at
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. `validate` on the pool is limited to 10 s.
 
-Calls that carry a `tree` share those places by caller. **One call at a time by default.** The default `size` of 2 gives `maxRunningPerKey` 1, so one caller, or all anonymous traffic together, runs one call at a time. A public host raises `size` (or sets `maxRunningPerKey`) to the calls it wants to run at once. At most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`, else a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
 
 ### Pool events and counts
 

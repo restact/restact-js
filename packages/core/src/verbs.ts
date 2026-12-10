@@ -461,7 +461,7 @@ async function checkSource(
     // The deployer, as a root: the key the deploy's admission charges.
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
     const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: c.id, ...(tree ? { tree } : {}) }),
+      validate.call(ctx.runner, source, { ...o, correlationId: c.id, tree }),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -901,7 +901,7 @@ async function validated(
         recompile: false,
         signal: o.signal,
         correlationId: c.id,
-        ...(tree ? { tree } : {}),
+        tree,
       }),
     );
   } catch {

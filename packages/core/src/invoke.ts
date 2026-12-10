@@ -10,7 +10,7 @@ import {
   type Slot,
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
-import { type CallTree, optionOf, rootTree } from "./callTree.ts";
+import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -197,7 +197,7 @@ type Place = {
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
   // The root's caller tree, which every frame's driver call carries (set once the root's call id is minted).
-  tree?: CallTree;
+  tree?: DriverTree;
 };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
@@ -772,6 +772,17 @@ async function frameBody(
   }
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
+  // A root's tenant, before the deadline is measured: its digest may await, and the deadline must be the last thing taken.
+  // A failed digest is held until the try below, where it ends as host-error like any other driver-side fault.
+  let tenant: string | undefined;
+  let tenantFailed = false;
+  if (!o.at) {
+    try {
+      tenant = await tenantOf(ctx.keyed, p.sub);
+    } catch {
+      tenantFailed = true;
+    }
+  }
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = Math.min(own, until - performance.now());
   if (deadlineMs <= 0) return treeTimeout(ctx);
@@ -808,16 +819,16 @@ async function frameBody(
     ...fr.imports,
   };
   try {
+    if (tenantFailed) throw new Error("tenant digest failed");
     exec = ctx.executors.begin({
       route: frame.route,
       depth: at.depth,
       owner: rec.owner,
       caller: p.sub,
     });
-    // A root's token is its own call id; a webhook run executes as anonymous once verified, so its tenant is the
-    // anonymous bucket (admission still charges the owner's webhook account).
-    if (!place.tree)
-      place.tree = await rootTree(ctx.keyed, verified !== undefined ? null : p.sub, exec.id);
+    // A root's token is its own call id; a webhook run is anonymous once verified, so its tenant is the anonymous
+    // bucket (admission still charges the owner's webhook account).
+    if (!place.tree) place.tree = treeOf(exec.id, tenant);
     const tree = optionOf(place.tree, at.depth);
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(

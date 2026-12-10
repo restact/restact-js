@@ -178,9 +178,10 @@ limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same 
 `detail` is the signal. The details name no principal and no figure.
 
 **Sizing.** The pool runs `size` calls at once (2 by default), and at most `size` - 1 of them for one caller: one
-verified caller, or every anonymous caller together. So at the default, one caller, or all anonymous traffic together, runs one call at a time; a public host raises `size`. A call from a second caller runs beside one
-caller's calls, and a free place goes to the caller whose last call started longest ago. A cold component build runs
-outside the share, so a caller's concurrent first calls to cold verbs can hold every place for one compile. Size `size` for throughput:
+verified caller, or every anonymous caller together. **So at the default, one caller, or all anonymous traffic together, runs one call at a time; a public host should
+raise `size`.** A call from a second caller runs beside one caller's calls, and a free place goes to the caller whose
+last call started longest ago. A cold component build runs outside the share, so a caller's concurrent first calls to
+cold verbs can hold every place for one compile. Size `size` for throughput:
 a host whose traffic is mostly one caller, or mostly anonymous, runs `size` - 1 calls at once, so it sets `size` one
 above the calls it wants to run. `maxWorkers`, or `maxProcesses` for the process executor, only lets a composing
 tree's waiting parents go beyond `size`; keep it above `calls` so one caller's deepest tree leaves an executor for

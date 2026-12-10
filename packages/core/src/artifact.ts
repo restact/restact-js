@@ -1,5 +1,5 @@
 import { refusalResponse, type Slot } from "./admit.ts";
-import type { CallTree } from "./callTree.ts";
+import type { DriverTree } from "./callTree.ts";
 import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
@@ -81,7 +81,7 @@ export async function artifactOf(
   until?: number,
   root = true, // false in a composed child's frame
   slot?: Slot, // the frame's admission slot: a build it leads is charged to it
-  tree: { tree?: CallTree } = {}, // the call's tree option: a build it leads runs under it
+  tree: { tree?: DriverTree } = {}, // the call's tree option: a build it leads runs under it
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -202,7 +202,7 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 // build others wait on. The flight is the compile alone; the leader's writes follow it in store().
 // Its correlation id is its own and names the record, not the caller that led it: later callers wait on the same
 // compile, so no one caller is the one an operator's event concerns.
-async function build(ctx: FlightCtx, rec: VerbRecord, tree: { tree?: CallTree }): Promise<Build> {
+async function build(ctx: FlightCtx, rec: VerbRecord, tree: { tree?: DriverTree }): Promise<Build> {
   let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
     call = ctx.executors.begin({

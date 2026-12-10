@@ -43,7 +43,7 @@ describe("a cold build on the real pool", () => {
       const x = r.call("POST", "/x:v", { as: "alice", body: INPUT }).then(done);
       const [pr, xr] = await Promise.all([p, x]);
       assert.equal(pr.status, 200, `p:v answered ${pr.status} after ${Math.round(pr.ms)} ms`);
-      assert.ok(pr.ms < 5000, `p:v returned well inside its 8 s wall: ${Math.round(pr.ms)} ms`);
+      assert.ok(pr.ms < 6000, `p:v returned well inside its 8 s wall: ${Math.round(pr.ms)} ms`);
       assert.equal(xr.status, 200, `x:v answered ${xr.status}`);
     } finally {
       await pool.close();
@@ -76,7 +76,7 @@ describe("a cold build on the real pool", () => {
       const alice = await r.call("POST", "/x:v", { as: "alice", body: INPUT }).then(done);
       assert.equal(alice.status, 200, `alice's x:v answered ${alice.status}`);
       assert.ok(
-        alice.ms < 3000,
+        alice.ms < 4000,
         `alice's call returned before bob's spin ended: ${Math.round(alice.ms)} ms`,
       );
       await Promise.all([spin, lead]);

@@ -3,8 +3,8 @@
 Status: Accepted by Nathan, 2026-11-28, for #262, with [ADR 0024](0024-process-executor.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd, 2026-11-29 (rulings 25 to 29), with the
-new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04, with
-Nathan Byrd's agreement asked on #301: see Amendment, 2026-12-04.
+new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
+agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04.
 
 ## Context
 
@@ -371,10 +371,11 @@ Each takes effect with the slice named, the one that makes it true.
 - "Pool only" wording (slices 9 and 12): `SECURITY.md` (wasm verb path), `docs/getting-started.md` (lines 206 to 226,
   235 and 252, which have Deno and Bun hosts set `trustedVerbs`, and Calling each one), and the root, core, runner, hono
   and store-sql READMEs.
-- 0036 and 0024 (slice 13, ruling 33): ADR 0036's Alternatives, where a tenant-aware runner ceiling lost, and its
-  Consequences sizing rule, which sized `size` at `calls` per key plus 1 for isolation; with the share `size` is sized
-  for throughput. ADR 0024's last Consequences bullet: with admission off the share still keeps one key's plain calls
-  from holding the process pool, and only a composing tree's executors remain (Amendment, 2026-12-04, Residual risk).
+- 0036 (slice 13, ruling 33): ADR 0036's Alternatives, where a tenant-aware runner ceiling lost, and its Consequences
+  sizing rule, which sized `size` at `calls` per key plus 1 for isolation; with the share `size` is sized for
+  throughput. 0024 (slice 7, which forwards `tree`): its last Consequences bullet: with admission off the share still
+  keeps one key's plain calls from holding the process pool, and only a composing tree's executors remain (Amendment,
+  2026-12-04, Residual risk).
 
 ## Amendment, 2026-11-29
 
@@ -448,7 +449,7 @@ this section says what holds now and where the code is.
 
 ## Amendment, 2026-12-04: fair queueing per caller key
 
-Chris Byrd ruled [#301](https://github.com/stackumi/restact-js/issues/301) (ruling 33), and Nathan Byrd agreed on
+Chris Byrd ruled [#301](https://github.com/restact/restact-js/issues/301) (ruling 33), and Nathan Byrd agreed on
 2026-12-09 (his answers on #301): the tree option, the process pool's part, the cost below, that a composed child waits in
 line like any other call, and the key format. The text above is kept as decided; this section says what holds once slice
 13 lands. The names it introduces are under Proposals.
@@ -496,10 +497,10 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
   number at most its cap. A child never waits on its own key's cap, so it cannot deadlock behind its blocked parent.
   `nested` keeps that true when the parent runs on another scheduler (two pools behind one core), where "token held
   here" cannot see the parent.
-- `maxRunningPerKey` is a pool option: an integer from 1 to `size`, default the larger of 1 and `size` - 1; any other
-  value throws a `RangeError` from `createPool`. At `size` the cap is off and only the pick below remains. At `size` 1
-  the cap equals `size`, so no place is guaranteed, but the pick still gives the next free place to a key that has
-  waited longest.
+- `maxRunningPerKey` is a pool option: an integer from 1 to `size`, default the larger of 1 and `size` - 1; a value
+  that is not of type number throws a `TypeError` from `createPool` and any other value a `RangeError`. At `size` the
+  cap is off and only the pick below remains. At `size` 1 the cap equals `size`, so no place is guaranteed, but the
+  pick still gives the next free place to a key that has waited longest.
 
 ### The pick
 
@@ -546,8 +547,8 @@ admissible tree leaves an executor for another key.
 ### Threat model
 
 - The tree comes from the authenticated principal, so a verb, an object value or a request cannot choose it, raise its
-  key's share or mark a job `nested`; only a frame below a held root is nested, and that tree is already counted. The
-  option changes when a call starts, never what it may do, so no capability changes.
+  key's share or mark a job `nested`; only a frame below a held root, or that root's own cold build, is nested, and
+  that tree is already counted. The option changes when a call starts, never what it may do, so no capability changes.
 - One key gains at most `maxRunningPerKey` running places. A key that waits takes the next free place before any key
   that started more recently, so at `size` 2 a second key gets a place at once beside one busy key, and waits at most
   one run, the wall limit (up to 30 s), behind two.
@@ -647,8 +648,8 @@ Slices 5 to 9 are in ADR 0024.
     server) before the docs list composition there, or this record says that composition is advertised there without a
     conformance run, and why. CHANGELOG.
 13. Fair queueing per caller key (ruling 33, #301): the shared tree parser, `tree` and `maxRunningPerKey` on
-    `createPool` and the scheduler's share and pick, then the core's tree on its four calls, and the same two options on
-    `createProcessPool` (ADR 0024). It needs #248's wiring (ADR 0036) for `callerKey` and is independent of slices 5 to
+    `createPool` and the scheduler's share and pick, then the core's tree on its four calls. `createProcessPool`'s two
+    options are slice 7 (ADR 0024). It needs #248's wiring (ADR 0036) for `callerKey` and is independent of slices 5 to
     12. CHANGELOG.
 
 ### As built, slices 1 to 4
@@ -811,8 +812,8 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
 33. The scheduler runs at most `size` - 1 plain calls per caller key at once, the key being admission's (`callerKey`,
     the anonymous bucket one key), so no one key holds every running place and at `size` 2 a second caller always gets a
     place. Amends section 8's "the runner's ceiling stays blind to tenants" and the Threat model's "at most `size` at
-    once" (Chris Byrd, 2026-12-04; Nathan Byrd's agreement asked on
-    [#301](https://github.com/stackumi/restact-js/issues/301)).
+    once" (Chris Byrd, 2026-12-04; agreed by Nathan Byrd, 2026-12-09, on
+    [#301](https://github.com/restact/restact-js/issues/301)).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
 #247](https://github.com/restact/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,

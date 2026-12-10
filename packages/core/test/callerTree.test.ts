@@ -3,7 +3,7 @@
 // the runner's own suite.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
@@ -75,6 +75,31 @@ const needTree = (t: Tree | undefined, what: string): Tree => {
 };
 
 describe("an invocation's tree: the root caller", () => {
+  it("a rejected tenant digest ends the call as host-error, not a throw, and nothing runs", async () => {
+    const r = treeRig();
+    await ok(r);
+    r.stub.calls.length = 0;
+    const real = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = mock.method(
+      crypto.subtle,
+      "digest",
+      (alg: AlgorithmIdentifier, data: BufferSource) => {
+        const b = new Uint8Array(data as ArrayBuffer);
+        const domain = new TextDecoder().decode(b.slice(4, 29));
+        return domain === "restact-js/tree-tenant/v1"
+          ? Promise.reject(new Error("digest failed"))
+          : real(alg, data);
+      },
+    );
+    try {
+      const res = await post(r, "k:v", "digest-fails");
+      assert.equal(res.status, 503, await res.clone().text()); // the host-error answer
+      assert.equal(r.stub.calls.length, 0, "the runner was reached");
+    } finally {
+      spy.mock.restore();
+    }
+  });
+
   it("an anonymous caller on a host with a provider is tenant anon, with a token and no nested", async () => {
     const r = treeRig();
     await ok(r);
@@ -323,7 +348,7 @@ describe("a deploy's driver calls carry the deployer, as a root", () => {
 });
 
 describe("a cold build runs under the tree of the call that leads it", () => {
-  it("led by a root call: that root's tree, not nested, and the run has the same tree", async () => {
+  it("led by a root call: the build carries that root's tree, nested, and the run the same tree, not nested", async () => {
     const r = treeRig();
     await deployWasm(r, "w:v");
     r.store.mode = "miss";

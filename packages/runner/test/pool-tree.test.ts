@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bytes, fail, makeRunner, type ok, verb } from "./invoke-helpers.ts";
 import { makePool, type Pool } from "./pool-helpers.ts";
-import { fixture, type WasmRunner, type wasmVerbsOf } from "./wasm-contract.ts";
+import { fixture, type wasmVerbsOf } from "./wasm-contract.ts";
 
 const D = 30_000;
 const MiB = 1024 * 1024;
@@ -119,7 +119,7 @@ test("in-process tree: a well-formed tree is checked and otherwise ignored", asy
   }
 });
 
-test("pool tree: maxRunningPerKey outside 1..size is a RangeError from createPool, and 1..size is accepted", async () => {
+test("pool tree: a maxRunningPerKey that is not a number is a TypeError and one outside 1..size a RangeError from createPool; 1..size is accepted", async () => {
   const refused = async (o: Parameters<typeof makePool>[0] & { maxRunningPerKey?: unknown }) => {
     let pool: Pool | undefined;
     let err: unknown;
@@ -131,18 +131,18 @@ test("pool tree: maxRunningPerKey outside 1..size is a RangeError from createPoo
     await pool?.close();
     return err;
   };
-  const bad: [string, object][] = [
-    ["0", { maxRunningPerKey: 0 }],
-    ["-1", { maxRunningPerKey: -1 }],
-    ["1.5", { maxRunningPerKey: 1.5 }],
-    ["NaN", { maxRunningPerKey: Number.NaN }],
-    ["size + 1", { size: 2, maxRunningPerKey: 3 }],
-    ["a string", { maxRunningPerKey: "1" }],
-    ["null", { maxRunningPerKey: null }],
+  const bad: [string, object, ErrorConstructor][] = [
+    ["0", { maxRunningPerKey: 0 }, RangeError],
+    ["-1", { maxRunningPerKey: -1 }, RangeError],
+    ["1.5", { maxRunningPerKey: 1.5 }, RangeError],
+    ["NaN", { maxRunningPerKey: Number.NaN }, RangeError],
+    ["size + 1", { size: 2, maxRunningPerKey: 3 }, RangeError],
+    ["a string", { maxRunningPerKey: "1" }, TypeError],
+    ["null", { maxRunningPerKey: null }, TypeError],
   ];
-  for (const [label, o] of bad) {
+  for (const [label, o, type] of bad) {
     const err = await refused(o);
-    assert.ok(err instanceof RangeError, "maxRunningPerKey " + label + " gave " + String(err));
+    assert.ok(err instanceof type, "maxRunningPerKey " + label + " gave " + String(err));
   }
   for (const o of [
     { size: 2, maxRunningPerKey: 1 },
@@ -161,7 +161,7 @@ const invokeAny = (p: Pool, o: object) =>
   );
 const nap = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Two spinning calls of one tenant at size 2 used to take both places (#301). Real workers; the spin ends by abort, so no
+// Two spinning calls of one tenant at size 2 must not take both places (#301). Real workers; the spin ends by abort, so no
 // test waits on its deadline.
 test("pool tree: with two spinning calls of one tenant at size 2, another tenant's call still runs", async () => {
   const p = await makePool({ size: 2 });

@@ -312,10 +312,13 @@ unverified until the hosted `getCode` check (W8,
 [#360](https://github.com/restact/restact-js/issues/360)).
 Reuse across tenants (L3) needs shared slots and is not offered.
 
-**Executor reset (unmeasured).** If an executor object resets with children in flight, its new instance may lease an id
-whose old child is still burning, and a CPU kill of the old child could fail the new call (promise 4). The options are to
-accept the corner, since resets with work in flight are rare (deploys), or to add an instance generation to ids, which
-costs creations on every wake. Whether a reset cancels the executor's children goes to Cloudflare. Tracked in #320.
+**Executor reset (accepted).** If an executor object resets with children in flight, its new instance may lease an id
+whose old child is still burning, and a CPU kill of the old child could fail the new call (promise 4). The corner is
+accepted (Chris, 2026-12-04, #320). At worst one call fails, for the same tenant, after a reset that lands during that
+tenant's CPU overrun; ids are per tenant, so it never reaches another tenant, and the caller can retry. An instance
+generation in child ids would close it, but costs fresh creations after every wake. Cloudflare's docs make the corner
+rare: a pending call to a child blocks the executor's eviction, and a reset lets in-flight requests that do not touch
+storage finish. They do not say whether a reset cancels a child already past its limit.
 
 **The retire hook as built** (`src/workerd/retire.ts`; #336). An executor at L1 needs a `retire` function and refuses to
 construct without one; the Durable Object supplies `createRetire`. The id stays leased until the hook settles.
@@ -632,7 +635,7 @@ polled, the upper end that it is adversarial.
 | Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | The hosted CI job (M22d was skipped: the spike had no wasm runner) |
 | M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                      |
 | Whether overrun CPU is billed                         | The overrun rows of the cost table      | A dedicated run in W8 (#360)                                       |
-| An executor reset with children in flight             | The promise 4 corner (#320)             | Cloudflare                                                         |
+| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit         |
 | The overrun's maximum                                 | Promise 2's second part                 | Cloudflare only                                                    |
 
 M22 ran on 2026-11-29 under batch 2's guards (#16), with the executor as its own script holding only `LOADER` and

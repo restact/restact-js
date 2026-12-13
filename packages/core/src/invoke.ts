@@ -669,8 +669,9 @@ async function frameBody(
       return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
   }
-  // Before admission, the identity computation and the body read, and reading nothing at a write target: under a scope a
-  // verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038 section 7).
+  // Before admission, the identity computation and the body read, and reading nothing at a write target: under a
+  // scope a verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038
+  // section 7).
   if (optedIn && ctx.writeScope && rec.owner !== ctx.writeScope.by) {
     return problem(403, "forbidden", {}, { detail: OWNER_RUN_OUTSIDE_SCOPE });
   }

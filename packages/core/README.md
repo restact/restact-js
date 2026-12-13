@@ -155,7 +155,7 @@ claim, and the read's slot is then released. A delivery refused before that hold
 answer and spends nothing of the owner's. A refusal at the webhook account's limit is `429` `quota` naming that account,
 or `503` when the server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a
 resend later runs. The delivery's composed calls charge the webhook account as any tree's charge its key, and the run
-keeps the anonymous principal's authority. The owner's own calls and its deliveries' runs count against separate shares,
+keeps the anonymous principal's authority, or the owner's attenuated authority when the verb runs as its owner. The owner's own calls and its deliveries' runs count against separate shares,
 so a burst of deliveries is refused `429` at the webhook share and never refuses the owner's own calls at the owner's
 share. Both still draw on the shared `maxBytes` and the executor queue. The owner writes the signing key, so an
 identified principal that deploys a verify-gated verb can hold both shares at once, twice a caller's calls and bytes.
@@ -1665,16 +1665,18 @@ authority. A `runsAs` value other than `owner` is `500`. Without the option, `me
 Under `Restact-Write-Scope`, a frame whose verb runs as its owner is refused when that owner is not the request's
 authenticated subject. The refusal is `403` `forbidden` with the detail "this verb runs as another principal,
 outside the request's write scope". It comes before admission, the identity computation and the body read, so nothing
-runs and nothing is charged. At a root it is the response, with the `Restact-Write-Scope` echo; for a composed child
+runs and nothing is charged. For a verify-gated root the delivery preflight (the declared-length `413` and the admitted
+body read, ADR 0032 section 5) comes first; no signature check, ledger claim, webhook-account charge or identity HMAC
+precedes the refusal. At a root it is the response, with the `Restact-Write-Scope` echo; for a composed child
 it is the error of the parent's call, which the parent can catch. An anonymous caller owns no such verb, so every
-scoped call of one is refused to it, including a verified delivery whose sender adds the field. A frame that runs as
+scoped call of one is refused to it, including a delivery whose sender adds the field. A frame that runs as
 its owner when the owner is the scoping caller runs, and its writes are checked against the scope like any other
 frame's. `core.invoke` sets no scope.
 
 A verified webhook delivery of a verb that runs as its owner runs as that owner's attenuated principal. The `execute`
 policy is still evaluated against the principal the request authenticated as, and the run and its composed children
-stay charged to the owner's webhook account. The checks of the first two paragraphs above apply at the delivery's root,
-`core.executorContext` reports `runsAs: "owner"`, and the delivery writes where its owner may. A delivery of a verb
+stay charged to the owner's webhook account. The checks of the two paragraphs above that begin "Below a switch" and
+"A stored record whose" apply at the delivery's root, `core.executorContext` reports `runsAs: "owner"`, and the delivery writes where its owner may. A delivery of a verb
 that runs as its caller stays anonymous.
 
 ## Webhook verification
@@ -1763,15 +1765,18 @@ step 1's length check, and the run to the verb owner from after step 6:
    `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
    Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim taken.
 8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
-9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes.
+9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes. A verb
+   that runs as its owner runs as that owner's attenuated principal instead (see the write scope section above).
    `Idempotency-Key` is never read.
 
 The claim is accepted when the verb answered below `400` and its writes committed, and released when no write can have
 landed (an error return, a status of `400` or more, a trap, a limit, or a commit refused before its first store write), so
 the sender's retry runs again. Where a write may have landed and the commit did not complete, it is accepted, and a
-redelivery is answered as a replay. A verified delivery runs as the anonymous caller and relaxes nothing, so on a host
-with authentication configured its verb may not write objects: the write is refused `401` `unauthorized`, as an
-anonymous caller's is, and the claim is released. Where no authentication is configured, the object's `$policy` decides
+redelivery is answered as a replay. A delivery of a verb that runs as its caller runs as the anonymous caller and relaxes
+nothing, so on a host with authentication configured its verb may not write objects: the write is refused `401`
+`unauthorized`, as an anonymous caller's is, and the claim is released. A delivery of a verb that runs as its owner runs
+as the owner and may write where the owner may. Such a verb's `execute` policy admits the anonymous principal, so any
+valid signature can trigger it. Where no authentication is configured, the object's `$policy` decides
 what the anonymous principal may write.
 
 A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
@@ -2027,7 +2032,7 @@ nothing runs. A valid field on a property route or on `modules` answers a `404` 
 answers `400`.
 
 **What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
-it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, so every frame is
+it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when that owner is the scoping caller, so every frame is
 bound; verbs do not publish events or call connectors here, so nothing else needs a check. See
 [ADR 0035](../../docs/decisions/0035-write-scope.md).
 
@@ -2052,7 +2057,7 @@ The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUI
 `core.executorContext(id)` maps it back to `{ route, depth, owner, caller, runsAs? }`: the verb's route (`a/b:v`), its
 depth in the composition tree (0 for the root), the verb's owner, the request's subject (the real caller, also in a
 frame that runs as its owner) and `runsAs: "owner"` for such a frame, or `undefined` for an id the core does not know.
-A verified webhook delivery runs as anonymous, so its frame has no `runsAs`. During a deploy's own validate or compile
+A verified webhook delivery of a verb that runs as its caller runs as anonymous, so its frame has no `runsAs`; a delivery of a verb that runs as its owner reports `runsAs: "owner"`. During a deploy's own validate or compile
 the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored
 owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential
 or a request body. A component's rebuild is shared by every caller waiting on it, so its id names the verb and has

@@ -530,7 +530,11 @@ describe("on the Node pool, at size 2 and one place per key", () => {
     assert.equal(b.status, 200, await b.clone().text());
     await Promise.all([a1, a2].map(async (p) => (await p).arrayBuffer()));
     const at = (n: number, what: string) => log.filter((e) => e.what === what)[n]?.at ?? Number.NaN;
-    assert.equal(log.filter((e) => e.what === "qa").length, 1, "A's second root's child ran: no deadlock");
+    assert.equal(
+      log.filter((e) => e.what === "qa").length,
+      1,
+      "A's second root's child ran: no deadlock",
+    );
     assert.ok(at(0, "plain") < at(0, "spin"), "B finished while A's first child still spun");
     assert.ok(
       at(0, "spin") < at(0, "qa"),

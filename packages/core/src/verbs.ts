@@ -1243,7 +1243,13 @@ async function modules(
     }
     // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
     const self = { pattern: route.pattern, name: route.name, declarations: decl } as VerbHeader;
-    const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
+    // A native verb is a callee as a stored one is, and a stored header at a native key is never the one that runs.
+    const native = ctx.native;
+    const heads = [
+      ...stored.filter((h) => routeKey(h) !== routeKey(route) && !native?.has(h.pattern, h.name)),
+      ...(native?.all() ?? []),
+      self,
+    ];
     const graph: { verb: string; kind: string }[] = [];
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const head = bestHead(heads, t.pattern, t.name);

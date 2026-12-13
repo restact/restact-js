@@ -209,8 +209,12 @@ type Place = {
   writes: { n: number };
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
-  // The root's caller tree, which every frame's driver call carries (set once the root's call id is minted).
+  // The caller tree of the highest uploaded frame above this place, unmarked: set once that frame's call id is minted.
+  // Absent while only native frames sit above, so the place's `nested` mark is exactly "an uploaded frame is above".
   tree?: DriverTree;
+  // The root's tenant, carried through native frames for the uploaded child that opens a tree below them (ADR 0040
+  // section 7). Absent on a host with no principal provider and on a root that cannot compose.
+  tenant?: string;
 };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
@@ -228,12 +232,19 @@ function composeImport(
   sink: VerbLog | undefined,
   stop: () => void,
 ) {
-  const refuse = (status: number, code: string, message: string, errors?: { detail: string }[]) => {
+  const refuse = (
+    status: number,
+    code: string,
+    message: string,
+    errors?: { detail: string }[],
+    retryAfter?: number,
+  ) => {
     record.set(JSON.stringify([code, message]), {
       status,
       code,
       detail: message,
       ...(errors === undefined ? {} : { errors }),
+      ...(retryAfter === undefined ? {} : { retryAfter }),
     });
     return { code, message };
   };
@@ -273,7 +284,7 @@ function composeImport(
   // (ADR 0010 section 6, ADR 0025 section 3); a script on such a host gets none.
   if (eff.compose === "stub") {
     return {
-      invoke(target: unknown): Uint8Array {
+      invoke(target: unknown, ..._rest: unknown[]): Uint8Array {
         check(target);
         throw unsupported();
       },
@@ -317,6 +328,7 @@ function composeImport(
           writes: at.writes,
           ...(at.cell ? { cell: at.cell } : {}),
           ...(at.tree ? { tree: at.tree } : {}),
+          ...(at.tenant === undefined ? {} : { tenant: at.tenant }),
         },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
@@ -349,7 +361,8 @@ function composeImport(
                 : [],
             )
           : undefined;
-      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code, dims);
+      // The child's own hint travels beside its answer, never in what it returned (ADR 0040 section 6).
+      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code, dims, hints.get(d));
     },
   };
 }
@@ -359,6 +372,10 @@ function composeImport(
 type Progress = { called: boolean; done: boolean };
 
 const INCOMPLETE = "the verb could not complete";
+
+// A child's answer to its parent is a problem built from status, code, detail and errors alone; a native handler's
+// retry hint crosses beside it, set by the core and read by the parent's compose import (ADR 0040 section 6).
+const hints = new WeakMap<Response, number>();
 
 async function withKind(d: Response, called: boolean): Promise<Response> {
   if (d.status !== 503 && d.status !== 504) return d;
@@ -801,8 +818,14 @@ async function frameBody(
   // A failed digest is held until the try below, where it ends as host-error like any other driver-side fault.
   let tenant: string | undefined;
   let tenantFailed = false;
-  // A native frame computes no digest here: its handler has the real principal, and a child run is not yet reachable.
-  if (!o.at && !nat) {
+  // A native root computes it only when a child can run: composition is granted and an edge is declared (ADR 0040
+  // section 7). Any other native root makes no driver call below it, so the digest would be work with no reader.
+  const canCompose =
+    nat !== undefined &&
+    eff.compose === "full" &&
+    Array.isArray(decls.callGraph) &&
+    decls.callGraph.length > 0;
+  if (!o.at && (!nat || canCompose)) {
     try {
       tenant = await tenantOf(ctx.keyed, p.sub);
     } catch {
@@ -816,7 +839,20 @@ async function frameBody(
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
+  const place: Place = { ...at, own: ownChain, ...(tenant === undefined ? {} : { tenant }) };
   if (nat) {
+    // A failed digest ends like a driver-side fault, before the cap is taken or the handler called.
+    if (tenantFailed) {
+      return settledAnswer(
+        ctx,
+        o,
+        p,
+        st,
+        settle({ code: "host-error", message: "", minted: true }),
+        {},
+        at.writes.n,
+      );
+    }
     let end = 0;
     const objects = objectImport(
       ctx,
@@ -832,6 +868,10 @@ async function frameBody(
     // The handler holds the only reference to the input once it is called.
     const given = input;
     input = null;
+    const composer =
+      eff.compose === "full"
+        ? composeImport(ctx, rec, eff, record, place, p, sink, objects.stop)
+        : undefined;
     const run = startNative({
       entry: nat,
       dl: ctx.dl,
@@ -846,6 +886,12 @@ async function frameBody(
       until,
       root,
       maxOutput: MAX_INPUT,
+      ...(composer
+        ? {
+            compose: (route: string, bytes: Uint8Array | undefined, remainingMs: number) =>
+              Promise.resolve(composer.invoke(route, bytes, { remainingMs })),
+          }
+        : {}),
       ...(sink
         ? {
             sink: (e: VerbLogEntry) => {
@@ -923,8 +969,7 @@ async function frameBody(
         },
       }
     : {};
-  // Its tree is filled in once the root's call id exists; the compose import reads it when a call is made.
-  const place: Place = { ...at, own: ownChain };
+  // Its tree is filled in once the frame's call id exists; the compose import reads it when a call is made.
   const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
@@ -941,10 +986,12 @@ async function frameBody(
       owner: rec.owner,
       caller: p.sub,
     });
-    // A root's token is its own call id; a webhook run is anonymous once verified, so its tenant is the anonymous
-    // bucket (admission still charges the owner's webhook account).
-    if (!place.tree) place.tree = treeOf(exec.id, tenant);
-    const tree = optionOf(place.tree, at.depth);
+    // A frame with no uploaded frame above it opens a driver tree: its token is its own call id and its tenant the
+    // root's. A webhook run is anonymous once verified, so its tenant is the anonymous bucket (admission still charges
+    // the owner's webhook account). Below an uploaded frame the call joins that frame's tree, marked nested.
+    const below = place.tree !== undefined;
+    place.tree ??= treeOf(exec.id, place.tenant);
+    const tree = optionOf(place.tree, below);
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
         { ...ctx, wasm },
@@ -1119,12 +1166,14 @@ function settledAnswer(
       return problem(s.status, s.code, a.headers, { detail: a.detail });
     }
   }
-  return problem(
+  const answer = problem(
     s.status,
     s.code,
     {},
     { detail: s.detail, ...(s.errors === undefined ? {} : { errors: s.errors }) },
   );
+  if (s.retryAfter !== undefined) hints.set(answer, s.retryAfter);
+  return answer;
 }
 
 const HARD = new Set([

@@ -63,6 +63,8 @@ export type NativeRegistry = {
   // The records whose name is `name`; bestHead picks among them and the stored candidates.
   named(name: string): readonly VerbRecord[];
   has(pattern: string, name: string): boolean;
+  // Every native record, for the `calls` check of a deploy (ADR 0040 section 7).
+  all(): readonly VerbRecord[];
   // The entry of a record this registry built; no stored field marks a native verb.
   entryOf(rec: object): NativeEntry | undefined;
 };
@@ -256,6 +258,7 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
   return Object.freeze({
     named: (name: string) => byName.get(name) ?? [],
     has: (pattern: string, name: string) => keys.has(routeKey({ pattern, name })),
+    all: () => [...byName.values()].flat(),
     entryOf: (rec: object) => entries.get(rec),
   });
 }
@@ -279,6 +282,13 @@ export type NativeStart = {
   root: boolean;
   // The output cap: a native child's bytes enter its parent's worker.
   maxOutput: number;
+  // The frame's compose import, absent where composition is not advertised: every ctx.compose call then rejects 501.
+  // `remainingMs` is the frame's end less now, so the child runs under the smaller of its own limit and this frame's.
+  compose?: (
+    route: string,
+    input: Uint8Array | undefined,
+    remainingMs: number,
+  ) => Promise<Uint8Array>;
   sink?: (e: VerbLogEntry) => void;
   // Run synchronously between the cap check and the handler call: the frame's end, and that the frame called.
   onCall: (frameEnd: number) => void;
@@ -351,6 +361,8 @@ export function startNative(a: NativeStart): NativeStarted {
   // The first refusal of a call the handler did not see: it is the frame's answer ahead of the handler's outcome.
   let unseen: Settled | undefined;
   let tail: Promise<unknown> = Promise.resolve();
+  // The ctx.compose call running now, if any: a child frame's 504 waits for it (section 7).
+  let composing: Promise<unknown> | undefined;
 
   const make = (code: string, message: string, s: Settled) => {
     const e = new VerbError(code, message);
@@ -470,10 +482,18 @@ export function startNative(a: NativeStart): NativeStarted {
     path: Object.freeze([...a.path]),
     ids: Object.freeze(entry.idAt.map((i) => a.path[i] as string)),
     signal: ctl.signal,
-    // The call takes its turn and is then refused.
-    compose: (_route: string, _input?: Uint8Array) =>
+    // The call takes its turn; where composition is not advertised it is then refused, before any check.
+    compose: (route: string, input?: Uint8Array) =>
       enqueue(() => {
-        throw refuse501("composition is not available here");
+        const f = a.compose;
+        if (f === undefined) throw refuse501("composition is not available here");
+        const run = f(route, input, frameEnd - performance.now());
+        composing = run;
+        const clear = () => {
+          if (composing === run) composing = undefined;
+        };
+        run.then(clear, clear);
+        return run;
       }) as Promise<Uint8Array>,
     objects: Object.freeze(objects) as unknown as NativeContext["objects"],
     log(line: string, level?: string) {
@@ -585,6 +605,9 @@ export function startNative(a: NativeStart): NativeStarted {
       decided = true;
       if (over) {
         ctl.abort(new DOMException("the verb exceeded its time limit", "TimeoutError"));
+        // A child's 504 reaches its parent only once its running child has answered, so an uploaded parent cannot
+        // resume while an uploaded grandchild still runs. A root answers at once; a running objects call is not held.
+        if (!a.root && composing) await composing.then(noop, noop);
         return { kind: "timeout", request: requestLimited || a.dl.expired() };
       }
       ctl.abort(new DOMException("the invocation has ended", "AbortError"));

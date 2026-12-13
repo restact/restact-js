@@ -63,6 +63,35 @@ report `preempts: true` or reports `fuelClamp: true`; discovery and the frame us
 is unchanged (the core's test stays `preempts === true`, and the gate stays closed until W8), and the refusal of ADR
 0019 now appends the runner's `preemptsReason`. Slices: W6b is done.
 
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7b): the daily budget breaker of section 10
+is built as a lease ledger, not as counts flushed in batches, and the front does not use it yet (W7c wires it; the
+`budget` option is still only validated at construction). A flush on a timer would lose the unflushed counts when the
+platform evicts an isolate, which errs open, and a Workers isolate runs no timer outside a request. Two new files in
+`packages/runner/src/workerd/`, and `defineBudget({ DurableObject })` is exported from `@restact/runner/workerd` (no
+new subpath). `BUDGET` is one Durable Object per deployment, named `restact-budget`, that stores
+`{ v: 1, day, grantedMs }` and reads no `env`, runs no child code and sets no alarm. `lease({ v, needMs, wantMs,
+figureMs })` grants `min(wantMs, left)` when `left = figureMs - grantedMs` is at least `needMs`, and otherwise answers
+`spent` with `leftMs` and writes nothing. The grant is added in memory before the storage write and answered after
+it, so concurrent leases never pass the figure, and a write that fails leaves the grant counted, which errs closed.
+`give({ v, day, ms })` lowers the total for the same day only. The day is the UTC calendar day on the object's clock: it
+rolls on the first lease of a new day and each answer carries `endsAt`, the next UTC midnight, at which a front drops
+its balance. The object stores no figure, since each lease carries the front's. A `v` other than 1 answers
+`unavailable` with `wire-mismatch`, and a malformed request answers `unavailable` with `bad-request`; neither
+writes. Both sides read own data properties only. All counts are milliseconds; `childSecondsPerDay` is the figure
+outside. The ledger (`createLedger`) pre-pays: a frame reserves its largest possible time before it is sent, leases
+cover a shortfall (one in flight at a time, bounded at 5,000 ms, in units of `clamp(figure / 1,000, 10 s, 300 s)`),
+the time is spent from a local balance, and when the isolate goes quiet it keeps the busy period's largest reservation
+plus one unit and gives the rest back. A frame that was sent is charged its wall time on the front's clock from the send
+to the executor's answer, at most the reservation and at least 1 ms, and the whole reservation when the run rejects; a
+frame never sent is charged nothing. The reservation the front will ask for is `R = cpuMs + 3,000 ms` (13,000 ms for
+`validate` and `compile`), which W7c computes. When the object cannot be reached (a rejected, malformed or timed-out
+lease) the ledger fails closed: frames its balance cannot cover are refused, and no lease is tried for 1 s, doubling to
+30 s and reset by a grant. A spent day refuses what the remainder cannot cover until `endsAt`. It emits
+`backoff-entered` and `backoff-left` with the classifications `budget-spent`, `budget-unreachable`, `day-rolled` and
+`period-ended`. What an evicted isolate holds is never returned, so eviction errs closed; a child that outruns its
+charge is undercounted. The figure is per deployment, not per tenant. The kill-rate backoff of section 10 is a separate
+change.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the

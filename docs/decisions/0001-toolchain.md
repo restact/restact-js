@@ -144,8 +144,8 @@ runtime lacks JSPI.
 
 CI hygiene, with no change to what the jobs test.
 
-- The repository is public, so hosted jobs are not billed. The arc-light move is dropped: arc-light serves only the
-  stackumi org, and the restact org has no self-hosted runners. The limit that remains is the org's
+- The repository is public, so hosted jobs are not billed. The arc-light move is dropped: arc-light serves only
+  another org, and the restact org has no self-hosted runners. The limit that remains is the org's
   20-concurrent-job cap, which argues the same way as the billed minute did: fewer, longer jobs, so the cheap smokes
   stay steps of `ci`.
 - `runs-on` is `ubuntu-26.04` in `ci.yml` and `slow.yml`, instead of `ubuntu-latest`.

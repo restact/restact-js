@@ -30,13 +30,16 @@ const send = (m: unknown): void => {
 
 // Request ids count up for the process's life, as a thread worker's do.
 let seq = 0;
-const waiting = new Map<number, { ok(v: unknown): void; fail(e: unknown): void }>();
+const waiting = new Map<
+  number,
+  { iface: string; fn: string; ok(v: unknown): void; fail(e: unknown): void }
+>();
 const bridge =
   (iface: string, fn: string) =>
   (...args: unknown[]) =>
     new Promise<unknown>((ok, fail) => {
       const id = ++seq;
-      waiting.set(id, { ok, fail });
+      waiting.set(id, { iface, fn, ok, fail });
       // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
       send({ t: "bridge", id, iface, fn, args: iface === "compose" ? args.slice(0, 2) : args });
     });
@@ -48,7 +51,9 @@ function answer(id: number, r: Reply): void {
   // A plain object is a refusal the driver hands to the guest; an Error is a host failure.
   if (r.k === "ok") w.ok(r.v);
   else if (r.k === "refuse") w.fail({ code: r.code, message: r.message });
-  else if (r.k === "unsupported") w.fail({ code: "unsupported-feature", message: "not supplied" });
+  // The name matches what the host records, so the outcome check keeps the minted error.
+  else if (r.k === "unsupported")
+    w.fail({ code: "unsupported-feature", message: `${w.iface}.${w.fn} is not supplied` });
   else w.fail(new Error("bridge failed"));
 }
 

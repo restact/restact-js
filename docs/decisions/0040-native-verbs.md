@@ -2,12 +2,12 @@
 
 Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" records his rulings on its three
 choices. The review of #535 limited ruling C3's `Retry-After` to native functions, which awaits his confirmation. One
-MUST of the draft needs a spec change before a native verb conforms, filed as stackumi/restact#261 (section "Spec
+MUST of the draft needs a spec change before a native verb conforms, filed as restact/restact#261 (section "Spec
 escalation").
 
-References: #530, #1 (the middleware tracker), stackumi/restact#261 (server-provided verbs), stackumi/restactd ADR-0052
-(a reference, not an authority), stackumi/restactd#1545 (explicit edge kinds), stackumi/restactd#1407 (a late native
-success answered `200`), stackumi/restactd#1972 (shadowing parity), stackumi/restactd#1973 (limits and attested-code
+References: #530, #1 (the middleware tracker), restact/restact#261 (server-provided verbs), restact/restactd ADR-0052
+(a reference, not an authority), restact/restactd#1545 (explicit edge kinds), restact/restactd#1407 (a late native
+success answered `200`), restact/restactd#1972 (shadowing parity), restact/restactd#1973 (limits and attested-code
 parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR 0009 (invocation), ADR 0010 (composition), ADR
 0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route lookup), ADR 0022 (request deadline), ADR 0023
 (executor family), ADR 0025 (effective grants), ADR 0027 (object binding), ADR 0028 (caller identity), ADR 0029 (request
@@ -15,7 +15,7 @@ ledger), ADR 0031 (verb object query), ADR 0033 (owner quota), ADR 0035 (write s
 (presentation verbs).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "O l." draft-byrd-restact-objects-00.md, both at
-stackumi/restact 1caf594. Code references are to main at 6bbae40.
+restact/restact 1caf594. Code references are to main at 6bbae40.
 
 ## Example
 
@@ -92,16 +92,16 @@ point.
 
 restactd's ADR-0052 makes the same choice for Rust host functions. Four of its rules are not copied:
 
-- A native success that arrives after the deadline is answered `200` (stackumi/restactd#1407). Here it is `504` (section
+- A native success that arrives after the deadline is answered `200` (restact/restactd#1407). Here it is `504` (section
   5).
-- A native verb's edge kinds follow from its own kind (stackumi/restactd#1545). Here the host states each one (section
+- A native verb's edge kinds follow from its own kind (restact/restactd#1545). Here the host states each one (section
   7).
 - An upload replaces a native verb at its own key, or wins over it at a more specific pattern, for every native verb.
-  Here both are refused unless the host opts in to the second (sections 9 and 10, ruling C1). stackumi/restactd#1972
+  Here both are refused unless the host opts in to the second (sections 9 and 10, ruling C1). restact/restactd#1972
   tracks parity.
 - Every code a native handler returns is attested as the server's own, `quota` and `timeout` included, and native verbs
   are read as outside the limits MUST with no spec text. Here a handler raises `unavailable` alone (ruling C3), and the
-  limits gap is a spec change (ruling C2). stackumi/restactd#1973 tracks parity.
+  limits gap is a spec change (ruling C2). restact/restactd#1973 tracks parity.
 
 ## Decision
 
@@ -342,7 +342,7 @@ This is what P l.1411-1415 asks of a server that cannot end a verb at the instan
 the limit, no host call the verb starts after the limit takes effect, and a call already running may complete. Writes
 through `ctx.objects` to the bound object are buffered and dropped. A write made at the call (`setAt` to another path,
 any `setAtIf`) that was already running may land, which the `504`'s detail says. A native verb never answers `200` after
-its limit, unlike stackumi/restactd#1407.
+its limit, unlike restact/restactd#1407.
 
 A handler that never settles costs its frame nothing past the end but its place under the verb's cap (below): the frame
 answers, its admission slot is released (ADR 0036 R3), and the core keeps no reference to the pending promise. What the
@@ -495,7 +495,7 @@ message may hold host internals such as query text.
 
 ### 7. Composition
 
-A native verb's `callGraph` is its `calls`, each edge's kind stated by the host (stackumi/restactd#1545), sorted by
+A native verb's `callGraph` is its `calls`, each edge's kind stated by the host (restact/restactd#1545), sorted by
 `verb` in the companion schema's `callEdge` shape. The kinds are recorded at construction, the only write a native
 record has, and the compose import's checks enforce them at run time, unchanged (ADR 0010 sections 1 and 2): `403`
 `not-declared` before any store read; the 17th admitted call `508`; input over 12 MiB `413`; resolution `404` or `503`;
@@ -530,7 +530,7 @@ grandchild answers by the same rule. The wait is the gap between two timers set 
 call does not hold the `504`, since it runs no invocation, and a root answers at once, since no parent waits to resume.
 Each invocation of uploaded code still runs under its own cap, and the tree's one deadline still binds every frame.
 
-The native part of the guarantee rests on stackumi/restact#261, which takes server-provided verbs out of rule 3's
+The native part of the guarantee rests on restact/restact#261, which takes server-provided verbs out of rule 3's
 per-invocation cap. Its filed text does not say whether a server-provided verb that runs beside its child still leaves
 the tree "one at a time"; section "Spec escalation" E1 gives the sentence it needs. Until #261 lands, this is part of
 the gap the core README states.
@@ -627,7 +627,7 @@ A stored definition that already wins over a `deny` native verb when the core st
 says, since resolution may not pass it over (P l.884-893). It can be removed and not replaced. The docs tell a host to
 list a verb name before it registers a native verb under that name with `deny`.
 
-Ruling C1 chose this rule. restactd lets every upload shadow a native verb; stackumi/restactd#1972 tracks parity.
+Ruling C1 chose this rule. restactd lets every upload shadow a native verb; restact/restactd#1972 tracks parity.
 
 ### 11. Strict object binding
 
@@ -699,11 +699,11 @@ The core README gains a section "Native verbs" that tells handler authors:
     when the handler returns still runs, and if it is refused, its refusal is the answer; one made after the handler
     returns is refused (section 2).
 
-While stackumi/restact#261 is open, the section also carries the statement that section "Spec escalation" gives.
+While restact/restact#261 is open, the section also carries the statement that section "Spec escalation" gives.
 
 ## Spec escalation
 
-Both points below are filed as stackumi/restact#261. Native verbs land before it does (ruling C2).
+Both points below are filed as restact/restact#261. Native verbs land before it does (ruling C2).
 
 E1. Limits for a verb that is server code.
 
@@ -766,7 +766,7 @@ Until #261 lands, the "Native verbs" section of the core README states:
   time, as the per-invocation cap of composition rule 3 asks. The core still never runs two invocations of uploaded code
   in one tree at once.
 - This is a gap against P l.1404-1405, which asks for a memory limit and the termination of every verb, and against P
-  l.1459-1461. stackumi/restact#261 is the spec change that covers it, and a core with no native verb has no gap.
+  l.1459-1461. restact/restact#261 is the spec change that covers it, and a core with no native verb has no gap.
 - The one code only the server attests that a handler can raise is `unavailable`, through `ctx.unavailable`. restact-js
   reads it as the core's own refusal under P l.2124-2145, and #261 proposes the text that says so.
 
@@ -788,7 +788,7 @@ specific form: Alice's `users/alice/timeline:rank` over the platform's `users/{i
 native key replaces the host's code for every caller, which the host can already do by changing its registration. Cost:
 a host that wants restactd's same-key override cannot have it; a definition that shadowed a `deny` native verb before it
 was registered can be removed but not replaced; and the `403` tells a deployer that some server-provided verb covers the
-route. restactd applies (a); stackumi/restactd#1972 tracks parity.
+route. restactd applies (a); restact/restactd#1972 tracks parity.
 
 C2. The limits escalation (E1).
 
@@ -796,11 +796,11 @@ C2. The limits escalation (E1).
 - (b) Hold native verbs until the spec change is accepted.
 - (c) Read native verbs as outside "verb" in P l.1404-1405, with no spec text.
 
-Ruling: (a). The change is filed as stackumi/restact#261, and section "Spec escalation" gives what the core README
+Ruling: (a). The change is filed as restact/restact#261, and section "Spec escalation" gives what the core README
 states until it lands. The gap exists only for a host that registers a native verb, every conformance cell runs with
 none, and the core already behaves as the proposed text asks. Cost: until #261 lands, a host that registers a native
 verb runs code that P l.1404-1405 does not cover. Option (c) is a local reading of a MUST. restactd reads the MUST as
-(c) today; stackumi/restactd#1973 tracks its alignment with #261.
+(c) today; restact/restactd#1973 tracks its alignment with #261.
 
 C3. Codes only the server attests, from a handler.
 
@@ -817,7 +817,7 @@ other value fails closed as a `500`. `quota` and `timeout` stay with the core: a
 verbs differ on the wire in this one answer, which only server code can give; a handler must reach its context to raise
 it; a longer outage is announced 30 s at a time; and the root sends the hint only for a native function, and only while
 no write has started in the tree (section 6). restactd attests every code a native handler returns;
-stackumi/restactd#1973 tracks parity.
+restact/restactd#1973 tracks parity.
 
 The review of #535 limited the `Retry-After` to native functions, and the limit awaits Nathan Byrd's confirmation. A
 native action's handler may write to the host's state before it raises the `503`, and the core cannot see that write. A
@@ -924,7 +924,7 @@ and workerd run one.
   provider's answer, and the scoping it exists for needs the real subject. It lost.
 - An uncaught exception answered `422` `script-error`, as for a script. It would send host internals in the detail and
   present the server's failure as the verb's. It lost to `500` `internal` with a fixed detail.
-- Answering `200` to a success that arrives after the limit (stackumi/restactd#1407), or waiting for the handler past
+- Answering `200` to a success that arrives after the limit (restact/restactd#1407), or waiting for the handler past
   the limit. Either sends the wrong status, or the right one late, against P l.1411-1414. They lost to `504` at the
   limit.
 - Holding the admission slot until the handler settles, so a caller cannot pile up handlers that ignore the signal. A
@@ -973,7 +973,7 @@ and workerd run one.
   every host's code. It lost to one uploaded invocation at a time, kept by the queue, and the sentence for #261 (section
   7).
 - Edge kinds fixed by the native verb's own kind, as restactd fixes them. A native action could not declare a function
-  edge, so it would lose the stale-edge refusal of rule 5 (stackumi/restactd#1545). It lost to stated kinds.
+  edge, so it would lose the stale-edge refusal of rule 5 (restact/restactd#1545). It lost to stated kinds.
 - Refusing a registration with `calls` where composition is not advertised. One registration list would then not
   construct on every runtime. It lost to accepting it and answering `501`, the in-process rule for a stored call graph.
 - `GET …:verb/code` answered `200` with an empty body, or `405`. The first needs a media type for "no code"; the second
@@ -1003,7 +1003,7 @@ and workerd run one.
   a host bug or hostile upstream data, and hide the bug. It lost to a `TypeError` at the call, which fails closed as a
   `500`.
 - restactd's rule, where every code a handler returns is the server's own, `quota` and `timeout` included
-  (stackumi/restactd#1973). A handler could answer `429` `quota` or `504` `timeout` that the owner quota and the
+  (restact/restactd#1973). A handler could answer `429` `quota` or `504` `timeout` that the owner quota and the
   deadline never raised, and a client would act on a budget that does not exist. It lost to `unavailable` alone.
 - The handler's hint at every depth, whatever the tree wrote. A `503` releases the `Idempotency-Key` claim (ADR 0029
   section 4), so a client that retried on the hint would run every write the tree made again, a double debit for a
@@ -1053,17 +1053,17 @@ and workerd run one.
     `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040 section 5)."
 - No feature token, no discovery member and no conformance cell change. A core with no native verb answers byte for byte
   as before.
-- Until stackumi/restact#261 lands, a native verb's code is not stopped at its limit, has no memory limit and can run
+- Until restact/restact#261 lands, a native verb's code is not stopped at its limit, has no memory limit and can run
   beside a verb it composed, and the core README says so (section "Spec escalation").
 
 ## Follow-ups
 
-Out of scope here, each filed as a stackumi/restact-js issue and linked from #530:
+Out of scope here, each filed as a restact/restact-js issue and linked from #530:
 
-- A native HTTP verb (ADR 0011): [#541](https://github.com/stackumi/restact-js/issues/541).
-- A native verb as an accessor or a lifecycle hook: [#542](https://github.com/stackumi/restact-js/issues/542).
+- A native HTTP verb (ADR 0011): [#541](https://github.com/restact/restact-js/issues/541).
+- A native verb as an accessor or a lifecycle hook: [#542](https://github.com/restact/restact-js/issues/542).
 - Native verbs under `verb-history`, if that feature is ever advertised:
-  [#543](https://github.com/stackumi/restact-js/issues/543).
+  [#543](https://github.com/restact/restact-js/issues/543).
 
 ## Tests
 

@@ -9,16 +9,16 @@ Consequences.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
-conformance run), #404 (the PUT oracle), stackumi/restact#92 (open: an accessor's `execute` policy is not a read
-boundary), the restactd lessons stackumi/restactd#576 (preconditions on accessor writes), stackumi/restactd#577 and
-stackumi/restactd#1173 (one Allow for OPTIONS, HEAD and 405), stackumi/restactd#282 (an accessor bound above another
-principal's objects), stackumi/restactd#1323 (no read-before-write oracle) and stackumi/restactd#417 (which account
+conformance run), #404 (the PUT oracle), restact/restact#92 (open: an accessor's `execute` policy is not a read
+boundary), the restactd lessons restact/restactd#576 (preconditions on accessor writes), restact/restactd#577 and
+restact/restactd#1173 (one Allow for OPTIONS, HEAD and 405), restact/restactd#282 (an accessor bound above another
+principal's objects), restact/restactd#1323 (no read-before-write oracle) and restact/restactd#417 (which account
 pays), restactd's ADR-0012, ADR-0037 and ADR-0149 (references only), ADR 0005 (data plane), ADR 0009 (invocation), ADR
 0010 (composition), ADR 0011 (HTTP verbs), ADR 0017 (MCP facet), ADR 0027 (object binding), ADR 0029 (request ledger),
 ADR 0030 (secrets mount), ADR 0032 (webhook verification), ADR 0035 (write scope), ADR 0036 (admission).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md, "O l." draft-byrd-restact-objects-00.md and "H l."
-draft-byrd-restact-http-verbs-00.md, all at stackumi/restact 1caf594. Code references are to main at 2088fb1e.
+draft-byrd-restact-http-verbs-00.md, all at restact/restact 1caf594. Code references are to main at 2088fb1e.
 
 ## Context
 
@@ -77,7 +77,7 @@ Dispatch is off by default because it widens authority. A client that sends a ba
 and with dispatch the code of whoever's accessor resolves for the path runs with the client's authority and receives
 its body (P l.2557-2562).
 
-Implicit binding with authentication (stackumi/restactd#282). With the option on, a configured principal provider and
+Implicit binding with authentication (restact/restactd#282). With the option on, a configured principal provider and
 a binding that resolves to `implicit` (ADR 0027 section 1), construction throws unless the host names the opt-out:
 `accessors: { implicitBinding: "allow" }`. The error says which option to set. Under `strict` binding a binding needs
 ownership of the bound object and the ancestor-creation guard keeps a principal from creating an ancestor above
@@ -120,7 +120,7 @@ With the option off, a deployment at an accessor name keeps today's answer.
 A request is a candidate when its route is an object route (`splitObjectPath` returns `object`), so never a verb route,
 `/modules`, `/mcp` or discovery, and its path is not under a secrets mount (`secrets.isMount`, ADR 0030; O l.1051).
 `HEAD` follows `GET`'s row: RFC 9110 section 9.3.2 asks a server to send for `HEAD` the header fields it would send for
-`GET`, and serving `HEAD` from storage while `GET` runs code would split them (stackumi/restactd#577). `OPTIONS` never
+`GET`, and serving `HEAD` from storage while `GET` runs code would split them (restact/restactd#577). `OPTIONS` never
 dispatches; it answers the Allow of section 6. Any other method is `405` with that Allow.
 
 In `serve` (`core.ts:681-692`), for an object route with the option on:
@@ -139,7 +139,7 @@ In `serve` (`core.ts:681-692`), for an object route with the option on:
 
 Resolution reads verb definitions and ignores policy (`path.ts:173`). It never reads the object, so whether a request
 dispatches is the same whether or not an object exists at the path, and a caller who may not read the object learns
-nothing about it from the answer (stackumi/restactd#1323, #404). A caller does learn that an accessor resolves at a
+nothing about it from the answer (restact/restactd#1323, #404). A caller does learn that an accessor resolves at a
 path, from its `403` or the Allow; the same holds for every verb route, whose `403` also shows that a definition
 resolves.
 
@@ -182,7 +182,7 @@ definition (O l.1037-1040); the holds; the entry gate's `403` for a verify-gated
 ### 6. Allow, OPTIONS, HEAD and 405
 
 One function computes the Allow of an object path, and `OPTIONS` (`204`) and every `405` on the path use it
-(stackumi/restactd#577, stackumi/restactd#1173):
+(restact/restactd#577, restact/restactd#1173):
 
 - today's methods from `allowFor` (`objects.ts:114`): `GET`, `HEAD`, `OPTIONS`, and `PUT` and `DELETE` on a writable
   store;
@@ -215,7 +215,7 @@ ADR 0032 section 8). A delivery is a `POST` to the verb's own route, never to a 
 ### 10. Quota and admission
 
 A dispatched request is an invocation for ADR 0036: admitted, and charged to its caller (P l.1759-1760; the lesson of
-stackumi/restactd#417 is that the caller pays, not the accessor's owner). The owner quota (ADR 0033) applies to the
+restact/restactd#417 is that the caller pays, not the accessor's owner). The owner quota (ADR 0033) applies to the
 accessor's writes through the object import. The stored `PUT`'s quota check does not run, since the stored `PUT` does
 not.
 
@@ -227,7 +227,7 @@ accessors. A dispatched accessor that composes a native verb does so under ADR 0
 
 ### 12. What an accessor is not
 
-An accessor is not a read boundary: the object's `read` policy is (stackumi/restact#92, open). The MCP facet's
+An accessor is not a read boundary: the object's `read` policy is (restact/restact#92, open). The MCP facet's
 `get_object` (choice 4), other verbs' object imports and `query` read storage under the object policy whatever accessor
 is defined. An accessor that leaves a property out of its `GET` does not hide it from those.
 
@@ -272,12 +272,12 @@ gain one dispatched `GET`. No new dependency.
 - `active-properties` with no dispatch, or a second switch for it. The feature's use is the bare path, and one switch is
   one decision for the host. Lost, subject to choice 1.
 - Read the object first and dispatch only when it exists. An existence oracle and one more read
-  (stackumi/restactd#1323). Lost.
+  (restact/restactd#1323). Lost.
 - Dispatch in the adapters. Protocol logic outside the core, twice. Lost.
-- Evaluate `If-Match` on an action accessor against the stored tag, as stackumi/restactd#576 first did. The draft
+- Evaluate `If-Match` on an action accessor against the stored tag, as restact/restactd#576 first did. The draft
   refuses it (O l.1033-1036). Lost.
-- A fixed Allow listing every method. It disagrees with what the path serves (stackumi/restactd#577,
-  stackumi/restactd#1173). Lost.
+- A fixed Allow listing every method. It disagrees with what the path serves (restact/restactd#577,
+  restact/restactd#1173). Lost.
 - A warning alone for implicit binding with authentication. Subject to choice 2.
 - Honor `Idempotency-Key` on a dispatched write. Subject to choice 3.
 
@@ -294,7 +294,7 @@ gain one dispatched `GET`. No new dependency.
 - A bare-path request reads the verb index up to six times (a `PATCH` that ends in `405` on a read-only store) before it is
   answered (section 4).
 - Amended 2026-12-06, for #532: OPT/ACCESSOR-GET and OPT/ACCESSOR-LIST are known reds in the third pass, so the pass
-  expects six PASS and two FAIL, not eight PASS. The conformance binary sends content on its `GET` (stackumi/restactd#1976),
+  expects six PASS and two FAIL, not eight PASS. The conformance binary sends content on its `GET` (restact/restactd#1976),
   which section 5 of this record, as amended, refuses. They go green when that issue is fixed and the pin is bumped.
 - Amendment lines, added when this record is accepted: ADR 0011 section 9 (line 350) and its accessor notes (lines 140
   and 152), ADR 0029 section 2 (a dispatched request is a bare-path request), ADR 0035 section 4 (`PATCH` and `POST`),
@@ -319,7 +319,7 @@ Ruled 2026-12-05 by Nathan Byrd: the recommended option for each of 1 to 4.
 
 ## Spec escalations
 
-None. stackumi/restact#92 asks the draft to say what section 12 says; nothing here depends on its outcome.
+None. restact/restact#92 asks the draft to say what section 12 says; nothing here depends on its outcome.
 
 ## Slices
 

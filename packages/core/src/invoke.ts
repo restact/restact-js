@@ -10,6 +10,7 @@ import {
   type Slot,
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
+import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -200,6 +201,8 @@ type Place = {
   by: string | null;
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
+  // The root's caller tree, which every frame's driver call carries (set once the root's call id is minted).
+  tree?: DriverTree;
 };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
@@ -305,6 +308,7 @@ function composeImport(
           own: at.own,
           by: at.by,
           ...(at.cell ? { cell: at.cell } : {}),
+          ...(at.tree ? { tree: at.tree } : {}),
         },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
@@ -825,6 +829,17 @@ async function frameBody(
   }
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
+  // A root's tenant, before the deadline is measured: its digest may await, and the deadline must be the last thing taken.
+  // A failed digest is held until the try below, where it ends as host-error like any other driver-side fault.
+  let tenant: string | undefined;
+  let tenantFailed = false;
+  if (!o.at) {
+    try {
+      tenant = await tenantOf(ctx.keyed, p.sub);
+    } catch {
+      tenantFailed = true;
+    }
+  }
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = Math.min(own, until - performance.now());
   if (deadlineMs <= 0) return treeTimeout(ctx);
@@ -850,16 +865,9 @@ async function frameBody(
         },
       }
     : {};
-  const compose = composeImport(
-    ctx,
-    rec,
-    eff,
-    record,
-    { ...at, own: ownChain },
-    p,
-    sink,
-    objects.stop,
-  );
+  // Its tree is filled in once the root's call id exists; the compose import reads it when a call is made.
+  const place: Place = { ...at, own: ownChain };
+  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
     ...(eff.compose === "none" ? {} : { compose }),
@@ -868,6 +876,7 @@ async function frameBody(
     ...fr.imports,
   };
   try {
+    if (tenantFailed) throw new Error("tenant digest failed");
     exec = ctx.executors.begin({
       route: frame.route,
       depth: at.depth,
@@ -875,6 +884,10 @@ async function frameBody(
       caller: at.by,
       ...(asOwner ? { runsAs: "owner" as const } : {}),
     });
+    // A root's token is its own call id; a webhook run is anonymous once verified, so its tenant is the anonymous
+    // bucket (admission still charges the owner's webhook account).
+    if (!place.tree) place.tree = treeOf(exec.id, tenant);
+    const tree = optionOf(place.tree, at.depth);
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
         { ...ctx, wasm },
@@ -882,6 +895,7 @@ async function frameBody(
         until,
         o.at === undefined,
         slot,
+        tree,
       );
       if (built instanceof Response) {
         if (ranOrNot.has(built)) st.done = true;
@@ -911,6 +925,7 @@ async function frameBody(
           deadlineMs: left,
           signal: ctx.dl.signal,
           correlationId: exec.id,
+          ...tree,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
@@ -931,6 +946,7 @@ async function frameBody(
         deadlineMs,
         signal: ctx.dl.signal,
         correlationId: exec.id,
+        ...tree,
         ...(fr.isHttp ? { http: true } : {}),
         ...(heapBytes === undefined ? {} : { heapBytes }),
         imports,

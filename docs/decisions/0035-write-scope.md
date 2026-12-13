@@ -13,13 +13,13 @@ Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: in sect
 `PATCH` and `POST` to an object path can dispatch to an accessor. `PUT`, `PATCH` and `DELETE` are checked against the
 scope before the body is read; `POST` names no target, so only the accessor's own writes are checked.
 
-References: #323, stackumi/restact#227 (the draft text), stackumi/restactd#1849 (restactd's ADR-0187 as amended),
-stackumi/restactd#1853 (restactd's implementation and the `OPT/WSCOPE-` cells), ADR 0008 (conformance), ADR 0011 (HTTP
+References: #323, restact/restact#227 (the draft text), restact/restactd#1849 (restactd's ADR-0187 as amended),
+restact/restactd#1853 (restactd's implementation and the `OPT/WSCOPE-` cells), ADR 0008 (conformance), ADR 0011 (HTTP
 verbs), ADR 0013 (object imports), ADR 0017 (MCP facet), ADR 0018 (data properties), ADR 0029 (request ledger).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md, "O l." draft-byrd-restact-objects-00.md, "M l."
 draft-byrd-restact-mcp-00.md, "E l." draft-byrd-restact-events-00.md and "C l." draft-byrd-restact-connectors-00.md,
-all at stackumi/restact c7d4109. Code references are to main at 6690563.
+all at restact/restact c7d4109. Code references are to main at 6690563.
 
 ## Context
 
@@ -203,7 +203,7 @@ that serves browsers cross-origin lists the field in its own CORS configuration.
 - `core.invoke` runs unscoped. A `writeScope` option there is a separate change, which no MUST requires.
 - A runs-as-owner feature, `event.publish`, a connector and `set-bytes` each add a check that uses this module and this
   record's order when they land.
-- The `OPT/WSCOPE-` conformance cells reach CI with the first nightly that holds stackumi/restactd#1853. Five of them
+- The `OPT/WSCOPE-` conformance cells reach CI with the first nightly that holds restact/restactd#1853. Five of them
   stay red until restactd and the draft settle the items below.
 - ADR 0029's sentence that restact-js does not advertise the write scope no longer holds; it gets an amendment line.
 
@@ -217,9 +217,9 @@ Nathan Byrd, 2026-12-04.
 - R3. The token is always advertised, with no operator switch, as ruled for restactd on 2026-11-29.
 - R4. `restact-write-scope` is on the fixed deny of request fields an HTTP verb may declare.
 
-Items for stackumi/restactd's cells: `OPT/WSCOPE-SETBYTES` and `-SETBYTESAT` are not gated on
+Items for restact/restactd's cells: `OPT/WSCOPE-SETBYTES` and `-SETBYTESAT` are not gated on
 `object-binary-write`; `OPT/WSCOPE-PATCH` needs accessor dispatch; `OPT/WSCOPE-SHARED` declares its property
-with `PUT ...:act/props`, which `OPT/DATAPLANE-04` already skips for. Items for stackumi/restact: the form of a
+with `PUT ...:act/props`, which `OPT/DATAPLANE-04` already skips for. Items for restact/restact: the form of a
 malformed value on `invoke_verb` (M l.130-133), and whether a refusal made before the field is read carries it.
 
 ## Slices

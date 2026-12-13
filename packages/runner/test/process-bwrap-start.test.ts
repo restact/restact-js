@@ -970,7 +970,7 @@ test(
     const live: Live[] = [];
     await guarded(live, async () => {
       // Measured with bubblewrap 0.13.1 and Node 22.23.4: task limits 4 and 6 give no hello within 10 s, 8 to 11 give ready,
-      // and no value gives an exit. Node waits on its threads instead of exiting. https://github.com/stackumi/restact-js/issues/506
+      // and no value gives an exit. Node waits on its threads instead of exiting. https://github.com/restact/restact-js/issues/506
       // The hello wait is 3 s here (startOne's helloMs), so the test costs less than the default 10 s.
       const c = await startOne({ taskLimit: 4, mode: "skip", helloMs: 3_000 });
       live.push(c);

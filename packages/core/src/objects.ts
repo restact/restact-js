@@ -35,6 +35,8 @@ export type ObjectsCtx = {
   vary: string;
   etag: ReturnType<typeof etagMaker>;
   binding: BindingConfig;
+  // The prefix clients see, for URI references the core writes and refusals that name a request; `base` routes.
+  publicBase: string;
   // ADR 0033: the owner caps, frozen at construction.
   quota: Quota;
   // The request's deadline (#240); every store call goes through its gate.

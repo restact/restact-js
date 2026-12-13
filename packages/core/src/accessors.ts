@@ -1,6 +1,6 @@
 // ADR 0039 sections 4 to 6: which accessor a bare object path runs for a method, and the Allow the path makes. Both
 // read definitions only, never the object or the policy, so the answer is the same whether or not an object exists and
-// for every caller (stackumi/restactd#1323).
+// for every caller (restact/restactd#1323).
 
 import { resolveHead, serveInvoke } from "./invoke.ts";
 import { methodNotAllowed, type ObjectsCtx } from "./objects.ts";

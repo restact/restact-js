@@ -3,12 +3,12 @@
 Status: Accepted by Nathan, 2026-11-29, for #100 and #338. It encodes Nathan's rulings D1 to D4 of 2026-11-29 (comments on #100
 and #338). It depends on #162 (a well-formed `sub`, ADR 0005 and ADR 0006 amendments).
 
-References: stackumi/restact#150, #152, #156 and #160 (merged; the identity text, `set-subject` and the test values),
-stackumi/restact#162 (hook input and event payloads, out of scope), stackumi/restactd#1495 and #1576 (the host side and
+References: restact/restact#150, #152, #156 and #160 (merged; the identity text, `set-subject` and the test values),
+restact/restact#162 (hook input and event payloads, out of scope), restact/restactd#1495 and #1576 (the host side and
 the runner imports).
 
 Draft citations: "l." is draft-byrd-restact-protocol-00.md and "O l." is draft-byrd-restact-objects-00.md, both at
-stackumi/restact a417865. Code references are to main at 7be66fa.
+restact/restact a417865. Code references are to main at 7be66fa.
 
 ## Context
 
@@ -347,9 +347,9 @@ No attacker gains more than the caller's own authority. The identity view grants
 
 ## Open questions
 
-Spec questions bearing on this record (plan section 6). Each is filed in stackumi/restact; none is worked around here:
+Spec questions bearing on this record (plan section 6). Each is filed in restact/restact; none is worked around here:
 
-- SQ1 (#162, filed as stackumi/restact#228): l.1481-1534 does not say that a subject holds no U+0000 and is well-formed Unicode text. The pairwise
+- SQ1 (#162, filed as restact/restact#228): l.1481-1534 does not say that a subject holds no U+0000 and is well-formed Unicode text. The pairwise
   derivation depends on it (section 3). Proposed text for §authentication: "A subject holds no U+0000 and is
   well-formed Unicode text."
 

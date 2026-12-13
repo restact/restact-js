@@ -90,11 +90,11 @@ export const ACCESSOR_ONLY: string[] = [
 // The detail is the core's 400 for GET content, so a regression of the {id} or list path reads as unexpected.
 const GET_CONTENT = '"restact_code":"invalid-input","detail":"a GET or HEAD carries no content';
 export const ACCESSOR_EXPECTED: Expected[] = [
-  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "stackumi/restactd#1976", detail: GET_CONTENT },
+  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "restact/restactd#1976", detail: GET_CONTENT },
   {
     id: "OPT/ACCESSOR-LIST",
     outcome: "FAIL",
-    issue: "stackumi/restactd#1976",
+    issue: "restact/restactd#1976",
     detail: GET_CONTENT,
   },
 ];

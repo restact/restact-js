@@ -30,8 +30,8 @@ The current pin is the js runner of restactd prerelease `nightly-20261123`, buil
 `packages/runner/vendor/js_runner.wasm` has sha256
 `d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. `vendor/js_runner.json` records the
 repository, full commit, run URL, release, asset, file, sha256, retrieval date and an evidence link, the provenance
-comment on #2 (<https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885>). The committed bytes are
-the pin; the release page (<https://github.com/stackumi/restactd/releases/tag/nightly-20261123>) is where they came
+comment on #2 (<https://github.com/restact/restact-js/issues/2#issuecomment-7151309885>). The committed bytes are
+the pin; the release page (<https://github.com/restact/restactd/releases/tag/nightly-20261123>) is where they came
 from, and the comment is the lasting record.
 
 The bytes are checked twice:

@@ -312,8 +312,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
-        "@restact/runner/node) for verbs you do not control, or set trustedVerbs: true only when every verb the " +
-        "store can return is your own.",
+        "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
+        "trustedVerbs: true only when every verb the store can return is your own.",
     );
   }
   const binding = resolveBinding(opts, provider);
@@ -389,6 +389,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     writable: objectsWritable,
     quota,
     binding,
+    publicBase,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
       ...new Map([
@@ -519,8 +520,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(identity ? { identity } : {}),
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
+    ...(provider.configured === true ? { keyed: true } : {}),
     base,
-    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
@@ -641,7 +642,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const url = URL.parse(request.url);
       if (!url) return problem(400, "invalid-input");
       // Before the target, base path or provider: a rebinding page presents a name we do not own.
-      if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
+      if (hosts && !hosts.has(url.hostname))
+        return problem(
+          403,
+          "forbidden",
+          {},
+          {
+            detail:
+              "the request's host is not in this server's hosts list; add the name clients use to the hosts option of createCore",
+          },
+        );
       // A parsed request.url has lost its dot segments and turned `\` into `/`, so the raw target shows them
       // (§grammar). Without one the core reads request.url, which Deno and workerd hand over as received (ADR 0004).
       if (target !== null && typeof target !== "string") return problem(500, "internal");

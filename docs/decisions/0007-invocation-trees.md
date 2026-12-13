@@ -153,7 +153,7 @@ it. A verb gains nothing beyond the caller's authority.
 
 - One tree gives the same result on both drivers; the tests for #32 run each case on both.
 - In process, a tree can overrun its deadline by one native builtin call per running frame (ADR 0003).
-  Composition rule 3 (§composition at stackumi/restact be1b753) allows that per-invocation cap only where the deadline
+  Composition rule 3 (§composition at restact/restact be1b753) allows that per-invocation cap only where the deadline
   terminates a running invocation (Open, above).
 - A server-attested code a verb returns without having been handed it reads as `invalid-input` on restact-js
   and restactd alike; one raised elsewhere in its tree, or handed with another message, keeps its code on

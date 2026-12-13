@@ -24,12 +24,12 @@ owner's admission webhook-account key, a key and share of its own, from after st
 claim, so the run holds one of that account's admission calls and its bytes, none of the owner's own; its body read is
 charged to its sender from before step 1.
 
-References: #76, #339, #265, stackumi/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
+References: #76, #339, #265, restact/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this
 record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).
 
 Draft citations: "H l." is draft-byrd-restact-http-verbs-00.md, "P l." draft-byrd-restact-protocol-00.md and "C l."
-draft-byrd-restact-connectors-00.md, all at stackumi/restact a417865, with `registries/webhook-schemes.md` and
+draft-byrd-restact-connectors-00.md, all at restact/restact a417865, with `registries/webhook-schemes.md` and
 `registries/feature-tokens.md` at the same commit. Code references are to main at 7be66fa; those in text the rulings of
 2026-12-04 changed are to main at 85bec1c, and restactd's to its main at d1cbe64.
 
@@ -474,7 +474,7 @@ Christopher Byrd, 2026-12-04, on #76. Each is written into the section named, wh
 
 - Q1 (a). On a verify-gated verb, `entryView` skips the scheme's fields, and step 4 judges their bytes (section 5).
 - Q2 (c). Item 1, then VALIDATE, then items 2 to 4 (section 4).
-- Q3. Nothing changes here: stackumi/restactd#1940 makes restactd's conformance send `runs_as=owner` only where
+- Q3. Nothing changes here: restact/restactd#1940 makes restactd's conformance send `runs_as=owner` only where
   `runs-as-owner` is advertised.
 - Q4 (b). `commit()` reports whether a write it issued may have landed, and the core releases the claim when none did
   (section 6).
@@ -524,8 +524,8 @@ ruling decided.
 
 ## Open questions
 
-Plan section 6 lists no spec question for #76; ADR 0011's Q1 to Q3 were answered by stackumi/restact#135. SQ4 and SQ5
-bear on the mount this record reads and belong to ADR 0030. One more, filed as stackumi/restact#236:
+Plan section 6 lists no spec question for #76; ADR 0011's Q1 to Q3 were answered by restact/restact#135. SQ4 and SQ5
+bear on the mount this record reads and belong to ADR 0030. One more, filed as restact/restact#236:
 
 - H l.903-905 orders steps 1 to 9 "for a request to a verify-gated verb" and does not place the method check. This
   record checks the method first (section 5), since a request with another method is not an invocation. Proposed

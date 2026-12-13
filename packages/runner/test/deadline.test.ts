@@ -205,16 +205,30 @@ test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {
 });
 
 // A host failure recorded after the deadline is timeout, not host-error (draft limits, composition rule 3).
-// The runner is warmed so the 50 ms deadline is spent in the import, not in building the instance.
-const LATE = 120;
-const lateCases: [string, (ran: () => void) => Record<string, unknown>][] = [
+// The slow host call moves the runner's clock past a generous deadline instead of burning real time against a
+// short one, so the verb always reaches it, however loaded the machine is.
+const DEADLINE = 20_000;
+async function withLateClock<T>(fn: (runLong: () => void) => Promise<T>): Promise<T> {
+  const real = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => real() + skew;
+  try {
+    return await fn(() => {
+      skew += DEADLINE + 1_000;
+    });
+  } finally {
+    performance.now = real;
+  }
+}
+
+const lateCases: [string, (ran: () => void, runLong: () => void) => Record<string, unknown>][] = [
   [
     "an import that runs long and then throws an Error",
-    (ran) => ({
+    (ran, runLong) => ({
       event: {
         publish: () => {
           ran();
-          busy(LATE);
+          runLong();
           throw new Error("late failure");
         },
       },
@@ -222,11 +236,11 @@ const lateCases: [string, (ran: () => void) => Record<string, unknown>][] = [
   ],
   [
     "an import that runs long and then returns a Promise",
-    (ran) => ({
+    (ran, runLong) => ({
       event: {
         publish: (() => {
           ran();
-          busy(LATE);
+          runLong();
           return Promise.resolve();
         }) as unknown as () => void,
       },
@@ -239,10 +253,12 @@ for (const [name, imports] of lateCases) {
     await warm(r);
     let ran = 0;
     const e = fail(
-      await r.invoke(verb("publish('t', 'n', 'd')"), bytes(""), {
-        deadlineMs: 50,
-        imports: imports(() => void ran++),
-      }),
+      await withLateClock((runLong) =>
+        r.invoke(verb("publish('t', 'n', 'd')"), bytes(""), {
+          deadlineMs: DEADLINE,
+          imports: imports(() => void ran++, runLong),
+        }),
+      ),
     );
     assert.equal(ran, 1, "the slow import must have run");
     assert.equal(e.code, "timeout");
@@ -252,16 +268,22 @@ for (const [name, imports] of lateCases) {
 
 test("an onLog that runs long and then throws is timeout, not host-error", async () => {
   let ran = 0;
+  let runLong = () => {};
   const r = await makeRunner({
     onLog: () => {
       ran++;
-      busy(LATE);
+      runLong();
       throw new Error("late failure");
     },
   });
   await warm(r);
   const before = ran;
-  const e = fail(await r.invoke(verb("log('x'); return 'done'"), bytes(""), { deadlineMs: 50 }));
+  const e = fail(
+    await withLateClock((late) => {
+      runLong = late;
+      return r.invoke(verb("log('x'); return 'done'"), bytes(""), { deadlineMs: DEADLINE });
+    }),
+  );
   assert.equal(ran, before + 1, "onLog must have run");
   assert.equal(e.code, "timeout");
   assert.equal(e.minted, true);

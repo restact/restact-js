@@ -8,6 +8,7 @@ import {
   refuseRootScope,
   refuseUnanchorable,
 } from "./binding.ts";
+import { rootTree } from "./callTree.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
@@ -125,8 +126,6 @@ export type VerbsCtx = ObjectsCtx & {
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;
-  // The prefix clients see, for URI references the core writes; `base` is for routing.
-  publicBase: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
   // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
@@ -145,6 +144,8 @@ export type VerbsCtx = ObjectsCtx & {
   idempotency?: IdemCtx;
   // Absent when the host turned admission off (ADR 0036).
   admission?: AdmissionCtx;
+  // True when a principal provider is configured, so driver calls carry a caller tree; independent of `admission`.
+  keyed?: boolean;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
@@ -378,8 +379,9 @@ function calleeKind(h: Head, ctx: VerbsCtx): { kind: unknown } | Unread {
   }
 }
 
-// webhook-verification is never advertised, so a stored record that carries `verify` is not rewritten (ADR 0025
-// section 7): a replacement would drop the declaration or leave a verb that runs without the check.
+// Without webhook-verification, or with it where the stored `verify` is malformed, a stored record that carries
+// `verify` is not rewritten (ADR 0025 section 7): a replacement would drop the declaration or leave a verb that runs
+// without the check.
 // A record whose declarations are malformed cannot carry `verify`, so a repair over it proceeds; one whose getters
 // throw is refused as a failed read, so a trap cannot hide the declaration.
 function verifyHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
@@ -504,8 +506,10 @@ async function checkSource(
     const c = ctx.executors.begin({ ...base, depth: 0 });
     call = c;
     calls.push(c.id);
+    // The deployer, as a root: the key the deploy's admission charges.
+    const tree = await rootTree(ctx.keyed, base.caller, c.id);
     const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: c.id }),
+      validate.call(ctx.runner, source, { ...o, correlationId: c.id, tree }),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -939,8 +943,14 @@ async function validated(
     const c = ctx.executors.begin({ ...base, depth: 0 });
     call = c;
     calls.push(c.id);
+    const tree = await rootTree(ctx.keyed, base.caller, c.id);
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: c.id }),
+      wasm.driver.compile(code, {
+        recompile: false,
+        signal: o.signal,
+        correlationId: c.id,
+        tree,
+      }),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");

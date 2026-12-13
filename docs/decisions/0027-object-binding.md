@@ -8,10 +8,10 @@ removal (choices 6 and 11).
 Amended by ADR 0033 (2026-11-30), for #166: the ancestor claim's place in the order of refusals; the owner's quota check follows it.
 
 References: #185, #244, #304 (a prefix index for the memory store's guard), #305 (an audit helper for a store switched
-to `strict`), stackumi/restact#205, #206 and #207 (spec questions 1 to 3), stackumi/restactd#1834 (its binding gate).
+to `strict`), restact/restact#205, #206 and #207 (spec questions 1 to 3), restact/restactd#1834 (its binding gate).
 
 Draft citations: "l." is draft-byrd-restact-protocol-00.md and "O l." is draft-byrd-restact-objects-00.md, both at
-stackumi/restact 9dffc3a. Code references are to main at 32d93d6.
+restact/restact 9dffc3a. Code references are to main at 32d93d6.
 
 ## Context
 
@@ -37,7 +37,7 @@ What the draft requires:
   its subject alone; the anonymous principal and an attenuated credential never are one (l.1738-1758). The refusal
   depends on nothing stored, follows an anonymous caller's `401` and precedes the coupled-mode `409` (l.1789-1795,
   O l.255-257). A server MAY let an operator subject remove a verb at root scope without its write authority
-  (l.1797-1800). stackumi/restact#197, closed 2026-11-25, put the rule in the draft.
+  (l.1797-1800). restact/restact#197, closed 2026-11-25, put the rule in the draft.
 - The non-reader rule answers a refused act tied to an object the caller may not read as the same act at a free path,
   decides authority before any check on stored state, and gives a refusal that depends on nothing stored the same way
   whether or not the object exists (l.963-1027, in particular l.1007-1020).
@@ -75,8 +75,8 @@ The rulings (Nathan, 2026-11-24, #244 and #185):
 ## Choices for review
 
 Rulings (Nathan, 2026-11-28): every item below is accepted or kept as written, with these notes. Choice 2 adds the
-full-authority rule of section 2. Choice 4 is A; stackumi/restact#205 asks the spec. Choice 11 waits on
-stackumi/restact#206. Choice 13: the conformance pin moves to the newest nightly that passes, and every check it adds
+full-authority rule of section 2. Choice 4 is A; restact/restact#205 asks the spec. Choice 11 waits on
+restact/restact#206. Choice 13: the conformance pin moves to the newest nightly that passes, and every check it adds
 is recorded, `OBJ/READ-TIER-*` included, with any new failure reported on its own.
 
 Rulings (Nathan, 2026-11-29):
@@ -88,7 +88,7 @@ Rulings (Nathan, 2026-11-29):
    `write`. This narrows choice 6 for removal.
 
 Each item can be accepted or cut. Items 7, 8 and 10 are MUSTs of the draft for a server that advertises `strict`
-with authentication configured: cutting one means a spec change in stackumi/restact or not shipping `strict`, and the
+with authentication configured: cutting one means a spec change in restact/restact or not shipping `strict`, and the
 strict default (l.360) binds a server that supports it.
 
 1. Options and defaults as ruled (section 1). Recommend: accept.
@@ -533,7 +533,7 @@ driver exists, and nothing here needs one. No dependency is added.
 - Switching a store that holds verbs from `implicit` to `strict` re-checks nothing. A verb on an absent anchor waits
   for its anchor. A verb on an object another principal owns keeps running there, and the object's owner can remove
   neither the verb (it needs the verb owner's authority) nor the object (the cascade is fail-closed) until that store
-  is cleaned under `implicit`. The core README says so; #305 tracks an audit helper and stackumi/restact#207 asks
+  is cleaned under `implicit`. The core README says so; #305 tracks an audit helper and restact/restact#207 asks
   the spec.
 - Under `implicit` the only changes are the root-scope gate and choice 12.
 - store-sql gains `Driver.batch` and `D1Like.batch`, both optional; its schema does not change.
@@ -545,20 +545,20 @@ driver exists, and nothing here needs one. No dependency is added.
 Filed 2026-11-28; none is worked around here.
 
 1. Whether a server may answer a coupled-mode refusal (the `409` `object-binding`, the `403` for a foreign anchor,
-   the non-reader answer, stackumi/restact#205) before a refusal of the request content that depends on nothing stored
+   the non-reader answer, restact/restact#205) before a refusal of the request content that depends on nothing stored
    (a component that does not compile, source that does not parse, a body over the cap). l.1015-1020 has the content
    refusal given the same way whether or not the object exists; restactd answers its binding gate first. Choice 4 waits
    on this.
 2. Which answer a `DELETE …:verb/code` gets under `strict` when its anchor holds no object: O l.975-976 gives
    `409` `object-binding` to "a write to a verb's `code` or `policy` property", and l.993 gives a `DELETE` at a path
-   with no object `404`. restactd answers `409`. Filed as stackumi/restact#206, which also asks whether removal at an
+   with no object `404`. restactd answers `409`. Filed as restact/restact#206, which also asks whether removal at an
    absent anchor should skip the binding check.
 3. What a server does with existing bindings when its mode becomes `strict`: verbs on absent anchors and on objects
    another principal owns. The draft defines the modes and is silent on a change of mode. Filed as
-   stackumi/restact#207.
+   restact/restact#207.
 
-For stackumi/restactd, not the draft: its binding gate tests ownership alone (`object_binding_gate_decide`), while
-O l.262-264 also requires the caller to be authorized to write the object. Filed as stackumi/restactd#1834.
+For restact/restactd, not the draft: its binding gate tests ownership alone (`object_binding_gate_decide`), while
+O l.262-264 also requires the caller to be authorized to write the object. Filed as restact/restactd#1834.
 
 ## Tests
 

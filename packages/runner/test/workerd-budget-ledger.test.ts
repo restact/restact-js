@@ -1,11 +1,11 @@
-// The front's budget ledger (W7 decisions sections 2.1 to 2.3 and 2.6): leases child time from the BUDGET object ahead of
+// The front's budget ledger (ADR 0026 section 10, #317): leases child time from the BUDGET object ahead of
 // a frame, spends it locally, and returns what is unspent. Fake stub, clocks and timers; no Cloudflare, no workerd.
 //
 // A scenario that needs the unspent balance as a number reads it from the give-back: a first busy period leases a large
 // block and releases it, so 210,000 ms sit idle (u is 10,000 for the 3,600 s figure); a second, small period then ends
 // and gives back everything above its own keep. What it gives is exactly what the charges left.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
 import {
   type Any,
   DAY1,
@@ -19,6 +19,9 @@ import {
   makeLedger,
   NEVER,
 } from "./workerd-budget-helpers.ts";
+
+// A hold that never settles must fail the test, not hang the run.
+const test = (name: string, fn: () => Promise<void>) => nodeTest(name, { timeout: 10_000 }, fn);
 
 const FIGURE = 3_600_000; // 3,600 s, so u = 10,000 ms
 const U = 10_000;

@@ -1,4 +1,4 @@
-// The BUDGET Durable Object (W7 decisions section 2.4): a durable per-day count of the child time it has granted. A fake
+// The BUDGET Durable Object (ADR 0026 section 10, #317): a durable per-day count of the child time it has granted. A fake
 // ctx and a Map-backed storage stand in for the platform; Date is mocked for the UTC day. No Cloudflare, no workerd.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";

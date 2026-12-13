@@ -256,7 +256,8 @@ sets `codeFullAuthority: true` beside `codeBy` (ADR 0034), in the same store wri
 it. A child owned by another principal, such as a shared library verb, runs as before when its owner wrote its code.
 Section 3's check covers the switched verb itself; this one covers what it composes.
 A native verb (ADR 0040) is exempt: its handler is host code in a registry built once and frozen, so no write can
-replace it. An upload at a native verb's key is a stored record and is checked.
+replace it, and a stored record at its key is never resolved (ADR 0040 section 3). An upload that shadows a native
+verb at a more specific pattern is a stored record and is checked.
 
 The mark records full authority, so a missing one refuses: a store that drops the member, or a record written before
 it existed, fails closed, as a missing `codeBy` does. A custom `VerbStore` must keep `codeFullAuthority` as it keeps

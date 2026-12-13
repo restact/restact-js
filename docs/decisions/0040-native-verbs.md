@@ -1457,11 +1457,13 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   another token. The stub holds C2 open until GC1 is answered, answers GC1 `unavailable` with nothing run, and C2's
   bytes reach the root. It fails if C2 reuses C1's token, since GC1 would then join C2's live tree.
 - The same late grandchild on the Node pool, at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
-  `wallMs: 300` on every verb except C2's, which is 3000: a driver wrapper answers C1 `unavailable` as above, giving GC1 a
+  `wallMs: 300` on every verb except C2's, which is 3000: a driver wrapper answers C1 `unavailable` as above, giving GC1
+  a
   `remainingMs` of 2,000, passes every other call to the pool, and passes C2's on only once GC1's has reached the pool.
   GC1 spins until its wall ends it, holding an executor under C1's token. C2, a function that returns at once, settles
   only after GC1 has: its token is not GC1's, so it waits for the key's one place. The pool's job timer starts at
-  submit (ADR 0023), so a queued call spends its wall while it waits, and C2's wall of 3000 outlasts GC1's spin. The test
+  submit (ADR 0023), so a queued call spends its wall while it waits, and C2's wall of 3000 outlasts GC1's spin. The
+  test
   proves who runs first, not what a waiting call is given. It fails if C2 settles first, as it would if it carried C1's
   token. Safety: two pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
 - No self-deadlock on the Node pool at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
@@ -1475,7 +1477,8 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
 - On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on the spinning verb: caller A
   starts a native root that composes an uploaded function that spins until its wall ends it. The test waits until that
   child has reached the pool and for 30 ms more, then A starts a second native root that composes a function that
-  returns `qa` with a wall of 3000, and caller B calls a plain uploaded function. B's call finishes while A's first child
+  returns `qa` with a wall of 3000, and caller B calls a plain uploaded function. B's call finishes while A's first
+  child
   still spins, and the queued `qa` child finishes only after the spin: A's two roots share the one place, and the queued
   child's job timer runs from submit (ADR 0023), so its wall outlasts the spin's. Safety: four pool calls in all, the
   pool's wall ends the spin, and the test has a 10 s timeout.

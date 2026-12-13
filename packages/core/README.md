@@ -1898,7 +1898,8 @@ The core calls `handler(ctx)` once per invocation.
 - `path` and `ids`: the object path the call names, and the segments the `{id}` positions matched.
 - `signal`: aborts when the frame ends, however it ends.
 - `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. `input`
-  is a `Uint8Array` of at most 12 MiB and defaults to no bytes. A refusal rejects with a `VerbError`. Where the core does
+  is a `Uint8Array` of at most 12 MiB and defaults to no bytes. A refusal rejects with a `VerbError`. Where the core
+  does
   not advertise composition, in process and on the pool on Deno and Bun, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
   the write scope, the owner quota and function purity hold as they do for a script.
@@ -1927,17 +1928,21 @@ has run. A native action's `503` never carries it, because the core cannot see w
 A native verb appears in discovery and in the MCP `list_verbs` listing with the shape of an uploaded verb's entry, to the
 callers its policy admits for `read` or `execute` and to its owner. A stored header at a native key is not listed. The
 entry has no `maxMemoryBytes`, no `requiresFeatures` and `ownedByCaller: false`. `GET …:verb/code` answers `404`
-after the read decision, with the detail "the verb has no code representation", and `policy` shows an empty `write` list.
+after the read decision, with the detail "the verb has no code representation", and `policy` shows an empty `write`
+list.
 
-A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and cannot
+A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and
+cannot
 be written": `POST /v1/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
 operator's root-scope removal does not reach it.
 
 With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
 `forbidden` with the detail "a server-provided verb covers this route". A definition is refused when its verb name
 equals the native verb's and the two patterns agree segment by segment over their common length, where a segment agrees
-when the two are equal or either is `{id}`. It must also be deeper than the native pattern, or at the same depth with the
-literal at the first segment where one pattern has a literal and the other `{id}`. A removal is never refused. A stored definition that already won when the core starts keeps
+when the two are equal or either is `{id}`. It must also be deeper than the native pattern, or at the same depth with
+the
+literal at the first segment where one pattern has a literal and the other `{id}`. A removal is never refused. A stored
+definition that already won when the core starts keeps
 winning, and can be removed but not replaced. List the verb names a host already stores before it registers a native verb
 under one with `deny`.
 
@@ -1957,7 +1962,8 @@ documentation. The core enforces these limits on a native verb:
 - Every check on `ctx.objects` and `ctx.compose` that a script faces.
 
 The core sets no memory limit and no compute limit on a handler, and the descriptor shows neither. A native verb can keep
-running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once, except that a late grandchild can overlap the
+running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once, except that a
+late grandchild can overlap the
 next child for about 1 ms ([#593](https://github.com/restact/restact-js/issues/593)).
 
 ### Rules for handler authors

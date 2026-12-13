@@ -95,6 +95,42 @@ describe("the handler's context (ADR 0040 section 2)", () => {
   });
 });
 
+// ADR 0040 section 4 step 14: a native frame imports no identity, so it pays neither the pairwise HMAC nor the tenant
+// digest. Counted at crypto.subtle, with an uploaded verb as the control that proves the counters see those calls.
+describe("a native frame builds no identity view and no tenant digest", () => {
+  it("makes no HMAC sign and no digest call, and answers normally", async (t) => {
+    const r = nrig([act("a:nat", () => enc("native"))], { identity: PAIR });
+    await putRaw(r, "a:up", { declarations: { kind: "action" }, src: "up" });
+    let signs = 0;
+    let digests = 0;
+    const sign = crypto.subtle.sign.bind(crypto.subtle);
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    t.mock.method(crypto.subtle, "sign", (...a: Parameters<typeof sign>) => {
+      signs++;
+      return sign(...a);
+    });
+    t.mock.method(crypto.subtle, "digest", (...a: Parameters<typeof digest>) => {
+      digests++;
+      return digest(...a);
+    });
+    // Unique subjects: the tenant digest is memoised per caller key across the process.
+    const tag = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const nat = await r.core.invoke("a:nat", enc(""), { principal: who(`nat-${tag}`) });
+    assert.equal(out(nat), "native");
+    assert.deepEqual(
+      [signs, digests],
+      [0, 0],
+      "a native frame computed an identity view or a digest",
+    );
+    const up = await r.core.invoke("a:up", enc(""), { principal: who(`up-${tag}`) });
+    assert.equal(up.ok, true, JSON.stringify(up));
+    assert.ok(
+      signs > 0 && digests > 0,
+      `the control did not reach the counters: ${signs}, ${digests}`,
+    );
+  });
+});
+
 describe("resolution and the branch (ADR 0040 sections 3 and 4)", () => {
   it("a stored record at the native key: the handler runs and the stored code never reaches the runner", async () => {
     const r = nrig([act("a:x", () => enc("native"))]);

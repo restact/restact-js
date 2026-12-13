@@ -24,7 +24,7 @@ import {
   until,
   verbProblem,
 } from "./native.helpers.ts";
-import { OPEN, PAIR } from "./setSubject.helpers.ts";
+import { OPEN } from "./setSubject.helpers.ts";
 
 const WALL = 200;
 // A timer may fire a millisecond early; the ADR's bound is "no earlier than the wall", read to the millisecond.
@@ -201,41 +201,5 @@ describe("after the 504 the context is revoked", () => {
       !("n" in ((await r.inner.getObject("/a/b"))?.members ?? {})),
       "the buffered write was dropped",
     );
-  });
-});
-
-describe("step 13: a request deadline that passed while the frame was being built", () => {
-  // The identity step awaits crypto.subtle, which the request's signal does not gate. A timer that fires inside that
-  // await aborts the signal while the clock has not yet read the deadline, so only an expired() check catches it.
-  it("is answered with the request deadline's 504 and the handler is never called with an aborted signal", async (t) => {
-    const calls: boolean[] = [];
-    const r = nrig(
-      [
-        fn("a:f", (c: Ctx) => {
-          calls.push(c.signal.aborted);
-          return enc("x");
-        }),
-        fn("a:probe", () => enc("p")),
-      ],
-      { identity: PAIR, requestTimeoutMs: MS },
-    );
-    // Registered at all: without this a missing feature would read as "the window does not exist" and skip.
-    assert.equal((await getv(r, "a:probe")).status, 200, "a native function is served");
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    let fired = 0;
-    const sign = crypto.subtle.sign.bind(crypto.subtle);
-    t.mock.method(crypto.subtle, "sign", (...a: Parameters<typeof sign>) => {
-      fired++;
-      t.mock.timers.tick(MS); // the deadline's timer fires: the signal aborts, the clock does not move
-      return sign(...a);
-    });
-    const res = await getv(r, "a:f");
-    if (fired === 0) {
-      t.skip("the identity view is not computed for a native frame, so the window does not exist");
-      return;
-    }
-    assert.equal(calls.length, 0, `the handler was called with signal.aborted = ${calls[0]}`);
-    const b = await verbProblem(res, 504, "timeout", ":f");
-    assert.equal(b.detail, DETAIL);
   });
 });

@@ -35,7 +35,8 @@ const provider: PrincipalProvider = {
   authenticate: (req: Request) => Promise.resolve({ principal: person(req.headers.get("x-sub")) }),
 };
 
-// A runner whose answer the stored source names: "code:message" is a minted driver refusal, "ok" answers bytes.
+// A runner whose answer the stored source names: "code:message" is a driver refusal, "!code:message" is a minted one (a
+// minted timeout is the driver's own 504), "ok" answers bytes.
 function scriptRunner() {
   const runs: string[] = [];
   return {
@@ -44,11 +45,12 @@ function scriptRunner() {
       preempts: true,
       invoke: (source: string) => {
         runs.push(source);
-        const [code, message] = source.split(":");
+        const minted = source.startsWith("!");
+        const [code, message] = (minted ? source.slice(1) : source).split(":");
         if (code === "ok") return Promise.resolve({ ok: true as const, value: enc("script") });
         return Promise.resolve({
           ok: false as const,
-          error: { code: code ?? "x", message: message ?? "m", minted: false },
+          error: { code: code ?? "x", message: message ?? "m", minted },
         });
       },
     },
@@ -364,13 +366,23 @@ export function nativeSuite(a: Adapter) {
           { wallMs: 200 },
         ),
       ]);
-      // A script's "timeout" is unminted and settles 422, so the ADR's 504 (section 5) is checked against its fixed
-      // text, not against a script's answer.
+      const scr = await mk([]);
+      // A minted timeout is the driver's own 504, the answer the ADR (section 5) says a native wall equals.
+      const dep = await scr.send("/v1/modules?verb=a%2Fx%3Av&kind=action", {
+        method: "POST",
+        sub: "alice",
+        headers: { "content-type": "text/javascript" },
+        body: "!timeout:m",
+      });
+      assert.equal(dep.status, 201, await dep.clone().text());
       const n = await nat.send("/v1/a/x:v", POST("/v1/a/x:v"));
+      const s = await scr.send("/v1/a/x:v", POST("/v1/a/x:v"));
       const body = await problem(n, 504, "timeout", ":v");
       assert.ok(String(body.detail).includes(MAY_HAVE_WRITTEN), String(body.detail));
       assert.ok(!String(body.detail).includes("late"), "no handler text in the answer");
+      assert.equal(await n.text(), await s.text(), "byte for byte");
       assert.equal(nat.runs.length, 0, "no script ran for the native verb");
+      assert.equal(scr.runs.length, 1, "the script ran: the comparison is not against nothing");
       g.open();
     });
   });

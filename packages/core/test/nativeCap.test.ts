@@ -9,6 +9,7 @@ import { recordingLedger } from "./ledgerFakes.ts";
 import {
   act,
   assertFull,
+  type Ctx,
   capCheck,
   enc,
   flush,
@@ -27,6 +28,28 @@ import {
 } from "./native.helpers.ts";
 
 const WALL = 150;
+
+describe("a handler cannot reach the cap's bookkeeping", () => {
+  it("a non-arrow handler has no this, and the cap still refuses at exactly maxConcurrent", async () => {
+    const m = modal();
+    let thisSeen: unknown = "unset";
+    // A handler that tries to undo the cap through this, were this the registry's entry.
+    const handler = function (this: unknown, c: Ctx) {
+      thisSeen = this;
+      const e = this as { active?: number; maxConcurrent?: number } | undefined;
+      if (e !== null && typeof e === "object") {
+        e.active = 0;
+        e.maxConcurrent = 99;
+      }
+      return m.handler(c);
+    };
+    const r = nrig([act("k:v", handler, { maxConcurrent: 2 })]);
+    assert.equal((await post(r, "k:v", { body: "ok" })).status, 200);
+    assert.equal(thisSeen, undefined, "the handler is called with no this");
+    await until(() => m.settled === 1, "settled");
+    await capCheck(r, m, "k:v", 2);
+  });
+});
 
 describe("every release path gives the place back exactly once", () => {
   const sync: [string, string, number][] = [

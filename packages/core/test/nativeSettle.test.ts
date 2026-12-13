@@ -68,6 +68,20 @@ describe("a Uint8Array result", () => {
   });
 });
 
+describe("the output cap reads the real length", () => {
+  it("a Uint8Array subclass whose length getter lies is still 500 NATIVE_TOO_LARGE", async () => {
+    // The copy the frame makes takes the real length, so a cap read from the overridable property is bypassed.
+    class Liar extends Uint8Array {
+      override get length() {
+        return 1;
+      }
+    }
+    const r = await orig([act("a/b:liar", () => new Liar(MAX_INPUT + 1))]);
+    const f = failed(await invoke(r, "a/b:liar"));
+    assert.deepEqual([f.status, f.code, f.detail], [500, "internal", fixed("NATIVE_TOO_LARGE")]);
+  });
+});
+
 describe("a result that is not a Uint8Array is 500 internal NATIVE_FAILED", () => {
   const values: [string, unknown][] = [
     ["a string", "text"],

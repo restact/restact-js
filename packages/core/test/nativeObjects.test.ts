@@ -173,6 +173,92 @@ describe("the tier is the frame's effective grant", () => {
   });
 });
 
+describe("ctx.objects.query", () => {
+  const rows = (page: unknown) => {
+    const p = page as {
+      objects: { path: string; properties: unknown; orderValue: unknown }[];
+      cursor: unknown;
+    };
+    return p.objects.map((o) => ({
+      path: o.path,
+      // the property list may be pairs or a record; either way the values are plain
+      props: Object.fromEntries(
+        Array.isArray(o.properties) ? o.properties : Object.entries(o.properties as object),
+      ),
+      orderValue: o.orderValue,
+    }));
+  };
+  const seedQ = async (r: W) => {
+    for (const [k, n] of [
+      ["a", 1],
+      ["b", 2],
+      ["c", 3],
+    ] as const)
+      await seed(r.inner, `/q/${k}`, { owner: "alice", policy: OPEN, members: { n, s: `t${k}` } });
+  };
+
+  it("returns plain JSON property values and orderValue, and an opaque cursor that reaches the next page", async () => {
+    const pages: unknown[] = [];
+    const r = await world([
+      act("a/b:q", async (c: Ctx) => {
+        const first = (await c.objects.query("q/", "n", false, undefined, 2, undefined)) as {
+          cursor: unknown;
+        };
+        pages.push(first);
+        pages.push(await c.objects.query("q/", "n", false, undefined, 2, first.cursor));
+        return enc("done");
+      }),
+    ]);
+    await seedQ(r);
+    assert.equal((await post(r, "a/b:q")).status, 200);
+    const [p1, p2] = pages as [{ cursor: unknown }, { cursor: unknown }];
+    const r1 = rows(p1);
+    assert.deepEqual(
+      r1.map((x) => x.path.replace(/^\//, "")),
+      ["q/a", "q/b"],
+    );
+    assert.equal(r1.length, 2);
+    assert.deepEqual(
+      r1.map((x) => x.props.n),
+      [1, 2],
+      "numbers, not tagged json",
+    );
+    assert.deepEqual(
+      r1.map((x) => x.props.s),
+      ["ta", "tb"],
+      "strings, not tagged text",
+    );
+    assert.deepEqual(
+      r1.map((x) => x.orderValue),
+      [1, 2],
+      "orderValue is plain like get's value",
+    );
+    assert.notEqual(p1.cursor ?? null, null, "a full page carries a cursor");
+    const r2 = rows(p2);
+    assert.equal(r2.length, 1, "the cursor reached the last row only");
+    assert.deepEqual([r2[0]?.props.n, r2[0]?.orderValue], [3, 3]);
+    assert.equal(p2.cursor ?? null, null, "the last page has no cursor");
+  });
+
+  it("with query ungranted rejects 501 unsupported-feature naming the query, not object access", async () => {
+    let got: unknown;
+    const r = await world(
+      [
+        act("a/b:q", async (c: Ctx) => {
+          got = await settle(c.objects.query("q/", "n", false, undefined, 2, undefined));
+          return enc("done");
+        }),
+      ],
+      // A store with no scan: grants.query is off while the rest of the object import stays.
+      { objects: (i: ObjectStore) => ({ ...i, scan: undefined }) as ObjectStore },
+    );
+    assert.equal((await post(r, "a/b:q")).status, 200, "the handler ran");
+    const [code, message] = got as [string, string];
+    assert.equal(code, "unsupported-feature", JSON.stringify(got));
+    assert.doesNotMatch(String(message), /object access is not available here/);
+  });
+});
+
 describe("ctx.log", () => {
   it("reaches core.invoke's onLog with the frame's route and depth", async () => {
     const seen: [VerbLogEntry, { route: string; depth: number }][] = [];

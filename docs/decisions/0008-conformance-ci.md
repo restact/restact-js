@@ -10,6 +10,10 @@ checks (#532).
 Amended by ADR 0001 (2026-12-08), for #567: the branch rule requires `conformance` alone, which the
 `!cancelled()` condition makes safe.
 
+Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: the required features gain `verb-schemas`, advertised
+while the VerbStore is writable. `OPT/VERB-SCHEMAS-01` and `-02` turn from SKIP to PASS, so `EXPECTED_PASSES` is 128 and
+`EXPECTED_SKIPS` is 70.
+
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
 Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.

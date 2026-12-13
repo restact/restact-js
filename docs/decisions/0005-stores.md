@@ -5,6 +5,9 @@ Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-ver
 Amended by ADR 0018 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned
 `/@shared/` keys (section 8) are an exception to the store's path rule.
 
+Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: `verb-schemas` joins `code-management`,
+`verb-reference-deployment` and `source-languages` among the tokens advertised only while the VerbStore is writable.
+
 Amended by ADR 0021 (2026-11-24): route lookup is `VerbStore.candidates(path, name?)`, not `list(name)`; see the notes under "The
 verb registry" and "Alternatives considered".
 

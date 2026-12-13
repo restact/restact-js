@@ -119,6 +119,7 @@ describe("discovery: the service object (draft Discovery)", () => {
       "verb-reference-deployment",
       "verb-owned-by-caller",
       "data-plane",
+      "verb-schemas",
     ]) {
       assert.ok(writable.includes(t), t);
     }
@@ -138,12 +139,13 @@ describe("discovery: the service object (draft Discovery)", () => {
     assert.ok(!features.includes("code-management"));
     assert.ok(!features.includes("verb-reference-deployment"));
     assert.ok(!features.includes("verb-owned-by-caller"));
+    assert.ok(!features.includes("verb-schemas"));
   });
 
   it("does not advertise what it refuses", async () => {
     const f = (await doc(rig())).service.features as string[];
-    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
-    for (const t of ["composition", "policy-deny-rules", "verb-schemas", "verb-private-default"]) {
+    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006)
+    for (const t of ["composition", "policy-deny-rules", "verb-private-default"]) {
       assert.ok(!f.includes(t), t);
     }
   });

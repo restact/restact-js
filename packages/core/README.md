@@ -22,7 +22,7 @@ version of the companion extension the document targets), `features` (`query-inp
 bind, and `object-data-access`, `object-cas` and `object-remove` under the full tier (see
 [Grant ceiling](#grant-ceiling));
 `verb-object-query` wherever reads bind and the ObjectStore has `scan` (see [Query](#query)); `composition` where it is
-granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
+granted; `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller` and `verb-schemas` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
 option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see
@@ -916,7 +916,7 @@ it, and nothing is stored. An HTTP verb keeps its deployed kind, so an HTTP acti
 ### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`, `compose`, `object` and, where `composition` is advertised, `calls`.
+`description` (at most 4096 characters), `input_schema` and `output_schema` (see [Verb schemas](#verb-schemas)), `lang`, `compose`, `object` and, where `composition` is advertised, `calls`.
 Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
 `http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
@@ -946,6 +946,104 @@ included, is `503` with nothing stored. A runner without `validate` stores sourc
 policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths and in `verb=`. `verb=` is
 form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
 object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
+
+### Verb schemas
+
+A deploy can declare what a verb's input and output look like, as JSON Schema. The core advertises `verb-schemas` while
+the VerbStore is writable. This deploys the action `greet`, which reads a JSON body, with a description and both
+schemas (`--url-query` needs curl 7.87 or later and percent-encodes each value). `BASE` and `TOKEN` are as in
+[Getting started](../../docs/getting-started.md), and the object `demo` must exist (`PUT $BASE/v1/demo` with body
+`{}`):
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) { return { greeting: "hello, " + JSON.parse(input).name }; }' \
+  --url-query 'verb=demo:greet' --url-query 'kind=action' \
+  --url-query 'description=Greets one name.' \
+  --url-query 'input_schema={"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]}' \
+  --url-query 'output_schema={"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]}' \
+  "$BASE/v1/modules"
+```
+
+The answer is `201`. `POST $BASE/v1/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
+
+```text
+{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
+```
+
+The verb's discovery entry (`GET $BASE/.well-known/restact`), its `meta`, the deploy answer and the MCP `list_verbs`
+tool all carry the same members:
+
+```json
+{
+  "route": "demo:greet",
+  "verb": {
+    "name": "greet",
+    "kind": "action",
+    "description": "Greets one name.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "The name to greet." }
+      },
+      "required": ["name"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "greeting": { "type": "string" } },
+      "required": ["greeting"]
+    },
+    "capabilities": {
+      "interfaces": ["rest-act:plugin/compose", "rest-act:plugin/host", "rest-act:plugin/object"]
+    }
+  },
+  "ownedByCaller": true
+}
+```
+
+A schema is documentation. The core validates no invocation and no response against it, it changes nothing about
+authorization or invocation, and a verb still treats its input as untrusted. A schema is written by whoever deployed the
+verb and is shown to every caller who may see the verb, so a client that gives one to a model attributes it to the
+deployer and treats it, every `title` and `description` inside it included, as untrusted input.
+
+What a value may be:
+
+- `input_schema` and `output_schema` each take the schema's JSON text, an object or a boolean, and an empty value
+  declares none. Each is at most 8192 bytes once decoded and nests at most 60 levels.
+- JSON Schema draft 2020-12. A `$schema` member is accepted at the root only, and only as
+  `https://json-schema.org/draft/2020-12/schema`. `$ref` is `#` or `#/` and a JSON Pointer to a subschema of the same
+  document, such as `{"$ref": "#/$defs/name"}`. A `/` inside a name is written `~1`, and a character outside a URI
+  fragment is percent-encoded; `%2F` is refused.
+- Refused: `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$vocabulary`, the keywords of earlier drafts
+  (`definitions`, `dependencies`, `additionalItems`, `id`, `$recursiveAnchor`, `$recursiveRef`), a repeated member name,
+  an unpaired surrogate, a number outside binary64, a keyword whose value its meta-schema refuses, and any cycle made
+  only of `$ref`, such as a `$ref` that points at itself or two `$defs` entries that refer to each other.
+- The identifier rule: an identifier (`$id`, `$anchor`, `$dynamicAnchor`) nested at any depth under a member that is
+  neither a schema keyword nor a data keyword, such as `x-meta`, is refused. An identifier is accepted inside the
+  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties`.
+- A refusal is `400` `invalid-input` that deploys nothing. Its detail names the parameter and the JSON Pointer of the
+  offending node:
+
+  ```text
+  parameter input_schema is refused at /$ref: $ref must be # or a JSON Pointer to a subschema of this document
+  ```
+
+- Every deploy declares both again, so a replacement that leaves one out clears it. `PUT …:verb/code`, a policy write
+  and a component repin keep them. A verb may declare `requires=verb-schemas`.
+- The core stores the parsed value and writes it back with `JSON.stringify`, so whitespace, string escapes and number
+  spelling may differ from what was sent, and an integer beyond 2^53−1 reads back as its nearest binary64. The MCP `list_verbs`
+  result still carries such a schema in `structuredContent`.
+
+A raw `+` in a query value reads as a space, so a `+` in a schema (a `pattern` such as `a+b`) is written `%2B`.
+`--url-query` does this for you; with a hand-built URL, `encodeURIComponent` does.
+
+Both schemas travel in the request URL, which a runtime limits before the core sees the request. Compact JSON
+percent-encodes to about twice its size, so a schema near the core's 8192-byte bound can exceed it. Node's HTTP server
+(under Hono's Node server and Express) answers `431` to a request line and header block over 16 KiB, unless the server
+is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 KB URL limit and may answer `414` or
+`431`. A deployment whose request target is at most 8000 bytes, each schema at most 4096 bytes as sent and nested at most
+32 levels is never refused for its schemas' size or depth, which is the floor the draft sets. [ADR
+0041](../../docs/decisions/0041-verb-schemas.md) has the full rules, the bounds and the reasons for them.
 
 ### WebAssembly components
 
@@ -2034,12 +2132,16 @@ HTTP serves.
 
 The four tools are the same for every caller:
 
-| Tool           | Arguments                          | Returns                                                                       |
-| -------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
-| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST` |
-| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller         |
-| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`               |
-| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                   |
+| Tool           | Arguments                          | Returns                                                                                                                                 |
+| -------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST`                                                           |
+| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller, with each verb's `description`, `inputSchema` and `outputSchema` |
+| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`                                                                         |
+| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                                                                             |
+
+`tools/list` is the same whatever verbs are deployed. A verb's `description`, `inputSchema` and `outputSchema` in a
+`list_verbs` result were written by its deployer and reach the model only as data in that result, so a client treats
+them as untrusted input ([Verb schemas](#verb-schemas), [ADR 0017](../../docs/decisions/0017-mcp-facet.md)).
 
 `route` and `path` are not percent-decoded: a `%` in one names a `%` in the object. A JSON result is
 `structuredContent` (any JSON value under revision `2026-07-28`, only an object under the older ones) and its raw

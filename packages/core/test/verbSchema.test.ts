@@ -113,7 +113,7 @@ describe("readVerbSchema accepts", () => {
     "#/if",
     "#/contentSchema",
     "#/unevaluatedProperties",
-    "#/patternProperties/^x",
+    "#/patternProperties/%5Ex",
   ]) {
     it(`resolves a $ref to the schema position ${ref}`, () => {
       ok({
@@ -321,10 +321,14 @@ describe("readVerbSchema refuses an identifier hidden in a member that is not a 
   const names = ["$id", "$anchor", "$dynamicAnchor"];
   const holders: [string, (inner: unknown) => unknown, string][] = [
     ["an unknown keyword's object", (i) => ({ "x-foo": i }), "/x-foo"],
-    ["an unknown keyword's nested object", (i) => ({ "x-foo": { a: { b: i } } }), "/x-foo"],
-    ["an unknown keyword's array", (i) => ({ "x-foo": [i] }), "/x-foo"],
-    ["an unknown keyword's nested array", (i) => ({ "x-foo": [[{ a: [i] }]] }), "/x-foo"],
-    ["a data keyword inside an unknown keyword", (i) => ({ "x-foo": { enum: [i] } }), "/x-foo"],
+    ["an unknown keyword's nested object", (i) => ({ "x-foo": { a: { b: i } } }), "/x-foo/a/b"],
+    ["an unknown keyword's array", (i) => ({ "x-foo": [i] }), "/x-foo/0"],
+    ["an unknown keyword's nested array", (i) => ({ "x-foo": [[{ a: [i] }]] }), "/x-foo/0/0/a/0"],
+    [
+      "a data keyword inside an unknown keyword",
+      (i) => ({ "x-foo": { enum: [i] } }),
+      "/x-foo/enum/0",
+    ],
     [
       "an unknown keyword beside known ones",
       (i) => ({ contentMediaType: "x", $comment: "c", unevaluatedFoo: i }),
@@ -347,12 +351,12 @@ describe("readVerbSchema refuses an identifier hidden in a member that is not a 
         const text = JSON.stringify(build({ [name]: "v" }));
         const r = readVerbSchema(text);
         assert.equal(r.ok, false, text);
-        // The refusal names the member that holds it, or something under it.
-        if (!r.ok) assert.ok(r.at.startsWith(at), `pointer ${r.at} starts with ${at}`);
+        // The pointer is the identifier member itself, not the unknown keyword that holds it.
+        if (!r.ok) assert.equal(r.at, `${at}/${name}`);
       });
     }
     it(`${name} with a non-string value is still an identifier member`, () => {
-      refusedJ({ "x-foo": { [name]: 5 } }, "/x-foo");
+      refusedJ({ "x-foo": { [name]: 5 } }, `/x-foo/${name}`);
     });
   }
 

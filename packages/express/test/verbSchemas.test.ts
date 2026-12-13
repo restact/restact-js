@@ -2,7 +2,7 @@
 // The rules themselves are owned and tested in packages/core/test/deploySchemas.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { anchored, BASE, listen, MAJORS, rig } from "./harness.ts";
+import { anchored, BASE, listen, MAJORS, problemCode, rig } from "./harness.ts";
 
 const ROUTE = "library:schemaVerb";
 
@@ -80,10 +80,7 @@ for (const [name, ex] of MAJORS) {
             `input_schema=${encodeURIComponent(text)}`,
           );
           assert.equal(res.status, 400, `${text}: ${await res.clone().text()}`);
-          assert.equal(
-            ((await res.json()) as { type?: string }).type?.endsWith("invalid-input"),
-            true,
-          );
+          assert.equal(problemCode(await res.text()), "invalid-input");
         }
         assert.ok(r.fetched.length > 0, "core.fetch was reached");
       } finally {

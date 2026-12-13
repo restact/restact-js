@@ -657,6 +657,11 @@ What differs from the thread pool:
   processes. A replacement after a kill pays it again.
 - **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's
   own load of the modules finishes; it cannot reach the child.
+- **The engine needs JSPI** (`WebAssembly.Suspending` and `WebAssembly.promising`): Bun 1.4 or later, or a Deno with JSPI
+  on by default (Deno 2.9.7 has it). A slot awaits each host import over the bridge, so on an engine without JSPI
+  `createPool` throws at construction: "createPool child slots need JSPI (WebAssembly.Suspending and WebAssembly.promising)
+  and this engine lacks it". A V8 flag given to the host does not reach the slots, so a host that has JSPI only through a
+  flag passes that check and its slots fail to start. The Node worker-thread pool does not need JSPI.
 - **Deno needs `--allow-run=<the Deno binary>`** (`Deno.execPath()`), and `createPool` throws an error that names the
   flag when the permission is denied. Granting it lets any code in the host run `deno run -A`, which is Deno's own
   warning about `--allow-run`: the host's Deno sandbox no longer confines the host itself, so grant it only to a host

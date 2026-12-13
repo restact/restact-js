@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createRunner } from "../src/index.ts";
 import { createPool } from "../src/node/index.ts";
+import { jspiAvailable } from "../src/suspend.ts";
 import { ensureGen } from "./helpers.ts";
 import { type Case, unsuppliedCases } from "./unsupplied-import.ts";
 
@@ -37,13 +38,11 @@ test("the Node thread pool names an unsupplied import", async () => {
 });
 
 // The child-process pool is held to the same cases by the Deno and Bun smokes (test/smoke/pool.ts), the runtimes it ships on.
-// Node's __childSlots seam is its own case below: without JSPI every bridged import hangs there
-// (https://github.com/restact/restact-js/issues/599), so it runs only where JSPI exists (Node 24).
-// Node 22 has no JSPI, so its child is the synchronous build and cannot await an import.
-const jspi = typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
+// Node's __childSlots seam is its own case below: createPool refuses child slots without JSPI, so it runs on Node 24 and later only.
+const jspi = jspiAvailable();
 
 test("the Node child slots name an unsupplied import", {
-  skip: !jspi,
+  skip: !jspi && "child slots need JSPI (#599)",
   timeout: 120_000,
 }, async () => {
   const pool = createPool({ size: 1, maxWorkers: 2, wasm: wasm(), __childSlots: true } as never);

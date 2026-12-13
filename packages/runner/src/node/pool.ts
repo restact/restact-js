@@ -24,6 +24,7 @@ import {
 } from "../scheduler.ts";
 import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
+import { jspiAvailable } from "../suspend.ts";
 import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
@@ -169,6 +170,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const children =
     usesChildProcesses() || (opts as { __childSlots?: unknown }).__childSlots === true;
   if (children) {
+    // A child awaits each host import over the bridge, so without JSPI none of its slots would start. Refused here, before
+    // checkDenoRun can prompt for a permission that would not be used.
+    if (!jspiAvailable())
+      throw new Error(
+        "createPool child slots need JSPI (WebAssembly.Suspending and WebAssembly.promising) and this engine lacks it",
+      );
     checkChildSupport();
     checkDenoRun();
   }

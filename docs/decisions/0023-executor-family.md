@@ -664,6 +664,9 @@ template, and the change claims only the pool's row in the Runtimes table.
   deadline. Concurrency has the same limit: concurrent composing calls can fill the pool with parents, and then every
   one ends as `timeout` (nine calls that compose once, at the default). The scheduler does this on Node too, and
   [#586](https://github.com/restact/restact-js/issues/586) tracks the scheduler rule that would end it.
+- **JSPI.** Each child needs JSPI (`WebAssembly.Suspending` and `WebAssembly.promising`), so `createPool` throws at
+  construction when the host engine lacks it (#599, 2026-12-13). A V8 flag on the host does not reach the child, so a host
+  with JSPI only from a flag passes the check and its slots fail to start; callers get `unavailable`.
 - **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
   `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary

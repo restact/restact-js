@@ -130,7 +130,7 @@ The core runs on Node, Deno, Bun and workerd. What a verb can do depends on the 
 
 [^sync]: Node 22 lacks the WebAssembly feature the runner needs to wait on a promise, so the runner uses a synchronous build there. A verb on it reads objects only from a store that answers synchronously, such as `memoryStore()` or SQLite, and writes objects only when the verb store answers synchronously too.
 
-[^pool]: On Deno and Bun each pool slot is a child process that is killed at the deadline, so a Deno host needs `--allow-run` for its own binary and a slot is a whole process, so lower `maxWorkers` (default 9) on a small host. The core advertises composition on the Node pool only ([#586](https://github.com/restact/restact-js/issues/586)), so a verb cannot compose there. See [the pool on Deno and Bun](packages/runner/README.md#the-pool-on-deno-and-bun).
+[^pool]: On Deno and Bun each pool slot is a child process that is killed at the deadline, so a Deno host needs `--allow-run` for its own binary, and a slot is a whole process, so lower `maxWorkers` (default 9) on a small host. The engine needs JSPI (Bun 1.4 or later, or a Deno with JSPI on by default); without it `createPool` throws at construction. The core advertises composition on the Node pool only ([#586](https://github.com/restact/restact-js/issues/586)), so a verb cannot compose there. See [the pool on Deno and Bun](packages/runner/README.md#the-pool-on-deno-and-bun).
 
 [^workerd]: workerd's clock does not advance while a verb runs synchronously, so the deadline does not fire. The platform's CPU limit ends a runaway verb instead, and the caller gets no `504`.
 

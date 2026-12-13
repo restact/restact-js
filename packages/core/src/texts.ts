@@ -33,6 +33,10 @@ export const RUNS_AS_ANON = "an anonymous deployer has no authority to lend";
 export const RUNS_AS_OWNER_ONLY = "this verb runs as its owner; only its owner may replace it";
 export const RUNS_AS_CLEARS_GATE =
   "state runs_as when clearing verify on a verb that runs as its owner";
+export const DELEGATED_CODE =
+  "a delegated credential may not replace the code of a verb that runs as its owner";
+export const DELEGATED_POLICY =
+  "a delegated credential may not change the policy of a verb that runs as its owner";
 export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
 export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";

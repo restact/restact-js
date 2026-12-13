@@ -66,6 +66,8 @@ import { problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { TOKEN } from "./settle.ts";
 import {
+  DELEGATED_CODE,
+  DELEGATED_POLICY,
   RUNS_AS_ANON,
   RUNS_AS_CLEARS_GATE,
   RUNS_AS_HELD,
@@ -434,6 +436,16 @@ function runsAsReplacement(
   if (has === "unreadable") return unavailable(ctx.dl);
   if (!(has || asks) || (p.sub !== null && p.sub === cur.owner)) return undefined;
   return problem(403, "forbidden", {}, { detail: RUNS_AS_OWNER_ONLY });
+}
+
+// A delegated credential holds less than its subject, so it never edits a verb that lends the subject's whole
+// authority, even the subject's own verb; otherwise it could swap the code that runs with that authority.
+function delegatedOnOwnerRun(cur: Head, p: Principal, detail: string): Response | undefined {
+  if (isFullAuthority(p)) return undefined;
+  const has = carriesRunsAs(cur);
+  // An unreadable record is judged by the caller's later reads; here it is refused as the stricter case.
+  if (has === false) return undefined;
+  return problem(403, "delegation-bound", {}, { detail });
 }
 
 const policyOf = (h: Head) => ({
@@ -1181,7 +1193,7 @@ async function modules(
     return bad("runs_as", RUNS_AS_VALUE);
   if (runsAs === "owner") {
     if (p.sub === null) return bad("runs_as", RUNS_AS_ANON);
-    if (!isFullAuthority(p)) return forbidden(ctx);
+    if (!isFullAuthority(p)) return problem(403, "delegation-bound", PRIVATE(ctx));
     decl.runsAs = "owner";
     decl.runsAsBy = p.sub;
   }
@@ -1534,6 +1546,8 @@ async function verbPath(
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
         const notOwner = runsAsReplacement(cur, p, false, ctx);
         if (notOwner) return notOwner;
+        const bound2 = delegatedOnOwnerRun(cur, p, DELEGATED_CODE);
+        if (bound2) return bound2;
       }
       // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
       const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
@@ -1666,6 +1680,8 @@ async function verbPath(
     if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
+    const delegated = delegatedOnOwnerRun(cur, p, DELEGATED_POLICY);
+    if (delegated) return delegated;
     if (raw === null) return problem(413, "payload-too-large");
     // Three rules merge from separate requests, so the stored policy is measured, not the patch.
     const merged = { ...cur.policy, ...patch };

@@ -1603,8 +1603,10 @@ caller invoked it.
 kept. In order:
 
 1. The value is checked before any store read. `runs_as=owner` from the anonymous principal is `400` naming
-   `runs_as`. From a principal whose credential carried an `act` claim it is `403` `forbidden`, since such a
-   credential holds less than its subject's authority.
+   `runs_as`. From a principal whose credential carried an `act` claim it is `403` `delegation-bound`, since such
+   a credential holds less than its subject's authority. The same refusal, with a fixed detail, answers a delegated
+   `PUT …:verb/code` or `PUT …:verb/policy` on a verb whose stored record runs as its owner, even from the owner's own
+   delegated credential, and nothing is written. A delegated write on a verb that runs as its caller is unchanged.
 2. On a replacement, after the `write` check, a deployer that is not the record's owner is `403` `forbidden` with the
    detail "this verb runs as its owner; only its owner may replace it" when the stored record runs as its owner or the
    request sets `runs_as=owner`. A `write` grantee still replaces a verb that runs as its caller. `PUT …:verb/code`
@@ -1639,8 +1641,9 @@ if it runs as its own owner. A child that runs as its owner below a frame of ano
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can
-keep the declarations through a grantee's code replacement, and that grantee's code never runs with the owner's authority. A `runsAs` value other than `owner` is `500`. Without the
-option, `meta` of a held record omits `runsAs`.
+keep the declarations through a grantee's code replacement, and that grantee's code never runs with the owner's
+authority. A `runsAs` value other than `owner` is `500`. Without the option, `meta` of a held record omits
+`runsAs`.
 
 ## Webhook verification
 

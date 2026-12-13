@@ -63,6 +63,12 @@ report `preempts: true` or reports `fuelClamp: true`; discovery and the frame us
 is unchanged (the core's test stays `preempts === true`, and the gate stays closed until W8), and the refusal of ADR
 0019 now appends the runner's `preemptsReason`. Slices: W6b is done.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 3. A root frame on the front is the call
+that opens a driver tree, which below native verbs is not the request's root: an uploaded frame whose ancestors are
+all native verbs opens a tree with its own call id as token and the request root's tenant, so a native verb that
+composes uploaded verbs in turn opens one tree per child. No token opens two trees, so a nested frame whose token
+names no live tree is still a late frame of an ended tree, answered `unavailable` (ADR 0040 section 7).
+
 Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7a): the kill-rate backoff of section 10 is
 built; it replaces the section's "more than N CPU ends a minute" wording. Each executor object, which is one slot,
 counts its children's runs that reject (`src/workerd/killrate.ts`, a pure rule whose timestamps come from the

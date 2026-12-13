@@ -1,21 +1,22 @@
 # 0040. Native verbs
 
 Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" records his rulings on its three
-choices. The review of #535 limited ruling C3's `Retry-After` to native functions, which awaits his confirmation. One
-MUST of the draft needs a spec change before a native verb conforms, filed as restact/restact#261 (section "Spec
-escalation").
+choices. The review of #535 limited ruling C3's `Retry-After` to native functions, and he confirmed the review's rulings
+by merging #535 on 2026-12-07 (recorded on #530). The draft covers native verbs as server-provided verbs since
+restact/restact#280 merged on 2026-12-09 (section "Server-provided verbs in the draft").
 
-References: #530, #1 (the middleware tracker), restact/restact#261 (server-provided verbs), restact/restactd ADR-0052
-(a reference, not an authority), restact/restactd#1545 (explicit edge kinds), restact/restactd#1407 (a late native
-success answered `200`), restact/restactd#1972 (shadowing parity), restact/restactd#1973 (limits and attested-code
-parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR 0009 (invocation), ADR 0010 (composition), ADR
-0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route lookup), ADR 0022 (request deadline), ADR 0023
-(executor family), ADR 0025 (effective grants), ADR 0027 (object binding), ADR 0028 (caller identity), ADR 0029 (request
-ledger), ADR 0031 (verb object query), ADR 0033 (owner quota), ADR 0035 (write scope), ADR 0036 (admission), ADR 0037
-(presentation verbs).
+References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
+restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
+restact/restactd#1407 (a late native success answered `200`), restact/restactd#1972 (shadowing parity),
+restact/restactd#1973 (limits and attested-code parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR
+0009 (invocation), ADR 0010 (composition), ADR 0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route
+lookup), ADR 0022 (request deadline), ADR 0023 (executor family), ADR 0025 (effective grants), ADR 0026 (Dynamic
+Workers executor), ADR 0027 (object binding), ADR 0028 (caller identity), ADR 0029 (request ledger), ADR 0031 (verb
+object query), ADR 0033 (owner quota), ADR 0035 (write scope), ADR 0036 (admission), ADR 0037 (presentation verbs).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "O l." draft-byrd-restact-objects-00.md, both at
-restact/restact 1caf594. Code references are to main at 6bbae40.
+restact/restact 1caf594. "P2 l." is the protocol draft at restact/restact ca5e19d, which includes restact/restact#280.
+Code references are to main at 6bbae40.
 
 ## Example
 
@@ -82,7 +83,9 @@ request, at startup for example" (P l.1916-1918), and object binding governs dep
 l.314-318). Everything else the draft says about a verb is behaviour a caller observes, and this record maps each part
 onto code the core already runs: resolution (P l.866-893), the method taxonomy and function purity (P l.772-810),
 execution identity (P l.1736-1739), composition rules 1 to 5 (P l.1432-1484), the codes only the server attests (P
-l.2124-2145) and discovery (P l.2222-2256). One MUST does not fit host code, and it is escalated below.
+l.2124-2145) and discovery (P l.2222-2256). The draft's limits for code deployed to a server do not fit host code, and
+its paragraph on server-provided verbs says what applies instead (P2 l.1485-1501, section "Server-provided verbs in the
+draft").
 
 The core already has the shape this needs. `frameBody` (invoke.ts:495) resolves, authorizes, admits, reads the input and
 measures the deadline before it calls a driver at invoke.ts:806-867. `objectImport` (invoke.ts:767) is a set of host
@@ -101,7 +104,7 @@ restactd's ADR-0052 makes the same choice for Rust host functions. Four of its r
   tracks parity.
 - Every code a native handler returns is attested as the server's own, `quota` and `timeout` included, and native verbs
   are read as outside the limits MUST with no spec text. Here a handler raises `unavailable` alone (ruling C3), and the
-  limits gap is a spec change (ruling C2). restact/restactd#1973 tracks parity.
+  limits are the draft's text for server-provided verbs (ruling C2). restact/restactd#1973 tracks parity.
 
 ## Decision
 
@@ -202,6 +205,17 @@ Each member, and why it is there:
   rejects `501` `unsupported-feature`. Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR
   0033), function purity (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore
   hold for a native verb with no second implementation.
+- `objects.query`: the import's positional call, prefix, order-by, descending, predicate, limit and cursor (ADR 0031),
+  resolving to a `NativeQueryPage`, `{ objects, cursor? }`. Each row is `{ path, properties, orderValue }`. `properties`
+  is the import's list of `[name, value]` pairs, sorted by name, with each value converted as `get` converts it.
+  `orderValue` is the value the row was ordered on, converted the same way: the order-by property's value, the path as
+  text when order-by is absent, and `""` when the row has no such property (O l.705-716). `cursor` is the import's own
+  and opaque: the handler passes it back unchanged for the next page. One it alters is parsed as a script's is, so it
+  names another place among the rows the gate admits or reads a page with no rows. Where the host grant has no `query`
+  (a store without `scan`, ADR 0031 section 7), the call resolves under `read` to a page with no rows and no cursor,
+  as for a script, and under `full` rejects `501` `unsupported-feature` with the fixed detail `NATIVE_NO_QUERY`,
+  "object queries are not available here", where a script's call ends its invocation `501`. An empty page there would
+  tell the handler that no objects exist.
 - `log`: an entry on the tree's log sink, inside the tree's budget, bound to the frame's route and depth (ADR 0007), so
   `core.invoke`'s `onLog` sees a native frame beside the others.
 - `unavailable`: returns a `VerbError` whose code is `unavailable` and whose message is the fixed cause
@@ -295,17 +309,22 @@ the same answers, up to the driver call. `frameBody` branches where it would cal
 10. The admission slot (ADR 0036 sections 9 to 11). Every native call holds one, as every verb call does.
 11. The input read, charged to the slot (`413` over the cap).
 12. The `Idempotency-Key` claim for a signed-in `POST` to an action (ADR 0029).
-13. The frame's deadline, the smaller of the wall limit and what the tree has left (invoke.ts:758); none left is `504`.
-    A native frame also answers here when `dl.expired()` reports the request deadline passed (deadline.ts:58-59), with
-    the request deadline's `504` and its fixed detail (`treeTimeout`, invoke.ts:138-139). The request's signal can
-    abort a moment before the clock reads `at`, so the subtraction alone could pass a frame whose request signal has
-    aborted.
-    Steps 13 to 16 run with no `await` between them, so a handler is never called with an aborted request signal.
+13. A native root that can run a child first computes its tree's tenant (section 7), since the digest may await, as a
+    driver root computes its tenant before its deadline. A digest that fails answers `500` `internal`, the answer a
+    host fault gets before anything runs, and no handler is called. Then the frame's deadline, the smaller of the wall
+    limit and what the tree has left (invoke.ts:758); none left is `504`. A native frame also answers here when
+    `dl.expired()` reports the request deadline passed (deadline.ts:58-59), with the request deadline's `504` and its
+    fixed detail (`treeTimeout`, invoke.ts:138-139). The request's signal can abort a moment before the clock reads
+    `at`, so the subtraction alone could pass a frame whose request signal has aborted.
+    From the deadline's measure through step 16 nothing awaits, so a handler is never called with an aborted request
+    signal.
 
 The native branch then:
 
-14. builds no identity import, since the handler has the principal, and begins no executor, since no driver call is made
-    and no correlation id names the frame;
+14. computes no identity view and builds no identity import, at a root or a child: the handler has the real principal
+    (section 2), so the pairwise HMAC an uploaded frame computes after its admit hook (`frameView`, ADR 0028 section 4)
+    never runs for it. It begins no executor, since no driver call is made and no correlation id names the frame, and
+    computes no tenant digest beyond step 13's;
 15. builds the object import as at invoke.ts:767, with the native record, the frame's grants and refusal record, the
     bound path, the principal, the frame's end, an own chain of `false` (section 12) and the tree's write count (section
     6);
@@ -449,9 +468,10 @@ a script that returns one is. That holds for `unavailable` built by hand, and fo
 owner quota and the deadline track those conditions, and only they raise them (ruling C3). An error `ctx.unavailable`
 made in another frame is settled the same way.
 
-The handler's `503` is a refusal the server raises in the tree: the handler is part of the server (P l.2142-2143,
-section "Spec escalation" E2). Its cause is fixed, `NATIVE_UNAVAILABLE`, "a service the verb depends on is unavailable",
-because a backend failure's message is where host internals live, as for the `500` below.
+The handler's `503` is a refusal the server raises in the tree: a server-provided verb is part of the server, and a
+refusal it raises is the server's own (P2 l.2219-2221, section "Server-provided verbs in the draft"). Its cause is
+fixed, `NATIVE_UNAVAILABLE`, "a service the verb depends on is unavailable", because a backend failure's message is
+where host internals live, as for the `500` below.
 
 Whether the root sends the handler's `Retry-After` depends on the whole tree. The tree carries one write count on its
 `Place` (invoke.ts:180-187, ADR 0010 section 3), shared by every frame in it:
@@ -482,12 +502,17 @@ Both records keep their reason, that no `Retry-After` goes on an answer after wh
 the amendment lines that section "Consequences" gives.
 
 At a child the answer goes to the parent as any refusal does (ADR 0010 section 5), and the parent's record entry keeps
-the hint in a field the core sets, as a child's quota refusal keeps its `errors` (ADR 0033 section 6). The hint is never
-read from a header field or from text a verb returns. A parent that passes the refusal up unchanged, an uploaded verb
-returning the same code and message or a native parent rethrowing the `ctx.compose` rejection, gives the root the same
-`503`, with the hint while the tree's count is 0. Two such refusals in one frame share a record key, and the later one's
-hint is kept, as the record keeps the later entry for any key. `core.invoke` and the MCP facet carry the status, code
-and detail and no `Retry-After` member, as for every `503` (ADR 0023 ruling 31).
+the hint in a field the core sets, as a child's quota refusal keeps its `errors` (ADR 0033 section 6). A child frame
+answers its parent with a problem built from the status, code, detail and `errors` alone (`settledAnswer` at a child),
+so the hint crosses beside that answer: the child tags the answer object with the hint in a `WeakMap` the core holds,
+as it tags answers that ran nothing (`ranOrNot`), and the parent's compose import copies the tag into its record entry.
+Every child frame does this, native or uploaded, at every depth, so a hint passed up through several parents reaches
+the root. The hint is never read from a header field or from text a verb returns. A parent that passes the refusal up
+unchanged, an uploaded verb returning the same code and message or a native parent rethrowing the `ctx.compose`
+rejection, gives the root the same `503`, with the hint while the tree's count is 0. Two such refusals in one frame
+share a record key, and the later one's hint is kept, as the record keeps the later entry for any key. `core.invoke`
+and the MCP facet carry the status, code and detail and no `Retry-After` member, as for every `503` (ADR 0023 ruling
+31).
 
 An uncaught exception is `500` here and `422` `script-error` for a script. A script's exception is its author's failure
 and its message is the author's text. A handler's exception is the server's own failure (`internal`, P l.2108), and its
@@ -506,11 +531,80 @@ a function call (P l.1473-1484); `execute` for the tree's principal; `requiresFe
 `ctx.compose(route, input)` waits its turn in the frame's queue (section 2), then calls the frame's compose import with
 `remainingMs` set to the frame's end less now, so the child runs under the smaller of its own wall limit and what the
 native frame has left. It runs as the tree's principal, inside the tree's fan-out, depth, cycle check and log budget.
-`input` defaults to no bytes. The result is the child's output bytes, or a rejection with the recorded refusal.
+`input` defaults to no bytes. An `input` that is not a `Uint8Array` (a string, a plain object, an array) rejects with a
+`TypeError` before the call takes its turn, and a `Uint8Array` is measured by its real byte length, never by `.length`.
+The result is the child's output bytes, or a rejection with the recorded refusal.
 
 A native frame has at most one child running, since its context calls run one at a time. The handler itself is not held.
 It need not await `ctx.compose`, and a handler that does not keeps running beside its child; while it does, the tree is
 not running one invocation at a time.
+
+A child of a native frame is placed as any composed child is: one level deeper, with the tree's ancestors, pairwise
+cache, write count, admission cell, and its place's tenant and driver tree (below). Its own chain is `false`, since the
+chain breaks at a native frame (section 12), so neither the child nor any frame below it is owned by the caller, whoever
+owns it.
+
+The caller tree is the `tree` option every driver call carries, `{ token, tenant?, nested? }` (ADR 0023, amendment
+of 2026-12-04). The pool's scheduler shares its running places per caller key by it (ADR 0036, amendment of
+2026-12-10), and the workerd front holds its slots per tenant by it (ADR 0026). A driver tree is the driver calls that
+carry one token: the call that opens it carries no `nested` mark, and every call below that frame carries the same token
+with `nested: true`. A native frame makes no driver call, but its uploaded children do, so the core gives them trees:
+
+- A native root that can run a child computes the tenant before its deadline (section 4, step 13): `tenantOf` of the
+  root's verified principal, as for a driver root: `anon` for the anonymous principal, the domain-separated digest for
+  a subject, and absent on a host with no principal provider (ADR 0036 R2). A native root can run a child when its
+  effective `compose` grant is `full` and its `calls` has an edge. Any other native root computes nothing, since
+  every `ctx.compose` call it makes is refused before a child runs. A native root mints no token and begins no
+  executor, so no operator event names a frame that makes no driver call.
+- An uploaded frame with no uploaded frame above it opens a driver tree, as a driver root does. Its token is its own
+  call id, the fresh `crypto.randomUUID()` that `executors.begin` gives it (ruling 32's id rule), its tenant is the
+  root's, and its call carries no `nested` mark. Each uploaded child of a native root, or of a chain of native frames
+  from the root, therefore opens a driver tree with a new token, one child after another.
+- An uploaded frame with an uploaded frame above it joins the driver tree the highest of those opened, with
+  `nested: true`. That frame holds an executor or a front slot while it runs or waits on its child, so its driver
+  already counts the tree. `ctx.compose` hands the child the tenant and the driver tree its own place carries, as an
+  uploaded parent's compose import does, so a native frame below an uploaded frame passes that frame's tree through.
+- `nested` is therefore `true` on a driver call exactly when an uploaded frame sits above it in its tree. The place
+  carries the mark; it is not derived from the depth. No token, tenant or mark is read from a request, an object value,
+  a verb's output or compose arguments.
+
+Without the tree, an uploaded child of a native root would join the pool's keyless group, which has no cap, and on
+workerd it would take the anonymous tenant's slots. A caller could then run past its key's share through native verbs
+that compose, and spend the anonymous bucket's slots on a signed-in tree. With `nested` derived from the depth, the
+same child would be nested in a tree no driver counts. The scheduler never holds a nested call to its key's cap, so the
+share would not apply, and the workerd front answers a nested call whose token names no live tree `unavailable`
+(front.ts:421-427), so no native root could compose an uploaded verb there.
+
+No token opens two driver trees. The workerd front's refusal of a late frame rests on it: the front answers a nested
+call whose token names no live tree `unavailable` with nothing run, and keeps no memory of settled tokens (ADR 0026,
+amendment of 2026-12-06; front.ts:421-427). An uploaded child of a native frame can end early, by the loss of its
+session, a CPU kill or the front's timer firing about 1 ms before the core's, while its own compose call to an uploaded
+grandchild is still in the core. The native frame's queue then moves on, and its next uploaded child opens a new driver
+tree. The late grandchild carries the ended child's token, whose tree has ended, so on workerd the front refuses it and
+it never runs beside the next child (P2 l.1494-1497). On the pool the scheduler refuses no late nested call, since a
+nested call's root may be on another scheduler (scheduler.ts:433-434). There an uploaded frame waiting on its child ends
+at its wall timer, which fires no earlier than its end, or with the request, and its child's end is no later than its
+own (`remainingMs`), so a late grandchild can start only in the gap between two timers set for one instant. It holds its
+own token, not the next child's, so the next child waits on its key's share as a root does, and the late grandchild
+counts against that share as a tree of its own (scheduler.ts:435-441).
+
+Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits, so a late grandchild there
+meets the rules of a tree of uploaded frames (ADR 0010 section 4, ADR 0026 section 3), as when an uploaded parent
+composes its children in turn. For about 1 ms a late grandchild joins that live tree and can run past the key's share
+([restact/restact-js#593](https://github.com/restact/restact-js/issues/593)).
+
+No driver call waits on a share its own request holds. A call that opens a driver tree has only native frames above
+it, which hold no executor and no slot, and their earlier children have answered: a native frame runs one context call
+at a time, and no child starts after its answer is decided (section 2). The only place of its key that its own request
+can hold while it waits is a late grandchild's, which waits on nothing in the request and ends at its own end. A call
+below an uploaded frame is nested and never waits on its key's share (scheduler.ts:433-441), so a native frame between
+an uploaded parent and an uploaded grandchild never leaves the grandchild waiting on the place its own ancestor holds.
+
+Cost: an uploaded child of a native root waits on its key's share as a root call does, up to one run (the wall limit,
+at most 30 s) while the key's other trees hold the share, and the wait is time from the native frame's deadline. A
+native root that composes several uploaded children may wait before each, and each child is a tree of its own to the
+scheduler and to the front, admitted and counted as a driver root is. A native root that can compose pays the tenant
+digest even when its handler composes nothing; the digest is memoized per caller key, as for a driver root.
 
 restact-js meets rule 3 by giving each invocation its own fixed compute cap in place of one compute budget for the tree
 (P l.1459-1469, ADR 0010 section 3). That option asks the server to run the tree's invocations one at a time, so that a
@@ -530,13 +624,17 @@ grandchild answers by the same rule. The wait is the gap between two timers set 
 call does not hold the `504`, since it runs no invocation, and a root answers at once, since no parent waits to resume.
 Each invocation of uploaded code still runs under its own cap, and the tree's one deadline still binds every frame.
 
-The native part of the guarantee rests on restact/restact#261, which takes server-provided verbs out of rule 3's
-per-invocation cap. Its filed text does not say whether a server-provided verb that runs beside its child still leaves
-the tree "one at a time"; section "Spec escalation" E1 gives the sentence it needs. Until #261 lands, this is part of
-the gap the core README states.
+The draft allows the native part. A server that uses rule 3's per-invocation cap does not count a server-provided verb
+in that option's conditions: such a verb may keep running while a verb it composed runs, provided the server never runs
+two invocations of code deployed to it in one tree at once (P2 l.1494-1497). The queue and the held `504` above keep
+that proviso.
 
-Where composition is advertised (the host grant `compose: "full"`, from `runner.asyncImports && runner.preempts` at
-grants.ts:77-82, which core.ts:465 reads for the `composition` feature; the Node pool today):
+Native composition follows the `composition` feature and has no condition of its own. The core advertises the feature
+where the host grant is `compose: "full"`, which `hostGrants` derives from a runner whose `asyncImports` and `preempts`
+are true and whose `composes` is not `false` (grants.ts, ADR 0025 section 2). The Node pool advertises it. The pool on
+Deno and Bun preempts with child-process slots, so untrusted verbs run there without `trustedVerbs`, but it reports
+`composes: false` until a ruling and restact/restact-js#586 (ADR 0023, amendment of 2026-12-09); once it advertises
+composition, this section applies there unchanged. Where composition is advertised:
 
 - An uploaded verb composes a native verb. Its call reaches the main thread, the core resolves the native verb and runs
   steps 2 to 18 of section 4 for the child, and the parent's worker waits. The child's refusal reaches the parent as any
@@ -544,10 +642,11 @@ grants.ts:77-82, which core.ts:465 reads for the `composition` feature; the Node
 - A native verb composes an uploaded verb. The child runs on the pool through the runner call.
 - A native verb composes a native verb. Both run on the main thread.
 
-Where it is not (in process on every runtime, ADR 0010 amendment of 2026-11-29), a registration with `calls` is accepted
-and its `callGraph` is shown, as an in-process core shows a stored record's call graph. Every `ctx.compose` call rejects
-`501` `unsupported-feature` before any check, as a script's compose call is answered there (ADR 0025 section 3). No
-uploaded verb can compose there, so none reaches a native verb.
+Where it is not (in process on every runtime, ADR 0010 amendment of 2026-11-29, and the pool on Deno and Bun while it
+reports `composes: false`), a registration with `calls` is accepted and its `callGraph` is shown, as an in-process core
+shows a stored record's call graph. Every `ctx.compose` call rejects `501` `unsupported-feature` before any check, as a
+script's compose call is answered there (ADR 0025 section 3). No uploaded verb can compose there, so none reaches a
+native verb.
 
 The `calls` check of `POST /v1/modules` resolves each edge against the stored headers and the native ones, with a stored
 header at a native key dropped. An uploaded action's edge to a native function records `function`, and an uploaded
@@ -569,7 +668,8 @@ l.2253). A native function that produces the UI media type carries `role: "view"
 
 - no `sourceMediaType`. restact-js emits none for any verb: the objects draft defines it only for `verb-history` (O
   l.409-424), which is not advertised. No media type is invented for a native verb, so none needs a registry entry.
-- no `maxMemoryBytes`, since the core sets no memory limit on host code (section "Spec escalation").
+- no `maxMemoryBytes`, since the core sets no memory limit on host code. The memory and compute members of
+  `defaultCapabilities` do not describe a server-provided verb (P2 l.1489-1490, P2 l.2304-2306).
 - no `requiresFeatures`, and `ownedByCaller` false, since the record names no writer of code or declarations (ADR 0034).
 
 The listing (`verbEntries`, verbs.ts:394) is the stored headers, less any at a native key, followed by the native
@@ -699,76 +799,52 @@ The core README gains a section "Native verbs" that tells handler authors:
     when the handler returns still runs, and if it is refused, its refusal is the answer; one made after the handler
     returns is refused (section 2).
 
-While restact/restact#261 is open, the section also carries the statement that section "Spec escalation" gives.
+The section also says which verbs are server-provided and the limits the core enforces on them, as the draft asks
+(section "Server-provided verbs in the draft").
 
-## Spec escalation
+## Server-provided verbs in the draft
 
-Both points below are filed as restact/restact#261. Native verbs land before it does (ruling C2).
+restact/restact#280, merged on 2026-12-09, closed restact/restact#261 with draft text for a verb whose implementation is
+server code. The protocol draft calls it a server-provided verb, such as a verb that an application embedding the server
+registers with it (P2 l.1485-1487). A native verb is one.
 
-E1. Limits for a verb that is server code.
+The draft's memory and compute limits, and the per-invocation cap that composition rule 3 permits, govern code the
+server runs in its sandbox and do not apply to a server-provided verb (P2 l.1487-1490). The core summary and the opening
+MUST of its resource limits ask for a memory limit and termination only for code deployed to the server (P2 l.317-319,
+P2 l.1461-1463). The wall-clock limit applies: the invocation ends with `504` `timeout`, which the server SHOULD send at
+the limit, no host call that it starts after the limit takes effect, and the server discards any result it produces
+later (P2 l.1490-1494). Section 5 is that behaviour, and section 2's revoked context keeps host calls out after the
+limit. The memory and compute members of `defaultCapabilities` describe the verbs deployed to the server (P2
+l.1489-1490, P2 l.2304-2306), so a native descriptor carries no `maxMemoryBytes` (section 8).
 
-P l.1404-1405: "A server MUST enforce, per invocation, at minimum a wall-clock time limit and a memory limit, and MUST
-terminate a verb that exceeds either." A native verb meets the wall-clock half in every way the protocol observes, since
-section 5 is the behaviour of P l.1411-1415. The core cannot terminate host JavaScript and cannot set a memory limit on
-it. Two other passages lean on the same MUST: rule 3's per-invocation cap needs every running invocation terminated at
-the tree's deadline, or ended by a limit armed before it started (P l.1458-1466), and
-`defaultCapabilities.maxMemoryBytes` (P l.2224-2225, P l.2248-2252) describes every verb that does not override it,
-native ones included.
+A server that uses the per-invocation cap of composition rule 3 does not count a server-provided verb in that option's
+conditions: such a verb may keep running while a verb it composed runs, provided the server never runs two invocations
+of code deployed to it in one tree at once (P2 l.1494-1497). Section 7 keeps the proviso. A server-provided verb
+otherwise obeys every rule the draft places on a verb, those of resolution, the method taxonomy, execution identity,
+composition and discovery included (P2 l.1497-1499), and sections 3 to 8 map each onto the core.
 
-There is no local fix. Running a handler where it can be terminated, a worker or a process, takes away the host state it
-exists to reach.
+A refusal that a server-provided verb raises is the server's own, and the server MAY answer with its code. A server
+SHOULD NOT let such a verb raise a code whose condition a separate part of the server tracks, such as `quota` or
+`timeout`, unless that part raised a refusal with that code in the same tree (P2 l.2219-2223). restact-js's rule is
+narrower and conforms: a handler raises `unavailable` alone, through `ctx.unavailable`, and a `VerbError` it builds with
+any code only the server attests, `unavailable` included, is `422` `invalid-input` (ruling C3, section 6). restactd lets
+a native handler raise every code, `quota` and `timeout` included; restact/restactd#1973 tracks its alignment.
 
-The text filed in #261, a paragraph of {{limits}} after l.1415 (illustrative):
+The draft defines no discovery member that marks a verb as server-provided, and a server SHOULD document which of its
+verbs are server-provided and the limits it enforces on them (P2 l.1499-1501). A native verb's descriptor therefore has
+the shape of an uploaded verb's (section 8). The "Native verbs" section of the core README, written in slice 2 beside
+the rules of section 12, documents both:
 
-> **Server-provided verbs.** A server MAY provide verbs whose implementation is part of the server rather than code
-> deployed to it. Such an implementation is server code: the memory and compute limits of this section, and the
-> per-invocation cap of {{composition}} rule 3, govern code the server runs in its sandbox and do not apply to it. At
-> the wall-clock limit the server ends its invocation as it ends a verb it cannot stop at the instant a limit passes: it
-> answers `504` (`timeout`) at the limit, no host call the invocation starts after the limit takes effect, and the
-> server discards any result the invocation produces later. A server-provided verb otherwise obeys every rule this
-> document places on a verb, including {{resolution}}, {{taxonomy}}, {{exec-identity}}, {{composition}} and
-> {{discovery}}.
-
-Rule 3 has a second point that the filed text leaves open. Its per-invocation option asks the server to run a tree's
-invocations one at a time, so that a caller makes no progress while its callee runs (P l.1459-1461), and a native parent
-can run beside a verb it composed (section 7). The filed text takes server-provided verbs out of the per-invocation cap
-and does not say whether such a verb counts toward "one at a time". The sentence #261 needs, to follow the paragraph's
-second sentence:
-
-> When {{composition}} rule 3 requires a server to run a tree's invocations one at a time, a server-provided verb is not
-> counted: it MAY keep running while a verb it composed runs, provided the server never runs two invocations of code
-> deployed to it in one tree at once.
-
-restact-js meets that proviso without the spec change (section 7).
-
-E2. Codes only the server attests, from server code.
-
-P l.2132-2134 forbids answering with a code only the server attests that a verb returns, unless the server itself raised
-a refusal with that code in the same tree. P l.2142-2143 draws the line between the server and the verb for a
-source-only language: "the server's runtime component is part of the server, and the script it runs is the verb." A
-native verb has no script on the far side of that line. Its handler is server code, so a refusal it raises is one the
-server raised. restact-js takes the narrow form of that reading: only the error `ctx.unavailable` returns is the
-server's refusal, which the core constructs, records in the frame and answers, and a code a handler builds itself stays
-the verb's own (ruling C3). The paragraph says nothing of a verb whose implementation is server code, and #261 proposes
-a sentence for it that makes the reading explicit (illustrative):
-
-> (attested codes) A refusal that a server-provided verb raises is the server's own, and the server MAY answer with its
-> code. A server SHOULD NOT let such a verb raise a code whose condition a separate part of the server tracks, such as
-> `quota` or `timeout`, unless that part raised it.
-
-Until #261 lands, the "Native verbs" section of the core README states:
-
-- A native verb's handler is host code that the core cannot stop or measure. At the wall limit the caller is answered
-  `504` and the handler's later outcome is dropped, but its code runs on until it returns. The core sets no memory limit
-  and no compute limit on it, the per-invocation cap of composition rule 3 does not stop it, and
-  `defaultCapabilities.maxMemoryBytes` does not describe it.
-- A native verb can keep running beside a verb it composed, so a tree that holds one does not run one invocation at a
-  time, as the per-invocation cap of composition rule 3 asks. The core still never runs two invocations of uploaded code
-  in one tree at once.
-- This is a gap against P l.1404-1405, which asks for a memory limit and the termination of every verb, and against P
-  l.1459-1461. restact/restact#261 is the spec change that covers it, and a core with no native verb has no gap.
-- The one code only the server attests that a handler can raise is `unavailable`, through `ctx.unavailable`. restact-js
-  reads it as the core's own refusal under P l.2124-2145, and #261 proposes the text that says so.
+- A host's server-provided verbs are the entries of its `nativeVerbs` option. Discovery does not mark them, so a host
+  whose clients need to tell them apart lists them in its own documentation.
+- A native verb's wall limit is its `wallMs`, at most 30000 ms, or 2000 ms when absent, as for a deploy without
+  `wall_ms` (ADR 0009 section 4), within the tree's deadline. At that limit the caller is answered `504` and the
+  handler's later outcome is dropped, but its code runs on until it returns (section 5). Its `maxConcurrent` cap bounds
+  its unsettled handlers (section 5), and its output is capped at 12 MiB (section 6). The core sets no memory or compute
+  limit on a handler, and `defaultCapabilities` does not describe it.
+- A native verb can keep running beside a verb it composed. The core never runs two invocations of uploaded code in one
+  tree at once (section 7).
+- The one code only the server attests that a handler can raise is `unavailable`, through `ctx.unavailable` (ruling C3).
 
 ## Rulings
 
@@ -790,17 +866,16 @@ a host that wants restactd's same-key override cannot have it; a definition that
 was registered can be removed but not replaced; and the `403` tells a deployer that some server-provided verb covers the
 route. restactd applies (a); restact/restactd#1972 tracks parity.
 
-C2. The limits escalation (E1).
+C2. The limits escalation.
 
-- (a) File the spec change and land native verbs now. The core README states the gap until the change lands.
+- (a) File the spec change and land native verbs before it is accepted.
 - (b) Hold native verbs until the spec change is accepted.
 - (c) Read native verbs as outside "verb" in P l.1404-1405, with no spec text.
 
-Ruling: (a). The change is filed as restact/restact#261, and section "Spec escalation" gives what the core README
-states until it lands. The gap exists only for a host that registers a native verb, every conformance cell runs with
-none, and the core already behaves as the proposed text asks. Cost: until #261 lands, a host that registers a native
-verb runs code that P l.1404-1405 does not cover. Option (c) is a local reading of a MUST. restactd reads the MUST as
-(c) today; restact/restactd#1973 tracks its alignment with #261.
+Ruling: (a). The change was filed as restact/restact#261, and restact/restact#280 merged it on 2026-12-09, before any
+native verb reached main, so no release carried the gap. The draft now bounds a server-provided verb as section 5
+already does, and section "Server-provided verbs in the draft" gives its text. Option (c) was a local reading of a MUST.
+restactd reads the MUST as (c) today; restact/restactd#1973 tracks its alignment with the draft.
 
 C3. Codes only the server attests, from a handler.
 
@@ -811,21 +886,21 @@ C3. Codes only the server attests, from a handler.
 
 Ruling: a narrowed (b). A handler answers `503` `unavailable`, with a `Retry-After` it gives, by throwing the error
 `ctx.unavailable(seconds)` returns (sections 2 and 6), and the core treats it as a refusal it raised in the tree (P
-l.2124-2145, section "Spec escalation" E2). The handler gives the `Retry-After` value, an integer from 1 to 30, and any
-other value fails closed as a `500`. `quota` and `timeout` stay with the core: a handler cannot raise them, and a
-`VerbError` it builds with either code is `422` `invalid-input` naming the code, as before. Cost: native and uploaded
-verbs differ on the wire in this one answer, which only server code can give; a handler must reach its context to raise
-it; a longer outage is announced 30 s at a time; and the root sends the hint only for a native function, and only while
-no write has started in the tree (section 6). restactd attests every code a native handler returns;
+l.2124-2145, section "Server-provided verbs in the draft"). The handler gives the `Retry-After` value, an integer from 1
+to 30, and any other value fails closed as a `500`. `quota` and `timeout` stay with the core: a handler cannot raise
+them, and a `VerbError` it builds with either code is `422` `invalid-input` naming the code, as before. Cost: native and
+uploaded verbs differ on the wire in this one answer, which only server code can give; a handler must reach its context
+to raise it; a longer outage is announced 30 s at a time; and the root sends the hint only for a native function, and
+only while no write has started in the tree (section 6). restactd attests every code a native handler returns;
 restact/restactd#1973 tracks parity.
 
-The review of #535 limited the `Retry-After` to native functions, and the limit awaits Nathan Byrd's confirmation. A
-native action's handler may write to the host's state before it raises the `503`, and the core cannot see that write. A
-`503` releases the `Idempotency-Key` claim (ADR 0029 section 4), so a client that retried on the hint would run the
-action, and its write, again: a second debit for a payment. A README rule to raise the `503` before any host write would
-rest the client's safety on every host's code. A function has no side effect (P l.787-792), so its hint rests on what
-the core saw. Cost: a native action whose backend fails before it writes anything sends no hint, and its client checks
-state before it retries, as after any "may have written" answer.
+The review of #535 limited the `Retry-After` to native functions, and Nathan Byrd confirmed the limit by merging #535 on
+2026-12-07. A native action's handler may write to the host's state before it raises the `503`, and the core cannot see
+that write. A `503` releases the `Idempotency-Key` claim (ADR 0029 section 4), so a client that retried on the hint
+would run the action, and its write, again: a second debit for a payment. A README rule to raise the `503` before any
+host write would rest the client's safety on every host's code. A function has no side effect (P l.787-792), so its hint
+rests on what the core saw. Cost: a native action whose backend fails before it writes anything sends no hint, and its
+client checks state before it retries, as after any "may have written" answer.
 
 ## Threat model
 
@@ -881,6 +956,17 @@ withholds it, and so does a native action that ran, so a retry on the hint repea
 an action. A native function that writes to the host's state breaks the draft's purity rule (P l.787-792), and a retry
 on its hint can repeat that write. That is a host bug, and item 3 of section 12 is the rule the docs give against it.
 
+No verb, object value or request chooses a tree's token, tenant or `nested` mark. A driver tree's token is the call
+id `executors.begin` gives the uploaded frame that opens it, the tenant comes from the root's verified principal, and
+the mark from whether an uploaded frame sits above the call; none is read from input, output, an object value or
+compose arguments. No token opens two driver trees, so an uploaded child that ends while its own child's call is still
+in the core cannot hand that call to a later sibling's tree: the workerd front refuses it, and on the pool it counts
+against the caller's key as a tree of its own (section 7). An uploaded verb that a native verb composes is counted and
+ordered under its root caller's key on the pool, and takes that caller's slots on workerd, so composing through native
+verbs gains a caller no place past its share and spends no slot of the anonymous bucket. The mark decides only when a
+driver call may start, never what it may do. A native frame computes no identity view, so a handler never holds a
+pairwise subject; an uploaded frame below it computes its own view, as under an uploaded parent.
+
 Under strict binding a native verb's anchor cannot be deleted, so no caller removes a native verb through the cascade
 (section 11).
 
@@ -891,15 +977,21 @@ every path the core controls, and the docs state the rest.
 ## Runtimes
 
 Native verbs live in `@restact/core` and use `setTimeout`, `AbortController`, `WeakMap` and `WeakSet`, with no Node API,
-no `AsyncLocalStorage` and no `worker_threads`. A handler runs on the core's own thread on every runtime: Node with the
-pool or in process, Deno, Bun and workerd, the Dynamic Workers driver included.
+no `AsyncLocalStorage` and no `worker_threads`. A handler runs on the core's own thread on every runtime: Node, Deno and
+Bun with the pool or in process, and workerd, the Dynamic Workers driver included.
 
-- Node with the pool: every section, composition included.
-- Node in process, Deno, Bun and workerd: every section but composition, which is not advertised in process (ADR 0010);
-  `ctx.compose` answers `501` (section 7). Where another driver advertises composition (ADR 0023's Runtimes table),
-  section 7 applies there unchanged.
+- Every section holds on every runtime. Section 7 follows the `composition` feature with no condition of its own, so
+  `ctx.compose` composes where the core advertises composition and answers `501` elsewhere.
+- The Node pool advertises composition. The pool on Deno and Bun preempts with child-process slots, so untrusted verbs
+  run there without `trustedVerbs`, but it reports `composes: false` until a ruling and restact/restact-js#586 (ADR
+  0023, amendment of 2026-12-09), and in process no runtime advertises composition (ADR 0010). Where a driver advertises
+  it later (ADR 0023's Runtimes table), section 7 applies there unchanged.
 - workerd: a handler that blocks synchronously is ended only by the platform's CPU limit, which ends the request with no
   `504` (ADR 0019).
+- The caller tree of section 7 reaches a driver only where composition is advertised: the Node pool's scheduler, and
+  the workerd front once it advertises composition (ADR 0026), where a depth-derived `nested` would refuse every
+  uploaded child of a native root. In process and on the pool on Deno and Bun no child runs, so a native root computes
+  no tenant digest there.
 
 The Hono and Express adapters wrap a `Core` (packages/hono/src/index.ts:7, packages/express/src/index.ts:19) and do not
 change. No dependency is added. The runtime smoke (packages/core/test/smoke/checks.ts) gains a native verb, so Deno, Bun
@@ -970,8 +1062,8 @@ and workerd run one.
   saw would be lost, and the frame would answer `200`. It lost to reading after the queue drains.
 - Requiring a native parent to await each `ctx.compose`, so that the tree runs one invocation at a time as rule 3's
   per-invocation option asks. The core cannot check it: host JavaScript runs as it runs, and the guarantee would rest on
-  every host's code. It lost to one uploaded invocation at a time, kept by the queue, and the sentence for #261 (section
-  7).
+  every host's code. It lost to one uploaded invocation at a time, kept by the queue, which the draft's proviso for
+  server-provided verbs asks (P2 l.1494-1497, section 7).
 - Edge kinds fixed by the native verb's own kind, as restactd fixes them. A native action could not declare a function
   edge, so it would lose the stale-edge refusal of rule 5 (restact/restactd#1545). It lost to stated kinds.
 - Refusing a registration with `calls` where composition is not advertised. One registration list would then not
@@ -1023,38 +1115,86 @@ and workerd run one.
   call graph and owner, to anonymous callers. It lost to `execute`'s value.
 - Handing the handler the core's principal. Its `claims` map is not frozen (core.ts:155-173), so a handler could change
   what a composed child reads. It lost to a copy.
+- `ctx.objects.query` resolving to the import's page unconverted, its values in the tagged form. A handler would parse
+  each value itself while `get` gives it a JSON value, and could mistake a tag for data. It lost to the page converted
+  as `get` converts.
+- `query` without `scan` answering the `none` tier's detail, "object access is not available here". The handler's
+  other object calls work, so the detail names the wrong cause. It lost to `NATIVE_NO_QUERY`.
+- A native frame with no caller tree, its uploaded children calling the driver with none. Each child would join the
+  pool's keyless group, outside every key's share, and take the anonymous tenant's slots on workerd. It lost to the
+  root's tree on every child (section 7).
+- `nested` from the depth, as `optionOf` derives it for a tree of uploaded frames. An uploaded child of a native root
+  would be nested in a tree no driver counts: the scheduler would never hold it to its key's cap, and the workerd front
+  refuses it `unavailable`. It lost to marking a driver call nested only below an uploaded frame. Cost: the first
+  uploaded child below native frames waits on its key's share.
+- One token per native root, minted with `crypto.randomUUID()` and shared by each uploaded child that opens a driver
+  tree in turn. A token would then open a tree more than once, and the workerd front, which keeps no memory of settled
+  tokens, would take a late grandchild of an ended child into the next child's tree (section 7): two uploaded
+  invocations of one tree would run at once, for as long as the grandchild has left, against P2 l.1494-1497. On the
+  pool the late grandchild's hold on the token would let the next child pass its key's share (scheduler.ts:435-441).
+  It lost to a token per driver tree, the call id of the uploaded frame that opens it.
+- The native root beginning an executor to take its call id as that one token. It has the same flaw, and an executor
+  event would name a frame that makes no driver call. It lost.
+- A fresh token for every uploaded child of a native frame, below an uploaded frame too. Marked nested, the child's
+  token names no live tree, and the workerd front refuses it `unavailable`. Unmarked, it waits on its key's share while
+  its uploaded ancestor holds a place of that share, which at a share of 1 lasts until the deadline. It lost to a new
+  token only where no uploaded frame sits above the call.
+- One token per native root, with an uploaded child's answer to a native frame held until the child's running compose
+  call has settled, so that no late grandchild is left when the next child opens the tree. The front's refusal would
+  then rest on the core holding every such answer on every path, and an uploaded frame would answer a native parent by
+  a rule it does not follow for an uploaded one. It lost to a token per driver tree, which keeps the front's rule that
+  a token opens one tree as written.
+- The tenant digest at the first `ctx.compose` call, so a native root that never composes pays nothing. The digest
+  would await inside the frame's time, after its deadline was measured, and a failed digest would become a refusal the
+  handler could catch and answer past. It lost to the digest before the deadline, only at a root that can run a child.
+  Cost: a root that can compose and does not pays one digest per new caller key.
+- The identity view computed for a native frame, as for an uploaded one. The handler has the real principal and no
+  identity import to read a view through, so the HMAC would be work with no reader. It lost.
 
 ## Consequences
 
-- `@restact/core` exports `VerbError` and the types `NativeVerb`, `NativeContext` and `NativeObjects`, and `CoreOptions`
-  gains `nativeVerbs`. `NativeContext.unavailable` is the only way host code raises a code only the server attests.
+- `@restact/core` exports `VerbError` and the types `NativeVerb`, `NativeContext`, `NativeObjects` and
+  `NativeQueryPage`, and `CoreOptions` gains `nativeVerbs`. `NativeContext.unavailable`, typed to return a `VerbError`,
+  is the only way host code raises a code only the server attests.
 - `ObjectsCtx`, and so `VerbsCtx`, carries the registry.
 - `texts.ts` gains the fixed texts `NATIVE_UNAVAILABLE`, `NOTHING_WRITTEN`, `NATIVE_FAILED`, `NATIVE_TOO_LARGE`,
-  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED` and `NATIVE_FULL`, and `clientAnswer` reads the tree's
-  write count.
+  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED`, `NATIVE_FULL` and `NATIVE_NO_QUERY`, and `clientAnswer`
+  reads the tree's write count.
 - ADR 0009's single invocation path gains a branch at the driver call. ADR 0010's compose import serves a native parent
   and carries a handler's retry hint, and its `Place` carries the tree's write count. ADR 0021's resolution reads a
   second source, and ADR 0027's cascade refuses at a native anchor. Each gets an amendment line (section "Slices").
-- ADR 0023, ADR 0029 and ADR 0036 get these amendment lines, which docs-keeper adds under each record's status (section
-  "Slices"):
-  - ADR 0023: "Amended by ADR 0040 (2026-12-05): section 5. A native function's `503` `unavailable`, raised through
-    `ctx.unavailable`, is not a 'nothing ran' answer and still carries the handler's `Retry-After`, at the root and when
-    a parent passes it up, while no write has started in the tree; its detail ends with `NOTHING_WRITTEN`. Ruling 31's
-    `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none."
-  - ADR 0029: "Amended by ADR 0040 (2026-12-05): sections 3 and 5. A native verb's `maxConcurrent` check follows the
-    claim, immediately before the handler is called; its `503` runs nothing and releases the claim by section 4. A
-    native verb's handler can run past its frame's end and past the lease, so 'no frame of the request runs past it'
-    holds for the core's frames and not for host code. The core README tells handler authors to make host writes
-    idempotent across runs of one request that overlap (ADR 0040 section 12, item 10)."
-  - ADR 0036: "Amended by ADR 0040 (2026-12-05): sections 5, 10 and 14. A native function's `ctx.unavailable` that a
-    parent passes up keeps its `Retry-After`, with the detail `NOTHING_WRITTEN`, while the tree-wide write count is 0
-    (ADR 0040 section 6). Admission's own refusals of a child are passed up as written. Under R8 admission no longer
-    follows every refusal that runs nothing, and a refused request can hold a claim: a native verb's `maxConcurrent`
-    `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040 section 5)."
+- ADR 0023, ADR 0026, ADR 0029 and ADR 0036 get these amendment lines, which docs-keeper adds under each record's
+  status (section "Slices"):
+  - ADR 0023: "Amended by ADR 0040 (2026-12-13), for #530: section 5. A native function's `503` `unavailable`, raised
+    through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's `Retry-After`, at the root
+    and when a parent passes it up, while no write has started in the tree; its detail ends with `NOTHING_WRITTEN`.
+    Ruling 31's `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none. Ruling
+    33's token changes (Nathan Byrd approved it on 2026-12-13): the core mints a token once per driver tree, not once
+    per root call. A driver root opens one, and so does an uploaded frame whose ancestors are all native verbs, with its
+    own call id as token and the root's tenant. One request can open several in turn, and no token opens two. A native
+    root that can compose derives the tenant and mints no token. The `nested` flag changes with it: a driver call is
+    `nested` only below an uploaded frame of its tree (ADR 0040 section 7)."
+  - ADR 0026: "Amended by ADR 0040 (2026-12-13), for #530: section 3. A root frame on the front is the call that opens a
+    driver tree, which below native verbs is not the request's root: an uploaded frame whose ancestors are all native
+    verbs opens a tree with its own call id as token and the request root's tenant, so a native verb that composes
+    uploaded verbs in turn opens one tree per child. No token opens two trees, so a nested frame whose token names no
+    live tree is still a late frame of an ended tree, answered `unavailable` (ADR 0040 section 7)."
+  - ADR 0029: "Amended by ADR 0040 (2026-12-13), for #530: sections 3 and 5. A native verb's `maxConcurrent` check
+    follows the claim, immediately before the handler is called; its `503` runs nothing and releases the claim by
+    section 4. A native verb's handler can run past its frame's end and past the lease, so "no frame of the request runs
+    past it" holds for the core's frames and not for host code. The core README tells handler authors to make host
+    writes idempotent across runs of one request that overlap (ADR 0040 section 12, item 10)."
+  - ADR 0036: "Amended by ADR 0040 (2026-12-13), for #530: sections 5, 10 and 14. A native function's `ctx.unavailable`
+    that a parent passes up keeps its `Retry-After`, with the detail `NOTHING_WRITTEN`, while the tree-wide write count
+    is 0 (ADR 0040 section 6). Admission's own refusals of a child are passed up as written. Under R8 admission no
+    longer follows every refusal that runs nothing, and a refused request can hold a claim: a native verb's
+    `maxConcurrent` `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040
+    section 5)."
 - No feature token, no discovery member and no conformance cell change. A core with no native verb answers byte for byte
   as before.
-- Until restact/restact#261 lands, a native verb's code is not stopped at its limit, has no memory limit and can run
-  beside a verb it composed, and the core README says so (section "Spec escalation").
+- A native verb's code is not stopped at its limit, has no memory or compute limit and can run beside a verb it
+  composed, as the draft allows a server-provided verb (P2 l.1485-1501). The core README says so, and names the limits
+  the core enforces (section "Server-provided verbs in the draft").
 
 ## Follow-ups
 
@@ -1102,6 +1242,9 @@ Slice 1, invocation (`nativeInvoke.test.ts`, through `core.invoke` with a stub r
 - Under pairwise identity with disclosure off, a native action whose `owner` is the caller's subject:
   `ctx.objects.setSubject` rejects `403` `forbidden` and the store sees no write, while the caller's own uploaded
   action, called the same way, writes the subject.
+- Under pairwise identity with disclosure off, through `core.invoke`: a counting `crypto.subtle.sign` sees no call for a
+  native function, and one for an uploaded function called the same way. With a `crypto.subtle.digest` that rejects, a
+  native function with no `calls` answers `200`: it computes no tenant digest.
 
 Slice 1, the deadline and the cap (`nativeDeadline.test.ts`, with short walls):
 
@@ -1161,8 +1304,9 @@ Slice 1, outcomes (`nativeSettle.test.ts`):
   `invalid-input` naming the code, with no `Retry-After`. `VerbError("Bad Code", "m")`: `422` `invalid-input`.
 - `throw new Error("SELECT secret FROM t")`, a synchronous throw, `throw "x"` and `throw undefined`: `500` `internal`
   with `NATIVE_FAILED`, and the text is in neither the body nor the log sink.
-- A `ctx.objects` refusal (a property ACL's `forbidden`) rethrown unchanged gets its recorded answer; the same code
-  rebuilt as a new `VerbError` is settled as the verb's own.
+- A `ctx.objects` refusal (a property ACL's `forbidden`) rethrown unchanged gets its recorded answer. The same code
+  rebuilt as a new `VerbError` gets the object import's ended-frame answer, the ACL's `403` `forbidden`, which outranks
+  the handler's outcome (section 6, ADR 0018 section 9).
 - A failed `ctx.objects.get` (the store throws) that the handler catches before returning bytes: `503`.
 - `throw ctx.unavailable(5)` through `core.invoke` from a native function:
   `{ ok: false, status: 503, code: "unavailable" }` with `NATIVE_UNAVAILABLE` and `NOTHING_WRITTEN` in `detail`. From a
@@ -1193,6 +1337,13 @@ Slice 1, objects and logs (`nativeObjects.test.ts`):
 - A handler that returns while a `setAt` is queued and then calls `ctx.objects.get` from a timer without awaiting it:
   the `get` rejects with `REVOKED`, the store sees no read for it, the queued `setAt` still runs, and no unhandled
   rejection is reported.
+- `ctx.objects.query` over three readable objects under one prefix, each with a numeric `rank` and a string `title`,
+  ordered by `rank` with a limit of 2: two rows whose `properties` values equal what `ctx.objects.getAt` returns for
+  each (a number as a number, a string as text), whose `orderValue` is the row's `rank` as a number, and a `cursor`
+  that, passed back unchanged, reads the third row and no cursor. With no order-by, each `orderValue` is the row's
+  path as text; ordered by a property one row lacks, that row's `orderValue` is `""`.
+- On an ObjectStore without `scan`: with write methods, `query` rejects `501` `unsupported-feature` with
+  `NATIVE_NO_QUERY`; without them (the read tier), it resolves to a page with no rows and no cursor.
 
 Slice 1, over HTTP (`nativeHttp.suite.ts`, Hono and Express):
 
@@ -1249,10 +1400,12 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   takes a place calls its handler; no path refuses a child after its take, so none is tested.
 - Under disclosure, a native parent that clears `ctx.principal.claims` and then composes an uploaded function that
   returns `claim("email")`: the child returns the provider's value.
-- Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns: its
-  `setSubject` is refused `403` `forbidden`.
-- In process (`preempts: false`): a registration with `calls` constructs, every `ctx.compose` call rejects `501`
-  `unsupported-feature`, the declared edge included, discovery shows the `callGraph`, and `interfaces` lists no compose.
+- Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns, and the same
+  composed by a native action the platform owns: its `setSubject` is refused `403` `forbidden`. So is that of an
+  uploaded action the caller owns, composed by another the caller owns, below a native root.
+- In process (`preempts: false`), and on a stub driver with `preempts: true` and `composes: false`, as the pool on Deno
+  and Bun reports: a registration with `calls` constructs, every `ctx.compose` call rejects `501` `unsupported-feature`,
+  the declared edge included, discovery shows the `callGraph`, and `interfaces` lists no compose.
 - An uploaded action deployed with an edge to a native function records `kind: "function"`; an uploaded function with an
   edge to a native action is `400` `invalid-call-graph`.
 - An uploaded action composes a native function that throws `ctx.unavailable(7)`, and nothing in the tree writes. The
@@ -1277,6 +1430,65 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   `ctx.unavailable(3)` and then `ctx.unavailable(9)`, and which passes the refusal up: `Retry-After: 9`.
 - A native child that throws `VerbError("quota", "m")` or `VerbError("timeout", "m")`: its parent sees `422`
   `invalid-input` naming the code, and a root it passes that up to answers `422`, with no `Retry-After`.
+- An uploaded function that composes an uploaded function that composes a native function throwing
+  `ctx.unavailable(7)`, each parent returning the pair unchanged, with no write in the tree: `503` with
+  `Retry-After: 7` and `NOTHING_WRITTEN`. The same with a native function in the middle that rethrows the
+  `ctx.compose` rejection: `Retry-After: 7`. Each fails if a child's answer drops the hint.
+- On a stub driver that records each call's `tree`, signed in as `alice` on a server with authentication: a native
+  root with an edge composes an uploaded function, whose call carries `{ token, tenant, nested: false }`. The token
+  passes the runner's tree parser and equals the call's `correlationId`, the child's own call id; the tenant equals
+  `tenantOf(true, "alice")`, and a second request carries another token. The anonymous principal gives the tenant
+  `anon`; a core with no principal provider gives a token and no tenant.
+- A native root that composes two uploaded functions in sequence: each call carries its own `correlationId` as token,
+  the two tokens differ, both carry the root's tenant and `nested: false`, and the second starts after the first has
+  settled. It fails if the second call reuses the first one's token.
+- A native root, a native child and an uploaded grandchild: the grandchild's call carries its own `correlationId` as
+  token, the root's tenant and `nested: false`. An uploaded root, a native child and an uploaded grandchild: the
+  grandchild's call carries the root's tree, whose token is the root's call id, with `nested: true`. A native root,
+  an uploaded child and an uploaded grandchild: the grandchild's call carries the child's token with `nested: true`.
+- A native root whose tenant digest fails, through a `crypto.subtle.digest` that rejects and a subject new to the memo:
+  with an edge, `500` `internal`, its handler is not called, and the cap check passes afterwards. With no `calls`,
+  and on a stub driver that reports `composes: false`, the handler runs and answers `200`.
+- On a stub driver that applies the workerd front's tree rule (front.ts:421-427): a native root that composes two
+  uploaded functions in sequence gets both children's bytes, and each child is admitted under the root caller's tenant.
+  The stub also remembers every token that opened a tree and fails the test if one opens a second.
+- A late grandchild, on the same stub, which records each call's `tree`: a native root composes uploaded C1 and then,
+  once C1 has answered, uploaded C2. The stub starts C1's compose call to uploaded GC1 without awaiting it and answers
+  C1 `unavailable` at once, as a lost session does; a store wrapper holds GC1's record read on a gate that the test
+  opens once C2's call has reached the stub. GC1's call carries C1's token with `nested: true`, and C2's carries
+  another token. The stub holds C2 open until GC1 is answered, answers GC1 `unavailable` with nothing run, and C2's
+  bytes reach the root. It fails if C2 reuses C1's token, since GC1 would then join C2's live tree.
+- The same late grandchild on the Node pool, at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
+  `wallMs: 300` on every verb except C2's, which is 3000: a driver wrapper answers C1 `unavailable` as above, giving GC1 a
+  `remainingMs` of 2,000, passes every other call to the pool, and passes C2's on only once GC1's has reached the pool.
+  GC1 spins until its wall ends it, holding an executor under C1's token. C2, a function that returns at once, settles
+  only after GC1 has: its token is not GC1's, so it waits for the key's one place. The pool's job timer starts at
+  submit (ADR 0023), so a queued call spends its wall while it waits, and C2's wall of 3000 outlasts GC1's spin. The test
+  proves who runs first, not what a waiting call is given. It fails if C2 settles first, as it would if it carried C1's
+  token. Safety: four pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
+- No self-deadlock on the Node pool at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
+  `wallMs: 300` on every verb: an uploaded root that composes a native function that composes an uploaded function
+  answers `200`, its grandchild nested in the root's tree and never waiting on the place the root holds; a native root
+  that composes two uploaded functions in sequence answers `200`. Safety: four pool calls in all, each ends by its
+  wall at the latest, and the test has a 10 s timeout.
+- The late grandchild on the workerd driver, written now and skipped until ADR 0026's gate opens (`GATE_OPEN` is
+  `false`): C1's session is lost while GC1's record read is held, the front answers GC1 `unavailable` with nothing run,
+  and C2's bytes reach the root.
+- On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on the spinning verb: caller A
+  starts a native root that composes an uploaded function that spins until its wall ends it. The test waits until that
+  child has reached the pool and taken a worker, then A starts a second native root that composes a function that
+  returns `qa` with a wall of 3000, and, once that child has reached the pool, caller B calls a plain uploaded
+  function. B's call finishes while A's first child still spins, and the queued `qa` child finishes only after the
+  spin: A's two roots share the one place, and the queued child's job timer runs from submit (ADR 0023), so its wall
+  outlasts the spin's. Safety: six pool calls in all, warm-up
+  calls included, the pool's wall ends the spin, and the test has a 10 s timeout.
+- `ctx.compose` with an input that is not bytes: a string, a plain object with a `length`, and an array of numbers. Each
+  call rejects with a `TypeError` before it takes its turn, and the child's handler is not called.
+- `ctx.compose` with a `Uint8Array` subclass whose `length` getter reports 0 over a buffer of 12 MiB plus one byte. The
+  cap reads the real byte length, the call rejects `payload-too-large` with the fixed input-size text, and the child's
+  handler is not called.
+- `ctx.compose` with a detached buffer, or a subclass whose `byteOffset` or `buffer` getter lies or throws: the call
+  returns a rejected promise, never a synchronous throw, and the child's handler is not called.
 
 Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases in `nativeMcp.test.ts`):
 
@@ -1308,7 +1520,9 @@ counts):
   (`201`); `GET users/alice/timeline:rank` runs the script and `GET users/bob/timeline:rank` the native default; a
   caller who does not own the anchor is refused by binding as today.
 - Under strict binding, `DELETE /v1/feed` with a native verb anchored at `feed` is `403` to a reader and `404` to a
-  non-reader, and nothing is removed; with no native verb anchored there, the cascade is unchanged.
+  non-reader, and nothing is removed. A caller whom the object's own rule lets delete it but not read it gets `404` from
+  the cascade, so the refusal does not confirm the object exists. With no native verb anchored there, the cascade is
+  unchanged.
 
 ## Slices
 
@@ -1319,9 +1533,10 @@ starts with test-engineer writing its tests above, failing.
 1. Registration, resolution, the invoke branch, the context's queue, the deadline, the `maxConcurrent` cap and outcomes
    with the output cap: sections 1 to 6, `ctx.unavailable` at a root with the tree's write count (ruling C3), and the
    own chain of section 12. Files: `packages/core/src/native.ts` (new: the option check, the registry and its path
-   matching, the native record, the context and its queue, `VerbError`, each entry's count of unsettled handlers, the
-   write count a native action adds, the call and its race), `packages/core/src/types.ts`, `packages/core/src/core.ts`,
-   `packages/core/src/invoke.ts` (`resolve`, `frameBody`, the write count on `Place`),
+   matching, the native record, the context and its queue, the query page converted as `get` converts, `VerbError`,
+   each entry's count of unsettled handlers, the write count a native action adds, the call and its race),
+   `packages/core/src/types.ts`, `packages/core/src/core.ts`, `packages/core/src/invoke.ts` (`resolve`, `frameBody`
+   with no identity view and no tenant digest for a native frame, the write count on `Place`),
    `packages/core/src/objectImport.ts` (`put` feeding the tree's count), `packages/core/src/settle.ts` (the retry hint
    on a recorded refusal), `packages/core/src/texts.ts` (the fixed texts section "Consequences" names, and
    `clientAnswer` sending a recorded hint while the tree's count is 0), `packages/core/src/index.ts`, and
@@ -1329,12 +1544,17 @@ starts with test-engineer writing its tests above, failing.
    everywhere, after its turn in the queue. Tests: the slice 1 lists, and the runtime smoke.
 2. Composition, discovery and MCP, writes at a native key, shadowing and the strict cascade: sections 7 to 11, a
    handler's `503` passed up through a composed call (section 6), and a child frame's `504` held until its running
-   `ctx.compose` call settles (section 7). Files: `packages/core/src/invoke.ts` (`composeImport` for a native parent,
-   and the hint copied from a native child's answer), `packages/core/src/native.ts`, `packages/core/src/verbs.ts`
+   `ctx.compose` call settles (section 7), and the own chain and caller tree of a native frame's children (section 7).
+   Files: `packages/core/src/invoke.ts` (`composeImport` for a native parent, the tenant a native root derives, the
+   driver tree an uploaded frame with only native frames above it opens with its own call id, the `nested` mark on
+   `Place`, and the hint a child's answer carries to its parent's record), `packages/core/src/callTree.ts`
+   (`optionOf` reading the place's mark), the comment at `packages/runner/src/workerd/front.ts:422-423` (a frame is
+   nested only below an uploaded frame of its driver tree, and no token opens two trees),
+   `packages/core/src/native.ts`, `packages/core/src/verbs.ts`
    (`verbEntries`, `read`, `modules`, `verbPath`, `register`, the `calls` kind lookup at verbs.ts:1219-1220),
    `packages/core/src/verbList.ts` (native headers merged into a listing), `packages/core/src/objects.ts`
-   (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the statement of
-   section "Spec escalation"). Tests: the slice 2 lists.
+   (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the server-provided
+   verbs and limits that section "Server-provided verbs in the draft" lists). Tests: the slice 2 lists.
 
-Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0027, 0029 and 0036, those in
-0023, 0029 and 0036 as section "Consequences" words them.
+Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0026, 0027, 0029 and 0036, those
+in 0023, 0026, 0029 and 0036 as section "Consequences" words them.

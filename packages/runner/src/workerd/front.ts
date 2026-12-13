@@ -528,8 +528,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     const { tree } = req;
     const tenant = req.deploy?.tenant ?? tree?.tenant ?? ANON;
     let root = tree === undefined ? undefined : roots.get(tree.token);
-    // A late frame of an ended tree must not start a new one: the core marks every non-root frame nested, and a root's
-    // token is never reused, so nested with no live root means the tree ended. A root never takes a live token.
+    // A late frame of an ended tree must not start a new one: the core marks a frame nested only when an uploaded frame
+    // of its driver tree sits above it, and no token opens two trees, so nested with no live root means the tree ended.
+    // A root never takes a live token.
     if (tree?.nested === true && root === undefined)
       return Promise.resolve(failed("unavailable", NOTHING_RAN));
     if (tree?.nested !== true && root !== undefined)

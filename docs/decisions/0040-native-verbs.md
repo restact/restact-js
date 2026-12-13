@@ -1,21 +1,22 @@
 # 0040. Native verbs
 
 Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" records his rulings on its three
-choices. The review of #535 limited ruling C3's `Retry-After` to native functions, which awaits his confirmation. One
-MUST of the draft needs a spec change before a native verb conforms, filed as restact/restact#261 (section "Spec
-escalation").
+choices. The review of #535 limited ruling C3's `Retry-After` to native functions, and he confirmed the review's rulings
+by merging #535 on 2026-12-07 (recorded on #530). The draft covers native verbs as server-provided verbs since
+restact/restact#280 merged on 2026-12-09 (section "Server-provided verbs in the draft").
 
-References: #530, #1 (the middleware tracker), restact/restact#261 (server-provided verbs), restact/restactd ADR-0052
-(a reference, not an authority), restact/restactd#1545 (explicit edge kinds), restact/restactd#1407 (a late native
-success answered `200`), restact/restactd#1972 (shadowing parity), restact/restactd#1973 (limits and attested-code
-parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR 0009 (invocation), ADR 0010 (composition), ADR
-0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route lookup), ADR 0022 (request deadline), ADR 0023
-(executor family), ADR 0025 (effective grants), ADR 0027 (object binding), ADR 0028 (caller identity), ADR 0029 (request
-ledger), ADR 0031 (verb object query), ADR 0033 (owner quota), ADR 0035 (write scope), ADR 0036 (admission), ADR 0037
-(presentation verbs).
+References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
+restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
+restact/restactd#1407 (a late native success answered `200`), restact/restactd#1972 (shadowing parity),
+restact/restactd#1973 (limits and attested-code parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR
+0009 (invocation), ADR 0010 (composition), ADR 0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route
+lookup), ADR 0022 (request deadline), ADR 0023 (executor family), ADR 0025 (effective grants), ADR 0027 (object
+binding), ADR 0028 (caller identity), ADR 0029 (request ledger), ADR 0031 (verb object query), ADR 0033 (owner quota),
+ADR 0035 (write scope), ADR 0036 (admission), ADR 0037 (presentation verbs).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "O l." draft-byrd-restact-objects-00.md, both at
-restact/restact 1caf594. Code references are to main at 6bbae40.
+restact/restact 1caf594. "P2 l." is the protocol draft at restact/restact ca5e19d, which includes restact/restact#280.
+Code references are to main at 6bbae40.
 
 ## Example
 
@@ -82,7 +83,9 @@ request, at startup for example" (P l.1916-1918), and object binding governs dep
 l.314-318). Everything else the draft says about a verb is behaviour a caller observes, and this record maps each part
 onto code the core already runs: resolution (P l.866-893), the method taxonomy and function purity (P l.772-810),
 execution identity (P l.1736-1739), composition rules 1 to 5 (P l.1432-1484), the codes only the server attests (P
-l.2124-2145) and discovery (P l.2222-2256). One MUST does not fit host code, and it is escalated below.
+l.2124-2145) and discovery (P l.2222-2256). The draft's limits for code deployed to a server do not fit host code, and
+its paragraph on server-provided verbs says what applies instead (P2 l.1485-1501, section "Server-provided verbs in the
+draft").
 
 The core already has the shape this needs. `frameBody` (invoke.ts:495) resolves, authorizes, admits, reads the input and
 measures the deadline before it calls a driver at invoke.ts:806-867. `objectImport` (invoke.ts:767) is a set of host
@@ -101,7 +104,7 @@ restactd's ADR-0052 makes the same choice for Rust host functions. Four of its r
   tracks parity.
 - Every code a native handler returns is attested as the server's own, `quota` and `timeout` included, and native verbs
   are read as outside the limits MUST with no spec text. Here a handler raises `unavailable` alone (ruling C3), and the
-  limits gap is a spec change (ruling C2). restact/restactd#1973 tracks parity.
+  limits are the draft's text for server-provided verbs (ruling C2). restact/restactd#1973 tracks parity.
 
 ## Decision
 
@@ -196,12 +199,14 @@ Each member, and why it is there:
 - `objects`: the frame's object import (ADR 0013, ADR 0014, ADR 0031), built by the same `objectImport` call the frame
   makes for an uploaded verb, each function returning a promise and running through the frame's queue (below). Its names
   are the import's: `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`, `shape`, `shapeAt`, `query`, and
-  `setSubject` and `setSubjectAt` while identity is configured. A value crosses as a JSON value, a string as text,
-  converted to and from the import's tagged form (`wire`, objectImport.ts:96). The tier is the frame's effective grant:
-  under `read` every write rejects `403` `forbidden`, as the read tier answers a script, and under `none` every call
-  rejects `501` `unsupported-feature`. Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR
-  0033), function purity (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore
-  hold for a native verb with no second implementation.
+  `setSubject` and `setSubjectAt` while identity is configured. `query` takes the import's positional arguments, prefix,
+  order-by, descending, predicate, limit and cursor, and resolves to the import's query page, as ADR 0031 defines them
+  for an uploaded verb. A value crosses as a JSON value, a string as text, converted to and from the import's tagged
+  form (`wire`, objectImport.ts:96). The tier is the frame's effective grant: under `read` every write rejects `403`
+  `forbidden`, as the read tier answers a script, and under `none` every call rejects `501` `unsupported-feature`.
+  Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR 0033), function purity
+  (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore hold for a native verb
+  with no second implementation.
 - `log`: an entry on the tree's log sink, inside the tree's budget, bound to the frame's route and depth (ADR 0007), so
   `core.invoke`'s `onLog` sees a native frame beside the others.
 - `unavailable`: returns a `VerbError` whose code is `unavailable` and whose message is the fixed cause
@@ -449,9 +454,10 @@ a script that returns one is. That holds for `unavailable` built by hand, and fo
 owner quota and the deadline track those conditions, and only they raise them (ruling C3). An error `ctx.unavailable`
 made in another frame is settled the same way.
 
-The handler's `503` is a refusal the server raises in the tree: the handler is part of the server (P l.2142-2143,
-section "Spec escalation" E2). Its cause is fixed, `NATIVE_UNAVAILABLE`, "a service the verb depends on is unavailable",
-because a backend failure's message is where host internals live, as for the `500` below.
+The handler's `503` is a refusal the server raises in the tree: a server-provided verb is part of the server, and a
+refusal it raises is the server's own (P2 l.2219-2221, section "Server-provided verbs in the draft"). Its cause is
+fixed, `NATIVE_UNAVAILABLE`, "a service the verb depends on is unavailable", because a backend failure's message is
+where host internals live, as for the `500` below.
 
 Whether the root sends the handler's `Retry-After` depends on the whole tree. The tree carries one write count on its
 `Place` (invoke.ts:180-187, ADR 0010 section 3), shared by every frame in it:
@@ -530,13 +536,17 @@ grandchild answers by the same rule. The wait is the gap between two timers set 
 call does not hold the `504`, since it runs no invocation, and a root answers at once, since no parent waits to resume.
 Each invocation of uploaded code still runs under its own cap, and the tree's one deadline still binds every frame.
 
-The native part of the guarantee rests on restact/restact#261, which takes server-provided verbs out of rule 3's
-per-invocation cap. Its filed text does not say whether a server-provided verb that runs beside its child still leaves
-the tree "one at a time"; section "Spec escalation" E1 gives the sentence it needs. Until #261 lands, this is part of
-the gap the core README states.
+The draft allows the native part. A server that uses rule 3's per-invocation cap does not count a server-provided verb
+in that option's conditions: such a verb may keep running while a verb it composed runs, provided the server never runs
+two invocations of code deployed to it in one tree at once (P2 l.1494-1497). The queue and the held `504` above keep
+that proviso.
 
-Where composition is advertised (the host grant `compose: "full"`, from `runner.asyncImports && runner.preempts` at
-grants.ts:77-82, which core.ts:465 reads for the `composition` feature; the Node pool today):
+Native composition follows the `composition` feature and has no condition of its own. The core advertises the feature
+where the host grant is `compose: "full"`, which `hostGrants` derives from a runner whose `asyncImports` and `preempts`
+are true and whose `composes` is not `false` (grants.ts, ADR 0025 section 2). The Node pool advertises it. The pool on
+Deno and Bun preempts with child-process slots, so untrusted verbs run there without `trustedVerbs`, but it reports
+`composes: false` until a ruling and restact/restact-js#586 (ADR 0023, amendment of 2026-12-09); once it advertises
+composition, this section applies there unchanged. Where composition is advertised:
 
 - An uploaded verb composes a native verb. Its call reaches the main thread, the core resolves the native verb and runs
   steps 2 to 18 of section 4 for the child, and the parent's worker waits. The child's refusal reaches the parent as any
@@ -544,10 +554,11 @@ grants.ts:77-82, which core.ts:465 reads for the `composition` feature; the Node
 - A native verb composes an uploaded verb. The child runs on the pool through the runner call.
 - A native verb composes a native verb. Both run on the main thread.
 
-Where it is not (in process on every runtime, ADR 0010 amendment of 2026-11-29), a registration with `calls` is accepted
-and its `callGraph` is shown, as an in-process core shows a stored record's call graph. Every `ctx.compose` call rejects
-`501` `unsupported-feature` before any check, as a script's compose call is answered there (ADR 0025 section 3). No
-uploaded verb can compose there, so none reaches a native verb.
+Where it is not (in process on every runtime, ADR 0010 amendment of 2026-11-29, and the pool on Deno and Bun while it
+reports `composes: false`), a registration with `calls` is accepted and its `callGraph` is shown, as an in-process core
+shows a stored record's call graph. Every `ctx.compose` call rejects `501` `unsupported-feature` before any check, as a
+script's compose call is answered there (ADR 0025 section 3). No uploaded verb can compose there, so none reaches a
+native verb.
 
 The `calls` check of `POST /v1/modules` resolves each edge against the stored headers and the native ones, with a stored
 header at a native key dropped. An uploaded action's edge to a native function records `function`, and an uploaded
@@ -569,7 +580,8 @@ l.2253). A native function that produces the UI media type carries `role: "view"
 
 - no `sourceMediaType`. restact-js emits none for any verb: the objects draft defines it only for `verb-history` (O
   l.409-424), which is not advertised. No media type is invented for a native verb, so none needs a registry entry.
-- no `maxMemoryBytes`, since the core sets no memory limit on host code (section "Spec escalation").
+- no `maxMemoryBytes`, since the core sets no memory limit on host code. The memory and compute members of
+  `defaultCapabilities` do not describe a server-provided verb (P2 l.1489-1490, P2 l.2304-2306).
 - no `requiresFeatures`, and `ownedByCaller` false, since the record names no writer of code or declarations (ADR 0034).
 
 The listing (`verbEntries`, verbs.ts:394) is the stored headers, less any at a native key, followed by the native
@@ -699,76 +711,52 @@ The core README gains a section "Native verbs" that tells handler authors:
     when the handler returns still runs, and if it is refused, its refusal is the answer; one made after the handler
     returns is refused (section 2).
 
-While restact/restact#261 is open, the section also carries the statement that section "Spec escalation" gives.
+The section also says which verbs are server-provided and the limits the core enforces on them, as the draft asks
+(section "Server-provided verbs in the draft").
 
-## Spec escalation
+## Server-provided verbs in the draft
 
-Both points below are filed as restact/restact#261. Native verbs land before it does (ruling C2).
+restact/restact#280, merged on 2026-12-09, closed restact/restact#261 with draft text for a verb whose implementation is
+server code. The protocol draft calls it a server-provided verb, such as a verb that an application embedding the server
+registers with it (P2 l.1485-1487). A native verb is one.
 
-E1. Limits for a verb that is server code.
+The draft's memory and compute limits, and the per-invocation cap that composition rule 3 permits, govern code the
+server runs in its sandbox and do not apply to a server-provided verb (P2 l.1487-1490). The core summary and the opening
+MUST of its resource limits ask for a memory limit and termination only for code deployed to the server (P2 l.317-319,
+P2 l.1461-1463). The wall-clock limit applies: the invocation ends with `504` `timeout`, which the server SHOULD send at
+the limit, no host call that it starts after the limit takes effect, and the server discards any result it produces
+later (P2 l.1490-1494). Section 5 is that behaviour, and section 2's revoked context keeps host calls out after the
+limit. The memory and compute members of `defaultCapabilities` describe the verbs deployed to the server (P2
+l.1489-1490, P2 l.2304-2306), so a native descriptor carries no `maxMemoryBytes` (section 8).
 
-P l.1404-1405: "A server MUST enforce, per invocation, at minimum a wall-clock time limit and a memory limit, and MUST
-terminate a verb that exceeds either." A native verb meets the wall-clock half in every way the protocol observes, since
-section 5 is the behaviour of P l.1411-1415. The core cannot terminate host JavaScript and cannot set a memory limit on
-it. Two other passages lean on the same MUST: rule 3's per-invocation cap needs every running invocation terminated at
-the tree's deadline, or ended by a limit armed before it started (P l.1458-1466), and
-`defaultCapabilities.maxMemoryBytes` (P l.2224-2225, P l.2248-2252) describes every verb that does not override it,
-native ones included.
+A server that uses the per-invocation cap of composition rule 3 does not count a server-provided verb in that option's
+conditions: such a verb may keep running while a verb it composed runs, provided the server never runs two invocations
+of code deployed to it in one tree at once (P2 l.1494-1497). Section 7 keeps the proviso. A server-provided verb
+otherwise obeys every rule the draft places on a verb, those of resolution, the method taxonomy, execution identity,
+composition and discovery included (P2 l.1497-1499), and sections 3 to 8 map each onto the core.
 
-There is no local fix. Running a handler where it can be terminated, a worker or a process, takes away the host state it
-exists to reach.
+A refusal that a server-provided verb raises is the server's own, and the server MAY answer with its code. A server
+SHOULD NOT let such a verb raise a code whose condition a separate part of the server tracks, such as `quota` or
+`timeout`, unless that part raised a refusal with that code in the same tree (P2 l.2219-2223). restact-js's rule is
+narrower and conforms: a handler raises `unavailable` alone, through `ctx.unavailable`, and a `VerbError` it builds with
+any code only the server attests, `unavailable` included, is `422` `invalid-input` (ruling C3, section 6). restactd lets
+a native handler raise every code, `quota` and `timeout` included; restact/restactd#1973 tracks its alignment.
 
-The text filed in #261, a paragraph of {{limits}} after l.1415 (illustrative):
+The draft defines no discovery member that marks a verb as server-provided, and a server SHOULD document which of its
+verbs are server-provided and the limits it enforces on them (P2 l.1499-1501). A native verb's descriptor therefore has
+the shape of an uploaded verb's (section 8). The "Native verbs" section of the core README, written in slice 2 beside
+the rules of section 12, documents both:
 
-> **Server-provided verbs.** A server MAY provide verbs whose implementation is part of the server rather than code
-> deployed to it. Such an implementation is server code: the memory and compute limits of this section, and the
-> per-invocation cap of {{composition}} rule 3, govern code the server runs in its sandbox and do not apply to it. At
-> the wall-clock limit the server ends its invocation as it ends a verb it cannot stop at the instant a limit passes: it
-> answers `504` (`timeout`) at the limit, no host call the invocation starts after the limit takes effect, and the
-> server discards any result the invocation produces later. A server-provided verb otherwise obeys every rule this
-> document places on a verb, including {{resolution}}, {{taxonomy}}, {{exec-identity}}, {{composition}} and
-> {{discovery}}.
-
-Rule 3 has a second point that the filed text leaves open. Its per-invocation option asks the server to run a tree's
-invocations one at a time, so that a caller makes no progress while its callee runs (P l.1459-1461), and a native parent
-can run beside a verb it composed (section 7). The filed text takes server-provided verbs out of the per-invocation cap
-and does not say whether such a verb counts toward "one at a time". The sentence #261 needs, to follow the paragraph's
-second sentence:
-
-> When {{composition}} rule 3 requires a server to run a tree's invocations one at a time, a server-provided verb is not
-> counted: it MAY keep running while a verb it composed runs, provided the server never runs two invocations of code
-> deployed to it in one tree at once.
-
-restact-js meets that proviso without the spec change (section 7).
-
-E2. Codes only the server attests, from server code.
-
-P l.2132-2134 forbids answering with a code only the server attests that a verb returns, unless the server itself raised
-a refusal with that code in the same tree. P l.2142-2143 draws the line between the server and the verb for a
-source-only language: "the server's runtime component is part of the server, and the script it runs is the verb." A
-native verb has no script on the far side of that line. Its handler is server code, so a refusal it raises is one the
-server raised. restact-js takes the narrow form of that reading: only the error `ctx.unavailable` returns is the
-server's refusal, which the core constructs, records in the frame and answers, and a code a handler builds itself stays
-the verb's own (ruling C3). The paragraph says nothing of a verb whose implementation is server code, and #261 proposes
-a sentence for it that makes the reading explicit (illustrative):
-
-> (attested codes) A refusal that a server-provided verb raises is the server's own, and the server MAY answer with its
-> code. A server SHOULD NOT let such a verb raise a code whose condition a separate part of the server tracks, such as
-> `quota` or `timeout`, unless that part raised it.
-
-Until #261 lands, the "Native verbs" section of the core README states:
-
-- A native verb's handler is host code that the core cannot stop or measure. At the wall limit the caller is answered
-  `504` and the handler's later outcome is dropped, but its code runs on until it returns. The core sets no memory limit
-  and no compute limit on it, the per-invocation cap of composition rule 3 does not stop it, and
-  `defaultCapabilities.maxMemoryBytes` does not describe it.
-- A native verb can keep running beside a verb it composed, so a tree that holds one does not run one invocation at a
-  time, as the per-invocation cap of composition rule 3 asks. The core still never runs two invocations of uploaded code
-  in one tree at once.
-- This is a gap against P l.1404-1405, which asks for a memory limit and the termination of every verb, and against P
-  l.1459-1461. restact/restact#261 is the spec change that covers it, and a core with no native verb has no gap.
-- The one code only the server attests that a handler can raise is `unavailable`, through `ctx.unavailable`. restact-js
-  reads it as the core's own refusal under P l.2124-2145, and #261 proposes the text that says so.
+- A host's server-provided verbs are the entries of its `nativeVerbs` option. Discovery does not mark them, so a host
+  whose clients need to tell them apart lists them in its own documentation.
+- A native verb's wall limit is its `wallMs`, at most 30000 ms, or 2000 ms when absent, as for a deploy without
+  `wall_ms` (ADR 0009 section 4), within the tree's deadline. At that limit the caller is answered `504` and the
+  handler's later outcome is dropped, but its code runs on until it returns (section 5). Its `maxConcurrent` cap bounds
+  its unsettled handlers (section 5), and its output is capped at 12 MiB (section 6). The core sets no memory or compute
+  limit on a handler, and `defaultCapabilities` does not describe it.
+- A native verb can keep running beside a verb it composed. The core never runs two invocations of uploaded code in one
+  tree at once (section 7).
+- The one code only the server attests that a handler can raise is `unavailable`, through `ctx.unavailable` (ruling C3).
 
 ## Rulings
 
@@ -790,17 +778,16 @@ a host that wants restactd's same-key override cannot have it; a definition that
 was registered can be removed but not replaced; and the `403` tells a deployer that some server-provided verb covers the
 route. restactd applies (a); restact/restactd#1972 tracks parity.
 
-C2. The limits escalation (E1).
+C2. The limits escalation.
 
-- (a) File the spec change and land native verbs now. The core README states the gap until the change lands.
+- (a) File the spec change and land native verbs before it is accepted.
 - (b) Hold native verbs until the spec change is accepted.
 - (c) Read native verbs as outside "verb" in P l.1404-1405, with no spec text.
 
-Ruling: (a). The change is filed as restact/restact#261, and section "Spec escalation" gives what the core README
-states until it lands. The gap exists only for a host that registers a native verb, every conformance cell runs with
-none, and the core already behaves as the proposed text asks. Cost: until #261 lands, a host that registers a native
-verb runs code that P l.1404-1405 does not cover. Option (c) is a local reading of a MUST. restactd reads the MUST as
-(c) today; restact/restactd#1973 tracks its alignment with #261.
+Ruling: (a). The change was filed as restact/restact#261, and restact/restact#280 merged it on 2026-12-09, before any
+native verb reached main, so no release carried the gap. The draft now bounds a server-provided verb as section 5
+already does, and section "Server-provided verbs in the draft" gives its text. Option (c) was a local reading of a MUST.
+restactd reads the MUST as (c) today; restact/restactd#1973 tracks its alignment with the draft.
 
 C3. Codes only the server attests, from a handler.
 
@@ -811,21 +798,21 @@ C3. Codes only the server attests, from a handler.
 
 Ruling: a narrowed (b). A handler answers `503` `unavailable`, with a `Retry-After` it gives, by throwing the error
 `ctx.unavailable(seconds)` returns (sections 2 and 6), and the core treats it as a refusal it raised in the tree (P
-l.2124-2145, section "Spec escalation" E2). The handler gives the `Retry-After` value, an integer from 1 to 30, and any
-other value fails closed as a `500`. `quota` and `timeout` stay with the core: a handler cannot raise them, and a
-`VerbError` it builds with either code is `422` `invalid-input` naming the code, as before. Cost: native and uploaded
-verbs differ on the wire in this one answer, which only server code can give; a handler must reach its context to raise
-it; a longer outage is announced 30 s at a time; and the root sends the hint only for a native function, and only while
-no write has started in the tree (section 6). restactd attests every code a native handler returns;
+l.2124-2145, section "Server-provided verbs in the draft"). The handler gives the `Retry-After` value, an integer from 1
+to 30, and any other value fails closed as a `500`. `quota` and `timeout` stay with the core: a handler cannot raise
+them, and a `VerbError` it builds with either code is `422` `invalid-input` naming the code, as before. Cost: native and
+uploaded verbs differ on the wire in this one answer, which only server code can give; a handler must reach its context
+to raise it; a longer outage is announced 30 s at a time; and the root sends the hint only for a native function, and
+only while no write has started in the tree (section 6). restactd attests every code a native handler returns;
 restact/restactd#1973 tracks parity.
 
-The review of #535 limited the `Retry-After` to native functions, and the limit awaits Nathan Byrd's confirmation. A
-native action's handler may write to the host's state before it raises the `503`, and the core cannot see that write. A
-`503` releases the `Idempotency-Key` claim (ADR 0029 section 4), so a client that retried on the hint would run the
-action, and its write, again: a second debit for a payment. A README rule to raise the `503` before any host write would
-rest the client's safety on every host's code. A function has no side effect (P l.787-792), so its hint rests on what
-the core saw. Cost: a native action whose backend fails before it writes anything sends no hint, and its client checks
-state before it retries, as after any "may have written" answer.
+The review of #535 limited the `Retry-After` to native functions, and Nathan Byrd confirmed the limit by merging #535 on
+2026-12-07. A native action's handler may write to the host's state before it raises the `503`, and the core cannot see
+that write. A `503` releases the `Idempotency-Key` claim (ADR 0029 section 4), so a client that retried on the hint
+would run the action, and its write, again: a second debit for a payment. A README rule to raise the `503` before any
+host write would rest the client's safety on every host's code. A function has no side effect (P l.787-792), so its hint
+rests on what the core saw. Cost: a native action whose backend fails before it writes anything sends no hint, and its
+client checks state before it retries, as after any "may have written" answer.
 
 ## Threat model
 
@@ -891,13 +878,15 @@ every path the core controls, and the docs state the rest.
 ## Runtimes
 
 Native verbs live in `@restact/core` and use `setTimeout`, `AbortController`, `WeakMap` and `WeakSet`, with no Node API,
-no `AsyncLocalStorage` and no `worker_threads`. A handler runs on the core's own thread on every runtime: Node with the
-pool or in process, Deno, Bun and workerd, the Dynamic Workers driver included.
+no `AsyncLocalStorage` and no `worker_threads`. A handler runs on the core's own thread on every runtime: Node, Deno and
+Bun with the pool or in process, and workerd, the Dynamic Workers driver included.
 
-- Node with the pool: every section, composition included.
-- Node in process, Deno, Bun and workerd: every section but composition, which is not advertised in process (ADR 0010);
-  `ctx.compose` answers `501` (section 7). Where another driver advertises composition (ADR 0023's Runtimes table),
-  section 7 applies there unchanged.
+- Every section holds on every runtime. Section 7 follows the `composition` feature with no condition of its own, so
+  `ctx.compose` composes where the core advertises composition and answers `501` elsewhere.
+- The Node pool advertises composition. The pool on Deno and Bun preempts with child-process slots, so untrusted verbs
+  run there without `trustedVerbs`, but it reports `composes: false` until a ruling and restact/restact-js#586 (ADR
+  0023, amendment of 2026-12-09), and in process no runtime advertises composition (ADR 0010). Where a driver advertises
+  it later (ADR 0023's Runtimes table), section 7 applies there unchanged.
 - workerd: a handler that blocks synchronously is ended only by the platform's CPU limit, which ends the request with no
   `504` (ADR 0019).
 
@@ -970,8 +959,8 @@ and workerd run one.
   saw would be lost, and the frame would answer `200`. It lost to reading after the queue drains.
 - Requiring a native parent to await each `ctx.compose`, so that the tree runs one invocation at a time as rule 3's
   per-invocation option asks. The core cannot check it: host JavaScript runs as it runs, and the guarantee would rest on
-  every host's code. It lost to one uploaded invocation at a time, kept by the queue, and the sentence for #261 (section
-  7).
+  every host's code. It lost to one uploaded invocation at a time, kept by the queue, which the draft's proviso for
+  server-provided verbs asks (P2 l.1494-1497, section 7).
 - Edge kinds fixed by the native verb's own kind, as restactd fixes them. A native action could not declare a function
   edge, so it would lose the stale-edge refusal of rule 5 (restact/restactd#1545). It lost to stated kinds.
 - Refusing a registration with `calls` where composition is not advertised. One registration list would then not
@@ -1053,8 +1042,9 @@ and workerd run one.
     `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040 section 5)."
 - No feature token, no discovery member and no conformance cell change. A core with no native verb answers byte for byte
   as before.
-- Until restact/restact#261 lands, a native verb's code is not stopped at its limit, has no memory limit and can run
-  beside a verb it composed, and the core README says so (section "Spec escalation").
+- A native verb's code is not stopped at its limit, has no memory or compute limit and can run beside a verb it
+  composed, as the draft allows a server-provided verb (P2 l.1485-1501). The core README says so, and names the limits
+  the core enforces (section "Server-provided verbs in the draft").
 
 ## Follow-ups
 
@@ -1161,8 +1151,9 @@ Slice 1, outcomes (`nativeSettle.test.ts`):
   `invalid-input` naming the code, with no `Retry-After`. `VerbError("Bad Code", "m")`: `422` `invalid-input`.
 - `throw new Error("SELECT secret FROM t")`, a synchronous throw, `throw "x"` and `throw undefined`: `500` `internal`
   with `NATIVE_FAILED`, and the text is in neither the body nor the log sink.
-- A `ctx.objects` refusal (a property ACL's `forbidden`) rethrown unchanged gets its recorded answer; the same code
-  rebuilt as a new `VerbError` is settled as the verb's own.
+- A `ctx.objects` refusal (a property ACL's `forbidden`) rethrown unchanged gets its recorded answer. The same code
+  rebuilt as a new `VerbError` gets the object import's ended-frame answer, the ACL's `403` `forbidden`, which outranks
+  the handler's outcome (section 6, ADR 0018 section 9).
 - A failed `ctx.objects.get` (the store throws) that the handler catches before returning bytes: `503`.
 - `throw ctx.unavailable(5)` through `core.invoke` from a native function:
   `{ ok: false, status: 503, code: "unavailable" }` with `NATIVE_UNAVAILABLE` and `NOTHING_WRITTEN` in `detail`. From a
@@ -1251,8 +1242,9 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   returns `claim("email")`: the child returns the provider's value.
 - Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns: its
   `setSubject` is refused `403` `forbidden`.
-- In process (`preempts: false`): a registration with `calls` constructs, every `ctx.compose` call rejects `501`
-  `unsupported-feature`, the declared edge included, discovery shows the `callGraph`, and `interfaces` lists no compose.
+- In process (`preempts: false`), and on a stub driver with `preempts: true` and `composes: false`, as the pool on Deno
+  and Bun reports: a registration with `calls` constructs, every `ctx.compose` call rejects `501` `unsupported-feature`,
+  the declared edge included, discovery shows the `callGraph`, and `interfaces` lists no compose.
 - An uploaded action deployed with an edge to a native function records `kind: "function"`; an uploaded function with an
   edge to a native action is `400` `invalid-call-graph`.
 - An uploaded action composes a native function that throws `ctx.unavailable(7)`, and nothing in the tree writes. The
@@ -1333,8 +1325,8 @@ starts with test-engineer writing its tests above, failing.
    and the hint copied from a native child's answer), `packages/core/src/native.ts`, `packages/core/src/verbs.ts`
    (`verbEntries`, `read`, `modules`, `verbPath`, `register`, the `calls` kind lookup at verbs.ts:1219-1220),
    `packages/core/src/verbList.ts` (native headers merged into a listing), `packages/core/src/objects.ts`
-   (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the statement of
-   section "Spec escalation"). Tests: the slice 2 lists.
+   (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the server-provided
+   verbs and limits that section "Server-provided verbs in the draft" lists). Tests: the slice 2 lists.
 
 Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0027, 0029 and 0036, those in
 0023, 0029 and 0036 as section "Consequences" words them.

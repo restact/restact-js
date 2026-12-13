@@ -145,9 +145,17 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
 // The front's and the executor's closures as the packed dist/ holds them. The src and dist front closures are the same
 // files; workerd-front-graph.test.ts:76-99 holds the allow-list, a superset that this exact set is checked against.
 const FRONT_SET = [
-  ...["index", "front", "probe", "slots", "wireVersion", "bridge", "pollk", "digest"].map(
-    (f) => `dist/workerd/${f}.js`,
-  ),
+  ...[
+    "index",
+    "front",
+    "probe",
+    "slots",
+    "wireVersion",
+    "bridge",
+    "pollk",
+    "digest",
+    "budget-object",
+  ].map((f) => `dist/workerd/${f}.js`),
   ...[
     "dispatch",
     "call",
@@ -271,7 +279,7 @@ console.log(JSON.stringify(out));
     const got = JSON.parse(node("subpaths.mjs").trim().split("\n").pop() ?? "");
     const bundle = ["compatibilityDate", "cores", "mainModule", "modules"];
     assert.deepEqual(got, {
-      workerd: ["createWorkerdDriver"],
+      workerd: ["createWorkerdDriver", "defineBudget"],
       "workerd/executor": ["defineExecutor"],
       "workerd/js-child": bundle,
       "workerd/wr-child": bundle,

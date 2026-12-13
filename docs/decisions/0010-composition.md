@@ -13,6 +13,10 @@ unadvertised in process. See the amendment before Tests.
 
 Amended 2026-11-30 by ADR 0028: section 7 lists `rest-act:plugin/identity` while the `identity` option is configured.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
+advertised and a composed child that runs as its owner switches to it (ADR 0038 section 6). The notes that
+`runs-as-owner` is not advertised and that every frame runs as the tree's principal hold only with the option off.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`

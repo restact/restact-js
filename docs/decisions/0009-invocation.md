@@ -12,6 +12,9 @@ Amended by ADR 0029 (2026-12-03): section 6 honors `Idempotency-Key` when the `i
 Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `identity-subject-kind`, `caller-groups`
 and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
+advertised and `POST /v1/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
+
 ## Context
 
 The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007

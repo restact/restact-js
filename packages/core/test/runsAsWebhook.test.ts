@@ -1,6 +1,7 @@
-// ADR 0038 section 8: a verified webhook delivery to a verb that runs as its owner runs as that owner (authority only). Step 3's execute still reads the
-// principal the request authenticated as, the run stays charged to the owner's webhook account, and section 3's and
-// section 6's run-time checks apply at the delivery's root. Each cell has a control: a delivery to a caller-run verb.
+// ADR 0038 section 8: a verified webhook delivery to a verb that runs as its owner runs as that owner (authority only).
+// Step 3's execute still reads the principal the request authenticated as, the run stays charged to the owner's
+// webhook account, and section 3's and section 6's run-time checks apply at the delivery's root. Each cell has a
+// control: a delivery to a caller-run verb.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { adm, until } from "./admission.helpers.ts";
@@ -265,7 +266,7 @@ describe("a verified delivery whose sender adds Restact-Write-Scope", () => {
       "this verb runs as another principal, outside the request's write scope",
     );
     assert.equal(r.runs.length, 0, "nothing ran");
-    // The refusal precedes the signature check and the ledger.
+    // The cell sends a valid signature, so it pins the ledger order only: the refusal comes before the claim.
     assert.equal(r.rec.claims.length, 0, "no delivery was claimed");
   });
   it("control: a caller-run verb takes the field and runs", async () => {

@@ -1,5 +1,5 @@
 // ADR 0038 section 10: the executor context of a frame that switched to its owner says runsAs "owner", and the
-// caller stays the request's principal. a verified webhook delivery of an owner-run verb shows the same context.
+// caller stays the request's principal. A verified webhook delivery of an owner-run verb shows the same context.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { dep as raDep, raRig } from "./runsAs.helpers.ts";

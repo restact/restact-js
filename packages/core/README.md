@@ -155,10 +155,11 @@ claim, and the read's slot is then released. A delivery refused before that hold
 answer and spends nothing of the owner's. A refusal at the webhook account's limit is `429` `quota` naming that account,
 or `503` when the server is full, "nothing ran" with `Retry-After: 1`; it takes no claim and charges no account, so a
 resend later runs. The delivery's composed calls charge the webhook account as any tree's charge its key, and the run
-keeps the anonymous principal's authority, or the owner's attenuated authority when the verb runs as its owner. The owner's own calls and its deliveries' runs count against separate shares,
-so a burst of deliveries is refused `429` at the webhook share and never refuses the owner's own calls at the owner's
-share. Both still draw on the shared `maxBytes` and the executor queue. The owner writes the signing key, so an
-identified principal that deploys a verify-gated verb can hold both shares at once, twice a caller's calls and bytes.
+keeps the anonymous principal's authority, or the owner's attenuated authority when the verb runs as its owner. The
+owner's own calls and its deliveries' runs count against separate shares, so a burst of deliveries is refused `429` at
+the webhook share and never refuses the owner's own calls at the owner's share. Both still draw on the shared `maxBytes`
+and the executor queue. The owner writes the signing key, so an identified principal that deploys a verify-gated verb
+can hold both shares at once, twice a caller's calls and bytes.
 
 A deploy is admitted the same way, charged to the deployer: it holds one slot and its body's bytes from before the body
 is read until its validate or compile and its write settle, and a refusal stores nothing. A cold build of a component
@@ -1596,7 +1597,17 @@ const core = createCore({
 `runs-as-owner` and `runs_as` is a `400` unrecognized parameter. With `true`, the core advertises `runs-as-owner`
 and recognizes `runs_as` on `POST /v1/modules`. Turning it on lets every principal that may deploy lend its own
 authority to its code, and lets every caller that code's `execute` policy admits borrow it. A verb never learns which
-caller invoked it.
+caller invoked it; the host sees the caller only in `core.executorContext` (see [Executor context](#executor-context)).
+
+Deploy a verb that runs as its owner with `runs_as=owner`; the call that follows needs no credential of the owner:
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @view.js \
+  "$BASE/v1/modules?verb=alice/notes:view&kind=action&runs_as=owner"
+curl -sS -X POST -H "Authorization: Bearer $BOB" "$BASE/v1/alice/notes:view"
+```
+
+`view.js` can then write `alice/notes`, which only Alice may write, whichever caller its `execute` policy admits runs it.
 
 `runs_as` is `owner` or `caller`; any other value, the empty one included, is `400` `invalid-input` naming
 `runs_as` with the detail "parameter runs_as must be owner or caller". `owner` stores `runsAs: "owner"` and
@@ -1641,7 +1652,14 @@ writes the owner's subject. This holds for an HTTP root, `invoke_verb` and `core
 
 Admission, the `Idempotency-Key` scope and the executor context stay with the real caller: the call is admitted
 against the caller's key, the key is claimed under the caller's subject, and `core.executorContext` reports the
-caller with `runsAs: "owner"`. A composed child is checked against the calling frame's principal, then switches itself
+caller with `runsAs: "owner"`.
+
+Storage follows the object's `$owner`, not the caller. An object the frame creates is held against the owner's
+`ownerQuota` objects and bytes, and a write to an existing object against that object's `$owner`, so a caller can grow
+its verb owner's stored objects and bytes through the owner's code. Compute stays with the caller, or with the owner's
+webhook account for a delivery (see [ADR 0038 section 9](../../docs/decisions/0038-runs-as-owner.md)).
+
+A composed child is checked against the calling frame's principal, then switches itself
 if it runs as its own owner. A child that runs as its owner below a frame of another owner is off the own chain, so its
 `setSubject` needs consent.
 
@@ -1675,9 +1693,9 @@ frame's. `core.invoke` sets no scope.
 
 A verified webhook delivery of a verb that runs as its owner runs as that owner's attenuated principal. The `execute`
 policy is still evaluated against the principal the request authenticated as, and the run and its composed children
-stay charged to the owner's webhook account. The checks of the two paragraphs above that begin "Below a switch" and
-"A stored record whose" apply at the delivery's root, `core.executorContext` reports `runsAs: "owner"`, and the delivery writes where its owner may. A delivery of a verb
-that runs as its caller stays anonymous.
+stay charged to the owner's webhook account. The "Below a switch" and "A stored record whose" paragraphs apply at the
+delivery's root, `core.executorContext` reports `runsAs: "owner"`, and the delivery writes where its owner may. A
+delivery of a verb that runs as its caller stays anonymous.
 
 ## Webhook verification
 
@@ -1763,17 +1781,18 @@ step 1's length check, and the run to the verb owner from after step 6:
 7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
    the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
    `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
-   Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim taken.
+   Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim
+   taken.
 8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
 9. The verb runs as the anonymous principal, whatever credential the request carried, on the verified bytes. A verb
-   that runs as its owner runs as that owner's attenuated principal instead (see the write scope section above).
+   that runs as its owner runs as that owner's attenuated principal instead (see [Runs as owner](#runs-as-owner)).
    `Idempotency-Key` is never read.
 
 The claim is accepted when the verb answered below `400` and its writes committed, and released when no write can have
 landed (an error return, a status of `400` or more, a trap, a limit, or a commit refused before its first store write), so
 the sender's retry runs again. Where a write may have landed and the commit did not complete, it is accepted, and a
-redelivery is answered as a replay. A delivery of a verb that runs as its caller runs as the anonymous caller and relaxes
-nothing, so on a host with authentication configured its verb may not write objects: the write is refused `401`
+redelivery is answered as a replay. A delivery of a verb that runs as its caller runs as the anonymous caller and
+relaxes nothing, so on a host with authentication configured its verb may not write objects: the write is refused `401`
 `unauthorized`, as an anonymous caller's is, and the claim is released. A delivery of a verb that runs as its owner runs
 as the owner and may write where the owner may. Such a verb's `execute` policy admits the anonymous principal, so any
 valid signature can trigger it. Where no authentication is configured, the object's `$policy` decides
@@ -2032,9 +2051,9 @@ nothing runs. A valid field on a property route or on `modules` answers a `404` 
 answers `400`.
 
 **What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
-it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when that owner is the scoping caller, so every frame is
-bound; verbs do not publish events or call connectors here, so nothing else needs a check. See
-[ADR 0035](../../docs/decisions/0035-write-scope.md).
+it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when
+that owner is the scoping caller, so every frame is bound; verbs do not publish events or call connectors here, so
+nothing else needs a check. See [ADR 0035](../../docs/decisions/0035-write-scope.md).
 
 ### Invoking from host code
 
@@ -2057,10 +2076,11 @@ The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUI
 `core.executorContext(id)` maps it back to `{ route, depth, owner, caller, runsAs? }`: the verb's route (`a/b:v`), its
 depth in the composition tree (0 for the root), the verb's owner, the request's subject (the real caller, also in a
 frame that runs as its owner) and `runsAs: "owner"` for such a frame, or `undefined` for an id the core does not know.
-A verified webhook delivery of a verb that runs as its caller runs as anonymous, so its frame has no `runsAs`; a delivery of a verb that runs as its owner reports `runsAs: "owner"`. During a deploy's own validate or compile
-the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored
-owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential
-or a request body. A component's rebuild is shared by every caller waiting on it, so its id names the verb and has
+A verified webhook delivery of a verb that runs as its caller runs as anonymous, so its frame has no `runsAs`; a
+delivery of a verb that runs as its owner reports `runsAs: "owner"`. During a deploy's own validate or compile the owner
+is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the
+deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a
+request body. A component's rebuild is shared by every caller waiting on it, so its id names the verb and has
 `caller: null`.
 With a principal provider the same calls also carry `tree: { token, tenant, nested? }`, which tells a runner whose call it is (the tenant is a hash of the caller key, never the subject) so it can share its places between callers; a cold build runs nested under its leader's tree.
 

@@ -10,6 +10,10 @@ the runner imports).
 Draft citations: "l." is draft-byrd-restact-protocol-00.md and "O l." is draft-byrd-restact-objects-00.md, both at
 restact/restact a417865. Code references are to main at 7be66fa.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, a frame that runs as its
+owner computes the identifier over the owner's subject, and the pairwise cache key carries the frame's principal (ADR
+0038 section 5). The notes that every frame runs as the caller hold only with the option off.
+
 ## Context
 
 What the draft requires:

@@ -8,6 +8,10 @@ Code references are to main at a504c99.
 Amended 2026-12-04, for #404: the `asFree` branch runs the size checks and the ancestor guard before this quota, in the
 free path's order, instead of answering after the quota alone.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: an object a frame creates at a free path charges
+the principal the frame runs as, which is the verb's owner for a verb that runs as its owner, and stored bytes follow
+`$owner` (ADR 0038 section 9). The note that restact-js has no `runs-as-owner` holds only with the option off.
+
 ## Context
 
 A caller who may create objects or deploy verbs can create as many as the store holds. `maxObjectBytes` bounds one

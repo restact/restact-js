@@ -11,6 +11,8 @@ Amended 2026-12-12, for #503: section 6, below a switch a composed verb runs onl
 authority (Nathan Byrd).
 Amended 2026-12-13, for #503: section 7, a verify-gated root's delivery preflight comes before the write-scope refusal
 (Nathan Byrd).
+Amended 2026-12-13, for #503: sections 8 and 9, spec escalation S1 is ruled, so stored bytes follow `$owner` and the
+delivery-write cells are pinned (Nathan Byrd, ruling of 2026-12-05).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
@@ -300,6 +302,9 @@ that runs as its owner carries section 2's warning.
 Where the bytes such a delivery stores are counted is escalation S1. The cells that pin a delivery's writes wait for
 its ruling.
 
+Amended 2026-12-13, for #503: S1 was approved on 2026-12-05, and the delivery-write cells are in
+`packages/core/test/runsAsQuota.test.ts` and `runsAsWebhook.test.ts`.
+
 ### 9. Quota accounting
 
 - Compute: admission charges the root's real caller (ADR 0036 section 2), and a verified delivery the owner's webhook
@@ -308,6 +313,8 @@ its ruling.
   which in a switched frame is the verb's owner. A caller that runs such a verb can therefore grow its owner's object
   count and bytes through the owner's code. Whether P l.1759's "compute cost" includes stored bytes is escalation S1;
   this record proposes that storage follows `$owner`, as the object count does under H l.1067-1068.
+  Amended 2026-12-13, for #503: escalation S1 was approved on 2026-12-05, and the core charges stored bytes to `$owner`
+  (`runsAsQuota.test.ts`).
 - Verb quota: a frame deploys nothing.
 
 ### 10. Idempotency, admission and the executor context

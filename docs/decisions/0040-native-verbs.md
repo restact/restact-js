@@ -531,7 +531,9 @@ a function call (P l.1473-1484); `execute` for the tree's principal; `requiresFe
 `ctx.compose(route, input)` waits its turn in the frame's queue (section 2), then calls the frame's compose import with
 `remainingMs` set to the frame's end less now, so the child runs under the smaller of its own wall limit and what the
 native frame has left. It runs as the tree's principal, inside the tree's fan-out, depth, cycle check and log budget.
-`input` defaults to no bytes. The result is the child's output bytes, or a rejection with the recorded refusal.
+`input` defaults to no bytes. An `input` that is not a `Uint8Array` (a string, a plain object, an array) rejects with a
+`TypeError` before the call takes its turn, and a `Uint8Array` is measured by its real byte length, never by `.length`.
+The result is the child's output bytes, or a rejection with the recorded refusal.
 
 A native frame has at most one child running, since its context calls run one at a time. The handler itself is not held.
 It need not await `ctx.compose`, and a handler that does not keeps running beside its child; while it does, the tree is

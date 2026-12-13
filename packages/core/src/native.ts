@@ -509,18 +509,28 @@ export function startNative(a: NativeStart): NativeStarted {
     ids: Object.freeze(entry.idAt.map((i) => a.path[i] as string)),
     signal: ctl.signal,
     // The call takes its turn; where composition is not advertised it is then refused, before any check.
-    compose: (route: string, input?: Uint8Array) =>
-      enqueue(() => {
+    compose: (route: string, input?: Uint8Array) => {
+      // Refused before the call takes its turn or reaches a child. The child gets a plain view of the real bytes, so a
+      // subclass that lies about its length cannot slip under the size cap.
+      if (input !== undefined && !isBytes(input)) {
+        return Promise.reject(new TypeError("ctx.compose input must be a Uint8Array or undefined"));
+      }
+      const bytes =
+        input === undefined
+          ? undefined
+          : new Uint8Array(input.buffer, input.byteOffset, byteLen.call(input));
+      return enqueue(() => {
         const f = a.compose;
         if (f === undefined) throw refuse501("composition is not available here");
-        const run = f(route, input, frameEnd - performance.now());
+        const run = f(route, bytes, frameEnd - performance.now());
         composing = run;
         const clear = () => {
           if (composing === run) composing = undefined;
         };
         run.then(clear, clear);
         return run;
-      }) as Promise<Uint8Array>,
+      }) as Promise<Uint8Array>;
+    },
     objects: Object.freeze(objects) as unknown as NativeContext["objects"],
     log(line: string, level?: string) {
       if (decided || !a.sink) return;

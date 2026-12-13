@@ -1898,7 +1898,8 @@ The core calls `handler(ctx)` once per invocation.
 - `path` and `ids`: the object path the call names, and the segments the `{id}` positions matched.
 - `signal`: aborts when the frame ends, however it ends.
 - `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. `input`
-  is a `Uint8Array` of at most 12 MiB and defaults to no bytes. A refusal rejects with a `VerbError`. Where the core
+  is a `Uint8Array` of at most 12 MiB and defaults to no bytes. Any other `input` rejects with a `TypeError` before the
+  call takes its turn. A refusal rejects with a `VerbError`. Where the core
   does
   not advertise composition, in process and on the pool on Deno and Bun, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,

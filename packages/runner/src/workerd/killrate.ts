@@ -8,7 +8,8 @@ const WINDOW_MS = 60_000;
 const TRIP_KILLS = 4;
 const FIRST_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
-const MAX_RUNG = 15;
+// 2 ** 5 s is the first rung at or past the 30 s cap; higher rungs would only grow the exponent.
+const MAX_RUNG = 5;
 
 export type KillRate = {
   /** Records one child end that rejected. */

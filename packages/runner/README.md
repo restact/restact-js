@@ -823,7 +823,6 @@ What refuses a wrong setup:
 | A variable, secret or other binding on the executor        | the constructor throws; the front answers `unavailable` with a `start-failed` event    |
 | A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
 | Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
-| Children of one slot end by rejecting four times in 60 s   | the slot answers `unavailable` for 1 to 30 s; `start-failed` is `kill-rate`            |
 | Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
 | `externallyContained` without a `tenantKey` of 32 bytes    | `TypeError` from `createWorkerdDriver` naming `tenantKey`                              |
 | `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |

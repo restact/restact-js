@@ -44,15 +44,14 @@ export type FrameBridge = {
   expire(): void;
   // The executor's RunResult arrived.
   finish(result: unknown): Promise<void>;
+  // The front's own refusal before anything was sent: unavailable with the front's text, never an executor's.
+  refuse(message: string): Promise<void>;
 };
 
 const HOST: Reply = { k: "host" };
 const STOP = { stop: true } as const;
 // The core sends Retry-After: 1 for an unavailable with no delay of its own, so the executor never picks one.
 const UNAVAILABLE = "the executor was unavailable and nothing ran";
-/** The one text the front itself passes through finish(): the executor's own text never reaches the caller. */
-export const ALL_BACKING_OFF =
-  "every slot is backing off after repeated child ends and nothing ran";
 const LOG_FAILED = "onLog failed in the host";
 
 const isObj = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -253,12 +252,7 @@ export function createFrameBridge(o: BridgeOptions): FrameBridge {
       const code = own(result, "code");
       if (code === "unavailable")
         // A frame that sent anything may have written, so it is not a retryable unavailable.
-        return ran
-          ? hostFailed()
-          : failed(
-              "unavailable",
-              own(result, "message") === ALL_BACKING_OFF ? ALL_BACKING_OFF : UNAVAILABLE,
-            );
+        return ran ? hostFailed() : failed("unavailable", UNAVAILABLE);
       // The executor's text never reaches the caller.
       return code === "host-error" ? hostFailed() : "bad-outcome";
     }
@@ -293,6 +287,9 @@ export function createFrameBridge(o: BridgeOptions): FrameBridge {
     },
     expire() {
       settle(aborted());
+    },
+    async refuse(message) {
+      settle(failed("unavailable", message));
     },
     async finish(result) {
       if (settled) return;

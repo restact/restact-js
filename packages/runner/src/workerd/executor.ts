@@ -7,6 +7,8 @@
 //
 // A frame token may be reused once its frame has ended; it only has to be unique among the session's live frames.
 
+import { createKillRate } from "./killrate.ts";
+
 export type ChildKind = "js" | "wr" | "cc";
 const KINDS: ReadonlySet<string> = new Set<ChildKind>(["js", "wr", "cc"]);
 
@@ -38,8 +40,6 @@ export function checkExecutorEnv(env: unknown): void {
     throw new Error(ENV_REFUSAL);
   }
 }
-
-import { createKillRate } from "./killrate.ts";
 
 export type FrontBridge = {
   call(iface: string, fn: string, args: unknown): unknown;
@@ -129,11 +129,11 @@ export type QueuedAdmitResult =
 export const BACKOFF_MESSAGE = "executor backing off after repeated child ends: nothing ran";
 
 const NOTHING_RAN = "executor unavailable, nothing ran";
-const BACKOFF_REFUSAL: QueuedAdmitResult = {
+const BACKOFF_REFUSAL: QueuedAdmitResult = Object.freeze({
   status: "unavailable",
   message: BACKOFF_MESSAGE,
   reason: "backoff",
-};
+});
 const unavailable = (why: string): RunResult => ({
   kind: "error",
   code: "unavailable",

@@ -19,7 +19,6 @@ import {
   MAX_MEMORY,
 } from "../wasmFrame.ts";
 import {
-  ALL_BACKING_OFF,
   type BridgeOptions,
   createFrameBridge,
   type FrameBridge,
@@ -148,6 +147,7 @@ const VALIDATE_MS = 10_000; // a validate or a compile runs under the driver's o
 const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 const MAX_COMPONENT_BYTES = 2 * MiB;
 const NOTHING_RAN = "the executor was unavailable and nothing ran";
+const ALL_BACKING_OFF = "every slot is backing off after repeated child ends and nothing ran";
 const utf8 = new TextEncoder();
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -355,7 +355,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       );
     });
 
-  // Admission of one tree: a try on each slot in turn from a random start, then one queued admit at the start slot.
+  // Admission of one tree: a try on each slot in turn from a random start, then one queued admit at the first slot that answered busy.
   // Returns undefined when the call settled meanwhile or the executor could not take it (the event is emitted here).
   async function admitRoot(
     tenant: string,
@@ -527,11 +527,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         session = await r.sessionP;
         if (session === undefined) {
-          await bridge.finish({
-            kind: "error",
-            code: "unavailable",
-            message: r.why ?? NOTHING_RAN,
-          });
+          // The front's own text goes through refuse(): finish() takes the executor's word and drops its text.
+          if (r.why !== undefined) await bridge.refuse(r.why);
+          else await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
           return;
         }
         if (owner) {

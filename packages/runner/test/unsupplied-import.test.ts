@@ -37,4 +37,19 @@ test("the Node thread pool names an unsupplied import", async () => {
 });
 
 // The child-process pool is held to the same cases by the Deno and Bun smokes (test/smoke/pool.ts), the runtimes it ships on.
-// Node's __childSlots seam is not used here: a publish with no import hangs to its deadline there, which is not this bug.
+// Node's __childSlots seam is its own case below: without JSPI every bridged import hangs there
+// (https://github.com/restact/restact-js/issues/599), so it runs only where JSPI exists (Node 24).
+// Node 22 has no JSPI, so its child is the synchronous build and cannot await an import.
+const jspi = typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
+
+test("the Node child slots name an unsupplied import", {
+  skip: !jspi,
+  timeout: 120_000,
+}, async () => {
+  const pool = createPool({ size: 1, maxWorkers: 2, wasm: wasm(), __childSlots: true } as never);
+  try {
+    expectAll(await unsuppliedCases(pool as never));
+  } finally {
+    await pool.close();
+  }
+});

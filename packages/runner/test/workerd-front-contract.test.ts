@@ -289,7 +289,7 @@ for (const check of contractChecks) {
   });
 }
 
-// T-c10: the same suite with the breaker on and a figure it cannot reach.
+// The same suite with the breaker on and a figure it cannot reach.
 for (const check of contractChecks) {
   if (check.id in EXCLUDED) continue;
   test("contract with a budget: " + check.id, { skip: skipNoJspi, timeout: 180_000 }, async () => {

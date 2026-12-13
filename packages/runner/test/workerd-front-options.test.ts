@@ -22,7 +22,7 @@ const NEITHER =
 const BOTH =
   "createWorkerdDriver: set externallyContained or uncontained, not both: on Cloudflare's hosted platform drop uncontained; for trusted code drop externallyContained.";
 const NO_BUDGET =
-  "createWorkerdDriver: set budget: { childSecondsPerDay } to cap a day's child time, or budget: false to run without the breaker.";
+  "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
 
 const base = () => ({
   executor: fakeNamespace().ns,
@@ -170,9 +170,11 @@ const BAD: [string, Record<string, unknown>][] = [
 for (const [name, patch] of BAD) {
   test(`a bad ${name} refuses at construction: ${inspect(patch)}`, async () => {
     const create = await loadFront();
+    // The two numeric limits refuse with a RangeError; every other option is a TypeError.
+    const expected = name === "maxTicks" || name === "wasmMaxMemoryBytes" ? RangeError : TypeError;
     assert.throws(
       () => create({ ...base(), ...patch }),
-      (e: unknown) => e instanceof Error && e.message.includes(name),
+      (e: unknown) => e instanceof expected && e.message.includes(name),
     );
   });
 }

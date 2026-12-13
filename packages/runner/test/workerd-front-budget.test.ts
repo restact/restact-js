@@ -110,7 +110,7 @@ const spent = (leftMs: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-// ---- T-c2: the reservation and the charge ----
+// ---- the reservation and the charge ----
 
 scenario("a root call builds the BUDGET stub lazily and leases R before session.run", async () => {
   const seen: number[] = [];
@@ -171,7 +171,7 @@ scenario("a frame is charged its own wall time: answered after 40 ms, 40 ms char
   assert.equal(bud.leases[1]?.needMs, 1, "the first frame was not charged 40 ms");
 });
 
-scenario("the shrink pins 3,000 and takes the admission wait off cpuMs", async () => {
+scenario("the admission wait comes off cpuMs and the shrink returns it", async () => {
   const { driver, bud, fake } = await rig({
     behaviour: {
       tryAdmit: () => {
@@ -192,6 +192,29 @@ scenario("the shrink pins 3,000 and takes the admission wait off cpuMs", async (
   assert.equal(bud.leases[1]?.needMs, 1, "the shrink did not return exactly the wait");
 });
 
+// A rejected run is charged the shrunk R, cpuMs + 3,000, so the charge shows the pin.
+scenario("a rejected run is charged the shrunk R: cpuMs + 3,000", async () => {
+  let sent = 0;
+  const { driver, bud } = await rig({
+    behaviour: {
+      tryAdmit: () => {
+        clk.advance(500);
+        return GRANT;
+      },
+      run: () => {
+        clk.advance(40);
+        if (sent++ === 0) return Promise.reject(new Error("child ended"));
+        return okRun();
+      },
+    },
+  });
+  assert.equal((await driver.invoke(SRC, IN, opts({ deadlineMs: 2000 }))).ok, false);
+  // Leased 15,000, shrunk to 1,500 + 3,000 = 4,500 and charged all of it: 10,500 idle. A frame needing 10,501 asks 1.
+  isOk(await driver.invoke(SRC, IN, opts({ deadlineMs: 7501 })));
+  assert.equal(bud.leases.length, 2, "the rejected frame was charged less than R");
+  assert.equal(bud.leases[1]?.needMs, 1, "the rejected frame was charged other than cpuMs + 3,000");
+});
+
 scenario("a wasm call reserves its own d + 3,000 as well", async () => {
   const { driver, bud } = await rig();
   await driver.wasmVerbs.invoke(new Uint8Array(8), IN, wasmCall({ deadlineMs: 2000 }));
@@ -199,7 +222,7 @@ scenario("a wasm call reserves its own d + 3,000 as well", async () => {
   assert.equal(bud.leases[0]?.wantMs, 5000 + U);
 });
 
-// ---- T-c8: deploys and builds ----
+// ---- deploys and builds ----
 
 for (const [name, call] of [
   ["validate", (d: Awaited<ReturnType<typeof rig>>["driver"]) => d.validate(SRC, {})],
@@ -218,7 +241,7 @@ for (const [name, call] of [
   });
 }
 
-// ---- T-c2 and ruling 1: a hold is never left outstanding ----
+// ---- a hold is never left outstanding ----
 
 // A first busy period leaves 32,999 ms idle (33,000 leased, 1 ms charged). A second one sends a frame whose run never
 // answers and whose call then ends at the front. Its hold must be settled (charged R, never returned) so the isolate
@@ -260,35 +283,29 @@ for (const how of ["the caller's signal aborts", "the deadline passes"] as const
   });
 }
 
-// The design charges min(R, wall) when the answer arrives; a hold settled at the call's end charges R. Both are at or
-// below R and at or above the wall time, so the test pins that bound and not which of the two the front picks.
-scenario(
-  "a frame whose run answers after the front's deadline is charged at least its wall time, at most R",
-  async () => {
-    const late = deferred<unknown>();
-    const { driver, bud, fake } = await rig({ behaviour: { run: () => late.promise } });
-    const out = await driver.invoke(SRC, IN, opts({ deadlineMs: 30 }));
-    assert.equal(out.ok, false, JSON.stringify(out));
-    assert.equal(fake.sessions[0]?.runs.length, 1);
-    // R = 3,030. The run answers at cpuMs + 2,500: 2,530 ms after the send.
-    clk.advance(2530);
-    late.resolve(okRun());
-    await flush();
-    // Idle is 10,000 + 3,030 - charge: 10,500 for the wall time, 10,000 for R. A frame needing 10,501 asks for 1 or 501.
-    isOk(await driver.invoke(SRC, IN, opts({ deadlineMs: 7501 })));
-    assert.equal(
-      bud.leases.length,
-      2,
-      "an undercharged frame left enough idle time to skip the lease",
-    );
-    assert.ok(
-      [1, 501].includes(bud.leases[1]?.needMs as number),
-      "needMs " + bud.leases[1]?.needMs,
-    );
-  },
-);
+// A hold settled at the call's end charges R; the late answer changes nothing.
+scenario("a frame whose run answers after the front's deadline is charged R", async () => {
+  const late = deferred<unknown>();
+  const { driver, bud, fake } = await rig({ behaviour: { run: () => late.promise } });
+  const out = await driver.invoke(SRC, IN, opts({ deadlineMs: 30 }));
+  assert.equal(out.ok, false, JSON.stringify(out));
+  assert.equal(fake.sessions[0]?.runs.length, 1);
+  // R = 3,030. The run answers at cpuMs + 2,500: 2,530 ms after the send.
+  clk.advance(2530);
+  late.resolve(okRun());
+  await flush();
+  // The call ended with the run unanswered, so the hold was settled at R: idle is 10,000 and a frame needing 10,501
+  // asks for 501. A charge of the wall time alone (10,500 idle) would ask for 1.
+  isOk(await driver.invoke(SRC, IN, opts({ deadlineMs: 7501 })));
+  assert.equal(
+    bud.leases.length,
+    2,
+    "an undercharged frame left enough idle time to skip the lease",
+  );
+  assert.equal(bud.leases[1]?.needMs, 501, "the unanswered frame was not charged R");
+});
 
-// ---- T-c3: a refused lease, and ruling 4 (the budget's text never reaches the caller) ----
+// ---- a refused lease: the budget's text never reaches the caller ----
 
 type Case = {
   name: string;
@@ -368,7 +385,22 @@ for (const c of REFUSALS) {
   );
 }
 
-// ---- T-c4: a spent day this isolate knows of ----
+// ---- a spent day this isolate knows of ----
+
+scenario(
+  "a spent day is refused before the frame is encoded: an oversize input is unavailable",
+  async () => {
+    const { driver, fake } = await rig({ budget: { lease: () => spent(100) } });
+    assert.ok(isErr(await driver.invoke(SRC, IN, opts()), "unavailable"));
+    await flush();
+    const sessions = fake.sessions.length;
+    const big = await driver.invoke(SRC, new Uint8Array(13 * 1024 * 1024), opts());
+    assert.ok(isErr(big, "unavailable"), JSON.stringify(big));
+    const src = await driver.invoke("x".repeat(300 * 1024), IN, opts());
+    assert.ok(isErr(src, "unavailable"), JSON.stringify(src));
+    assert.equal(fake.sessions.length, sessions);
+  },
+);
 
 scenario(
   "a spent day this isolate knows of refuses every entry point before any executor or budget call",
@@ -410,7 +442,7 @@ scenario(
   },
 );
 
-// ---- T-c5: admission refused by the executor ----
+// ---- admission refused by the executor ----
 
 scenario(
   "an executor that refuses admission releases the hold: the next call needs no lease",
@@ -453,7 +485,7 @@ scenario(
   },
 );
 
-// ---- T-c7: composition ----
+// ---- composition ----
 
 scenario("a nested frame reserves its own R while the root keeps its hold", async () => {
   const hold = deferred<unknown>();
@@ -506,7 +538,7 @@ scenario(
   },
 );
 
-// ---- T-c9: an unreachable budget ----
+// ---- an unreachable budget ----
 
 scenario(
   "an unreachable budget: covered frames run, the rest answer with the backoff left, events coalesce",
@@ -564,7 +596,7 @@ scenario(
   },
 );
 
-// ---- the front prices each need as a safe integer (ruling 2) ----
+// ---- the front prices each need as a safe integer ----
 
 for (const [deadlineMs, want] of [
   [1000.5, 4001],

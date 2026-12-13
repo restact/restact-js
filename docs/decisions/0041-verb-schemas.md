@@ -39,7 +39,7 @@ that advertises `verb-schemas`:
   JSON value as I-JSON reads it (member order and number spelling aside), and omits a member not declared;
 - keeps both across a replacement of the code alone, while a deployment through the profile re-declares them.
 
-A server that does not implement the parameters refuses them as unrecognized (l.1123). Schemas are disclosed wherever
+A server that does not implement the parameters refuses them as unrecognized (l.1130). Schemas are disclosed wherever
 discovery is, and a client that presents one to a model attributes it to the deployer and treats it, every `title`
 and `description` inside it included, as untrusted input. No MUST in the paragraph depends on anything only restactd
 has: the OpenAPI and bridge parts of restactd's ADR-0137 are restactd's own.
@@ -244,7 +244,7 @@ A schema is attacker input, so each bound is stated against what an attacker cou
 - Depth: 60, not 64. Discovery and `list_verbs` hold a schema four containers deep, and `toToolResult` re-reads the
   `list_verbs` result with the core's reader, whose limit is 64. A schema 61 deep would make `list_verbs` lose its
   `structuredContent` for every caller who may see the verb, so one deployer could break the facet's structured result
-  for others. `meta` and the deploy answer hold it two deep. The depth bound does not cover integers: see the residual risks.
+  for others. `meta` and the deploy answer hold it two deep.
 - Work: every step is linear in the size of the value. The byte count, the depth scan and the parse read the text
   once; the walk visits each node once; each `$ref` resolves in one step per token, and the tokens of every reference
   together are shorter than the value; the cycle check follows each referring schema once. No step expands a

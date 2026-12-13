@@ -940,21 +940,25 @@ object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%
 ### Verb schemas
 
 A deploy can declare what a verb's input and output look like, as JSON Schema. The core advertises `verb-schemas` while
-the VerbStore is writable. This deploys `greet` with a description and both schemas (`--url-query` needs curl 7.87 or
-later and percent-encodes each value). `BASE` and `TOKEN` are as in [Getting started](../../docs/getting-started.md):
+the VerbStore is writable. This deploys the action `greet`, which reads a JSON body, with a description and both
+schemas (`--url-query` needs curl 7.87 or later and percent-encodes each value). `BASE` and `TOKEN` are as in
+[Getting started](../../docs/getting-started.md), and the object `demo` must exist (`PUT $BASE/v1/demo` with body
+`{}`):
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return "hello, " + input; }' \
-  --url-query 'verb=demo:greet' --url-query 'kind=function' \
+  --data 'function invoke(input) { return { greeting: "hello, " + JSON.parse(input).name }; }' \
+  --url-query 'verb=demo:greet' --url-query 'kind=action' \
   --url-query 'description=Greets one name.' \
-  --url-query 'input_schema={"type":"string","minLength":1,"description":"The name to greet."}' \
-  --url-query 'output_schema={"type":"string"}' \
+  --url-query 'input_schema={"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]}' \
+  --url-query 'output_schema={"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]}' \
   "$BASE/v1/modules"
 ```
 
+The answer is `201`. `POST $BASE/v1/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
+
 ```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"function","description":"Greets one name.","inputSchema":{"type":"string","minLength":1,"description":"The name to greet."},"outputSchema":{"type":"string"},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
+{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
 ```
 
 The verb's discovery entry (`GET $BASE/.well-known/restact`), its `meta`, the deploy answer and the MCP `list_verbs`
@@ -965,10 +969,20 @@ tool all carry the same members:
   "route": "demo:greet",
   "verb": {
     "name": "greet",
-    "kind": "function",
+    "kind": "action",
     "description": "Greets one name.",
-    "inputSchema": { "type": "string", "minLength": 1, "description": "The name to greet." },
-    "outputSchema": { "type": "string" },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "The name to greet." }
+      },
+      "required": ["name"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "greeting": { "type": "string" } },
+      "required": ["greeting"]
+    },
     "capabilities": {
       "interfaces": ["rest-act:plugin/compose", "rest-act:plugin/host", "rest-act:plugin/object"]
     }
@@ -992,8 +1006,11 @@ What a value may be:
   fragment is percent-encoded; `%2F` is refused.
 - Refused: `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$vocabulary`, the keywords of earlier drafts
   (`definitions`, `dependencies`, `additionalItems`, `id`, `$recursiveAnchor`, `$recursiveRef`), a repeated member name,
-  an unpaired surrogate, a number outside binary64, a keyword whose value its meta-schema refuses, and a `$ref` that
-  only points at itself. A property named `$id` under `properties` is a name, and is accepted.
+  an unpaired surrogate, a number outside binary64, a keyword whose value its meta-schema refuses, and any cycle made
+  only of `$ref`, such as a `$ref` that points at itself or two `$defs` entries that refer to each other.
+- The identifier rule: an identifier (`$id`, `$anchor`, `$dynamicAnchor`) nested at any depth under a member that is
+  neither a schema keyword nor a data keyword, such as `x-meta`, is refused. An identifier is accepted inside the
+  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties`.
 - A refusal is `400` `invalid-input` that deploys nothing. Its detail names the parameter and the JSON Pointer of the
   offending node:
 

@@ -377,6 +377,7 @@ const SPIN = verb("while (true) {}");
 const QUICK = verb("return 'quick'");
 const C1_SRC = verb("return 'c1'");
 const C2_SRC = verb("return 'c2'");
+const QA_SRC = verb("return 'qa'");
 const LEAF = verb("return 'leaf'");
 const WALL = "wall_ms=300";
 
@@ -458,7 +459,9 @@ describe("on the Node pool, at size 2 and one place per key", () => {
       ),
     ]);
     await putFn(r, "c:one", { src: C1_SRC, query: `${WALL}&calls=g%3Agcone` });
-    await putFn(r, "c:two", { src: C2_SRC, query: WALL });
+    // C2 queues behind GC1's spin and the pool's job timer starts at submit (ADR 0023), so its wall must outlast
+    // GC1's: the test proves who runs first, not what a waiting child is given.
+    await putFn(r, "c:two", { src: C2_SRC, query: "wall_ms=3000" });
     await putFn(r, "g:gcone", { src: SPIN, query: WALL });
     const res = await post(r, "n:r");
     assert.equal(res.status, 200, await res.clone().text());
@@ -499,30 +502,39 @@ describe("on the Node pool, at size 2 and one place per key", () => {
     timeout: 10_000,
   }, async () => {
     const log: { what: string; at: number }[] = [];
+    const submitted = new Set<string>();
     const driver = fronted(pool, async (source, _input, _opts, real) => {
-      const what = source === SPIN ? "spin" : "plain";
+      const what = source === SPIN ? "spin" : source === QA_SRC ? "qa" : "plain";
+      submitted.add(what);
       const out = await real();
       mark(log, what);
       return out;
     });
-    const r = pr(driver, [act("n:ra", seq("s:spin"), { ...edges("s:spin"), wallMs: 8000 })]);
+    const r = pr(driver, [
+      act("n:ra", seq("s:spin"), { ...edges("s:spin"), wallMs: 8000 }),
+      act("n:rb", seq("s:qa"), { ...edges("s:qa"), wallMs: 8000 }),
+    ]);
     await putFn(r, "s:spin", { src: SPIN, query: WALL });
+    // The queued child's job timer runs from submit (ADR 0023), so it gets a wall that outlasts the spin's.
+    await putFn(r, "s:qa", { src: QA_SRC, query: "wall_ms=3000" });
     await putFn(r, "u:plain", { src: QUICK, query: "wall_ms=3000" });
     // A warm worker, so B's timing is the scheduler's and not a cold start's.
     assert.equal((await r.call("GET", "/u:plain", { as: "bob" })).status, 200);
     log.length = 0;
     const a1 = post(r, "n:ra");
-    const a2 = post(r, "n:ra");
-    await sleep(100); // A's first child is spinning
+    await until(() => submitted.has("spin"), "A's first child reached the pool", 4000);
+    await sleep(30); // let its worker take the place first
+    const a2 = post(r, "n:rb");
+    await until(() => submitted.has("qa"), "A's second root's child reached the pool", 4000);
     const b = await r.call("GET", "/u:plain", { as: "bob" });
     assert.equal(b.status, 200, await b.clone().text());
     await Promise.all([a1, a2].map(async (p) => (await p).arrayBuffer()));
     const at = (n: number, what: string) => log.filter((e) => e.what === what)[n]?.at ?? Number.NaN;
-    assert.equal(log.filter((e) => e.what === "spin").length, 2, "both of A's children ran");
+    assert.equal(log.filter((e) => e.what === "qa").length, 1, "A's second root's child ran: no deadlock");
     assert.ok(at(0, "plain") < at(0, "spin"), "B finished while A's first child still spun");
     assert.ok(
-      at(1, "spin") - at(0, "spin") >= 200,
-      "A's second child started only after a place was free (a full wall later)",
+      at(0, "spin") < at(0, "qa"),
+      "A's second child ran only after the first freed the one place the two roots share",
     );
   });
 });

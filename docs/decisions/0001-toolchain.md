@@ -2,12 +2,12 @@
 
 Status: Accepted, 2026-11-08, approved by Chris.
 
-Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment at the end.
+Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment of 2026-11-29 (#15).
 
 Amended 2026-12-04 for #499 (approved by Chris): the Node 24 run is a job of its own, beside the coverage run.
 
 Amended 2026-12-08 for #565: CI runs on `ubuntu-26.04`, and the runner reasoning no longer rests on billing.
-See the amendment at the end.
+See the amendment of 2026-12-08 (#565).
 
 Amended 2026-12-08 for #567: a classify job replaces the workflow's paths filter, so `ci`, `test-node24`,
 `conformance` and `lint` can be required checks. See the amendment of 2026-12-08 (#567) at the end.

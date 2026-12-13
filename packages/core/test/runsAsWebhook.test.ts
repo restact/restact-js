@@ -1,5 +1,4 @@
-// ADR 0038 section 8: a verified webhook delivery to a verb that runs as its owner runs as that owner (authority only;
-// what the delivery stores and the quota it spends wait for escalation S1 and are R3b). Step 3's execute still reads the
+// ADR 0038 section 8: a verified webhook delivery to a verb that runs as its owner runs as that owner (authority only). Step 3's execute still reads the
 // principal the request authenticated as, the run stays charged to the owner's webhook account, and section 3's and
 // section 6's run-time checks apply at the delivery's root. Each cell has a control: a delivery to a caller-run verb.
 import assert from "node:assert/strict";
@@ -172,6 +171,10 @@ describe("the run is charged to the owner's webhook account, not her caller key"
     assert.equal(ownCall.status, 200, "alice's own caller key was not spent by the delivery");
     const second = await deliver(r);
     assert.equal(second.status, 429, await second.clone().text());
+    assert.equal(
+      ((await second.json()) as { detail?: string }).detail,
+      "the owner's webhook account has too many deliveries in flight; nothing ran, so the request can be retried",
+    );
     open();
     assert.equal((await first).status, 200);
   });
@@ -232,7 +235,11 @@ describe("a composed child of a delivery runs with lent authority", () => {
     assert.ok(await r.innerVerbs.put?.({ ...bare, codeBy: "bob" } as never, version));
     const res = await deliver(r);
     assert.equal(res.status, 503, await res.clone().text());
-    assert.equal(((await res.json()) as { detail?: string }).detail, NOT_OWNER);
+    // The parent ran before composing, so the refusal carries the may-have-written clause.
+    assert.equal(
+      ((await res.json()) as { detail?: string }).detail,
+      `${NOT_OWNER}; the verb may have written, so check state before retrying`,
+    );
     assert.deepEqual(r.runs, [LEAKY], "only the parent ran");
   });
 });
@@ -258,6 +265,8 @@ describe("a verified delivery whose sender adds Restact-Write-Scope", () => {
       "this verb runs as another principal, outside the request's write scope",
     );
     assert.equal(r.runs.length, 0, "nothing ran");
+    // The refusal precedes the signature check and the ledger.
+    assert.equal(r.rec.claims.length, 0, "no delivery was claimed");
   });
   it("control: a caller-run verb takes the field and runs", async () => {
     const r = await world();

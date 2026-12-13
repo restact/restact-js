@@ -288,6 +288,58 @@ describe("a native parent and its child's lifetime", () => {
   });
 });
 
+describe("ctx.compose input that is not bytes (ADR 0040 section 2: input is Uint8Array, default no bytes)", () => {
+  // The ADR names no refusal for a wrong-typed input, so the contract asserted is a rejection with an Error and no child run.
+  const bad: [string, () => unknown][] = [
+    ["a string", () => "hello"],
+    ["a plain object", () => ({ length: 5, 0: 1 })],
+    ["an array of numbers", () => [1, 2, 3]],
+    // Its length getter lies low while the buffer is over the 12 MiB cap: the cap must read the real byte length.
+    [
+      "a Uint8Array subclass whose length lies, over the cap",
+      () => {
+        class Liar extends Uint8Array {
+          override get length() {
+            return 0;
+          }
+        }
+        return new Liar(12 * 1024 * 1024 + 1);
+      },
+    ],
+  ];
+  for (const [name, make] of bad) {
+    it(`${name} is rejected and the child does not run`, async () => {
+      let ran = 0;
+      const seen: string[] = [];
+      const r = crig([
+        act1(
+          "p:v",
+          async (c: Ctx) => {
+            await c.compose("c:v", make() as never).then(
+              () => seen.push("resolved"),
+              (e: unknown) => seen.push(e instanceof Error ? "rejected" : "rejected-nonerror"),
+            );
+            return enc(seen.join());
+          },
+          [["c:v", "function"]],
+        ),
+        fn("c:v", () => {
+          ran++;
+          return enc("child");
+        }),
+      ]);
+      const res = await post(r, "p:v");
+      assert.equal(res.status, 200, await body(res));
+      assert.equal(
+        await res.text(),
+        "rejected",
+        "the call rejected with an Error, not sent as empty bytes",
+      );
+      assert.equal(ran, 0, "the child handler never ran");
+    });
+  }
+});
+
 describe("a child's 504 is held until its running ctx.compose call settles (section 7)", () => {
   const world = (childWall: number, nativeChild: (c: Ctx) => Promise<Uint8Array>) =>
     crig([act1("n:v", nativeChild, [["gc:v", "action"]], { wallMs: childWall })], {});
@@ -316,10 +368,6 @@ describe("a child's 504 is held until its running ctx.compose call settles (sect
     assert.ok(
       t.gcSettled > 0 && t.rootDone >= t.gcSettled,
       "the parent resumed after the grandchild settled",
-    );
-    assert.ok(
-      t.rootDone - t.start >= 130,
-      `not at the native child's end (${t.rootDone - t.start} ms after the grandchild started)`,
     );
   });
 

@@ -616,6 +616,23 @@ export function nativeSuite(a: Adapter) {
       assert.ok(await b.store.getObject("/hid"), "and the hidden one");
     });
 
+    it("a caller who may delete the object but not read it gets 404 from the cascade, and nothing is removed", async () => {
+      const b = await mk([fn("dr:rank", () => enc("n"))], { binding: "strict", seed: [] });
+      // Bob passes the object's own delete rule, so the refusal below is the cascade's, and it must not confirm the object exists.
+      await b.store.putObject?.(
+        "/dr",
+        {
+          owner: "alice",
+          members: {},
+          policy: { read: ["owner"], write: ["owner"], delete: ["public"] },
+        } as never,
+        null,
+      );
+      const res = await b.send("/v1/dr", { method: "DELETE", sub: "bob" });
+      assert.equal(res.status, 404, await res.clone().text());
+      assert.ok(await b.store.getObject("/dr"), "the object is still there");
+    });
+
     it("with no native verb anchored at the object, the cascade is unchanged", async () => {
       const b = await world();
       const res = await b.send("/v1/solo", { method: "DELETE", sub: "alice" });

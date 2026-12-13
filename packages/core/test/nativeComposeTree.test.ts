@@ -405,6 +405,13 @@ function fronted(
 const mark = (log: { what: string; at: number }[], what: string) =>
   log.push({ what, at: performance.now() });
 
+// Two quick calls at once start both workers, so "a worker took a job" reads as spare dropping below two.
+const warm = async (p: Pool) => {
+  const run = () => p.invoke(QUICK, new Uint8Array(), { deadlineMs: 3000 });
+  await Promise.all([run(), run()]);
+  await until(() => p.executors.spare === 2, "both workers warm", 4000);
+};
+
 describe("on the Node pool, at size 2 and one place per key", () => {
   let pool: Pool;
   before(async () => {
@@ -416,6 +423,7 @@ describe("on the Node pool, at size 2 and one place per key", () => {
   it("a late grandchild holds its own token, so the next child waits for the key's place instead of joining the dead tree", {
     timeout: 10_000,
   }, async () => {
+    await warm(pool);
     const done: { what: string; at: number }[] = [];
     let gc1Reached = false;
     const driver = fronted(pool, async (source, _input, opts, real) => {
@@ -443,7 +451,8 @@ describe("on the Node pool, at size 2 and one place per key", () => {
         return out;
       }
       await until(() => gc1Reached, "GC1 reached the pool", 4000);
-      await sleep(30); // let its worker take the place first
+      // GC1's job holds a worker once one of the two is no longer spare.
+      await until(() => pool.executors.spare <= 1, "GC1's worker took the place", 4000);
       const out = await real();
       mark(done, "c2");
       return out;
@@ -521,9 +530,11 @@ describe("on the Node pool, at size 2 and one place per key", () => {
     // A warm worker, so B's timing is the scheduler's and not a cold start's.
     assert.equal((await r.call("GET", "/u:plain", { as: "bob" })).status, 200);
     log.length = 0;
+    await warm(pool);
     const a1 = post(r, "n:ra");
     await until(() => submitted.has("spin"), "A's first child reached the pool", 4000);
-    await sleep(30); // let its worker take the place first
+    // The spin's job holds a worker once one of the two is no longer spare.
+    await until(() => pool.executors.spare <= 1, "A's first child took its worker", 4000);
     const a2 = post(r, "n:rb");
     await until(() => submitted.has("qa"), "A's second root's child reached the pool", 4000);
     const b = await r.call("GET", "/u:plain", { as: "bob" });

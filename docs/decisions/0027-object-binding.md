@@ -13,6 +13,10 @@ to `strict`), restact/restact#205, #206 and #207 (spec questions 1 to 3), restac
 Draft citations: "l." is draft-byrd-restact-protocol-00.md and "O l." is draft-byrd-restact-objects-00.md, both at
 restact/restact 9dffc3a. Code references are to main at 32d93d6.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 7's cascade refuses at a native anchor. A
+`DELETE` of an object at which a native verb is anchored is refused with the cascade's own answer, `403` to a reader
+and `404` to a non-reader, and nothing is removed (ADR 0040 section 11).
+
 ## Context
 
 What the draft requires:

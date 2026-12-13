@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it, mock } from "node:test";
+import type { VerbStore } from "../src/index.ts";
 import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { until } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
-import { BASE } from "./helpers.ts";
-import { put, putRaw } from "./invoke.helpers.ts";
+import { BASE, keepStrict, outErr, outOk } from "./helpers.ts";
+import { put, putRaw, who } from "./invoke.helpers.ts";
 import { deployWasm, fakeWasm, steerStore } from "./wasm.helpers.ts";
 import { dep, KEY, PATH, putRef, whRig } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
@@ -24,7 +26,13 @@ const TENANT = /^[0-9a-f]{32}$/;
 
 // A runner that advertises composition and carries a validate and a wasm driver, each recording what it was given.
 function treeRig(
-  o: { admission?: unknown; configured?: boolean; mcp?: true; runsAsOwner?: true } = {},
+  o: {
+    admission?: unknown;
+    configured?: boolean;
+    mcp?: true;
+    runsAsOwner?: true;
+    verbs?: (inner: VerbStore) => VerbStore;
+  } = {},
 ) {
   const w = fakeWasm();
   const validated: { opts: unknown }[] = [];
@@ -47,6 +55,7 @@ function treeRig(
     ...(o.configured === undefined ? {} : { configured: o.configured }),
     ...(o.mcp ? { mcp: true as const } : {}),
     ...(o.runsAsOwner ? { runsAsOwner: true as const } : {}),
+    ...(o.verbs ? { verbs: o.verbs } : {}),
   });
   return Object.assign(r, { w, validated, store, runner, stub: runner });
 }
@@ -485,5 +494,136 @@ describe("a run as the owner keeps the requester's tenant", () => {
     );
     assert.notEqual(owned.tenant, alice.tenant, "alice's tenant is not lent to bob's call");
     assert.equal(owned.nested, undefined);
+  });
+});
+
+// The doors besides HTTP, and a child that outlives its root.
+async function mcpInvoke(r: TRig, route: string, as: string) {
+  const res = await r.core.fetch(
+    new Request(`http://localhost${BASE}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-as": as },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "invoke_verb", arguments: { route } },
+      }),
+    }),
+    {},
+    null,
+  );
+  const out = (await res.json()) as { result?: { isError?: boolean }; error?: unknown };
+  assert.equal(out.error, undefined, JSON.stringify(out));
+  assert.notEqual(out.result?.isError, true, JSON.stringify(out));
+}
+
+describe("the other doors to a root carry the tree an HTTP root does", () => {
+  // The tenant an HTTP root by alice gets, so the doors are compared with it and not with a second hash here.
+  async function httpTree(r: TRig) {
+    r.stub.calls.length = 0;
+    assert.equal((await post(r, "k:v", "alice")).status, 200);
+    return needTree(nth(r, 0), "the HTTP root");
+  }
+
+  it("core.invoke: a token that is the correlation id, alice's tenant, not nested", async () => {
+    const r = treeRig();
+    await ok(r);
+    const http = await httpTree(r);
+    r.stub.calls.length = 0;
+    const out = await r.core.invoke("k:v", new Uint8Array(), { principal: who("alice") });
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.equal(r.stub.calls.length, 1, "the runner was reached");
+    const t = needTree(nth(r, 0), "core.invoke");
+    const id = (r.stub.calls[0]?.opts as { correlationId?: string } | undefined)?.correlationId;
+    assert.equal(t.token, id);
+    assert.equal(t.tenant, http.tenant);
+    assert.notEqual(t.token, http.token);
+    assert.equal(Object.hasOwn(t, "nested"), false);
+  });
+
+  it("an MCP tools/call: alice's tenant, a token of its own, not nested", async () => {
+    const r = treeRig({ mcp: true });
+    await ok(r);
+    const http = await httpTree(r);
+    r.stub.calls.length = 0;
+    await mcpInvoke(r, "k:v", "alice");
+    assert.equal(r.stub.calls.length, 1, "the runner was reached");
+    const t = needTree(nth(r, 0), "the MCP call");
+    const id = (r.stub.calls[0]?.opts as { correlationId?: string } | undefined)?.correlationId;
+    assert.equal(t.token, id);
+    assert.equal(t.tenant, http.tenant);
+    assert.notEqual(t.token, http.token);
+    assert.equal(Object.hasOwn(t, "nested"), false);
+  });
+});
+
+// A verb store whose reads of one route wait on a promise the test releases, once the test arms it.
+function holdingVerbs(route: string) {
+  const h = { armed: false, release: () => {}, reads: 0 };
+  const open = new Promise<void>((f) => {
+    h.release = f;
+  });
+  const waits = async (p: string) => {
+    if (h.armed && p.replace(/^\//, "") === route) {
+      h.reads++;
+      await open;
+    }
+  };
+  const wrap = (v: VerbStore): VerbStore =>
+    keepStrict(
+      {
+        atomicConditional: v.atomicConditional,
+        list: (...a) => v.list(...a),
+        async candidates(p, ...a) {
+          await waits(p);
+          return v.candidates(p, ...a);
+        },
+        async get(p, ...a) {
+          await waits(p);
+          return v.get(p, ...a);
+        },
+        put: v.put?.bind(v) as VerbStore["put"],
+        delete: v.delete?.bind(v) as VerbStore["delete"],
+      },
+      v,
+    );
+  return Object.assign(h, { wrap });
+}
+
+describe("a child that arrives after its root settled", () => {
+  it("still names the root's token with nested: true, so the front can refuse it", async () => {
+    const hold = holdingVerbs("c");
+    const r = treeRig({ verbs: hold.wrap });
+    await ok(r, "c:v");
+    await put(r, "p:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
+    const late: Promise<unknown>[] = [];
+    r.stub.handler = (c) => {
+      if (!c.source.includes('"call"')) return outOk("leaf");
+      // The parent starts a compose call it does not wait for, then fails: the root settles while the child's
+      // closure sits between the compose call and its driver call.
+      hold.armed = true;
+      const imports = c.opts.imports as {
+        compose: { invoke(...a: unknown[]): Promise<unknown> };
+      };
+      late.push(
+        imports.compose
+          .invoke("c:v", new Uint8Array(), { remainingMs: c.opts.deadlineMs })
+          .catch(() => {}),
+      );
+      return Promise.resolve(outErr("host-error", "lost", true));
+    };
+    r.stub.calls.length = 0;
+    const res = await post(r, "p:v", "alice");
+    assert.equal(res.status, 500, "the root settled host-error");
+    assert.equal(late.length, 1, "the parent's compose call was made (the intercept fired)");
+    await until(() => hold.reads > 0, "the child's verb read, held");
+    assert.equal(r.stub.calls.length, 1, "the child has not reached the driver yet");
+    hold.release();
+    await until(() => r.stub.calls.length === 2, "the late child's driver call", 5000);
+    const [root, child] = take(r, 2);
+    assert.equal(child.token, root.token);
+    assert.equal(child.nested, true);
+    await Promise.all(late);
   });
 });

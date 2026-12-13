@@ -60,6 +60,9 @@ describe("the artifact suite rejects a store that repeats a chunk", () => {
 describe("the verb suite rejects a store whose candidates is wrong", () => {
   // This case also asks candidates, so a store whose candidates is broken in any way fails it too.
   const HASHES_CASE = "round-trips artifactHashes in order, and keeps them off the list headers";
+  // Likewise: the nested-JSON case reads the declarations back through candidates (ADR 0041).
+  const NESTED_CASE =
+    "round-trips nested JSON declarations, __proto__ and constructor members included, in get, list and candidates";
   type Bad = (v: VerbStore) => VerbStore["candidates"];
   const failures = async (bad: Bad) => {
     const cases = new Map<string, () => unknown>();
@@ -144,7 +147,7 @@ describe("the verb suite rejects a store whose candidates is wrong", () => {
       const failed = await failures(bad);
       assert.ok(failed.length > 0, "the suite caught it");
       assert.ok(
-        failed.every((n) => n.startsWith("candidates:") || n === HASHES_CASE),
+        failed.every((n) => n.startsWith("candidates:") || n === HASHES_CASE || n === NESTED_CASE),
         `only candidates cases fail: ${failed.join("; ")}`,
       );
     });

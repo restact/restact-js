@@ -13,12 +13,12 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 131;
+export const EXPECTED_PASSES = 133;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 67;
+export const EXPECTED_SKIPS = 65;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -53,6 +53,7 @@ export const REQUIRED_FEATURES: string[] = [
   "verb-object-query",
   "verb-owned-by-caller",
   "verb-reference-deployment",
+  "verb-schemas",
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`

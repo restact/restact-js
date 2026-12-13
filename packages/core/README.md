@@ -22,7 +22,7 @@ version of the companion extension the document targets), `features` (`query-inp
 bind, and `object-data-access`, `object-cas` and `object-remove` under the full tier (see
 [Grant ceiling](#grant-ceiling));
 `verb-object-query` wherever reads bind and the ObjectStore has `scan` (see [Query](#query)); `composition` where it is
-granted; `code-management`, `verb-reference-deployment`, `source-languages` and `verb-owned-by-caller` while the
+granted; `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller` and `verb-schemas` while the
 VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
 with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
 option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see
@@ -234,6 +234,16 @@ another host wrote to the same table, and the core cannot see who wrote them. Wi
 present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
 else: composition and discovery read `preempts`, not this option. An accepted opt-in logs nothing. The option does not
 isolate tenants or authorize deployment. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
+
+### The clamp and the refusal
+
+A runner may report `fuelClamp: true`, for a driver that preempts but cannot end a wasm loop at the deadline, and
+`preemptsReason`, a string saying why it does not report `preempts: true`. With `fuelClamp: true`, or when the runner
+does not preempt, a wasm frame's fuel is held to the smaller of its record's value and 100,000,000 per second of the
+verb's own wall limit. The core reads `fuelClamp` once, at construction, and a value that is not a boolean is a
+`TypeError`. The refusal in [Trusted verbs](#trusted-verbs) ends with "The runner says: <reason>." when there is one,
+cut to 300 characters with each character outside printable ASCII shown as `?`. See
+[ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
 ## Grant ceiling
 
@@ -907,7 +917,7 @@ it, and nothing is stored. An HTTP verb keeps its deployed kind, so an HTTP acti
 ### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`, `compose`, `object`, where `composition` is advertised `calls`, and, with `runsAsOwner`, `runs_as` (see [Runs as owner](#runs-as-owner)).
+`description` (at most 4096 characters), `input_schema` and `output_schema` (see [Verb schemas](#verb-schemas)), `lang`, `compose`, `object`, where `composition` is advertised `calls`, and, with `runsAsOwner`, `runs_as` (see [Runs as owner](#runs-as-owner)).
 Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
 `http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
@@ -937,6 +947,149 @@ included, is `503` with nothing stored. A runner without `validate` stores sourc
 policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths and in `verb=`. `verb=` is
 form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
 object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
+
+### Verb schemas
+
+A deploy can declare what a verb's input and output look like, as JSON Schema. The core advertises `verb-schemas` while
+the VerbStore is writable. This deploys the action `greet`, which reads a JSON body, with a description and both
+schemas (`--url-query` needs curl 7.87 or later and percent-encodes each value). `BASE` and `TOKEN` are as in
+[Getting started](../../docs/getting-started.md), and the object `demo` must exist (`PUT $BASE/v1/demo` with body
+`{}`):
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) { return { greeting: "hello, " + JSON.parse(input).name }; }' \
+  --url-query 'verb=demo:greet' --url-query 'kind=action' \
+  --url-query 'description=Greets one name.' \
+  --url-query 'input_schema={"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]}' \
+  --url-query 'output_schema={"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]}' \
+  "$BASE/v1/modules"
+```
+
+The answer is `201`. `POST $BASE/v1/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
+
+```text
+{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
+```
+
+The verb's discovery entry (`GET $BASE/.well-known/restact`), its `meta`, the deploy answer and the MCP `list_verbs`
+tool all carry the same members:
+
+```json
+{
+  "route": "demo:greet",
+  "verb": {
+    "name": "greet",
+    "kind": "action",
+    "description": "Greets one name.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "The name to greet." }
+      },
+      "required": ["name"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "greeting": { "type": "string" } },
+      "required": ["greeting"]
+    },
+    "capabilities": {
+      "interfaces": ["rest-act:plugin/compose", "rest-act:plugin/host", "rest-act:plugin/object"]
+    }
+  },
+  "ownedByCaller": true
+}
+```
+
+A schema is documentation. The core validates no invocation and no response against it, it changes nothing about
+authorization or invocation, and a verb still treats its input as untrusted. A schema is written by whoever deployed the
+verb and is shown to every caller who may see the verb, so a client that gives one to a model attributes it to the
+deployer and treats it, every `title` and `description` inside it included, as untrusted input.
+
+What a value may be:
+
+- `input_schema` and `output_schema` each take the schema's JSON text, an object or a boolean, and an empty value
+  declares none. Each is at most 8192 bytes once decoded and nests at most 60 levels.
+- JSON Schema draft 2020-12. A `$schema` member is accepted at the root only, and only as
+  `https://json-schema.org/draft/2020-12/schema`. `$ref` is `#` or `#/` and a JSON Pointer to a subschema of the same
+  document, such as `{"$ref": "#/$defs/name"}`. A `/` inside a name is written `~1`, and a character outside a URI
+  fragment is percent-encoded; `%2F` is refused.
+- Refused: `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$vocabulary`, the keywords of earlier drafts
+  (`definitions`, `dependencies`, `additionalItems`, `id`, `$recursiveAnchor`, `$recursiveRef`), a repeated member name,
+  an unpaired surrogate, a number outside binary64, a keyword whose value its meta-schema refuses, and any cycle made
+  only of `$ref`, such as a `$ref` that points at itself or two `$defs` entries that refer to each other.
+- The identifier rule: an identifier (`$id`, `$anchor`, `$dynamicAnchor`) nested at any depth under a member that is
+  neither a schema keyword nor a data keyword, such as `x-meta`, is refused. An identifier is accepted inside the
+  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties`.
+- A refusal is `400` `invalid-input` that deploys nothing. Its detail names the parameter and the JSON Pointer of the
+  offending node:
+
+  ```text
+  parameter input_schema is refused at /$ref: $ref must be # or a JSON Pointer to a subschema of this document
+  ```
+
+- Every deploy declares both again, so a replacement that leaves one out clears it. `PUT …:verb/code`, a policy write
+  and a component repin keep them. A verb may declare `requires=verb-schemas`.
+- The core stores the parsed value and writes it back with `JSON.stringify`, so whitespace, string escapes and number
+  spelling may differ from what was sent, and an integer beyond 2^53−1 reads back as its nearest binary64. The MCP `list_verbs`
+  result still carries such a schema in `structuredContent`.
+
+A raw `+` in a query value reads as a space, so a `+` in a schema (a `pattern` such as `a+b`) is written `%2B`.
+`--url-query` does this for you; with a hand-built URL, `encodeURIComponent` does.
+
+Both schemas travel in the request URL, which a runtime limits before the core sees the request. Compact JSON
+percent-encodes to about twice its size, so a schema near the core's 8192-byte bound can exceed it. Node's HTTP server
+(under Hono's Node server and Express) answers `431` to a request line and header block over 16 KiB, unless the server
+is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 KB URL limit and may answer `414` or
+`431`. A deployment whose request target is at most 8000 bytes, each schema at most 4096 bytes as sent and nested at most
+32 levels is never refused for its schemas' size or depth, which is the floor the draft sets. [ADR
+0041](../../docs/decisions/0041-verb-schemas.md) has the full rules, the bounds and the reasons for them.
+
+### Editor types for JavaScript verbs
+
+restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
+`compose`, `console`, `request`, `response`, `llm` and `publish`. Download
+[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)
+([view](https://github.com/restact/restactd/blob/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+
+```json
+{
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": [],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true
+  },
+  "include": ["restact.d.ts", "verbs/*.js"]
+}
+```
+
+`verbs/whoami.js` then type-checks with `tsc -p .`, and `obj.get(1)` in the same file is a type error:
+
+```js
+/** @param {string} name */
+function invoke(name) {
+  return caller.isAnonymous() ? "anonymous" : (obj.get(name) ?? caller.subject());
+}
+```
+
+That link is the copy at restactd commit `c2bf9b5`, the commit [`@restact/runner`](../runner/README.md#provenance)
+pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
+may describe newer runner behaviour, such as an async `invoke` and `handle`, which the pinned runner does not support.
+
+The file declares every host global the runner can install, including two this host does not supply. A call to `publish` or
+`llm.complete` type-checks and then throws at run time: the script sees an `Error` whose message carries the code
+`unsupported-feature` and the text `event.publish is not supplied` or `llm.complete is not supplied`, and it can
+catch it. Uncaught, the call ends `501` `unsupported-feature` with that text as the `detail`. `caller.invoker()` and
+`caller.actor()` end the call with `501` even inside `try`/`catch`; [Not supplied](../../docs/authoring-verbs.md#not-supplied)
+lists all four. Any `caller` call ends `501` `unsupported-feature` unless the [`identity`](#caller-identity) option is
+configured.
+
+The file also declares `request` and `response` for a verb deployed with `http=true`, which this host supports (see
+[HTTP verbs](#http-verbs)).
 
 ### WebAssembly components
 
@@ -1833,6 +1986,185 @@ Without `audit`, the core prints `restact: webhook delivery refused: route=<rout
 newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
 deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
 
+## Native verbs
+
+A native verb is a verb whose code is a function in the host process. The host registers it with the `nativeVerbs`
+option when it creates the core. It is a server-provided verb in the protocol draft: it runs as server code, not in the
+runner, and it is addressed, authorized, discovered and composed as an uploaded verb is. [ADR 0040](../../docs/decisions/0040-native-verbs.md)
+has the full design.
+
+```ts
+import { createCore, VerbError } from "@restact/core";
+
+const core = createCore({
+  // runner, objects, verbs, principal: as above
+  nativeVerbs: [
+    {
+      route: "feed:candidates",
+      kind: "function",
+      owner: "platform",
+      policy: { execute: "public" },
+      produces: "application/json",
+      wallMs: 5000,
+      async handler(ctx) {
+        if (ctx.principal.sub === null) throw new VerbError("forbidden", "sign in to read a feed");
+        // Scoped to the caller: only posts this caller may read.
+        const posts = await db
+          .candidatesFor(ctx.principal.sub, { signal: ctx.signal })
+          .catch((e) => {
+            // An outage the caller may retry. Any other failure becomes a 500 with a fixed detail.
+            throw db.isUnreachable(e) ? ctx.unavailable(5) : e;
+          });
+        return new TextEncoder().encode(JSON.stringify(posts));
+      },
+    },
+    {
+      route: "users/{id}/timeline:rank",
+      kind: "function",
+      owner: "platform",
+      policy: { execute: "public" },
+      produces: "application/json",
+      calls: [{ route: "feed:candidates", kind: "function" }],
+      shadow: "allow",
+      handler: (ctx) => ctx.compose("feed:candidates"),
+    },
+  ],
+});
+```
+
+`GET /v1/feed:candidates` runs the first handler. A user who owns `users/alice/timeline` can deploy a script at
+`users/alice/timeline:rank` because the second verb has `shadow: "allow"`. That script wins on Alice's timeline, and
+every other user's timeline still runs the native default.
+
+### Registration
+
+`createCore` reads the list once and throws a `TypeError` naming the entry and member for anything it does not accept,
+including an unknown member. The registry is frozen: nothing adds, replaces or removes a native verb later. Each entry has
+these members.
+
+- `route`: the discovery form, such as `:search` or `users/{id}/timeline:rank`. It must parse as the `verb` parameter of
+  a deploy does.
+- `kind`: `"function"` or `"action"`. There is no default, because purity follows from it.
+- `owner`: the subject recorded as the verb's owner.
+- `policy`: `execute`, and optionally `read`, which defaults to `execute`. A native verb is listed only to callers it
+  runs for and to its owner. `write` cannot be set.
+- `produces`, `description`, `calls`: as the deploy parameters of the same names. `calls` lists the edges the handler may
+  compose, each with a stated kind.
+- `wallMs`: the wall-clock limit, 2000 ms when absent. It must be a positive integer, and a value above 30000 is
+  clamped to 30000.
+- `maxConcurrent`: how many calls of this verb may have an unsettled handler at once, from 1 to 4096, default 64. A call
+  past the cap is refused `503`, on every path the pattern matches.
+- `shadow`: `"deny"` (the default) or `"allow"`.
+- `handler`: `(ctx) => Uint8Array | Promise<Uint8Array>`.
+
+### The context
+
+The core calls `handler(ctx)` once per invocation.
+
+- `principal`: a frozen copy of the caller's principal. It is the real subject, never the pairwise view.
+- `input`: the input bytes, as an uploaded verb receives them.
+- `path` and `ids`: the object path the call names, and the segments the `{id}` positions matched.
+- `signal`: aborts when the frame ends, however it ends.
+- `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. `input`
+  is a `Uint8Array` of at most 12 MiB and defaults to no bytes. Any other `input` rejects with a `TypeError` before the
+  call takes its turn. A refusal rejects with a `VerbError`. Where the core does
+  not advertise composition, in process and on the pool on Deno and Bun, the call rejects `501` `unsupported-feature`.
+- `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
+  the write scope, the owner quota and function purity hold as they do for a script.
+- `log(line, level?)`: an entry on the tree's log sink.
+- `unavailable(retryAfterSeconds?)`: returns the error to throw when a backend the handler needs cannot serve. The value
+  is an integer from 1 to 30, and 1 when absent. Any other value throws a `TypeError`.
+
+`compose` and every `objects` call share one queue per invocation and run one at a time, in the order the handler made
+them. A call made after the handler has returned is refused.
+
+### Outcomes
+
+The handler returns bytes of at most 12 MiB for a `200`. A larger result is `500`, and a result that is not a
+`Uint8Array` is `500`. A `VerbError` the handler constructs reaches the caller with the code's usual status:
+`forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`, `409` and `422`. A code only the server
+attests (`unavailable`, `quota`, `timeout`) built by hand becomes `422` `invalid-input`, as does a malformed code. Any
+other code is the verb's own and is `422`. Any other throw is `500` with a
+fixed detail, and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context
+function passes through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
+
+A native function's `503` carries `Retry-After` while the tree has made no write through the core and no native action
+has run. A native action's `503` never carries it, because the core cannot see what an action wrote to the host's state.
+
+### Discovery and writes
+
+A native verb appears in discovery and in the MCP `list_verbs` listing with the shape of an uploaded verb's entry, to the
+callers its policy admits for `read` or `execute` and to its owner. A stored header at a native key is not listed. The
+entry has no `maxMemoryBytes`, no `requiresFeatures` and `ownedByCaller: false`. `GET …:verb/code` answers `404`
+after the read decision, with the detail "the verb has no code representation", and `policy` shows an empty `write`
+list.
+
+A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and
+cannot be written": `POST /v1/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
+operator's root-scope removal does not reach it.
+
+With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
+`forbidden` with the detail "a server-provided verb covers this route". A definition is refused when its verb name
+equals the native verb's and the two patterns agree segment by segment over their common length, where a segment agrees
+when the two are equal or either is `{id}`. It must also be deeper than the native pattern, or at the same depth with the
+literal at the first segment where one pattern has a literal and the other `{id}`. A removal is never refused. A stored
+definition that already won when the core starts keeps winning, and can be removed but not replaced. List the verb names
+a host already stores before it registers a native verb under one with `deny`.
+
+Under `strict` object binding, a `DELETE` of an object that anchors a native verb is refused as the cascade refuses an
+unowned verb (`403` to a reader, `404` to anyone else), because no caller may delete a native verb. A native verb is not
+deployed, so the existence test for its anchor does not run. A host under `strict` creates each native verb's anchor
+object at startup, and the object cannot be deleted while the native verb is registered.
+
+### Server-provided verbs and their limits
+
+Discovery does not mark a native verb. A host whose clients need to tell them apart lists its native verbs in its own
+documentation. The core enforces these limits on a native verb:
+
+- A wall-clock limit, `wallMs`, within the request's deadline. At the limit the caller is answered `504` and the
+  handler's later outcome is dropped, but its code runs on until it returns.
+- The `maxConcurrent` cap on unsettled handlers, and the 12 MiB output cap.
+- Every check on `ctx.objects` and `ctx.compose` that a script faces.
+
+The core sets no memory limit and no compute limit on a handler, and the descriptor shows neither. A native verb can keep
+running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once, except that a
+late grandchild can overlap the
+next child for about 1 ms ([#593](https://github.com/restact/restact-js/issues/593)).
+
+### Rules for handler authors
+
+A handler is trusted server code. The core cannot see the host's own state, so these rules are the author's.
+
+1. Do only what the caller could do directly. Scope every query and every effect to `ctx.principal`.
+2. Treat `ctx.input` as untrusted, including when an uploaded verb composed the native one.
+3. A function has no side effect anywhere, the host's state included. The core refuses a function's `ctx.objects` writes
+   and action edges, and nothing else.
+4. Pass `ctx.signal` to every query and fetch, and return when it aborts. A write to the host's state after the `504`
+   may still land. A call holds one of its verb's `maxConcurrent` places until its handler settles, after a `504` too,
+   so set `maxConcurrent` above the call rate times the handler's time.
+5. Never block the thread. A synchronous loop holds every request the runtime serves.
+6. Output can reach untrusted code, since a composing uploaded verb receives it. Under pairwise identity, never return
+   the caller's real subject and never pass it in a composed call's input.
+7. Throw the error `ctx.unavailable(seconds)` returns when a backend cannot serve. A function's `Retry-After` hint rests
+   on rule 3: a function that wrote to the host's state would turn the client's retry into a second write. An action's
+   `503` never carries `Retry-After`.
+8. Make host writes idempotent across runs of one request, including overlapping runs. A `504` releases the
+   `Idempotency-Key` claim, so a retry under the same key can run while the first handler still runs. Write
+   conditionally, or key each write on a value the input carries.
+9. Never call `core.invoke` from a handler. It opens a new tree with a fresh deadline, which the protocol forbids for a
+   sub-invocation. Call `ctx.compose`.
+10. Use `ctx.objects` for restact objects. A direct object store write skips the ACL, the write scope, the owner quota and
+    the binding rules.
+11. Await every `ctx.compose` and `ctx.objects` call before returning. A call still pending when the handler returns
+    still runs, and its refusal becomes the answer.
+12. Choose an `owner` subject that no principal provider issues to a person, since `owner` matchers and `meta` read it.
+
+Native verbs add no authority to uploaded code. An uploaded verb reaches a native verb only over an edge it declared, as
+the tree's principal, with input it chose. Uploaded verbs still need a preempting runner or `trustedVerbs: true`
+([Trusted verbs](#trusted-verbs)). A core whose verbs are all native still needs a `runner`. The in-process runner with
+`trustedVerbs: true` is safe beside a verb store with no write methods only. A native frame is never owned by the
+caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` without the caller's consent.
+
 ## Verbs: resolution and invocation
 
 `GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
@@ -2152,12 +2484,16 @@ HTTP serves.
 
 The four tools are the same for every caller:
 
-| Tool           | Arguments                          | Returns                                                                       |
-| -------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
-| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST` |
-| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller         |
-| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`               |
-| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                   |
+| Tool           | Arguments                          | Returns                                                                                                                                 |
+| -------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST`                                                           |
+| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller, with each verb's `description`, `inputSchema` and `outputSchema` |
+| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`                                                                         |
+| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                                                                             |
+
+`tools/list` is the same whatever verbs are deployed. A verb's `description`, `inputSchema` and `outputSchema` in a
+`list_verbs` result were written by its deployer and reach the model only as data in that result, so a client treats
+them as untrusted input ([Verb schemas](#verb-schemas), [ADR 0017](../../docs/decisions/0017-mcp-facet.md)).
 
 `route` and `path` are not percent-decoded: a `%` in one names a `%` in the object. A JSON result is
 `structuredContent` (any JSON value under revision `2026-07-28`, only an object under the older ones) and its raw

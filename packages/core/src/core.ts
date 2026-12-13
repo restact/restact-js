@@ -17,6 +17,7 @@ import { checkIdentity, identityTokens } from "./identity.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT, tagged, verbTag } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
+import { checkNativeVerbs } from "./native.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -308,13 +309,27 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (opts.trustedVerbs !== undefined && typeof opts.trustedVerbs !== "boolean") {
     throw new TypeError("createCore: trustedVerbs must be a boolean when present");
   }
+  const fuelClamp = (opts.runner as { fuelClamp?: unknown }).fuelClamp;
+  if (fuelClamp !== undefined && typeof fuelClamp !== "boolean") {
+    throw new TypeError("createCore: runner fuelClamp must be a boolean when present");
+  }
+  // One read, so a getter that flips later cannot lift the clamp, and discovery and the frame agree.
+  const preempts = opts.runner.preempts;
+  const fuelClamped = preempts !== true || fuelClamp === true;
   // A verb can run past the deadline inside a native builtin; only a preempting runner bounds it,
   // so a runner that cannot preempt needs the host to vouch for every verb.
-  if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
+  if (preempts !== true && opts.trustedVerbs !== true) {
+    // The reason is advice for the operator, never authority; printable ASCII keeps it from splitting a log line.
+    const why = (opts.runner as { preemptsReason?: unknown }).preemptsReason;
+    const says =
+      typeof why === "string" && why !== ""
+        ? ` The runner says: ${why.slice(0, 300).replace(/[^\x20-\x7e]/g, "?")}.`
+        : "";
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
         "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
-        "trustedVerbs: true only when every verb the store can return is your own.",
+        "trustedVerbs: true only when every verb the store can return is your own." +
+        says,
     );
   }
   const binding = resolveBinding(opts, provider);
@@ -347,6 +362,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
@@ -386,6 +402,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     queryExaminedLimit,
     maxPathBytes,
     ...(secrets ? { secrets } : {}),
+    ...(native ? { native } : {}),
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
@@ -490,7 +507,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable
-      ? ["code-management", "verb-reference-deployment", "source-languages", "verb-owned-by-caller"]
+      ? [
+          "code-management",
+          "verb-reference-deployment",
+          "source-languages",
+          "verb-owned-by-caller",
+          "verb-schemas",
+        ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
@@ -522,6 +545,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
     ...(provider.configured === true ? { keyed: true } : {}),
+    fuelClamped,
     base,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.

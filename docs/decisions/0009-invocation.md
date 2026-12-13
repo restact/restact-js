@@ -3,6 +3,8 @@
 Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
 (#45, section 1). Amended by ADR 0021 (2026-11-24): section 1 reads `candidates`, not `list(v)`.
+Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: section 6's list of tokens not advertised does not
+hold `verb-schemas`, which is advertised with `code-management` while the VerbStore is writable.
 Amended by ADR 0025 (2026-11-25): section 2, between steps 5 and 6: a stored HTTP verb on a core without `verb-http-handler` and a stored record whose `httpVerb` has a `verify` member are `501` after authority and before the `requires` check, a stored record whose `declarations` is not an object is `500` `internal` right after authority, before those holds, and one whose `lang` and `imports` disagree is `500` after them.
 
 Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
@@ -14,6 +16,11 @@ and, with `discloseRealIdentity`, `identity-real` while the `identity` option is
 
 Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
 advertised and `POST /v1/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
+
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 2's single invocation path gains a branch
+at the driver call. A path that resolves to a native verb calls the host's handler there. The steps before it run as for
+an uploaded verb, a native verb's `maxConcurrent` `503` is checked just before the call, and the answer after it follows
+the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
 
 ## Context
 

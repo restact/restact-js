@@ -54,6 +54,74 @@ tree shares the anonymous invoke slots. So a tenant holds S invoke slots, plus S
 tree, and the "S x T per tenant" in sections 8 and 10 and the section 13 row counts the invoke slots. Slices: W6a is
 the front's half of W6. The fenced core half and the flip to a required tree are W6b.
 
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-06, #314 W6b): the core half is done. Section 2: the
+core's tree on every driver call came with #515 (`packages/core/src/callTree.ts`); this change adds nothing to it. The
+front now refuses `invoke` and `wasmVerbs.invoke` without a tree (`host-error`, nothing admitted); `validate` and
+`compile` without one keep the anonymous placement. Section 6: the core reads `fuelClamp` once at construction (a
+present non-boolean is a `TypeError`) and clamps a frame's fuel to the verb's own wall limit when the runner does not
+report `preempts: true` or reports `fuelClamp: true`; discovery and the frame use the same value. Section 11: the gate
+is unchanged (the core's test stays `preempts === true`, and the gate stays closed until W8), and the refusal of ADR
+0019 now appends the runner's `preemptsReason`. Slices: W6b is done.
+
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 3. A root frame on the front is the call
+that opens a driver tree, which below native verbs is not the request's root: an uploaded frame whose ancestors are
+all native verbs opens a tree with its own call id as token and the request root's tenant, so a native verb that
+composes uploaded verbs in turn opens one tree per child. No token opens two trees, so a nested frame whose token
+names no live tree is still a late frame of an ended tree, answered `unavailable` (ADR 0040 section 7).
+
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7a): the kill-rate backoff of section 10 is
+built; it replaces the section's "more than N CPU ends a minute" wording. Each executor object, which is one slot,
+counts its children's runs that reject (`src/workerd/killrate.ts`, a pure rule whose timestamps come from the
+executor's clock, `Date.now()` unless the `now` option replaces it). A rejected run is a kill: a CPU end, a memory end
+or a child that threw. A run that resolves with any outcome, a refusal before a child started and a frame refused while
+queued are not kills. The fourth kill within 60,000 ms, while the slot is not backing off, backs the slot off for
+`min(30,000, 1,000 x 2^ladder)` ms and raises the ladder by one, so successive trips wait 1, 2, 4, 8, 16, 30 and 30 s.
+Kills made during a backoff stay in the window and do not extend it. The ladder returns to 0 when a kill comes 60,000 ms
+or more after the last backoff ended or the last kill. A reading below the largest one seen counts as that one, so a
+clock that steps back neither ends a backoff early nor ages a kill out early. The state is in memory, so an eviction
+resets it. The constants are fixed and have no option. Kill-rate has no named opt-out.
+
+While a slot backs off, `tryAdmit` answers `{ status: "backoff" }` and `admit` answers `unavailable` with
+`reason: "backoff"` and a fixed message. The Durable Object turns the first into the same `unavailable` refusal. A
+waiting admit is refused when the slot frees during a backoff, since the executor has no timer to wake it. A held
+session's `run` refuses a new frame `unavailable`, and so does a frame that was queued when the slot tripped; frames
+already running finish normally. The front reads `reason: "backoff"` as its own status and skips such a slot like a busy
+one, with a `start-failed` event classified `kill-rate` (`security: false`). The queued admit then goes to the first
+slot in try order that answered busy, which is the start slot whenever it is busy. If no slot answered busy, the call
+is refused `unavailable` ("every slot is backing off after repeated child ends and nothing ran"), with no
+`retryAfterMs`; so is a queued admit that is answered `backoff`. The core answers 503 with `Retry-After: 1`. The wire
+version stays 1: an older front reads the new answer as `executor-unavailable`, which is closed, and an older executor
+never sends it. Slices: W7a is done.
+
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7b): the daily budget breaker of section 10
+is built as a lease ledger, not as counts flushed in batches, and the front does not use it yet (W7c wires it; the
+`budget` option is still only validated at construction). A flush on a timer would lose the unflushed counts when the
+platform evicts an isolate, which errs open, and a Workers isolate runs no timer outside a request. Two new files in
+`packages/runner/src/workerd/`, and `defineBudget({ DurableObject })` is exported from `@restact/runner/workerd` (no
+new subpath). `BUDGET` is one Durable Object per deployment, named `restact-budget`, that stores
+`{ v: 1, day, grantedMs }` and reads no `env`, runs no child code and sets no alarm. `lease({ v, needMs, wantMs,
+figureMs })` grants `min(wantMs, left)` when `left = figureMs - grantedMs` is at least `needMs`, and otherwise answers
+`spent` with `leftMs` and writes nothing. The grant is added in memory before the storage write and answered after
+it, so concurrent leases never pass the figure, and a write that fails leaves the grant counted, which errs closed.
+`give({ v, day, ms })` lowers the total for the same day only. The day is the UTC calendar day on the object's clock: it
+rolls on the first lease of a new day and each answer carries `endsAt`, the next UTC midnight, at which a front drops
+its balance. The object stores no figure, since each lease carries the front's. A `v` other than 1 answers
+`unavailable` with `wire-mismatch`, and a malformed request answers `unavailable` with `bad-request`; neither
+writes. Both sides read own data properties only. All counts are milliseconds; `childSecondsPerDay` is the figure
+outside. The ledger (`createLedger`) pre-pays: a frame reserves its largest possible time before it is sent, leases
+cover a shortfall (one in flight at a time, bounded at 5,000 ms, in units of `clamp(figure / 1,000, 10 s, 300 s)`),
+the time is spent from a local balance, and when the isolate goes quiet it keeps the busy period's largest reservation
+plus one unit and gives the rest back. A frame that was sent is charged its wall time on the front's clock from the send
+to the executor's answer, at most the reservation and at least 1 ms, and the whole reservation when the run rejects; a
+frame never sent is charged nothing. The reservation the front will ask for is `R = cpuMs + 3,000 ms` (13,000 ms for
+`validate` and `compile`), which W7c computes. When the object cannot be reached (a rejected, malformed or timed-out
+lease) the ledger fails closed: frames its balance cannot cover are refused, and no lease is tried for 1 s, doubling to
+30 s and reset by a grant. A spent day refuses what the remainder cannot cover until `endsAt`. It emits
+`backoff-entered` and `backoff-left` with the classifications `budget-spent`, `budget-unreachable`, `day-rolled` and
+`period-ended`. What an evicted isolate holds is never returned, so eviction errs closed; a child that outruns its
+charge is undercounted. The figure is per deployment, not per tenant. The kill-rate backoff of section 10 is a separate
+change.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -122,7 +190,8 @@ child died. In process the same compile kills the front isolate.
 
 1. The core, in the front, calls `driver.invoke(source, input, { deadlineMs, signal, imports, sink, heapBytes, tree })`.
    `tree` is a new additive option: a per-tree token and an opaque tenant key. The core derives the key from the
-   authenticated root principal (a SHA-256 prefix; `anon` for anonymous callers), never from request input.
+   authenticated root principal (a SHA-256 prefix; `anon` for anonymous callers), never from request input. The front's `invoke` requires it
+   (amendment 2026-12-13).
 2. The front fixes `deadlineAt = performance.now() + deadlineMs` on its own clock, makes a per-call `FrameBridge`
    (the call's imports, its handed `(code, message)` pairs, a settled flag, a 64-line log counter and the poll state),
    arms a timer at `deadlineAt` and listens to `signal`.
@@ -289,8 +358,8 @@ varies about 3,000 times and a cap tight enough to matter ends legitimate heavy 
 **Wasm verbs.** The wasm runner reads no clock during a run (`EPOCH_INTERRUPTION = false`; the host's deadline stands in),
 so the poll cannot stop it. The driver reports a read-only flag `fuelClamp: true` (proposed name). The core keeps ADR
 0015 section 5's clamp of 100,000,000 fuel per second of the verb's own wall limit, which ends a wasm loop `429` before
-the wall. Today `invoke.ts:74` clamps only when `preempts !== true`, so W6 changes the core to also clamp on
-`fuelClamp`. ADR 0015's rate came from local workerd (1.89e8 per second); the hosted rate is unmeasured (M22d).
+the wall. The core clamps when `preempts !== true` or `fuelClamp === true` (done in W6b, amendment 2026-12-13). ADR
+0015's rate came from local workerd (1.89e8 per second); the hosted rate is unmeasured (M22d).
 
 ### 7. Isolate ids and reuse
 
@@ -400,8 +469,8 @@ Per call:
 - A platform CPU end before the front's deadline should not happen; if it does it is `host-error`.
 - A platform memory end is `host-error`, because `memoryLimitBytes` stays absent. The documented 128 MB for a child does
   not match the measured end between 256 and 512 MiB.
-- A full queue is `unavailable`, "nothing ran". An open budget breaker and a kill-rate backoff would be too; neither is
-  built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
+- A full queue is `unavailable`, "nothing ran". A kill-rate backoff is too (amendment 2026-12-13). An open budget
+  breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
 - The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
 
 ### 10. Spend guards
@@ -411,8 +480,8 @@ Per call:
 - The per-slot queue cap and byte admission.
 - The quarantine cap: once 10 ids are quarantined on an executor instance nothing more starts there, so a failing
   retire hook cannot keep growing the number of isolates the slot pays for (fewer than 20 ids in all, section 7).
-- Kill-rate backoff (not built; W7, #317): a slot with more than N CPU ends a minute backs off (1 s, doubling to 30 s),
-  using ADR 0023
+- Kill-rate backoff (built, amendment 2026-12-13; #317): a slot whose children's runs reject four times in 60 s backs
+  off (1 s, doubling to 30 s), using ADR 0023
   section 5's backoff semantics. A hostile tenant loses only its own capacity.
 - A daily budget breaker (#317; not built, W7). W5 only validates `budget` at construction (`front.ts`): the driver
   refuses to start without `budget: { childSecondsPerDay }` or the named opt-out `budget: false` (proposed names). W7
@@ -687,7 +756,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W5e (done, 2026-12-04): the package exports, `defineExecutor` in `src/workerd/executor-script.ts`, the child
   subpaths and the pack tests. `preempts` stays `false`.
 - W6a (2026-12-06): the front's tree, keyed slot names and per-tenant deploy slots. W6b is the core half below.
-- W6: core: the additive `tree` option, `fuelClamp` at `invoke.ts:74`, the gate per section 11.
+- W6b (done, 2026-12-13): `fuelClamp`, the runner's reason in the refusal, and the front's required tree on invoke.
+  The core's tree on every driver call came with #515. The gate stays closed until W8 (section 11).
 - W7: spend guards (#317).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.
 - W9: runner README driver row, Cloudflare quickstart, cost section, refusal texts and CHANGELOG (docs-keeper).

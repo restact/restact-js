@@ -165,6 +165,10 @@ export function rig(
     idempotency?: unknown;
     // ADR 0038: the runs-as-owner option; unknown so a test can pass a malformed one.
     runsAsOwner?: unknown;
+    // ADR 0040: host-registered native verbs; unknown so a test can pass a malformed one before CoreOptions names it.
+    nativeVerbs?: unknown;
+    // ADR 0025: the operator's ceiling on object and compose grants.
+    grants?: unknown;
     // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
     accessors?: unknown;
   } = {},
@@ -231,6 +235,10 @@ export function rig(
     ...((over.runsAsOwner === undefined
       ? {}
       : { runsAsOwner: over.runsAsOwner }) as Partial<CoreOptions>),
+    ...((over.nativeVerbs === undefined
+      ? {}
+      : { nativeVerbs: over.nativeVerbs }) as Partial<CoreOptions>),
+    ...((over.grants === undefined ? {} : { grants: over.grants }) as Partial<CoreOptions>),
     ...((over.accessors === undefined
       ? {}
       : { accessors: over.accessors }) as Partial<CoreOptions>),

@@ -29,6 +29,12 @@ ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "H l." is draft-byrd-restact-http-verbs-00.md, both
 at restact/restact a417865. Code references are to main at 7be66fa.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: sections 3 and 5. A native verb's `maxConcurrent`
+check follows the claim, immediately before the handler is called; its `503` runs nothing and releases the claim by
+section 4. A native verb's handler can run past its frame's end and past the lease, so "no frame of the request runs
+past it" holds for the core's frames and not for host code. The core README tells handler authors to make host writes
+idempotent across runs of one request that overlap (ADR 0040 section 12, item 10).
+
 ## Context
 
 What the draft requires of a server that honors `Idempotency-Key`:

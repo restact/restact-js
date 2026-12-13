@@ -784,7 +784,9 @@ with different keys never share a slot object. Changing the key moves every tena
 nothing a new call reads, and the first calls after a rotation start cold. Without `tenantKey` (`uncontained` only)
 slots are named `tenant:level:index`.
 
-A call may carry a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as. A tenant is
+A call carries a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as;
+`@restact/core` passes one on every driver call. The front requires it on `invoke` and `wasmVerbs.invoke`, and answers
+`host-error` with nothing admitted when it is missing. A tenant is
 `anon` or 16 to 64 lowercase hex characters, and a call with no tenant runs in the anonymous bucket. A composed call
 carries its root's token with `nested: true` and runs on the root's session, and a nested call with a different tenant
 is `host-error`. A nested call whose token names no live tree answers `unavailable` with nothing run, so a call that
@@ -801,7 +803,16 @@ reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. On 
 advancing clock the option leaves them at the second.
 
 Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
-with a `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
+with a `start-failed` event classified `wire-mismatch`.
+
+An executor slot whose children end by rejecting (a CPU end, a memory end or a child that threw) four times in 60 s
+backs off for 1 s, then 2, 4, 8, 16 and 30 s on later trips; the ladder resets after a quiet minute. The slot refuses
+new work `unavailable` (nothing ran) and the front tries the tenant's other slots, emitting a `start-failed` event
+classified `kill-rate` for each slot it skips. When every slot is backing off, the call answers `unavailable` and no
+call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
+[ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
+
+A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
 
 What refuses a wrong setup:

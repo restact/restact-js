@@ -1,4 +1,4 @@
-// R1's review minors (ADR 0038 sections 1 to 4): meta hides runsAs where the token is not advertised, and the
+// ADR 0038 sections 1 to 4: meta hides runsAs where the token is not advertised, and the
 // fail-closed reading of a stored record is pinned so a stricter-looking check (=== "owner") is caught. Most cells
 // here pass on purpose: each fails on the wrong implementation named beside it.
 import assert from "node:assert/strict";

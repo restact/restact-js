@@ -42,6 +42,7 @@ import {
   MAY_HAVE_WRITTEN,
   NOT_STARTED,
   NOTHING_RAN,
+  OWNER_RUN_OUTSIDE_SCOPE,
   RUNS_AS_CANNOT,
   RUNS_AS_HELD,
   RUNS_AS_TOKEN,
@@ -668,6 +669,11 @@ async function frameBody(
       return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
   }
+  // Before admission, the identity computation and the body read, and reading nothing at a write target: under a scope a
+  // verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038 section 7).
+  if (optedIn && ctx.writeScope && rec.owner !== ctx.writeScope.by) {
+    return problem(403, "forbidden", {}, { detail: OWNER_RUN_OUTSIDE_SCOPE });
+  }
   // The entry gate: a composed call and core.invoke are no delivery (ADR 0032 section 8).
   if (gated && !o.hook) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
   // After authority, the declarations 500, the 405 and the 400, and after both holds (H l.231-237).
@@ -742,13 +748,15 @@ async function frameBody(
     }
     slot = hold.slot = s;
   }
-  // The frame runs as its verb's owner with nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
-  // The execute check above already ran against the incoming principal. A delivery below still runs as anonymous.
-  if (optedIn) {
+  // The execute check above already ran against the incoming principal. A verified delivery switches at step 9 below,
+  // after its signature and claim.
+  const delivery = wh !== undefined && gated && o.hook !== undefined && pre !== undefined;
+  // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
+  if (optedIn && !delivery) {
     p = ownerPrincipal(rec.owner as string);
     asOwner = true;
   }
-  // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run as anonymous on the
+  // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run on the
   // verified bytes. The MCP facet carries no request, so its call stops at step 4 with the fields it lacks.
   let verified: Uint8Array | undefined;
   if (wh && gated && o.hook && pre) {
@@ -777,8 +785,14 @@ async function frameBody(
     }
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
-    p = ANONYMOUS;
-    asOwner = false;
+    // The verb's owner when it opted in, else anonymous. The caller-tree tenant stays anonymous either way.
+    if (optedIn) {
+      p = ownerPrincipal(rec.owner as string);
+      asOwner = true;
+    } else {
+      p = ANONYMOUS;
+      asOwner = false;
+    }
     verified = v.body;
   }
   const key = routeKey(route);

@@ -448,8 +448,8 @@ export function sqlStore(
     },
   };
 
-  // The writers sit in `extra`; a string is kept for codeBy and declBy, and exactly true for codeFullAuthority; an extra that is missing or unparseable reads as no writers
-  // (not owned) rather than failing the listing.
+  // The writers sit in `extra`; a string is kept for codeBy and declBy, and exactly true for codeFullAuthority; an
+  // extra that is missing or unparseable reads as no writers (not owned) rather than failing the listing.
   const writers = (r: Row): { codeBy?: string; declBy?: string; codeFullAuthority?: true } => {
     if (r.extra == null) return {};
     let x: { codeBy?: unknown; declBy?: unknown; codeFullAuthority?: unknown } | null;

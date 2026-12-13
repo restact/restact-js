@@ -42,6 +42,9 @@ export const LENT_CHILD_NOT_OWNER =
   "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
 export const LENT_CHILD_DELEGATED =
   "a composed verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this";
+// ADR 0038 section 7: fixed, so a refusal says nothing about the owner or the write targets.
+export const OWNER_RUN_OUTSIDE_SCOPE =
+  "this verb runs as another principal, outside the request's write scope";
 export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
 export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";

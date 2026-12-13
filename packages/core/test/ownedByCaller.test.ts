@@ -189,11 +189,11 @@ describe("verb-owned-by-caller: artifact repin keeps the writers", () => {
       code: new Uint8Array([1]),
       codeBy: "alice",
       codeFullAuthority: true,
-    } as unknown as VerbRecord;
+    } satisfies VerbRecord;
     const kept = replaced(cur, { artifactHashes: [{ pin: "p", sha256: "00".repeat(32) }] });
-    assert.equal((kept as Record<string, unknown>).codeFullAuthority, true);
+    assert.equal(kept.codeFullAuthority, true);
     const fresh = replaced(cur, { code: new Uint8Array([2]), lang: cur.lang });
-    assert.equal((fresh as Record<string, unknown>).codeFullAuthority, undefined);
+    assert.equal(fresh.codeFullAuthority, undefined);
   });
 
   it("replaced() carries codeBy and declBy through a record rewrite unless overridden", () => {

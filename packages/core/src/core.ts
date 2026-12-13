@@ -32,6 +32,7 @@ import { createDeliveryVerifier } from "./webhookDelivery.ts";
 import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
 import {
   applyScope,
+  type ParsedScope,
   readWriteScope,
   SCOPE_DETAIL,
   WRITE_SCOPE_HEADER,
@@ -694,7 +695,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // After the grammar and before authentication: the answer depends on the request alone, so it is the same
       // for every credential and the principal provider never sees a request refused here.
       const field = request.headers.get(WRITE_SCOPE_HEADER);
-      let writeScope: WriteScope | undefined;
+      let writeScope: ParsedScope | undefined;
       if (field !== null) {
         const takes =
           (route?.kind === "verb" && route.prop === undefined && !route.extra) ||
@@ -711,10 +712,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const { octx, vctx } = contexts(writeScope);
-
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
       if (auth instanceof Response) return auth;
+      // The scoping caller is the authenticated principal, never the owner a verb switches to.
+      const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
       // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {

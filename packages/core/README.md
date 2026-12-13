@@ -1616,7 +1616,7 @@ kept. In order:
    written. The details are "a delegated credential may not replace the code of a verb that runs as its owner" and
    "a delegated credential may not change the policy of a verb that runs as its owner". A delegated write on a verb
    that runs as its caller is unchanged. A delegated `PUT …:verb/policy` on a held record (a host without the option) is
-   also `403` `delegation-bound`, on every host.
+   also `403` `delegation-bound`.
 3. With `webhooks`, `verify=none` on a verb whose stored record runs as its owner needs `runs_as` in the request.
    Without it the deployment is `400` naming `runs_as`.
 
@@ -1628,8 +1628,8 @@ its caller has no `runsAs` member.
 
 Without the option, a stored record that carries `runsAs` is held. A caller that `execute` admits gets `501`
 `unsupported-feature` with the detail "the stored verb needs runs-as-owner, which this server does not run", and one
-it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`, except that a delegated
-`PUT …:verb/policy` is `403` `delegation-bound`. `DELETE` still removes it.
+it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`, except that a
+delegated `PUT …:verb/policy` is `403` `delegation-bound`. `DELETE` still removes it.
 
 ### What a call of such a verb does
 
@@ -1652,14 +1652,30 @@ carry `codeFullAuthority: true` is `403` `delegation-bound` with the detail "a c
 with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this". A
 delegated credential's code write leaves the member off, and so does a record written before it existed. Nothing of
 the child runs, and its parent gets the refusal as the call's error. The store records `codeFullAuthority` beside
-`codeBy` in the same write, and a policy write or an artifact repin keeps it. The `503` (`codeBy`) clears when the owner writes the code again. The `403` (`codeFullAuthority`) clears only when the
-owner writes it with their own full-authority credential, by a deploy or a `PUT` of its `:code`.
+`codeBy` in the same write, and a policy write or an artifact repin keeps it. The `503` (`codeBy`) clears when the
+owner writes the code again. The `403` (`codeFullAuthority`) clears only when the owner writes it with their own
+full-authority credential, by a deploy or a `PUT` of its `:code`.
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can
 keep the declarations through a grantee's code replacement, and that grantee's code never runs with the owner's
 authority. A `runsAs` value other than `owner` is `500`. Without the option, `meta` of a held record omits
 `runsAs`.
+
+Under `Restact-Write-Scope`, a frame whose verb runs as its owner is refused when that owner is not the request's
+authenticated subject. The refusal is `403` `forbidden` with the detail "this verb runs as another principal,
+outside the request's write scope". It comes before admission, the identity computation and the body read, so nothing
+runs and nothing is charged. At a root it is the response, with the `Restact-Write-Scope` echo; for a composed child
+it is the error of the parent's call, which the parent can catch. An anonymous caller owns no such verb, so every
+scoped call of one is refused to it, including a verified delivery whose sender adds the field. A frame that runs as
+its owner when the owner is the scoping caller runs, and its writes are checked against the scope like any other
+frame's. `core.invoke` sets no scope.
+
+A verified webhook delivery of a verb that runs as its owner runs as that owner's attenuated principal. The `execute`
+policy is still evaluated against the principal the request authenticated as, and the run and its composed children
+stay charged to the owner's webhook account. The checks of the first two paragraphs above apply at the delivery's root,
+`core.executorContext` reports `runsAs: "owner"`, and the delivery writes where its owner may. A delivery of a verb
+that runs as its caller stays anonymous.
 
 ## Webhook verification
 

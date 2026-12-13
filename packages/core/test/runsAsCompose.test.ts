@@ -23,7 +23,7 @@ const world = async (open: string[] = []) => {
 describe("execute of a child is checked against the calling frame's principal", () => {
   it("a child that admits only its owner runs under alice's switched parent and writes", async () => {
     const r = await world();
-    await verbAt(r, "a/c:v", [["set", "m", "y"]], { execute: ["owner"] });
+    await verbAt(r, "a/c:v", [["set", "m", "y"]], { execute: ["owner"], codeBy: "alice" });
     await verbAt(r, "a/r:v", [["call", "a/c:v"]], { runs: true });
     const res = await run(r, "a/r:v", "bob");
     assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -42,8 +42,8 @@ describe("execute of a child is checked against the calling frame's principal", 
   });
   it("a child that admits sub:alice runs, and one that admits sub:bob is refused: the principal is alice's, not the request's", async () => {
     const r = await world();
-    await verbAt(r, "a/c:v", [["id"]], { execute: ["sub:alice"] });
-    await verbAt(r, "a/k:v", [["id"]], { execute: ["sub:bob"] });
+    await verbAt(r, "a/c:v", [["id"]], { execute: ["sub:alice"], codeBy: "alice" });
+    await verbAt(r, "a/k:v", [["id"]], { execute: ["sub:bob"], codeBy: "alice" });
     await verbAt(
       r,
       "a/r:v",
@@ -137,7 +137,7 @@ describe("identifiers in a tree", () => {
   });
   it("the other order: an opted-in root, then alice's plain child, reads alice's identifier in both", async () => {
     const r = await world();
-    await verbAt(r, "a/c:v", [["id"]]);
+    await verbAt(r, "a/c:v", [["id"]], { codeBy: "alice" });
     await verbAt(r, "a/r:v", [["id"], ["call", "a/c:v"]], { runs: true });
     const t = trace((await run(r, "a/r:v", "bob")).out);
     assert.deepEqual(seen(t), [
@@ -147,7 +147,7 @@ describe("identifiers in a tree", () => {
   });
   it("a plain child of another owner below a switch reads alice's identifier, and bob's appears nowhere", async () => {
     const r = await world();
-    await verbAt(r, "a/c:v", [["id"]], { owner: "dave" });
+    await verbAt(r, "a/c:v", [["id"]], { owner: "dave", codeBy: "dave" });
     await verbAt(r, "a/r:v", [["id"], ["call", "a/c:v"]], { runs: true });
     const res = await run(r, "a/r:v", "bob");
     const t = trace(res.out);

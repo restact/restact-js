@@ -37,6 +37,8 @@ import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
   clientAnswer,
+  LENT_CHILD_DELEGATED,
+  LENT_CHILD_NOT_OWNER,
   MAY_HAVE_WRITTEN,
   NOT_STARTED,
   NOTHING_RAN,
@@ -197,6 +199,9 @@ type Place = {
   ancestors: readonly string[];
   ids: PairwiseCache;
   own: boolean;
+  // True when this frame's verb or any ancestor's switched to its owner. Set only by the host from the record's
+  // opt-in, so no verb can set it; a composed child that does not switch itself is checked against it.
+  lent: boolean;
   // The request's subject, which no switch changes: the executor context names it at every frame (ADR 0038 section 10).
   by: string | null;
   // The tree's admission, absent when the host turned it off (ADR 0036).
@@ -306,6 +311,7 @@ function composeImport(
           ancestors: [...at.ancestors, key],
           ids: at.ids,
           own: at.own,
+          lent: at.lent,
           by: at.by,
           ...(at.cell ? { cell: at.cell } : {}),
           ...(at.tree ? { tree: at.tree } : {}),
@@ -602,6 +608,10 @@ async function frameBody(
   let runsAs: unknown;
   let runsAsBy: unknown;
   let codeBy: unknown;
+  let codeDelegated: unknown;
+  // A composed child below a switch that does not switch itself runs with the owner's lent authority, so it must be
+  // code that owner wrote with full authority (ADR 0038 section 6).
+  const lentBelow = o.at?.lent === true;
   try {
     const d: unknown = rec.declarations;
     if (typeof d !== "object" || d === null || Array.isArray(d)) return problem(500, "internal");
@@ -609,9 +619,10 @@ async function frameBody(
     void decls.httpVerb;
     runsAs = decls.runsAs;
     optedIn = runsAs !== undefined;
-    if (optedIn) {
-      runsAsBy = decls.runsAsBy;
+    if (optedIn) runsAsBy = decls.runsAsBy;
+    if (optedIn || lentBelow) {
       codeBy = rec.codeBy;
+      codeDelegated = rec.codeDelegated;
     }
   } catch {
     return unavailable(ctx.dl);
@@ -645,6 +656,16 @@ async function frameBody(
     if (runsAs !== "owner") return problem(500, "internal");
     if (typeof rec.owner !== "string" || runsAsBy !== rec.owner || codeBy !== rec.owner) {
       return problem(503, "unavailable", {}, { detail: RUNS_AS_CANNOT });
+    }
+  }
+  // After the execute check and before anything of the child runs. A child that switches to its owner is held to
+  // section 3's rule above instead.
+  if (lentBelow && !optedIn) {
+    if (typeof rec.owner !== "string" || codeBy !== rec.owner) {
+      return problem(503, "unavailable", {}, { detail: LENT_CHILD_NOT_OWNER });
+    }
+    if (codeDelegated === true) {
+      return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
   }
   // The entry gate: a composed call and core.invoke are no delivery (ADR 0032 section 8).
@@ -766,6 +787,7 @@ async function frameBody(
     ancestors: [key],
     ids: new Map(),
     own: true,
+    lent: false,
     by: caller.sub,
     ...(cell ? { cell } : {}),
   };
@@ -836,8 +858,8 @@ async function frameBody(
   if (!o.at) {
     try {
       // The request's principal, not the run-as one: authority switches to the owner, cost does not (ADR 0038). A verified
-      // delivery has no requester left, so it stays the anonymous bucket.
-      tenant = await tenantOf(ctx.keyed, p === ANONYMOUS ? null : caller.sub);
+      // delivery has no requester left, so it takes the anonymous bucket whoever sent it.
+      tenant = await tenantOf(ctx.keyed, verified !== undefined ? null : caller.sub);
     } catch {
       tenantFailed = true;
     }
@@ -868,7 +890,7 @@ async function frameBody(
       }
     : {};
   // Its tree is filled in once the root's call id exists; the compose import reads it when a call is made.
-  const place: Place = { ...at, own: ownChain };
+  const place: Place = { ...at, own: ownChain, lent: at.lent || asOwner };
   const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
@@ -886,8 +908,8 @@ async function frameBody(
       caller: at.by,
       ...(asOwner ? { runsAs: "owner" as const } : {}),
     });
-    // A root's token is its own call id; a webhook run is anonymous once verified, so its tenant is the anonymous
-    // bucket (admission still charges the owner's webhook account).
+    // A root's token is its own call id; a verified delivery's tenant is the anonymous bucket, even from an
+    // authenticated sender (admission still charges the owner's webhook account).
     if (!place.tree) place.tree = treeOf(exec.id, tenant);
     const tree = optionOf(place.tree, at.depth);
     if (wasm) {

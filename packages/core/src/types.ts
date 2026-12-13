@@ -88,6 +88,8 @@ export type VerbRecord = VerbHeader & {
   code: Uint8Array;
   // application/wasm only, oldest first; at most one entry per pin.
   artifactHashes?: readonly ArtifactHash[];
+  // True when a delegated credential wrote the current code. Rides with codeBy in the same write; absent otherwise.
+  codeDelegated?: true;
 };
 export interface VerbStore {
   readonly sync?: true;

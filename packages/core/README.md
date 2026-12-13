@@ -1604,13 +1604,16 @@ kept. In order:
 
 1. The value is checked before any store read. `runs_as=owner` from the anonymous principal is `400` naming
    `runs_as`. From a principal whose credential carried an `act` claim it is `403` `delegation-bound`, since such
-   a credential holds less than its subject's authority. The same refusal, with a fixed detail, answers a delegated
-   `PUT …:verb/code` or `PUT …:verb/policy` on a verb whose stored record runs as its owner, even from the owner's own
-   delegated credential, and nothing is written. A delegated write on a verb that runs as its caller is unchanged.
+   a credential holds less than its subject's authority.
 2. On a replacement, after the `write` check, a deployer that is not the record's owner is `403` `forbidden` with the
    detail "this verb runs as its owner; only its owner may replace it" when the stored record runs as its owner or the
    request sets `runs_as=owner`. A `write` grantee still replaces a verb that runs as its caller. `PUT …:verb/code`
-   follows the same rule and keeps both members; `PUT …:verb/policy` is the owner's already and keeps them.
+   follows the same rule and keeps both members; `PUT …:verb/policy` is the owner's already and keeps them. After
+   those checks, a delegated credential's `PUT …:verb/code` or `PUT …:verb/policy` on a verb whose stored record
+   runs as its owner is `403` `delegation-bound`, even from the owner's own delegated credential, and nothing is
+   written. The details are "a delegated credential may not replace the code of a verb that runs as its owner" and
+   "a delegated credential may not change the policy of a verb that runs as its owner". A delegated write on a verb
+   that runs as its caller is unchanged, and so is any write on a host without the option, where the record is held.
 3. With `webhooks`, `verify=none` on a verb whose stored record runs as its owner needs `runs_as` in the request.
    Without it the deployment is `400` naming `runs_as`.
 
@@ -1638,6 +1641,14 @@ against the caller's key, the key is claimed under the caller's subject, and `co
 caller with `runsAs: "owner"`. A composed child is checked against the calling frame's principal, then switches itself
 if it runs as its own owner. A child that runs as its owner below a frame of another owner is off the own chain, so its
 `setSubject` needs consent.
+
+Below a switch, a composed child that does not switch itself runs only if its owner wrote its code with full
+authority. A child whose `codeBy` is absent or is not its owner is `503` `unavailable` with the detail "a composed
+verb's code was not written by its owner, so it cannot run with lent authority now". A child whose current code a
+delegated credential wrote is `403` `delegation-bound` with the detail "a composed verb's code was written by a
+delegated credential, so it cannot run with lent authority; its owner saving it again ends this". Nothing of the child
+runs, and its parent gets the refusal as the call's error. The store records the delegated mark beside `codeBy`, and
+a full-authority code write clears it.
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can

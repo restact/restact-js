@@ -37,6 +37,11 @@ export const DELEGATED_CODE =
   "a delegated credential may not replace the code of a verb that runs as its owner";
 export const DELEGATED_POLICY =
   "a delegated credential may not change the policy of a verb that runs as its owner";
+// ADR 0038 section 6: a composed child below a switch runs only code its owner wrote with full authority.
+export const LENT_CHILD_NOT_OWNER =
+  "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
+export const LENT_CHILD_DELEGATED =
+  "a composed verb's code was written by a delegated credential, so it cannot run with lent authority; its owner saving it again ends this";
 export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
 export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";

@@ -134,8 +134,9 @@ once that grant is revoked, expires or turns read-only (its ADR-0109, D6 c). res
 would have nothing to check, and code an agent installed would run as the owner for as long as it stays deployed. The
 refusal follows D l.533, which refuses delegation on surfaces where its bounds cannot be shown to hold. The draft
 requires the owner for these writes (P l.1222-1224) and does not oblige a server to accept every credential that acts
-for the owner, so no spec change is needed. In restact-js a policy write is the owner's alone already (`verbs.ts:1518`), so this refusal reaches only the
-owner's own delegated credential. Whether a policy write that opens an owner-run verb to anyone should warn is #540.
+for the owner, so no spec change is needed. In restact-js a policy write is the owner's alone already
+(`verbs.ts:1518`), so this refusal reaches only the owner's own delegated credential. Whether a policy write
+that opens an owner-run verb to anyone should warn is #540.
 
 ### 3. The record
 
@@ -150,8 +151,8 @@ changed, so that its owner is not the principal that opted in, never runs as tha
 
 - no `runsAs`: the verb runs as its caller;
 - `runsAs: "owner"` with `runsAsBy` and `codeBy` both equal to a non-null `owner`: it runs as its owner;
-- `runsAs: "owner"` with `runsAsBy` or `codeBy` absent or different, or a null `owner`: `503` `unavailable` with the detail "this
-  verb cannot run as its owner now", and nothing runs (choice 5);
+- `runsAs: "owner"` with `runsAsBy` or `codeBy` absent or different, or a null `owner`: `503` `unavailable` with the
+  detail "this verb cannot run as its owner now", and nothing runs (choice 5);
 - `runsAs` with any other value: `500` `internal`, a record this core did not write (ADR 0025 section 7).
 
 Amended 2026-12-06, for #503: the check reads ADR 0034's `codeBy` as well as `runsAsBy`, so the opt-in covers the
@@ -245,9 +246,9 @@ in such a frame that does not run as its owner itself is checked before it runs,
 
 Nothing of the child runs and the parent sees the refusal as the call's error, which it can catch. Every code write
 sets `codeFullAuthority: true` beside `codeBy` (ADR 0034), in the same store write, when its principal carries ADR
-0027's full-authority mark, and removes it when the principal is delegated. A policy write keeps it. A child owned by another principal, such as a shared library verb, runs as
-before when its owner wrote its code. Section 3's check covers the switched verb itself; this one covers what it
-composes.
+0027's full-authority mark, and removes it when the principal is delegated. A policy write and an artifact repin keep
+it. A child owned by another principal, such as a shared library verb, runs as before when its owner wrote its code.
+Section 3's check covers the switched verb itself; this one covers what it composes.
 
 The mark records full authority, so a missing one refuses: a store that drops the member, or a record written before
 it existed, fails closed, as a missing `codeBy` does. A custom `VerbStore` must keep `codeFullAuthority` as it keeps

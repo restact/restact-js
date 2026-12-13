@@ -99,7 +99,7 @@ for (const sh of SHELLS) {
     );
     const root = join(scratch, "pkg");
     const file = join(root, "package.json");
-      mkdirSync(root, { recursive: true });
+    mkdirSync(root, { recursive: true });
     writeFileSync(file, "// fake\n");
     const input: ShellInput = {
       mode: "test",

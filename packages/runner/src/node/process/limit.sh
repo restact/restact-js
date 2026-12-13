@@ -352,8 +352,8 @@ reach_test() {
   { true 3>>/proc/sys/kernel/core_pattern; } 2>/dev/null && refusep core-pattern /proc/sys/kernel/core_pattern
   # attempt: dev-null-owner
   status_of Uid:
-  overflow=
-  { read -r overflow </proc/sys/kernel/overflowuid; } 2>/dev/null
+  # Not read: dash and busybox read one byte per call, and a sysctl answers EOF to any read past offset 0 (#578).
+  overflow=$(cat /proc/sys/kernel/overflowuid 2>/dev/null)
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067
   if test -O /dev/null && [ "$sb" != "$overflow" ]; then

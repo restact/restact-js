@@ -1048,9 +1048,9 @@ is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 
 ### Editor types for JavaScript verbs
 
 restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
-`compose`, `request`, `response`, `llm` and `publish`. Download
-[`restact.d.ts`](https://github.com/restact/restactd/blob/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)
-into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+`compose`, `console`, `request`, `response`, `llm` and `publish`. Download
+[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)
+([view](https://github.com/restact/restactd/blob/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
 
 ```json
 {
@@ -1072,7 +1072,7 @@ That link is the copy at restactd commit `c2bf9b5`, the commit [`@restact/runner
 pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
 may describe newer runner behaviour, such as an async `invoke` and `handle`, which the pinned runner does not support.
 
-The file declares every global the runner can install, including two this host does not supply. A call to `publish` or
+The file declares every host global the runner can install, including two this host does not supply. A call to `publish` or
 `llm.complete` type-checks and then throws at run time: the script sees an `Error` whose message carries the code
 `unsupported-feature` and the text `event.publish is not supplied` or `llm.complete is not supplied`, and it can
 catch it. Uncaught, the call ends `501` `unsupported-feature` with that text as the `detail`. `caller.invoker()` and

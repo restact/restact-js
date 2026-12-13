@@ -45,7 +45,8 @@ export type FrameBridge = {
   // The executor's RunResult arrived.
   finish(result: unknown): Promise<void>;
   // The front's own refusal before anything was sent: unavailable with the front's text, never an executor's.
-  refuse(message: string): Promise<void>;
+  // `retryAfterMs` is the front's own figure (a spent or unreachable budget), never the executor's.
+  refuse(message: string, retryAfterMs?: number): Promise<void>;
 };
 
 const HOST: Reply = { k: "host" };
@@ -288,8 +289,11 @@ export function createFrameBridge(o: BridgeOptions): FrameBridge {
     expire() {
       settle(aborted());
     },
-    async refuse(message) {
-      settle(failed("unavailable", message));
+    async refuse(message, retryAfterMs) {
+      const out = failed("unavailable", message);
+      settle(
+        retryAfterMs === undefined ? out : { ok: false, error: { ...out.error, retryAfterMs } },
+      );
     },
     async finish(result) {
       if (settled) return;

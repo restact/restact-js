@@ -445,21 +445,22 @@ function delegatedOnOwnerRun(
   p: Principal,
   detail: string,
   ctx: VerbsCtx,
+  codeCall: boolean,
 ): Response | undefined {
   if (isFullAuthority(p)) return undefined;
-  // Without the option the record is held, and the owner's full-authority write gets the hold's answer; the same
-  // answer follows here, from the checks after this one.
-  if (!ctx.features.includes(RUNS_AS_TOKEN)) return undefined;
+  // A code call on a host without the option meets the hold's answer from the checks after this one. A policy write
+  // is no run, so it stays refused here whether or not the option is on.
+  if (codeCall && !ctx.features.includes(RUNS_AS_TOKEN)) return undefined;
   const has = carriesRunsAs(cur);
   // An unreadable record is refused as the stricter case: delegation-bound, not a store read failure.
   if (has === false) return undefined;
   return problem(403, "delegation-bound", {}, { detail });
 }
 
-// Written beside codeBy in the same store write: a principal without ADR 0027's full-authority mark wrote this code
-// with less than its subject's authority, and a composed verb below a switch must not run it (ADR 0038 section 6).
-const delegatedMark = (p: Principal): { codeDelegated?: true } =>
-  p.sub !== null && !isFullAuthority(p) ? { codeDelegated: true } : {};
+// Written beside codeBy in the same store write: only a principal with ADR 0027's full-authority mark wrote this code
+// with its subject's whole authority, and a composed verb below a switch runs nothing else (ADR 0038 section 6).
+const fullAuthorityMark = (p: Principal): { codeFullAuthority?: true } =>
+  p.sub !== null && isFullAuthority(p) ? { codeFullAuthority: true } : {};
 
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
@@ -1438,7 +1439,7 @@ async function modules(
       owner: cur ? cur.owner : p.sub,
       ...(policy ? { policy } : {}),
       ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
-      ...delegatedMark(p),
+      ...fullAuthorityMark(p),
       lang,
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
@@ -1560,7 +1561,7 @@ async function verbPath(
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
         const notOwner = runsAsReplacement(cur, p, false, ctx);
         if (notOwner) return notOwner;
-        const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx);
+        const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx, true);
         if (delegatedCode) return delegatedCode;
       }
       // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
@@ -1624,7 +1625,7 @@ async function verbPath(
           lang,
           code,
           ...(p.sub === null ? {} : { codeBy: p.sub }),
-          ...delegatedMark(p),
+          ...fullAuthorityMark(p),
           ...wasmOver,
           ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
         });
@@ -1651,7 +1652,7 @@ async function verbPath(
           declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
           owner: p.sub,
           ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
-          ...delegatedMark(p),
+          ...fullAuthorityMark(p),
           lang,
           code,
           ...wasmOver,
@@ -1696,7 +1697,7 @@ async function verbPath(
     if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
-    const delegated = delegatedOnOwnerRun(cur, p, DELEGATED_POLICY, ctx);
+    const delegated = delegatedOnOwnerRun(cur, p, DELEGATED_POLICY, ctx, false);
     if (delegated) return delegated;
     if (raw === null) return problem(413, "payload-too-large");
     // Three rules merge from separate requests, so the stored policy is measured, not the patch.

@@ -79,6 +79,10 @@ export type VerbHeader = {
   // The principals that last wrote the code and the declarations. Absent when unrecorded, which reads as not owned.
   codeBy?: string;
   declBy?: string;
+  // True when a principal with ADR 0027's full-authority mark wrote the current code. Rides with codeBy in the same
+  // write; absent for a delegated writer. Typed unknown because a record this core did not write may carry anything;
+  // only true counts, and a missing mark refuses, so a store that drops it fails closed.
+  codeFullAuthority?: unknown;
   version: string;
 };
 // The hash one runner pin's compiler produced for a component (ADR 0015 section 6).
@@ -88,8 +92,6 @@ export type VerbRecord = VerbHeader & {
   code: Uint8Array;
   // application/wasm only, oldest first; at most one entry per pin.
   artifactHashes?: readonly ArtifactHash[];
-  // True when a delegated credential wrote the current code. Rides with codeBy in the same write; absent otherwise.
-  codeDelegated?: true;
 };
 export interface VerbStore {
   readonly sync?: true;

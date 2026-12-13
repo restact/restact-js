@@ -608,7 +608,7 @@ async function frameBody(
   let runsAs: unknown;
   let runsAsBy: unknown;
   let codeBy: unknown;
-  let codeDelegated: unknown;
+  let codeFullAuthority: unknown;
   // A composed child below a switch that does not switch itself runs with the owner's lent authority, so it must be
   // code that owner wrote with full authority (ADR 0038 section 6).
   const lentBelow = o.at?.lent === true;
@@ -622,7 +622,7 @@ async function frameBody(
     if (optedIn) runsAsBy = decls.runsAsBy;
     if (optedIn || lentBelow) {
       codeBy = rec.codeBy;
-      codeDelegated = rec.codeDelegated;
+      codeFullAuthority = rec.codeFullAuthority;
     }
   } catch {
     return unavailable(ctx.dl);
@@ -664,7 +664,7 @@ async function frameBody(
     if (typeof rec.owner !== "string" || codeBy !== rec.owner) {
       return problem(503, "unavailable", {}, { detail: LENT_CHILD_NOT_OWNER });
     }
-    if (codeDelegated === true) {
+    if (codeFullAuthority !== true) {
       return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
   }

@@ -1032,9 +1032,11 @@ list a pin by redeploying while read-only replicas run on another one.
   that pin runs the verb.
 - A custom `VerbStore` must keep `artifactHashes` through `put` and `get` and leave it off the headers `list` returns;
   `@restact/core/contract`'s verb store suite checks both. A store that drops it makes every call compile and write.
-- A custom `VerbStore` must also keep the string fields `codeBy` and `declBy` through `put` and `get`, and put them on the
-  headers `list` and `candidates` return. A put replaces them and does not merge. A store that drops them makes
-  `ownedByCaller` read `false` for every owner ([ownedByCaller](#ownedbycaller)).
+- A custom `VerbStore` must also keep the string fields `codeBy` and `declBy`, and the member `codeFullAuthority`,
+  through `put` and `get`, and put them on the headers `list` and `candidates` return. A put replaces them and does
+  not merge. A store that drops `codeBy` or `declBy` makes `ownedByCaller` read `false` for every owner
+  ([ownedByCaller](#ownedbycaller)). A store that drops `codeFullAuthority` makes every composed child below a switch
+  `403` `delegation-bound`.
 - The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
   the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
   [#173](https://github.com/restact/restact-js/issues/173).
@@ -1644,11 +1646,13 @@ if it runs as its own owner. A child that runs as its owner below a frame of ano
 
 Below a switch, a composed child that does not switch itself runs only if its owner wrote its code with full
 authority. A child whose `codeBy` is absent or is not its owner is `503` `unavailable` with the detail "a composed
-verb's code was not written by its owner, so it cannot run with lent authority now". A child whose current code a
-delegated credential wrote is `403` `delegation-bound` with the detail "a composed verb's code was written by a
-delegated credential, so it cannot run with lent authority; its owner saving it again ends this". Nothing of the child
-runs, and its parent gets the refusal as the call's error. The store records the delegated mark beside `codeBy`, and
-a full-authority code write clears it.
+verb's code was not written by its owner, so it cannot run with lent authority now". A child whose record does not
+carry `codeFullAuthority: true` is `403` `delegation-bound` with the detail "a composed verb's code was not written
+with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this". A
+delegated credential's code write leaves the member off, and so does a record written before it existed. Nothing of
+the child runs, and its parent gets the refusal as the call's error. The store records `codeFullAuthority` beside
+`codeBy` in the same write, and a policy write or an artifact repin keeps it. The owner clears either refusal by
+deploying the verb again, or by a `PUT` of its `:code` with their own full-authority credential.
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can

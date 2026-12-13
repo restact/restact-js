@@ -155,6 +155,8 @@ What works today:
   (`httpVerbs`), an [MCP endpoint](packages/core/README.md#mcp) (`mcp`), a write-only
   [secrets mount](packages/core/README.md#secrets-mount) (`secrets`), [active properties](packages/core/README.md#accessor-names)
   (`accessors`) and [caller identity](packages/core/README.md#caller-identity) (`identity`).
+- [Verb schemas](packages/core/README.md#verb-schemas): a deploy can declare a JSON Schema for a verb's input and
+  output, which discovery and the MCP `list_verbs` tool show. The core never validates against them.
 - The `Restact-Write-Scope` request field, which limits the objects one call may write
   ([Write scope](packages/core/README.md#write-scope)).
 - CI runs restactd's conformance suite against the core

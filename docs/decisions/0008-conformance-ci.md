@@ -10,6 +10,10 @@ checks (#532).
 Amended by ADR 0001 (2026-12-08), for #567: the branch rule requires `conformance` alone, which the
 `!cancelled()` condition makes safe.
 
+Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: the required features gain `verb-schemas`, advertised
+while the VerbStore is writable. `OPT/VERB-SCHEMAS-01` and `-02` turn from SKIP to PASS, so `EXPECTED_PASSES` is 128 and
+`EXPECTED_SKIPS` is 70.
+
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
 Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.
@@ -183,7 +187,7 @@ Amendment line, 2026-11-22 (#231): the asset job pins release `nightly-20261122`
 `d273ef68094eee911cb803278d8bda4537af56eb`), asset
 `restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz`, sha256
 `6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb`. The first pass is 89 PASS, 1 FAIL, 2 WARN and
-68 SKIP, 160 lines; `EXPECTED_PASSES` is 89 and `EXPECTED_SKIPS` is 68. Stackumi/restactd#1767 is in the pin:
+68 SKIP, 160 lines; `EXPECTED_PASSES` is 89 and `EXPECTED_SKIPS` is 68. restact/restactd#1767 is in the pin:
 `COMPOSE/EDGE-KIND` and `OPT/HOOKNAME-01` pass and `OPT/DATAPLANE-04` skips. The second pass is 20 PASS, 1 FAIL, 0 WARN
 and 1 SKIP, 22 lines; `HTTPV_PASSES` is 20 and `HTTPV_SKIPS` is 1. Restactd#1759 is in the pin, so the probe deploys
 and its checks run, `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` passes through restactd#1772, and `OPT/HTTPV-REQUEST-ACCESS` passes

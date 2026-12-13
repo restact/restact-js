@@ -9,6 +9,8 @@ Amended 2026-12-07, for #503: section 2, a delegated credential is refused on ev
 policy running as the owner (Nathan Byrd).
 Amended 2026-12-12, for #503: section 6, below a switch a composed verb runs only code its own owner wrote with full
 authority (Nathan Byrd).
+Amended 2026-12-13, for #503: section 7, a verify-gated root's delivery preflight comes before the write-scope refusal
+(Nathan Byrd).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
@@ -277,6 +279,12 @@ from the authenticated principal; `core.invoke` sets no scope. The refusal (P l.
   and the object import's check (ADR 0035 section 4) needs no subject comparison.
 - An anonymous scoping caller owns no opted-in verb (section 2), so under a scope every opted-in frame is refused to it.
   That covers a verified delivery whose sender adds the field.
+
+Amended 2026-12-13, for #503 (Nathan Byrd): for a verify-gated root, ADR 0032 section 5's delivery preflight (the
+declared-length `413` and the admitted body read) comes before this refusal. Nothing else does: no signature check,
+no ledger claim, no webhook-account charge and no identity HMAC. Moving the refusal ahead of the preflight would put it
+before the `execute` check, so a caller `execute` refuses would learn that the verb runs as its owner, and it would
+reverse ADR 0032 section 5's order. The refusal also covers a delivery whose signature has not been checked yet.
 
 ### 8. Webhook deliveries
 

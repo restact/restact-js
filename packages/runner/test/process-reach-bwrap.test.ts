@@ -10,9 +10,9 @@
 //    as 6a.R13 is: 1 spawn, at most 2 processes alive (the shell and a readlink), timeout 10 s, a finally that group-kills
 //    the spawn and waits at most 1 s.
 //
-// W tests (6b.L01 to 6b.L09) start the real /usr/bin/bwrap, and 6b.L10 (U1) starts util-linux unshare. Every one is skipped
-// unless RESTACT_BWRAP=1; with it set each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user
-// namespace is refused (the shell prints no line, and the message holds stderr and the status stream).
+// W tests (6b.L01 to 6b.L09) start the real /usr/bin/bwrap and are skipped unless RESTACT_BWRAP=1; 6b.L10 (U1) starts
+// util-linux unshare and is skipped unless RESTACT_UNSHARE=1 (set by hand, not by CI; see UNSHARE_SKIP). With its variable set
+// each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user namespace is refused (the shell prints no line, and the message holds stderr and the status stream).
 //  - W1 (6b.L01 to 6b.L09): the limit shell under bubblewrap, the reporter fixture as its command, no Node: 1 sandbox each
 //    (the note allows 2), at most 4 processes (outer, init, shell, one readlink), each under 16 MiB; timeout 10 s.
 //  - U1 (6b.L10): unshare --user --map-current-user --pid without --fork, the namespace's pid 1 a keeper (a `sleep 10` the
@@ -56,18 +56,15 @@
 //  - 6b.L04 asserts a non-zero CapPrm in the line's cap=; it does not fix the value.
 //  - 6b.L06 and 6b.L10 use a made package (see above); 6b.L01 to 6b.L05, 6b.L07 to 6b.L09 use the repository's own package
 //    under a read-only bind. 6b.L05 needs gen/ to exist, and fails with a message when it does not.
-//  - 6b.L08 runs a probe sandbox first (a second sandbox, which class W1 allows) that prints the uid, the content of
-//    /proc/sys/kernel/overflowuid and whether /dev/null is owned. Under another uid the shell skips dev-null-owner only where
-//    the sandbox reads overflowuid 65534, and prints that refusal and exits 3 otherwise. The probe's output is in every
-//    assertion message and in a diagnostic line. Its command is /bin/sh -c with a short script, because the reporter prints no
-//    uid.
+//  - 6b.L08 asserts the preset's facts only: the argv with --uid 65534 --gid 65534 starts and the child's uid is 65534. The
+//    shell's read of overflowuid and its dev-null-owner skip are 6a.L28's (process-limit-overflowuid.test.ts).
 //  - 6b.L09 fails with a message when the package root or its entry is not owned by the test's uid, since owned-mount would
 //    not run and the test would prove nothing.
 //  - 6b.L10's prefix is /usr/bin/unshare --user --map-current-user --pid /bin/sh -c <keeper> keeper, launcher "none" otherwise:
 //    the shell input carries the host's paths and the host's pid and pid namespace. The keeper's pid is read from the run's
 //    stderr, after runArgv's group SIGKILL, so its liveness is checked by command name and state and not by a start time.
 //  - 6b.L11: listed is the number of refusals before the cut, and bytes is the 4,096 the host kept.
-//  - 6a's four todos that name 6b in process-shell.test.ts are removed: 6b.L08 (dev-null-owner skipped), 6b.L09 (owned-mount
+//  - 6a's four todos that name 6b in process-shell.test.ts are removed: 6b.L08 (--uid 65534 starts), 6b.L09 (owned-mount
 //    passes), 6b.L10 (the shell in the host's pid namespace; unshare in place of nsenter) and 6b.C08 (the pass path) replace them.
 //
 // launchers.ts and proof.ts are loaded inside each test, so a missing export fails that test and not the file.
@@ -484,97 +481,33 @@ test(
   },
 );
 
-// Prints the shell's own uid and whether /dev/null is owned by it: the reporter prints neither. Two builtins and no fork.
+// Prints the shell's own uid: the reporter prints none. One builtin loop, no fork.
 const UID_SCRIPT = [
   "while read -r k v _; do",
   '  case $k in Uid:) printf "child-uid=%s\\n" "$v" >&2 ;; esac',
   "done </proc/$$/status",
-  "if test -O /dev/null; then echo child-dev-null-owned=yes >&2; else echo child-dev-null-owned=no >&2; fi",
 ].join("\n");
 
-// What the sandbox itself reads, before the limit shell runs: the shell's uid, what /proc/sys/kernel/overflowuid holds
-// there (the read is the shell's own form, so an unreadable file shows as "unreadable"), and whether /dev/null is owned.
-const PROBE_SCRIPT = [
-  "while read -r k v _; do",
-  `  case $k in Uid:) printf "probe-uid=%s\\n" "$v" >&2 ;; esac`,
-  "done </proc/$$/status",
-  "overflow=",
-  "if { read -r overflow </proc/sys/kernel/overflowuid; } 2>/dev/null; then",
-  '  printf "probe-overflowuid=%s\\n" "$overflow" >&2',
-  "else",
-  "  echo probe-overflowuid=unreadable >&2",
-  "fi",
-  "if test -O /dev/null; then echo probe-dev-null-owned=yes >&2; else echo probe-dev-null-owned=no >&2; fi",
-].join("\n");
-
+// The preset's own fact: its argv with --uid 65534 --gid 65534 starts. What the limit shell does about /dev/null's owner under
+// that uid (the overflow uid) is 6a.L28's, in process-limit-overflowuid.test.ts, and is not asserted a second time here.
 test(
-  "6b.L08 W1: --uid 65534 --gid 65534: dev-null-owner is skipped where the sandbox reads overflowuid 65534, and refused where it cannot",
+  "6b.L08 W1: --uid 65534 --gid 65534 added to the preset's argv: the sandbox starts and the child runs as uid 65534",
   W1,
-  async (t) => {
-    // 2 sandboxes (class W1 allows 2): a probe under the edited argument list with a plain command, then the run under the
-    // limit shell. At most 4 processes each, the repository's package (read-only bind).
-    // The host's overflowuid says nothing about the sandbox's: the shell reads the file inside, so the probe decides which
-    // branch holds. Both branches are exact: the shell skips the rule only where it reads 65534, and fails closed otherwise.
+  async () => {
+    // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
     const host = await hostFacts();
-    const edit = (p: readonly string[]) =>
-      swap(p, ["--new-session"], ["--new-session", "--uid", "65534", "--gid", "65534"]);
-    needBwrap();
-    const { launcherFor } = await loadLaunchers();
-    const launcher = launcherFor(checkProcessOptions({}), host, await layoutOf());
-    assert.ok(launcher.preset, "launcherFor gives the default options a preset launcher");
-    const original = launcher.prefix;
-    const edited = edit(original);
-    assert.notDeepEqual(edited, original, "the edit changed the preset's argv");
-
-    const probeMarker = marked();
-    const probe = await execute(
-      [...edited, "/bin/sh", "-c", PROBE_SCRIPT, "sh", probeMarker],
-      probeMarker,
-      host.packageFiles,
-    );
-    const probed = "probe: " + JSON.stringify(probe.ran.stderr.slice(0, 2000)) + "; " + probe.why;
-    t.diagnostic(probed);
-    const row = (key: string): string | undefined =>
-      probe.ran.stderr
-        .split("\n")
-        .find((l) => l.startsWith(key + "="))
-        ?.slice(key.length + 1);
-    assert.equal(probe.ran.code, 0, "the probe ran: " + probed);
-    assert.equal(row("probe-uid"), "65534", "the sandbox runs as uid 65534: " + probed);
-    assert.equal(row("probe-dev-null-owned"), "yes", "/dev/null is owned by that uid: " + probed);
-    const overflow = row("probe-overflowuid");
-    assert.ok(overflow !== undefined, "the probe printed the overflow uid: " + probed);
-
     const o = await underPreset({
       host,
-      edit,
+      edit: (p) =>
+        swap(p, ["--new-session"], ["--new-session", "--uid", "65534", "--gid", "65534"]),
       command: (marker) => ["/bin/sh", "-c", UID_SCRIPT, "sh", marker],
     });
-    if (overflow === "65534") {
-      assertStarted(o);
-      const rows = o.ran.stderr.split("\n");
-      assert.ok(
-        rows.includes("child-uid=65534"),
-        "the child runs as uid 65534: " + o.why + "; " + probed,
-      );
-      assert.ok(
-        rows.includes("child-dev-null-owned=yes"),
-        "/dev/null is owned by that uid: " + o.why + "; " + probed,
-      );
-    } else {
-      assert.deepEqual(
-        o.lines,
-        ["restact-limit/1 refuse dev-null-owner uid=65534 path=/dev/null", "restact-limit/1 end 1"],
-        "the sandbox read overflowuid " +
-          overflow +
-          ", so the shell fails closed: " +
-          o.why +
-          "; " +
-          probed,
-      );
-      assert.equal(o.ran.code, 3, o.why + "; " + probed);
-      assert.ok(!o.ran.stderr.includes("child-"), "no child line: " + o.why);
-    }
+    assert.notDeepEqual(o.edited, o.original, "the edit changed the preset's argv");
+    assertStarted(o);
+    assert.ok(
+      o.ran.stderr.split("\n").includes("child-uid=65534"),
+      "the child runs as uid 65534: " + o.why,
+    );
   },
 );
 
@@ -597,6 +530,17 @@ test(
 // ---- 6b.L10: U1, a shell that keeps the host's pid namespace ------------------------------------------------------------------
 
 const UNSHARE = "/usr/bin/unshare";
+
+// Opt-in apart from RESTACT_BWRAP: Ubuntu's apparmor_restrict_unprivileged_userns refuses unshare's uid map while bubblewrap
+// (which has its own profile) is allowed, so CI, which sets RESTACT_BWRAP=1 only, would fail here for the host and not the code.
+// With RESTACT_UNSHARE=1 set, a missing unshare or a refused user namespace FAILS, as the other gates do.
+const UNSHARE_SKIP =
+  process.platform !== "linux"
+    ? LINUX
+    : process.env.RESTACT_UNSHARE === "1"
+      ? false
+      : "set RESTACT_UNSHARE=1: this test starts util-linux unshare --user, which Ubuntu's apparmor_restrict_unprivileged_userns refuses (bubblewrap is allowed), so CI does not set it";
+const U1 = { skip: UNSHARE_SKIP, timeout: 10_000 };
 
 // The wrapper that gives the new pid namespace a pid 1 before the limit shell runs. Without --fork, unshare execs the wrapper
 // shell in the host's namespace; its first fork becomes the namespace's pid 1. Were that first fork the limit shell's own
@@ -623,14 +567,16 @@ const keeperAlive = (pid: number): boolean => {
 
 test(
   "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",
-  W1,
+  U1,
   async () => {
     // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf or readlink), each under 16 MiB,
     // a made package of 3 files and the reporter under scratch, timeout 10 s, the group SIGKILL in runArgv's finally, and the
     // keeper's own 10 s as the last bound. The keeper is waited for at most 1 s after the run, polled every 20 ms.
     assert.ok(
       existsSync(UNSHARE),
-      "RESTACT_BWRAP=1 needs " + UNSHARE + " (util-linux; a missing binary fails here, not skips)",
+      "RESTACT_UNSHARE=1 needs " +
+        UNSHARE +
+        " (util-linux; a missing binary fails here, not skips)",
     );
     const made = madePackage("l10", await hostFacts());
     const tree = {

@@ -8,6 +8,18 @@ import { stubRunner } from "./helpers.ts";
 
 const EMOJI = String.fromCodePoint(0x1f600);
 const enc = encodeURIComponent;
+// String.prototype.isWellFormed is ES2024 and the configured lib is ES2023, so check by code point.
+function wellFormed(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+  }
+  return true;
+}
 
 async function detailOf(res: Response, status: number): Promise<string> {
   assert.equal(res.status, status);
@@ -30,7 +42,7 @@ describe("a refusal detail stays well-formed when its bound falls inside a surro
     const res = await deploy(r, ROUTE, { as: "alice", query: "input_schema=" + enc(schema) });
     const detail = await detailOf(res, 400);
     assert.match(detail, /input_schema is refused at \/properties\/a{243}/, "the pointer is named");
-    assert.equal(detail.isWellFormed(), true, "no lone surrogate in the detail");
+    assert.equal(wellFormed(detail), true, "no lone surrogate in the detail");
     assert.deepEqual(await stored(r), [], "nothing was deployed");
   });
 
@@ -52,7 +64,7 @@ describe("a refusal detail stays well-formed when its bound falls inside a surro
     const detail = await detailOf(res, 422);
     assert.equal(seen.length, 1, "the validate stub was reached");
     assert.ok(detail.startsWith("x".repeat(1023)), "the runner's text is carried");
-    assert.equal(detail.isWellFormed(), true, "no lone surrogate in the detail");
+    assert.equal(wellFormed(detail), true, "no lone surrogate in the detail");
     assert.deepEqual(await stored(r), []);
   });
 });

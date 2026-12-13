@@ -139,10 +139,9 @@ describe("readVerbSchema accepts", () => {
 
   it("unknown keywords holding keyword-shaped data, which are not checked", () => {
     ok({
-      "x-foo": { $id: "z", $ref: "https://x", $schema: "q" },
+      "x-foo": { $ref: "https://x", $schema: "q", $dynamicRef: "#a", $vocabulary: {}, $comment: 1 },
       example: { $ref: "#/nowhere" },
       discriminator: { propertyName: "k" },
-      definitions: { X: { $id: "y" } },
       nullable: true,
     });
   });
@@ -191,6 +190,26 @@ describe("readVerbSchema accepts", () => {
     accepted('{"minimum": -9007199254740991}');
   });
 
+  // The draft reads a schema as I-JSON: a number is its nearest binary64, and the data plane's integer check
+  // does not apply to a schema.
+  for (const text of [
+    '{"maximum":9007199254740992}',
+    '{"minimum":-9007199254740992}',
+    '{"maximum":9007199254740993}',
+    '{"maximum":12345678901234567890}',
+    '{"maximum":1e300}',
+    '{"maximum":1.7976931348623157e308}',
+    '{"minimum":-1.7976931348623157e308}',
+    '{"enum":[9007199254740993]}',
+    '{"default":{"n":[18014398509481985]}}',
+  ]) {
+    it(`a large number is accepted and reads as binary64: ${text}`, () => accepted(text));
+  }
+
+  it("a valid surrogate pair, raw and escaped", () => {
+    accepted(`{"description":"${String.fromCodePoint(0x1f600)} \\ud83d\\ude00"}`);
+  });
+
   it("U+0000 in a string and a negative zero", () => {
     accepted('{"description":"a\\u0000b"}');
     const r = readVerbSchema('{"minimum":-0}');
@@ -210,6 +229,19 @@ describe("readVerbSchema accepts", () => {
   });
 });
 
+describe("readVerbSchema refuses what I-JSON forbids", () => {
+  for (const text of [
+    '{"a":1,"\\u0061":2}', // repeated once the escape is decoded
+    '{"properties":{"a":{},"a":{}}}',
+    '{"maximum":1.8e308}',
+    '{"maximum":-1e999}',
+    '{"description":"\\ud83d"}',
+    '{"description":"\\ude00\\ud83d"}',
+  ]) {
+    it(text, () => refusedAt(text, ""));
+  }
+});
+
 describe("readVerbSchema refuses a document that is not a schema", () => {
   for (const text of ["5", '"s"', "null", "[]"]) {
     it(`the root ${text}`, () => refusedAt(text, ""));
@@ -223,7 +255,6 @@ describe("readVerbSchema refuses a document that is not a schema", () => {
     '{"properties":{"a":{"x":1,"x":2}}}',
     '{"maximum":1e400}',
     '{"minimum":-1e400}',
-    '{"maximum":9007199254740992}',
     '{"description":"\\ud800"}',
     '{"properties":{"\\udc00":{}}}',
   ]) {
@@ -284,13 +315,220 @@ describe("readVerbSchema refuses the identifier keywords", () => {
   });
 });
 
+// The identifier rule: a member that is neither a schema keyword nor a data keyword is searched, at any depth
+// within objects and arrays, for an object with a member named $id, $anchor or $dynamicAnchor.
+describe("readVerbSchema refuses an identifier hidden in a member that is not a keyword of the profile", () => {
+  const names = ["$id", "$anchor", "$dynamicAnchor"];
+  const holders: [string, (inner: unknown) => unknown, string][] = [
+    ["an unknown keyword's object", (i) => ({ "x-foo": i }), "/x-foo"],
+    ["an unknown keyword's nested object", (i) => ({ "x-foo": { a: { b: i } } }), "/x-foo"],
+    ["an unknown keyword's array", (i) => ({ "x-foo": [i] }), "/x-foo"],
+    ["an unknown keyword's nested array", (i) => ({ "x-foo": [[{ a: [i] }]] }), "/x-foo"],
+    ["a data keyword inside an unknown keyword", (i) => ({ "x-foo": { enum: [i] } }), "/x-foo"],
+    [
+      "an unknown keyword beside known ones",
+      (i) => ({ contentMediaType: "x", $comment: "c", unevaluatedFoo: i }),
+      "/unevaluatedFoo",
+    ],
+    [
+      "an unknown keyword in a nested schema",
+      (i) => ({ properties: { a: { "x-foo": i } } }),
+      "/properties/a/x-foo",
+    ],
+    [
+      "an unknown keyword under $defs",
+      (i) => ({ $defs: { d: { allOf: [{ "x-foo": i }] } } }),
+      "/$defs/d/allOf/0/x-foo",
+    ],
+  ];
+  for (const name of names) {
+    for (const [what, build, at] of holders) {
+      it(`${name} in ${what}`, () => {
+        const text = JSON.stringify(build({ [name]: "v" }));
+        const r = readVerbSchema(text);
+        assert.equal(r.ok, false, text);
+        // The refusal names the member that holds it, or something under it.
+        if (!r.ok) assert.ok(r.at.startsWith(at), `pointer ${r.at} starts with ${at}`);
+      });
+    }
+    it(`${name} with a non-string value is still an identifier member`, () => {
+      refusedJ({ "x-foo": { [name]: 5 } }, "/x-foo");
+    });
+  }
+
+  it("the same shapes without the identifier are accepted, so only the scan refuses", () => {
+    ok({ "x-foo": { a: [{ b: 1 }] }, properties: { a: { "x-bar": [[{ id: "ok" }]] } } });
+  });
+
+  it("an identifier inside const, default, enum and examples is data and is accepted", () => {
+    for (const kw of ["const", "default"])
+      ok({ [kw]: { $id: "x", $anchor: "a", $dynamicAnchor: "b" } });
+    for (const kw of ["enum", "examples"])
+      ok({ [kw]: [{ $id: "x", n: [{ $anchor: "a" }] }, { $dynamicAnchor: "b" }] });
+    ok({ properties: { a: { default: { $id: "x" }, examples: [{ $anchor: "a" }] } } });
+  });
+
+  it("an identifier as a property name under properties is a name and is accepted", () => {
+    ok({
+      properties: { $id: { type: "string" }, $anchor: {}, $dynamicAnchor: true },
+      required: ["$id"],
+      patternProperties: { "^x": {}, $id: {} },
+      $defs: { $id: {}, $anchor: {} },
+      dependentSchemas: { $id: {} },
+    });
+  });
+});
+
+describe("readVerbSchema refuses the keywords of earlier drafts", () => {
+  const values: Record<string, unknown> = {
+    definitions: {},
+    dependencies: {},
+    additionalItems: false,
+    id: "x",
+    $recursiveAnchor: true,
+    $recursiveRef: "#",
+  };
+  const places: [string, (kw: string, v: unknown) => unknown][] = [
+    ["", (kw, v) => ({ [kw]: v })],
+    ["/properties/a", (kw, v) => ({ properties: { a: { [kw]: v } } })],
+    ["/$defs/d", (kw, v) => ({ $defs: { d: { [kw]: v } } })],
+    ["/items", (kw, v) => ({ items: { [kw]: v } })],
+    ["/oneOf/0", (kw, v) => ({ oneOf: [{ [kw]: v }] })],
+  ];
+  for (const [kw, v] of Object.entries(values)) {
+    for (const [at, build] of places) {
+      it(`${kw} at ${at || "the root"}`, () => refusedJ(build(kw, v), `${at}/${kw}`));
+    }
+    it(`${kw} as a property name, a required name and inside data keywords is accepted`, () => {
+      ok({
+        properties: { [kw]: { type: "string" } },
+        required: [kw],
+        default: { [kw]: v },
+        const: { [kw]: v },
+        enum: [{ [kw]: v }],
+        examples: [{ [kw]: v }],
+      });
+    });
+    it(`${kw} inside an unknown keyword is accepted, as it is not a keyword of a schema position there`, () => {
+      ok({ "x-foo": { [kw]: v } });
+    });
+  }
+});
+
+describe("readVerbSchema $ref characters follow the RFC 3986 fragment rule", () => {
+  const withDef = (name: string, ref: string) =>
+    JSON.stringify({ $defs: { [name]: {} }, items: { $ref: ref } });
+
+  // Each name would resolve if the raw character were allowed, so only the character rule refuses.
+  for (const [label, name, ref] of [
+    ["a raw space", "a b", "#/$defs/a b"],
+    ["a raw double quote", 'a"b', '#/$defs/a"b'],
+    ["a raw <", "a<b", "#/$defs/a<b"],
+    ["a raw >", "a>b", "#/$defs/a>b"],
+    ["a raw {", "a{b", "#/$defs/a{b"],
+    ["a raw }", "a}b", "#/$defs/a}b"],
+    ["a raw [", "a[b", "#/$defs/a[b"],
+    ["a raw ]", "a]b", "#/$defs/a]b"],
+    ["a raw backslash", "a\\b", "#/$defs/a\\b"],
+    ["a raw ^", "a^b", "#/$defs/a^b"],
+    ["a raw backtick", "a`b", "#/$defs/a`b"],
+    ["a raw |", "a|b", "#/$defs/a|b"],
+    ["a second #", "a#b", "#/$defs/a#b"],
+    ["a raw non-ASCII character", "é", "#/$defs/é"],
+    ["a raw astral character", "\u{1f600}", "#/$defs/\u{1f600}"],
+    ["a raw tab", "a\tb", "#/$defs/a\tb"],
+    ["a raw newline", "a\nb", "#/$defs/a\nb"],
+    ["a raw DEL", "a\x7fb", "#/$defs/a\x7fb"],
+  ] as const) {
+    it(`refuses ${label}`, () => refusedAt(withDef(name, ref), "/items/$ref"));
+  }
+
+  for (const [label, name, ref] of [
+    ["%20", "a b", "#/$defs/a%20b"],
+    ["%22", 'a"b', "#/$defs/a%22b"],
+    ["%3C", "a<b", "#/$defs/a%3Cb"],
+    ["%7B", "a{b", "#/$defs/a%7Bb"],
+    ["%5C", "a\\b", "#/$defs/a%5Cb"],
+    ["%23", "a#b", "#/$defs/a%23b"],
+    ["%C3%A9", "é", "#/$defs/%C3%A9"],
+    ["%c3%a9 in lower case", "é", "#/$defs/%c3%a9"],
+    ["%F0%9F%98%80", "\u{1f600}", "#/$defs/%F0%9F%98%80"],
+    ["%7E1 for a name holding /", "a/b", "#/$defs/a%7E1b"],
+    ["%7e0 for a name holding ~", "a~b", "#/$defs/a%7e0b"],
+    ["%25 for a name holding %", "a%b", "#/$defs/a%25b"],
+    ["%252F for a name holding the text %2F", "a%2Fb", "#/$defs/a%252Fb"],
+  ] as const) {
+    it(`decodes ${label} and resolves`, () => accepted(withDef(name, ref)));
+  }
+
+  it("allows the raw sub-delims, :, @ and ? that the fragment rule names", () => {
+    const name = "a!$&'()*+,;=:@?-._b";
+    accepted(withDef(name, "#/$defs/" + name));
+  });
+
+  it("refuses a % followed by one hex digit, and bytes that are not UTF-8", () => {
+    refusedAt(withDef("a%", "#/$defs/a%"), "/items/$ref");
+    refusedAt(withDef("a%4", "#/$defs/a%4"), "/items/$ref");
+    refusedAt(withDef("\u{fffd}", "#/$defs/%C3"), "/items/$ref");
+  });
+});
+
+describe("readVerbSchema refuses %2F in a $ref, so / in a name is written ~1", () => {
+  // The target is reachable only if the encoded / were split as a separator, so only the %2F rule refuses.
+  const doc = (ref: string) =>
+    JSON.stringify({ $defs: { a: { properties: { b: {} } } }, items: { $ref: ref } });
+  for (const ref of [
+    "#/$defs/a%2Fproperties/b",
+    "#/$defs/a%2fproperties/b",
+    "#/$defs/a%2Fproperties%2Fb",
+  ]) {
+    it(`refuses ${ref}`, () => refusedAt(doc(ref), "/items/$ref"));
+  }
+  it("addresses a name holding / with ~1", () => {
+    accepted(
+      JSON.stringify({
+        $defs: { "a/b": { properties: { c: {} } } },
+        items: { $ref: "#/$defs/a~1b/properties/c" },
+      }),
+    );
+  });
+});
+
+// The draft's floor: a server MUST NOT refuse, under its size or depth bound, a schema of at most 4096 bytes
+// percent-encoded that nests at most 32 levels.
+describe("the draft's floor", () => {
+  const encoded = (s: string) => encodeURIComponent(s).length;
+  it("reads a 32-level schema of exactly 4096 percent-encoded bytes", () => {
+    const build = (pad: number) => {
+      let v: unknown = { description: "a".repeat(pad) };
+      for (let i = 1; i < 32; i++) v = { not: v };
+      return JSON.stringify(v);
+    };
+    let pad = 0;
+    while (encoded(build(pad + 1)) <= 4096) pad++;
+    const text = build(pad);
+    assert.equal(encoded(text), 4096);
+    accepted(text);
+  });
+  it("reads a 32-level schema of arrays and objects within 4096 encoded bytes", () => {
+    let v: unknown = { default: [] }; // level 2
+    for (let i = 0; i < 15; i++) v = { allOf: [v] }; // two levels each: 32 in all
+    const text = JSON.stringify(v);
+    assert.ok(encoded(text) <= 4096, "the schema is within the floor's encoded size");
+    accepted(text);
+  });
+  it("the bounds are at or above the floor", () => {
+    assert.ok(MAX_SCHEMA_BYTES >= 4096);
+    assert.ok(MAX_SCHEMA_DEPTH >= 32);
+  });
+});
+
 describe("readVerbSchema refuses a $ref that is not a subschema of the document", () => {
   const refDoc = (ref: unknown) =>
     JSON.stringify({
       "x-foo": {},
       enum: [{}],
       default: {},
-      definitions: { X: {} },
       examples: [{}],
       allOf: [{}],
       properties: { a: { description: "d" } },
@@ -322,7 +560,7 @@ describe("readVerbSchema refuses a $ref that is not a subschema of the document"
     "#/x-foo",
     "#/enum/0",
     "#/default",
-    "#/definitions/X",
+    "#/definitions/X", // definitions is not a keyword this profile resolves through
     "#/properties",
     "#/examples/0",
     "#/allOf/00",

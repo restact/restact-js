@@ -141,6 +141,21 @@ describe("POST /v1/modules: input_schema and output_schema", () => {
     '{"$dynamicAnchor":"a"}',
     '{"$dynamicRef":"#a"}',
     '{"$vocabulary":{}}',
+    // the approved draft's rules (restact/restact-js#580): identifiers hidden in other members, earlier-draft
+    // keywords, the $ref character and %2F rules. Each document would be accepted without that one rule.
+    '{"x-foo":{"$id":"urn:x"}}',
+    '{"x-foo":[[{"$anchor":"a"}]]}',
+    '{"x-foo":{"enum":[{"$dynamicAnchor":"a"}]}}',
+    '{"definitions":{}}',
+    '{"dependencies":{}}',
+    '{"properties":{"a":{"additionalItems":false}}}',
+    '{"id":"x"}',
+    '{"$recursiveAnchor":true}',
+    '{"$recursiveRef":"#"}',
+    '{"$defs":{"a b":{}},"items":{"$ref":"#/$defs/a b"}}',
+    '{"$defs":{"é":{}},"items":{"$ref":"#/$defs/é"}}',
+    '{"$defs":{"a":{"properties":{"b":{}}}},"items":{"$ref":"#/$defs/a%2Fproperties/b"}}',
+    '{"$defs":{"a":{"properties":{"b":{}}}},"items":{"$ref":"#/$defs/a%2fproperties/b"}}',
   ]) {
     it(`refuses input_schema ${text}`, async () => {
       const r = rig();
@@ -151,6 +166,28 @@ describe("POST /v1/modules: input_schema and output_schema", () => {
       );
     });
   }
+  // I-JSON reading: a number beyond the safe integers is its nearest binary64, not a refusal.
+  it("accepts large numbers and reflects them as binary64 in the record, discovery and meta", async () => {
+    const r = rig();
+    const text =
+      '{"maximum":9007199254740993,"minimum":-12345678901234567890,"default":{"n":1e300}}';
+    const res = await deploy(r, ROUTE, { as: "alice", query: one("input_schema", text) });
+    assert.equal(res.status, 201, await res.clone().text());
+    await assertReflected(r, "inputSchema", JSON.parse(text), await res.json());
+  });
+
+  it("still refuses a number outside binary64, a repeated member name and an unpaired surrogate", async () => {
+    const BS = String.fromCharCode(92);
+    for (const text of ['{"maximum":1e400}', '{"a":1,"a":2}', `{"description":"${BS}ud800"}`]) {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query: one("input_schema", text) }),
+        "input_schema",
+      );
+    }
+  });
+
   it("refuses output_schema 5", async () => {
     const r = rig();
     await refused(
@@ -193,6 +230,34 @@ describe("POST /v1/modules: input_schema and output_schema", () => {
       await deploy(over, ROUTE, { as: "alice", query: one("input_schema", pad(8193)) }),
       "input_schema",
     );
+  });
+
+  // The draft's floor: a request target of at most 8000 bytes whose schemas are at most 4096 bytes as sent and
+  // 32 levels deep must not be refused under any bound or limit on the target.
+  it("takes a 4096-byte encoded, 32-level input_schema and a 3500-byte encoded output_schema", async () => {
+    const sized = (target: number) => {
+      const build = (pad: number) => {
+        let v: unknown = { description: "a".repeat(pad) };
+        for (let i = 1; i < 32; i++) v = { not: v };
+        return JSON.stringify(v);
+      };
+      let pad = 0;
+      while (enc(build(pad + 1)).length <= target) pad++;
+      assert.equal(enc(build(pad)).length, target);
+      return build(pad);
+    };
+    const input = sized(4096);
+    const output = sized(3500);
+    const r = rig();
+    const q = `${one("input_schema", input)}&${one("output_schema", output)}`;
+    const res = await deploy(r, ROUTE, { as: "alice", query: q });
+    assert.ok(
+      ROUTE.length + q.length < 8000,
+      "the request target is within the draft's 8000 bytes",
+    );
+    assert.equal(res.status, 201, await res.clone().text());
+    await assertReflected(r, "inputSchema", JSON.parse(input));
+    await assertReflected(r, "outputSchema", JSON.parse(output));
   });
 
   it("refuses a repeated input_schema and one that is not UTF-8", async () => {

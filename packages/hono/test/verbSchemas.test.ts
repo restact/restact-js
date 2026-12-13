@@ -48,4 +48,91 @@ describe("verb schemas over HTTP through Hono", () => {
       await s.close();
     }
   });
+
+  // The approved draft's refusals and large-number reading, through the real HTTP path and Hono.
+  async function deployWith(origin: string, route: string, query: string) {
+    await anchored(origin, route);
+    return fetch(
+      `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=function&${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "text/javascript" },
+        body: "export default () => 1",
+      },
+    );
+  }
+
+  it("refuses an identifier hidden in an unknown keyword, an earlier-draft keyword and a %2F in a $ref with 400", async () => {
+    const r = rig();
+    const s = await listen(r.app);
+    try {
+      let n = 0;
+      for (const text of [
+        '{"x-foo":{"$id":"urn:x"}}',
+        '{"definitions":{}}',
+        '{"$defs":{"a":{"properties":{"b":{}}}},"items":{"$ref":"#/$defs/a%2Fproperties/b"}}',
+        '{"$defs":{"a b":{}},"items":{"$ref":"#/$defs/a b"}}',
+      ]) {
+        const res = await deployWith(
+          s.origin,
+          `library:refused${n++}`,
+          `input_schema=${encodeURIComponent(text)}`,
+        );
+        assert.equal(res.status, 400, `${text}: ${await res.clone().text()}`);
+        assert.equal(
+          ((await res.json()) as { type?: string }).type?.endsWith("invalid-input"),
+          true,
+        );
+      }
+      assert.ok(r.fetched.length > 0, "core.fetch was reached");
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("accepts a 32-level schema within 4096 encoded bytes and reads it back", async () => {
+    const r = rig();
+    const s = await listen(r.app);
+    try {
+      let deep: unknown = { description: "a".repeat(3000) };
+      for (let i = 1; i < 32; i++) deep = { not: deep };
+      const encoded = encodeURIComponent(JSON.stringify(deep));
+      assert.ok(encoded.length <= 4096, `the schema is ${encoded.length} bytes encoded`);
+      const route = "library:floor";
+      const dep = await deployWith(s.origin, route, `input_schema=${encoded}`);
+      assert.equal(dep.status, 201, await dep.clone().text());
+      const meta = (await (await fetch(`${s.origin}${BASE}/v1/${route}/meta`)).json()) as Record<
+        string,
+        unknown
+      >;
+      const m = (meta.verb ?? meta) as Record<string, unknown>;
+      assert.deepEqual(m.inputSchema, deep);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("accepts a large integer in a schema and reads it back as its binary64 value", async () => {
+    const r = rig();
+    const s = await listen(r.app);
+    try {
+      const text = '{"maximum":9007199254740993}';
+      const dep = await deployWith(
+        s.origin,
+        "library:big",
+        `input_schema=${encodeURIComponent(text)}`,
+      );
+      assert.equal(dep.status, 201, await dep.clone().text());
+      const meta = (await (await fetch(`${s.origin}${BASE}/v1/library:big/meta`)).json()) as Record<
+        string,
+        unknown
+      >;
+      assert.deepEqual(
+        ((meta.verb ?? meta) as Record<string, unknown>).inputSchema,
+        JSON.parse(text),
+      );
+    } finally {
+      await s.close();
+    }
+  });
 });

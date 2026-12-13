@@ -803,7 +803,16 @@ reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. On 
 advancing clock the option leaves them at the second.
 
 Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
-with a `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
+with a `start-failed` event classified `wire-mismatch`.
+
+An executor slot whose children end by rejecting (a CPU end, a memory end or a child that threw) four times in 60 s
+backs off for 1 s, then 2, 4, 8, 16 and 30 s on later trips; the ladder resets after a quiet minute. The slot refuses
+new work `unavailable` (nothing ran) and the front tries the tenant's other slots, emitting a `start-failed` event
+classified `kill-rate` for each slot it skips. When every slot is backing off, the call answers `unavailable` and no
+call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
+[ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
+
+A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
 
 What refuses a wrong setup:
@@ -814,6 +823,7 @@ What refuses a wrong setup:
 | A variable, secret or other binding on the executor        | the constructor throws; the front answers `unavailable` with a `start-failed` event    |
 | A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
 | Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
+| Children of one slot end by rejecting four times in 60 s   | the slot answers `unavailable` for 1 to 30 s; `start-failed` is `kill-rate`            |
 | Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
 | `externallyContained` without a `tenantKey` of 32 bytes    | `TypeError` from `createWorkerdDriver` naming `tenantKey`                              |
 | `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |

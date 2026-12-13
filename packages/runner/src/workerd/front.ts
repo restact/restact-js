@@ -24,7 +24,7 @@ import {
   type FrameBridge,
   type FrameKind,
 } from "./bridge.ts";
-import { type BudgetStub, createLedger, type Hold, type Ledger, type Refusal } from "./budget.ts";
+import { type BudgetStub, createLedger, type Hold, type Ledger } from "./budget.ts";
 import { clockFrozen } from "./probe.ts";
 import {
   ANON,
@@ -143,7 +143,7 @@ const NEITHER =
 const BOTH =
   "createWorkerdDriver: set externallyContained or uncontained, not both: on Cloudflare's hosted platform drop uncontained; for trusted code drop externallyContained.";
 const NO_BUDGET =
-  "createWorkerdDriver: set budget: { childSecondsPerDay } to cap a day's child time, or budget: false to run without the breaker.";
+  "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
 
 const BUDGET_NAME = "restact-budget";
 const BUDGET_WIRE_FIX = "deploy the front script whole, from one @restact/runner version";
@@ -170,7 +170,7 @@ const failedAfter = (message: string, retryAfterMs: number): Outcome<never> => {
   const o = failed("unavailable", message);
   return { ok: false, error: { ...o.error, retryAfterMs: Math.ceil(retryAfterMs) } };
 };
-const budgetText = (reason: Refusal["reason"] | string): string =>
+const budgetText = (reason: string): string =>
   reason === "budget-spent" ? BUDGET_SPENT : BUDGET_UNCHECKED;
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -313,7 +313,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       childSecondsPerDay > MAX_FIGURE_SECONDS
     )
       throw new TypeError(
-        "createWorkerdDriver: budget.childSecondsPerDay (childSecondsPerDay) must be a positive integer up to 2147483647",
+        "createWorkerdDriver: budget.childSecondsPerDay must be a positive integer up to 2147483647",
       );
     if (
       typeof namespace !== "object" ||

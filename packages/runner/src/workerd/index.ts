@@ -3,6 +3,7 @@
 
 export { defineBudget } from "./budget-object.ts";
 export type {
+  BudgetNamespace,
   ExecutorNamespace,
   WorkerdDriver,
   WorkerdDriverOptions,

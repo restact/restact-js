@@ -12,6 +12,10 @@ export type Mount = (core: Core) => Promise<{ origin: string; close(): Promise<v
 type Obj = Record<string, ((...a: unknown[]) => unknown) | undefined>;
 type Idn = Record<string, (() => unknown) | undefined>;
 const OWNER_ONLY = "this verb runs as its owner; only its owner may replace it";
+const CODE_DETAIL =
+  "a delegated credential may not replace the code of a verb that runs as its owner";
+const POLICY_DETAIL =
+  "a delegated credential may not change the policy of a verb that runs as its owner";
 
 function runner(seen: { reached: number }) {
   const s = stubRunner((c: StubCall) => {
@@ -48,7 +52,7 @@ async function start(t: TestContext, mount: Mount, runsAsOwner: boolean) {
     ...(runsAsOwner ? { runsAsOwner: true } : {}),
     principal: {
       configured: true,
-      identityFields: ["authorization", "x-as"],
+      identityFields: ["authorization", "x-as", "x-act"],
       challenge: 'Bearer realm="restact"',
       authenticate: (req) => {
         const as = req.headers.get("x-as");
@@ -57,7 +61,8 @@ async function start(t: TestContext, mount: Mount, runsAsOwner: boolean) {
           roles: [],
           groups: [],
           scopes: [],
-          claims: new Map(),
+          // An act claim is what makes a credential delegated (no full-authority mark).
+          claims: new Map(req.headers.get("x-act") === null ? [] : [["act", '{"sub":"svc"}']]),
         };
         return Promise.resolve({ principal });
       },
@@ -163,6 +168,51 @@ export function runsAsSuite(label: string, mount: Mount) {
       assert.equal(bad.status, 400);
       const b = (await bad.json()) as { errors?: { source?: { parameter?: string } }[] };
       assert.equal(b.errors?.[0]?.source?.parameter, "runs_as");
+    });
+
+    it("the owner's delegated credential is 403 delegation-bound on :code and :policy, and bob's call still writes", async (t) => {
+      const s = await start(t, mount, true);
+      assert.equal((await s.deploy("alice", "a/b:w", "write", "runs_as=owner")).status, 201);
+      const code = await s.send("alice", "PUT", "/a/b:w/code", {
+        headers: { "content-type": "text/javascript", "x-act": "svc" },
+        body: "who",
+      });
+      assert.equal(code.status, 403, await code.clone().text());
+      const cb = (await code.json()) as { restact_code?: string; detail?: string };
+      assert.equal(cb.restact_code, "delegation-bound");
+      assert.equal(cb.detail, CODE_DETAIL);
+      const pol = await s.send("alice", "PUT", "/a/b:w/policy", {
+        headers: { "content-type": "application/json", "x-act": "svc" },
+        body: JSON.stringify({ execute: ["owner"] }),
+      });
+      assert.equal(pol.status, 403, await pol.clone().text());
+      const pb = (await pol.json()) as { restact_code?: string; detail?: string };
+      assert.equal(pb.restact_code, "delegation-bound");
+      assert.equal(pb.detail, POLICY_DETAIL);
+      // The stored code is still "write": bob's call sets the property, it does not answer a subject.
+      const run = await s.send("bob", "POST", "/a/b:w", { body: "x" });
+      assert.equal(run.status, 200, await run.clone().text());
+      assert.equal(await run.text(), "done");
+      assert.equal((await s.stored()).n, "hi");
+    });
+
+    it("a delegated deploy of runs_as=owner is 403 delegation-bound over HTTP, and nothing is stored", async (t) => {
+      const s = await start(t, mount, true);
+      const res = await s.send(
+        "alice",
+        "POST",
+        "/modules?verb=a%2Fb%3Aw&kind=action&runs_as=owner",
+        {
+          headers: { "content-type": "text/javascript", "x-act": "svc" },
+          body: "write",
+        },
+      );
+      assert.equal(res.status, 403, await res.clone().text());
+      assert.equal(
+        ((await res.json()) as { restact_code?: string }).restact_code,
+        "delegation-bound",
+      );
+      assert.equal((await s.send("alice", "POST", "/a/b:w", { body: "x" })).status, 404);
     });
 
     it("with the option off, runs_as is 400 and discovery has no token", async (t) => {

@@ -102,12 +102,12 @@ describe("who may opt in", () => {
     const r = raRig({ configured: false });
     assert.equal((await dep(r, undefined, "runs_as=caller")).status, 201);
   });
-  it("a principal from provider output with an act claim is 403 forbidden, and nothing is deployed", async () => {
+  it("a principal from provider output with an act claim is 403 delegation-bound, and nothing is deployed", async () => {
     // An act-carrying credential holds less than its subject's authority; the opt-in would lend all of it.
     const r = raRig();
     const delegated = { sub: "alice", claims: { act: '{"sub":"svc"}' } };
     const res = await dep(r, delegated, "runs_as=owner");
-    await assertProblem(res, 403, "forbidden");
+    await assertProblem(res, 403, "delegation-bound");
     assert.equal(await declsOf(r), undefined);
   });
   it("the control: the same subject without act opts in", async () => {

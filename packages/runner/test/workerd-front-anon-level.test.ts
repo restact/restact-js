@@ -12,6 +12,7 @@ import {
   opts,
   SRC,
   TENANT,
+  withTree,
 } from "./workerd-front-helpers.ts";
 
 // The real clock advances during the probe, so this process is the advanced-clock case (local workerd, wrangler dev, Node).
@@ -52,12 +53,14 @@ test("the probe is read once per isolate: a second driver does not move the leve
   const d = mock.method(Date, "now", () => 1_700_000_000_000);
   try {
     const fake = fakeNamespace();
-    const driver = create({
-      executor: fake.ns,
-      RpcTarget: FakeRpcTarget,
-      uncontained: true,
-      budget: false,
-    });
+    const driver = withTree(
+      create({
+        executor: fake.ns,
+        RpcTarget: FakeRpcTarget,
+        uncontained: true,
+        budget: false,
+      }),
+    );
     assert.equal((await driver.invoke(SRC, IN, opts())).ok, true);
     const first = fake.ops("tryAdmit")[0];
     assert.ok(first, "no tryAdmit reached the namespace");

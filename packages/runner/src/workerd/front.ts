@@ -551,6 +551,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     return bridge.outcome;
   }
 
+  // The core passes a tree on every call, so a missing one is a host that bypassed it; a composed frame admitted as a
+  // new root could deadlock past the slot count or put an identified caller in the anonymous bucket.
+  const TREE_REQUIRED = "tree is required: pass { token, tenant?, nested? }";
   const bad = (m: string) => Promise.resolve(failed("host-error", m));
   const gone_ = () => Promise.resolve(failed("unavailable", "the driver is closed"));
 
@@ -581,6 +584,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (badOpts) return badOpts;
       const tree = parseTree(treeIn);
       if (tree === null) return bad("tree must be { token, tenant?, nested? }");
+      if (tree === undefined) return bad(TREE_REQUIRED);
       const early = common(signal, correlationId);
       if (early) return early;
       let frame: Uint8Array;
@@ -671,6 +675,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (badOpts) return badOpts;
         const tree = parseTree(treeIn);
         if (tree === null) return bad("tree must be { token, tenant?, nested? }");
+        if (tree === undefined) return bad(TREE_REQUIRED);
         const early = common(signal, correlationId);
         if (early) return early;
         if (!isU8(artifact)) return bad("the artifact must be a Uint8Array");

@@ -287,13 +287,42 @@ export async function isSettled(p: Promise<unknown>, ms = 30): Promise<boolean> 
   return (await Promise.race([p, sleep(ms).then(() => none)])) !== none;
 }
 
+// The front refuses an invoke with no tree, so a test that is not about trees reaches the front through this wrapper:
+// it adds a fresh root token to an invoke whose options name no `tree` member. A test that sets `tree` (even to
+// undefined) is passed through as it is. validate and compile keep their optional tree and are not touched.
+export function withTree(d: Driver): Driver {
+  const add = (o: unknown) =>
+    typeof o === "object" && o !== null && !("tree" in o)
+      ? { ...o, tree: { token: crypto.randomUUID() } }
+      : o;
+  const bound = <T extends object>(t: T, k: string | symbol) => {
+    const v = Reflect.get(t, k);
+    return typeof v === "function" ? v.bind(t) : v;
+  };
+  const wasm = new Proxy(d.wasmVerbs, {
+    get: (t, k) =>
+      k === "invoke"
+        ? (a: Uint8Array, i: Uint8Array, o: never) => t.invoke(a, i, add(o) as never)
+        : bound(t, k),
+  });
+  return new Proxy(d, {
+    get: (t, k) =>
+      k === "invoke"
+        ? (s: string, i: Uint8Array, o: never) => t.invoke(s, i, add(o) as never)
+        : k === "wasmVerbs"
+          ? wasm
+          : bound(t, k),
+  });
+}
+
 export type Rig = Awaited<ReturnType<typeof mk>>;
 // A driver over a fake namespace, with the options a trusted test host sets. `extra` may override any of them.
+// `driver` adds a tree to each invoke (see withTree); `raw` is the front as it is.
 export async function mk(b: Behaviour = {}, extra: Record<string, unknown> = {}) {
   const create = await loadFront();
   const fake = fakeNamespace(b);
   const events: Ev[] = [];
-  const driver = create({
+  const raw = create({
     executor: fake.ns,
     RpcTarget: FakeRpcTarget,
     uncontained: true,
@@ -305,7 +334,7 @@ export async function mk(b: Behaviour = {}, extra: Record<string, unknown> = {})
       : {}),
     ...extra,
   });
-  return { driver, fake, events, create };
+  return { driver: withTree(raw), raw, fake, events, create };
 }
 
 export const isErr = (o: Outcome<unknown>, code: string): boolean =>

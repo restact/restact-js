@@ -309,6 +309,11 @@ export type VerbRunner = {
   // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
+  // True when `preempts` holds but the deadline cannot end a wasm loop: the core then holds a frame's fuel to the
+  // verb's own wall, as for a runner that cannot preempt (ADR 0015 section 5).
+  readonly fuelClamp?: boolean;
+  // Why a driver holds back `preempts`; the refusal appends it (ADR 0019).
+  readonly preemptsReason?: string;
   // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
   readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.

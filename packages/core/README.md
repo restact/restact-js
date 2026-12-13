@@ -234,6 +234,16 @@ present (any other value is a `TypeError`), and it is accepted and ignored with 
 else: composition and discovery read `preempts`, not this option. An accepted opt-in logs nothing. The option does not
 isolate tenants or authorize deployment. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
+### The clamp and the refusal
+
+A runner may report `fuelClamp: true`, for a driver that preempts but cannot end a wasm loop at the deadline, and
+`preemptsReason`, a string saying why it does not report `preempts: true`. With `fuelClamp: true`, or when the runner
+does not preempt, a wasm frame's fuel is held to the smaller of its record's value and 100,000,000 per second of the
+verb's own wall limit. The core reads `fuelClamp` once, at construction, and a value that is not a boolean is a
+`TypeError`. The refusal in [Trusted verbs](#trusted-verbs) ends with "The runner says: <reason>." when there is one,
+cut to 300 characters with each character outside printable ASCII shown as `?`. See
+[ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
+
 ## Grant ceiling
 
 The host can keep every verb from composing or from reaching objects. This core is on the Node pool and no verb may

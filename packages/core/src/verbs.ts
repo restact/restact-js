@@ -137,6 +137,8 @@ export type VerbsCtx = ObjectsCtx & {
   admission?: AdmissionCtx;
   // True when a principal provider is configured, so driver calls carry a caller tree; independent of `admission`.
   keyed?: boolean;
+  // Read once at construction: a frame's fuel is held to the verb's wall (see `wasmLimits`).
+  fuelClamped: boolean;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;

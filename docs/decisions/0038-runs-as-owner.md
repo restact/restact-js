@@ -7,6 +7,8 @@ restact-js builds to that text; the spec changes are restact/restact#263 (S1) an
 Amended 2026-12-06, for #503: section 3, the run-time check also requires `codeBy` to be the owner (Nathan Byrd).
 Amended 2026-12-07, for #503: section 2, a delegated credential is refused on every write that would leave code or
 policy running as the owner (Nathan Byrd).
+Amended 2026-12-12, for #503: section 6, below a switch a composed verb runs only code its own owner wrote with full
+authority (Nathan Byrd).
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
@@ -230,6 +232,27 @@ own chain (ADR 0040 section 12), and a frame below it that runs as its owner is 
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as
 its owner.
+
+Amended 2026-12-12, for #503 (Nathan Byrd): below a switch, a composed verb runs only code its own owner wrote with
+full authority. A frame runs with lent authority when it switched to its owner or any ancestor did. A composed child
+in such a frame that does not run as its owner itself is checked before it runs, after its `execute`:
+
+- its record's `codeBy` absent or not its `owner`: `503` `unavailable` with the detail "a composed verb's code was
+  not written by its owner, so it cannot run with lent authority now";
+- its current code written by a delegated credential: `403` `delegation-bound` with the detail "a composed verb's
+  code was written by a delegated credential, so it cannot run with lent authority; its owner saving it again ends
+  this".
+
+Nothing of the child runs and the parent sees the refusal as the call's error, which it can catch. Every code write
+records whether its principal was delegated, beside `codeBy` (ADR 0034), in the same store write; a code write by a
+full-authority principal clears the mark. A child owned by another principal, such as a shared library verb, runs as
+before when its owner wrote its code. Section 3's check covers the switched verb itself; this one covers what it
+composes.
+
+Why: section 2 lets a `write` grantee replace a verb that runs as its caller, and the 2026-12-07 amendment lets a
+delegated credential do so. Without this check either could replace a child that an owner-run verb composes and have
+that code run with the owner's authority whenever anyone calls the parent. restactd marks only writes that leave the
+written verb running as its owner, so the same path is open there (restact/restactd#2137).
 
 ### 7. Write scope
 

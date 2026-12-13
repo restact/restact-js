@@ -420,6 +420,43 @@ describe("a webhook run's tree follows the principal it runs as: the anonymous b
   });
 });
 
+// An authenticated sender's delivery is verified by its signature and then runs as anonymous, or as the owner once an
+// owner-run verb switches (ADR 0038 section 8). Either way the sender's tenant never carries the run.
+describe("a webhook delivery from an authenticated sender to an owner-run verb", () => {
+  it("the run carries tenant anon, neither the sender's nor the owner's", async () => {
+    const r = whRig({ runsAsOwner: true });
+    await putRef(r);
+    const gated = await dep(r, { over: { verify: "github", runs_as: "owner" } });
+    assert.equal(gated.status, 201, await gated.clone().text());
+    // The verb is owner-run, so a later switch to the owner has something to switch.
+    assert.equal((await r.innerVerbs.get("a/b", "v"))?.declarations.runsAs, "owner");
+    const own = await deploy(r, "c/d:v", { as: "alice", src: prog(["out", "ok"]) });
+    assert.equal(own.status, 201, await own.clone().text());
+    r.runner.calls.length = 0;
+    // The tenants the two named principals would have, read from their own calls.
+    for (const who of ["alice", "bob"]) {
+      assert.equal((await r.call("POST", "/c/d:v", { as: who, body: "x" })).status, 200);
+    }
+    const [alice, bob] = r.runner.calls.map((c) => needTree(treeOf(c.opts), "a named call"));
+    r.runner.calls.length = 0;
+    const res = await r.call("POST", PATH, {
+      as: "bob",
+      body: BODY,
+      headers: {
+        "content-type": "application/octet-stream",
+        ...signed("github", KEY, BODY, { t: Math.floor(Date.now() / 1000), id: "msg_tree_auth" }),
+      },
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.runner.calls.length, 1, "the verified delivery ran once");
+    const t = needTree(treeOf(r.runner.calls[0]?.opts), "the webhook run");
+    assert.equal(t.tenant, "anon");
+    assert.notEqual(t.tenant, bob?.tenant, "the sender's tenant does not carry the run");
+    assert.notEqual(t.tenant, alice?.tenant, "the owner's tenant does not carry the run");
+    assert.equal(t.nested, undefined);
+  });
+});
+
 describe("a run as the owner keeps the requester's tenant", () => {
   it("bob's call of alice's owner-run verb carries bob's tenant, as his own call does, never alice's", async () => {
     const r = treeRig({ runsAsOwner: true });

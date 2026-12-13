@@ -1054,7 +1054,14 @@ restactd publishes hand-written types for the globals the runner installs in a v
 
 ```json
 {
-  "compilerOptions": { "lib": ["ES2023"], "types": [], "allowJs": true, "checkJs": true, "noEmit": true, "strict": true },
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": [],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true
+  },
   "include": ["restact.d.ts", "verbs/*.js"]
 }
 ```

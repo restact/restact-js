@@ -1,14 +1,15 @@
 # 0041. Verb input and output schemas
 
-Status: Accepted, 2026-12-06, for #545. Nathan Byrd ruled Q1 to Q5 under "Rulings" as recommended. The draft's open
-points are stackumi/restact#265.
+Status: Accepted, 2026-12-06, for #545. Nathan Byrd ruled Q1 to Q5 under "Rulings" as recommended. Amended 2026-12-12,
+per restact/restact#282 (which closed restact/restact#265), for #580: the approved draft settles Q1, and sections 2 to 5
+follow its rules.
 
-References: #545. "§x" is a section of draft-byrd-restact-protocol-00 at stackumi/restact 1caf594: §deployment
-"Unrecognized parameters" (l.1123-1134), "Description" (l.1150-1161) and "Input and output schemas (OPTIONAL, feature
-`verb-schemas`)" (l.1163-1195); §representations "Native representation" (l.915-925); §verb-properties (l.823);
-§discovery (l.2205-2287). "M l." is draft-byrd-restact-mcp-00: "Tools" (l.137-155) and "Security Considerations"
+References: #545 and #580. "§x" is a section of draft-byrd-restact-protocol-00 at restact/restact ca5e19d: §deployment
+"Unrecognized parameters" (l.1130), "Description" (l.1157) and "Input and output schemas (OPTIONAL, feature
+`verb-schemas`)" (l.1170-1251); §representations "Native representation" (l.915); §verb-properties (l.823);
+§discovery (l.2285). "M l." is draft-byrd-restact-mcp-00: "Tools" (l.137-155) and "Security Considerations"
 (l.208-221). The `verb-schemas` row of `registries/feature-tokens.md`. JSON Schema draft 2020-12 Core and Validation;
-RFC 6901, RFC 7493, RFC 8259. restactd's ADR-0137 is a reference for comparison, not a source of requirements.
+RFC 3986 section 3.5, RFC 6901, RFC 7493, RFC 8259. restactd's ADR-0137 is a reference for comparison, not a source of requirements.
 
 ## Context
 
@@ -19,11 +20,18 @@ that advertises `verb-schemas`:
 
 - accepts them as the `input_schema` and `output_schema` query parameters of `POST /v1/modules`, each the schema's
   JSON text, an empty value declaring none;
-- refuses the deployment with `400` `invalid-input`, deploying nothing, when a value is not JSON; is neither an object
-  nor a boolean; carries `$schema` other than at its root, or with a value other than
-  `https://json-schema.org/draft/2020-12/schema`; contains `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef` or
-  `$vocabulary`; or contains a `$ref` that is not `#` or a JSON Pointer fragment resolving within the document to a
-  subschema, never to a value under an unknown keyword or a data keyword;
+- refuses the deployment with `400` `invalid-input`, deploying nothing, when a value is not JSON, repeats a member
+  name within an object, holds an unpaired surrogate or holds a number outside binary64 (the I-JSON rules of RFC 7493);
+  is neither an object nor a boolean at a schema position; carries `$schema` other than at its root, or with a value
+  other than `https://json-schema.org/draft/2020-12/schema`; carries `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`
+  or `$vocabulary`; carries `definitions`, `dependencies`, `additionalItems`, `id`, `$recursiveAnchor` or
+  `$recursiveRef`, which earlier drafts define; has a member that is neither a schema keyword nor a data keyword and
+  holds, at any depth within objects and arrays, an object with a member named `$id`, `$anchor` or `$dynamicAnchor` (the
+  identifier rule); or carries a `$ref` that is not `#` or `#/` followed by RFC 3986 fragment characters with no `%2F`,
+  or whose percent-decoded JSON Pointer does not resolve within the document to a schema position;
+- MUST NOT refuse under its own size or nesting bound, under a limit on the request target, or for a noncharacter or
+  U+0000 a deployment whose request target is at most 8000 bytes when each schema value is at most 4096 bytes as sent
+  (percent-encoded) and nests at most 32 levels, the root counted as level 1 (the floor of section 5);
 - SHOULD refuse a schema invalid against the 2020-12 meta-schema, MAY bound a schema's size and nesting depth
   (refusing, never altering), and MAY refuse a cycle of `$ref` references that never applies another keyword to a
   different instance location;
@@ -47,8 +55,8 @@ What restact-js has, which bounds the design:
 - `memoryStore()` clones records with `structuredClone`. `@restact/store-sql` keeps `declarations` as JSON text in a
   `TEXT` column, written with `JSON.stringify` and read with `JSON.parse`.
 - `json.ts` holds the core's JSON reader, `parseJson`: nesting at most 64 (`tooDeep`, a scan of the text with no
-  recursion), no member name repeated in one object, finite numbers, integers within ±(2^53−1), no lone surrogate. The
-  data plane reads object values with it (§representations), and `toToolResult` in `mcpResult.ts` re-reads every JSON
+  recursion), no member name repeated in one object, finite numbers, integers within ±(2^53−1) unless its `anyInteger` option lifts that bound, no lone
+  surrogate. The data plane reads object values with it (§representations), and `toToolResult` in `mcpResult.ts` re-reads every JSON
   tool result with it, `list_verbs` included, to build `structuredContent`.
 - A discovery entry holds a declaration four containers deep: the document, `verbs`, the entry, and `verb`.
 - ADR 0009 section 6 lists `verb-schemas` as not advertised, and five tests use it as their example of a token the core
@@ -77,9 +85,9 @@ The module's surface, illustrative only:
 // Illustrative sketch of the interface, not implementation code.
 export const MAX_SCHEMA_BYTES = 8192;
 export const MAX_SCHEMA_DEPTH = 60;
-export function readVerbSchema(text: string):
-  | { ok: true; value: Json }
-  | { ok: false; at: string; reason: string }; // at: the JSON Pointer of the offending node, "" for the document
+export function readVerbSchema(
+  text: string,
+): { ok: true; value: Json } | { ok: false; at: string; reason: string }; // at: the JSON Pointer of the offending node, "" for the document
 ```
 
 ### 2. Reading the value
@@ -91,17 +99,19 @@ deployment:
 2. Depth. At most `MAX_SCHEMA_DEPTH` (60) nested objects and arrays, the root counted (`{}` is depth 1), the values
    under data and unknown keywords included. `tooDeep` measures it over the text, with its limit as a parameter, so no
    parse and no recursion meets a deeper document.
-3. JSON. The value parses under the core's reader rules (`parseJson` with the same depth limit): JSON text (RFC 8259),
-   no member name repeated within one object, every number finite, every integer within ±(2^53−1), no lone surrogate
-   in a string or a member name. The reader builds the value from own members only, so a `__proto__` member is data
-   and never reaches a prototype.
+3. JSON. The value parses with `parseJson(text, MAX_SCHEMA_DEPTH, { anyInteger: true })`: JSON text (RFC 8259), no
+   member name repeated within one object, every number finite (a number outside binary64 reads as `Infinity` and is
+   refused), no lone surrogate in a string or a member name. A schema is read as I-JSON, where a number is its nearest
+   binary64, so an integer beyond ±(2^53−1) is accepted and `9007199254740993` is stored and reflected as
+   `9007199254740992`. `anyInteger` lifts the integer bound alone: the data plane's reader keeps it, and so does every
+   other caller of `parseJson`. The reader builds the value from own members only, so a `__proto__` member is data and
+   never reaches a prototype.
 4. Shape. The value is a JSON object, `true` or `false`.
 5. The profile walk (section 3).
 
-Steps 1 and 2 are the bounds §deployment allows. Step 3's rules beyond plain JSON are the ones the core already applies
-to every JSON value it accepts. RFC 8259 lets a parser fail on a repeated name (section 4) and limit the range and
-precision of numbers and the contents of strings (section 9), so a value this reader refuses is not JSON to this server
-(question Q1).
+Steps 1 and 2 are the bounds §deployment allows. Step 3 is the I-JSON rule §deployment makes a MUST: a repeated member
+name, an unpaired surrogate and a number outside binary64 are refused (Q1). §deployment also lets a server refuse a
+noncharacter or U+0000, and the core does neither.
 
 The stored value is the parsed value. What the walk checks is exactly what is stored and reflected, so the check and
 the reflection never read a value differently.
@@ -114,11 +124,11 @@ a plain object, so `constructor`, `toString` and `__proto__` are unknown keyword
 
 Schema positions, from the 2020-12 core, applicator, unevaluated and content vocabularies:
 
-| Form | Keywords | Its value |
-| --- | --- | --- |
-| one schema | `items`, `contains`, `additionalProperties`, `propertyNames`, `if`, `then`, `else`, `not`, `unevaluatedItems`, `unevaluatedProperties`, `contentSchema` | a schema |
-| schema map | `$defs`, `properties`, `patternProperties`, `dependentSchemas` | an object whose every member value is a schema |
-| schema array | `prefixItems`, `allOf`, `anyOf`, `oneOf` | a non-empty array of schemas |
+| Form         | Keywords                                                                                                                                                | Its value                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| one schema   | `items`, `contains`, `additionalProperties`, `propertyNames`, `if`, `then`, `else`, `not`, `unevaluatedItems`, `unevaluatedProperties`, `contentSchema` | a schema                                       |
+| schema map   | `$defs`, `properties`, `patternProperties`, `dependentSchemas`                                                                                          | an object whose every member value is a schema |
+| schema array | `prefixItems`, `allOf`, `anyOf`, `oneOf`                                                                                                                | a non-empty array of schemas                   |
 
 Each value in a schema position is walked as a schema. A member name inside a schema map is a name and never a
 keyword: `{"properties": {"$id": {}}}` declares a property named `$id`.
@@ -127,9 +137,28 @@ Refused as a keyword of any walked schema (§deployment MUST): `$id`, `$anchor`,
 `$vocabulary`, and `$schema` anywhere but the root. At the root, `$schema` must be the string
 `https://json-schema.org/draft/2020-12/schema`, compared exactly.
 
-`$ref` (§deployment MUST). The value is a string that is `#` or begins with `#/`. The fragment after `#` is
-percent-decoded as UTF-8: each `%` begins a two-hex-digit escape and the decoded bytes are UTF-8. It is then split on
-`/` into RFC 6901 tokens, in which every `~` is followed by `0` or `1`. Resolution starts at the root and takes one
+Also refused as a keyword of any walked schema, whatever its value (§deployment MUST), are the six that earlier drafts
+define: `definitions`, `dependencies`, `additionalItems`, `id`, `$recursiveAnchor` and `$recursiveRef`. A schema writes
+`$defs` for `definitions`, `dependentSchemas` or `dependentRequired` for `dependencies`, and `items` after `prefixItems`
+for `additionalItems`; `id` and the two recursive keywords have their successors refused above. The pointer in the
+refusal is the keyword's location.
+
+The identifier rule (§deployment MUST). Every member of a walked schema that is neither a schema keyword (the table
+above), a data keyword, `$ref`, `$schema` nor one of the refused names is scanned: its value may not be, or hold at any
+depth within objects and arrays, an object with a member named `$id`, `$anchor` or `$dynamicAnchor`, because a
+consumer that collects identifiers from every object it walks would record one the deployer chose. The scan visits each
+value once, without recursion, and the refusal's pointer names the identifier member itself
+(`/x-meta/inner/$id`), not the keyword that holds it. A data keyword's value is never scanned, so `{"const": {"$id": 1}}`
+is accepted, and a property named `$id` under `properties` is a name, not an identifier.
+
+`$ref` (§deployment MUST). The value is a string that is `#`, or `#/` followed by characters the `fragment` rule of
+RFC 3986 section 3.5 allows: letters, digits, `-._~`, the sub-delimiters `!$&'()*+,;=`, `:`, `@`, `/`, `?` and `%`
+followed by two hexadecimal digits. The rule is applied to the raw text before any decoding, so a space, a quotation
+mark, `<`, `>`, `\`, `^`, a backtick, a brace, `|`, a second `#`, a bracket or a non-ASCII character is refused and a
+name holding one is written percent-encoded. `%2F` in either case is refused, so a `/` inside a name is written `~1`
+(or `%7E1`) and no reader splits the pointer differently before and after decoding. The fragment after `#` is then
+percent-decoded as UTF-8 (`decodeURIComponent` refuses a `%` without two hexadecimal digits and bytes that are not
+UTF-8), and split on `/` into RFC 6901 tokens, in which every `~` is followed by `0` or `1`. Resolution starts at the root and takes one
 token at a time from a schema. A one-schema keyword moves to its value. A schema-map keyword takes the next token as a
 member name. A schema-array keyword takes the next token as an index: digits only, no leading zero, below the length.
 Every step reads own members only (`Object.hasOwn`), and every value it reaches must be a schema. The deployment is
@@ -147,18 +176,18 @@ the check is linear in the number of references. A cycle that passes through any
 The meta-schema check (§deployment SHOULD, question Q2). Every other keyword of the 2020-12 vocabularies is checked
 against the type its meta-schema gives it:
 
-| Keywords | Its value must be |
-| --- | --- |
-| `type` | one of `array`, `boolean`, `integer`, `null`, `number`, `object`, `string`, or a non-empty array of distinct names from that list |
-| `maxLength`, `minLength`, `maxItems`, `minItems`, `maxContains`, `minContains`, `maxProperties`, `minProperties` | an integer of at least 0 (`1.0` reads as `1`) |
-| `maximum`, `exclusiveMaximum`, `minimum`, `exclusiveMinimum` | a number |
-| `multipleOf` | a number above 0 |
-| `pattern`, `format`, `title`, `description`, `contentEncoding`, `contentMediaType`, `$comment` | a string |
-| `uniqueItems`, `deprecated`, `readOnly`, `writeOnly` | a boolean |
-| `enum`, `examples` | an array |
-| `required` | an array of distinct strings |
-| `dependentRequired` | an object whose every member value is an array of distinct strings |
-| `const`, `default` | any value |
+| Keywords                                                                                                         | Its value must be                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `type`                                                                                                           | one of `array`, `boolean`, `integer`, `null`, `number`, `object`, `string`, or a non-empty array of distinct names from that list |
+| `maxLength`, `minLength`, `maxItems`, `minItems`, `maxContains`, `minContains`, `maxProperties`, `minProperties` | an integer of at least 0 (`1.0` reads as `1`)                                                                                     |
+| `maximum`, `exclusiveMaximum`, `minimum`, `exclusiveMinimum`                                                     | a number                                                                                                                          |
+| `multipleOf`                                                                                                     | a number above 0                                                                                                                  |
+| `pattern`, `format`, `title`, `description`, `contentEncoding`, `contentMediaType`, `$comment`                   | a string                                                                                                                          |
+| `uniqueItems`, `deprecated`, `readOnly`, `writeOnly`                                                             | a boolean                                                                                                                         |
+| `enum`, `examples`                                                                                               | an array                                                                                                                          |
+| `required`                                                                                                       | an array of distinct strings                                                                                                      |
+| `dependentRequired`                                                                                              | an object whose every member value is an array of distinct strings                                                                |
+| `const`, `default`                                                                                               | any value                                                                                                                         |
 
 The same rule refuses a one-schema keyword whose value is not a schema, a schema-map keyword whose value is not an
 object or holds a member that is not a schema, and a schema-array keyword whose value is not a non-empty array of
@@ -166,10 +195,10 @@ schemas. `items` holding an array, the tuple form of earlier drafts, is refused 
 `format` is not asserted.
 
 Data keywords (`const`, `default`, `enum`, `examples`) and unknown keywords (`x-*`, `example`, `discriminator`,
-`nullable`, and the keywords of earlier drafts: `definitions`, `dependencies`, `additionalItems`, `$recursiveRef`,
-`$recursiveAnchor`) are accepted and not walked. A value under one is data: a `$ref`, `$id` or `$schema` inside it is
-not a keyword and is not checked, and no `$ref` may point into it. JSON Schema 2020-12 treats an unknown keyword as an
-annotation, and real schemas carry them. The values under them still meet section 2's limits.
+`nullable`) are accepted and not walked. A value under one is data: a `$ref` or `$schema` inside it is not a keyword and
+is not checked, no `$ref` may point into it, and under an unknown keyword the identifier rule above still applies.
+JSON Schema 2020-12 treats an unknown keyword as an annotation, and real schemas carry them. The values under them
+still meet section 2's limits.
 
 ### 4. What a refusal looks like
 
@@ -179,17 +208,19 @@ stored record as it was. The problem's `detail` names the parameter and its `err
 the detail also gives the JSON Pointer of the offending node, written `(root)` when it is the document, cut to its
 first 256 characters, and the rule. A repeated parameter and a value that is not UTF-8 keep their existing `400`.
 
-| Refusal | Source |
-| --- | --- |
-| over 8192 bytes | MAY bound size |
-| nested deeper than 60 | MAY bound depth |
-| not JSON: a syntax error, a repeated name, a number out of range, a lone surrogate | MUST, with Q1 |
-| not an object or a boolean | MUST |
-| `$schema` below the root, or other than the 2020-12 URI | MUST |
-| `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$vocabulary` | MUST |
-| a `$ref` that is not a string, not `#` or `#/…`, badly escaped, or not resolving to a subschema | MUST |
-| a cycle of `$ref` alone | MAY, Q3 |
-| a keyword value the meta-schema refuses | SHOULD, Q2 |
+| Refusal                                                                                                                                                       | Source          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| over 8192 bytes                                                                                                                                               | MAY bound size  |
+| nested deeper than 60                                                                                                                                         | MAY bound depth |
+| not JSON: a syntax error, a repeated name, a number outside binary64, a lone surrogate                                                                        | MUST            |
+| not an object or a boolean                                                                                                                                    | MUST            |
+| `$schema` below the root, or other than the 2020-12 URI                                                                                                       | MUST            |
+| `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$vocabulary`                                                                                              | MUST            |
+| `definitions`, `dependencies`, `additionalItems`, `id`, `$recursiveAnchor`, `$recursiveRef`                                                                   | MUST            |
+| an object with an `$id`, `$anchor` or `$dynamicAnchor` member under a member that is no schema or data keyword                                                | MUST            |
+| a `$ref` that is not a string, not `#` or `#/…`, holds a character outside the fragment rule or a `%2F`, is badly escaped, or does not resolve to a subschema | MUST            |
+| a cycle of `$ref` alone                                                                                                                                       | MAY, Q3         |
+| a keyword value the meta-schema refuses                                                                                                                       | SHOULD, Q2      |
 
 ### 5. Bounds and cost
 
@@ -203,10 +234,16 @@ A schema is attacker input, so each bound is stated against what an attacker cou
   (`http.maxHeaderSize`), and Cloudflare documents a 16 KB URL limit for Workers. Compact JSON percent-encodes to
   about twice its size, so on a default Node server a schema near the bound never reaches the core; a host that wants
   the full bound raises `maxHeaderSize`.
+- The floor. §deployment sets what a server MUST NOT refuse: a request target of at most 8000 bytes, each schema value at
+  most 4096 bytes as sent (percent-encoded), nesting of at most 32 levels, and no refusal for a noncharacter or U+0000.
+  The core's bounds sit above it. The size bound of 8192 bytes is measured on the decoded value, and a value of at most
+  4096 bytes as sent decodes to at most 4096 bytes. The depth bound of 60 is above 32. The core sets no limit on the
+  request target, which belongs to the runtime, and Node's 16 KiB default and the Workers URL limit are both above 8000
+  bytes.
 - Depth: 60, not 64. Discovery and `list_verbs` hold a schema four containers deep, and `toToolResult` re-reads the
   `list_verbs` result with the core's reader, whose limit is 64. A schema 61 deep would make `list_verbs` lose its
   `structuredContent` for every caller who may see the verb, so one deployer could break the facet's structured result
-  for others. `meta` and the deploy answer hold it two deep.
+  for others. `meta` and the deploy answer hold it two deep. The depth bound does not cover integers: see the residual risks.
 - Work: every step is linear in the size of the value. The byte count, the depth scan and the parse read the text
   once; the walk visits each node once; each `$ref` resolves in one step per token, and the tokens of every reference
   together are shorter than the value; the cycle check follows each referring schema once. No step expands a
@@ -215,8 +252,8 @@ A schema is attacker input, so each bound is stated against what an attacker cou
 - Stack: the depth bound holds before the parse, so the reader, the walk and any recursion in them stay within 60
   frames, and `JSON.stringify` of a descriptor meets at most 64 levels.
 - Stored size: the parsed value is stored, and `JSON.stringify` can spell a number longer than the declared text did
-  (`1e15` becomes `1000000000000000`). One schema's stored and reflected form is at most about four times the bound,
-  under 33 KiB.
+  (`1e20` becomes `100000000000000000000`, 21 characters for 4). One schema's stored and reflected form is at most
+  about 4.4 times the bound, under 36 KiB.
 
 ### 6. Storage
 
@@ -279,17 +316,17 @@ lands.
 
 `tools/list` does not change. The facet's four tools are fixed and the same for every caller (M l.137-155), with fixed
 descriptions, so no deployer text reaches a tool definition. A schema reaches an agent only as data in a `list_verbs`
-result, and section 5's depth bound keeps that result structured.
+result, and section 5's depth bound keeps that result structured, apart from the integer case in the residual risks.
 
-ADR 0017 gains this amendment line under its status when this record is accepted:
+ADR 0017 carries this amendment line under its status:
 
-> Amended by ADR 0041 (date of acceptance): `list_verbs` entries carry each verb's `inputSchema` and `outputSchema`
+> Amended by ADR 0041 (2026-12-06): `list_verbs` entries carry each verb's `inputSchema` and `outputSchema`
 > beside its `description`. All three are written by the verb's deployer, possibly an attacker, and reach a model only
 > as data in a tool result, never in a tool name or description. A client attributes them to the deployer and treats
 > them, every `title` and `description` inside a schema included, as untrusted input (§deployment, M§mcp-security).
 
 Its context bullet on tools per verb ("A tool per verb or route is forbidden, because a verb's descriptor is written by
-another principal ...") gains the sentence "A verb's description and schemas are part of that descriptor."
+another principal ...") carries the sentence "A verb's description and schemas are part of that descriptor."
 
 ### 11. Runtimes
 
@@ -339,13 +376,17 @@ Tests come first (`.superpowers/sdd/545-verb-schemas/PLAN.md` has the briefs):
 
 ## Alternatives considered
 
-- Accept everything the MUST list does not refuse, reading with plain `JSON.parse`. Lost: a number beyond binary64
-  reads as `Infinity` and reflects as `null`, a different value; a lone surrogate reaches discovery and breaks a strict
-  consumer; and a schema 61 to 64 deep or holding an integer beyond ±(2^53−1) makes `list_verbs` lose its structured
+- Read with plain `JSON.parse`. Lost: the draft makes a repeated member name, an unpaired surrogate and a number outside
+  binary64 a MUST to refuse, and `JSON.parse` collapses the first, passes the second and reads the third as `Infinity`,
+  which reflects as `null`, a different value. A schema 61 to 64 deep would also make `list_verbs` lose its structured
   result for every caller.
-- Depth 64 and 64-bit integers as restactd accepts them, with `list_verbs` handing its value to the result without
-  re-reading it. Lost for now (Q1): it amends ADR 0017 section 6's one conversion rule for one tool, and the core would
-  then emit in a descriptor a value its own reader refuses.
+- Refuse an integer beyond ±(2^53−1) in a schema, as the data plane does. Lost: the draft reads a schema as I-JSON, where
+  `9007199254740993` is its nearest binary64 and a server may write it back as `9007199254740992`, restactd accepts the
+  value, and the data plane's bound exists for object values the core compares and stores exactly, which a schema is
+  not.
+- Depth 64 as restactd accepts it, with `list_verbs` handing its value to the result without re-reading it. Lost: it
+  amends ADR 0017 section 6's one conversion rule for one tool, and the core would then emit in a descriptor a value its
+  own reader refuses.
 - A JSON Schema library for the meta-schema check. Ajv compiles validators with `new Function`, which workerd refuses
   unless the validators are generated at build time, and it is over 100 KB minified. `@cfworker/json-schema` runs on
   every runtime here and is smaller, but it evaluates a meta-schema against attacker input. Either adds a supply-chain
@@ -364,7 +405,7 @@ Tests come first (`.superpowers/sdd/545-verb-schemas/PLAN.md` has the briefs):
 - Refuse unknown keywords. Lost: `x-` extensions, `example` and `nullable` are common in real schemas, the
   meta-schema accepts them, and restactd does.
 - Refuse every cycle that stays at one instance location, through `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`,
-  `else` and `dependentSchemas` as well as `$ref`. Lost for now (Q3): it refuses schemas restactd accepts, and the draft's MAY
+  `else` and `dependentSchemas` as well as `$ref`. Lost (Q3): it refuses schemas restactd accepts, and the draft's MAY
   names only cycles of `$ref`. JSON Schema Core section 9.4.1 says a schema SHOULD NOT recurse this way and leaves the
   outcome undefined, so the wider rule is defensible if a maintainer prefers it.
 - Show the schemas only while this instance advertises the token. Lost: two instances over one store would disagree,
@@ -378,16 +419,14 @@ Tests come first (`.superpowers/sdd/545-verb-schemas/PLAN.md` has the briefs):
 
 ## Rulings
 
-Nathan Byrd ruled each question as recommended on 2026-12-06. Points the draft leaves open, including the sentence
-proposed under Q1, are stackumi/restact#265.
+Nathan Byrd ruled each question as recommended on 2026-12-06. The approved draft (restact/restact#282, closing
+restact/restact#265) settles Q1 on 2026-12-12.
 
-- Q1. Section 2 refuses a repeated member name, an integer beyond ±(2^53−1), a lone surrogate and nesting past 60, none
-  of which the MUST list names. Each is a parser limit RFC 8259 allows, the depth bound is the MAY, and together they
-  keep the core reading every schema it reflects. restactd accepts repeated names, integers to 64 bits and depth 64, so
-  a schema that deploys there and holds one of these is refused here. Recommendation: keep them. The draft could say
-  so in one sentence ("A server MAY refuse a value that I-JSON {{RFC7493}} forbids or advises against: a repeated member
-  name, a lone surrogate, a number outside binary64, an integer outside ±(2^53−1)."). That is a change to the standard
-  and needs a maintainer's approval in stackumi/restact; this record does not depend on it.
+- Q1. Settled by the draft. A server MUST refuse a value that is not JSON, repeats a member name within an object, holds
+  an unpaired surrogate or holds a number outside binary64, which I-JSON (RFC 7493) forbids or advises against. The
+  draft has no integer bound for a schema, so section 2 applies none; the data plane keeps its own. Nesting past 60
+  is the draft's MAY on depth. restactd accepts repeated names and depth 64, so a schema that deploys there and holds
+  one of these is refused here.
 - Q2. Ship the meta-schema check now, or defer the SHOULD to a follow-up issue. Recommendation: now. It costs one table
   and its tests, it matches restactd's accepted set, and it keeps a meta-schema-invalid schema from reaching a client
   that builds tool definitions from discovery, where one deployer's schema can break other principals' agent sessions.
@@ -399,11 +438,11 @@ proposed under Q1, are stackumi/restact#265.
 
 ## Consequences
 
-- A verb author's schemas that deploy on restactd deploy here, apart from Q1's cases, and read back in discovery,
+- A verb author's schemas that deploy on restactd deploy here, apart from a repeated member name, a nesting past 60 and
+  the refusals of sections 3 and 4, and read back in discovery,
   `meta` and `list_verbs`. A deploy without the parameters behaves as before.
 - `verb-schemas` is in the features of every core with a writable VerbStore. ADR 0009 section 6 and ADR 0005's list of
-  writable-store tokens gain amendment lines when this record is accepted; ADR 0008 gains one for the counts in section
-  13.
+  writable-store tokens carry amendment lines, and so does ADR 0008 for the counts in section 13.
 - `verbStoreContract` has a new case a custom `VerbStore` must pass: `declarations` round-trip nested JSON with
   `__proto__` and `constructor` members and a U+0000 in a string. A store that rebuilds objects by assignment, or keeps
   `declarations` in a Postgres `jsonb` column, fails it.
@@ -412,8 +451,10 @@ proposed under Q1, are stackumi/restact#265.
 - Residual risks. A schema can lie or drift from its code, as a description can. A client that resolves `$ref` outside
   schema positions can be led to fetch a URL the deployer chose; the draft scopes its rule to schema positions, and the
   ADR 0017 amendment tells clients to treat schemas as untrusted. A schema near the bound does not reach the core
-  through a runtime at its default request-line limit. The meta-schema check covers the keywords section 3 names, not
-  the legacy keywords the 2020-12 meta-schema keeps for compatibility.
+  through a runtime at its default request-line limit. The meta-schema check covers the keywords section 3 names. A
+  schema integer beyond ±(2^53−1), such as `{"maximum": 1e20}`, is accepted and reflected, and `toToolResult` re-reads
+  the `list_verbs` result under the data plane's integer bound, so that result then carries its text item without
+  `structuredContent` for every caller who may see the verb. The code does not yet read it with `anyInteger`.
 - Docs: the core README's "Discovery document" and "Deploy parameters" sections (the parameters, the bound, the
   request-line limit, `%2B` for `+`) and its "MCP" section (deployer-written schemas in `list_verbs`); the root README's
   status list; the CHANGELOG; the ADR index; the amendment lines above.

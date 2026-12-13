@@ -87,7 +87,8 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javasc
 `201` created it; deploying the same route again replaces it with `200`. You own the verb, because you deployed it.
 Without the `demo` object the deploy is `409` `object-binding`.
 The deploy parameters are listed in the core README under
-[Deploy parameters](../packages/core/README.md#deploy-parameters).
+[Deploy parameters](../packages/core/README.md#deploy-parameters). To describe the verb's input and output for callers
+and agents, declare them as JSON Schema with `input_schema` and `output_schema` ([Verb schemas](../packages/core/README.md#verb-schemas)).
 
 ## Call it
 

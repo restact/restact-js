@@ -23,7 +23,14 @@ import { createFrameBridge } from "../src/workerd/bridge.ts";
 import { Executor, type ExecutorSession, type FrontBridge } from "../src/workerd/executor.ts";
 import { loadCc, loadCompileChild, loadWasmChild, loadWr } from "./wasm-child-helpers.ts";
 import { createChild, loadJspi, skipNoJspi } from "./workerd-child-helpers.ts";
-import { type AdmitArg, type Driver, FakeRpcTarget, loadFront } from "./workerd-front-helpers.ts";
+import {
+  type AdmitArg,
+  type Driver,
+  type FakeBudget,
+  FakeRpcTarget,
+  fakeBudgetNamespace,
+  loadFront,
+} from "./workerd-front-helpers.ts";
 
 const EXCLUDED: Readonly<Record<string, string>> = {
   "p1-invoke-builtin":
@@ -180,14 +187,19 @@ const addTree = (o: unknown) =>
     : o;
 
 const fronts: Driver[] = [];
-async function makeFront(gate?: Promise<void>): Promise<ContractDriver> {
+// The budget variant (ADR 0026 section 10, #317): a figure no check can spend, so the suite measures the same
+// behaviour with the breaker on. The fakes are kept so a test can see the front leased from them.
+const budgets: FakeBudget[] = [];
+async function makeFront(gate?: Promise<void>, withBudget = false): Promise<ContractDriver> {
   const create = await loadFront();
+  const bud = fakeBudgetNamespace();
+  if (withBudget) budgets.push(bud);
   // Two anonymous slots match the suite's concurrency of 2, so a full set of fillers leaves the next call queued.
   const d = create({
     executor: executorNamespace(gate),
     RpcTarget: FakeRpcTarget,
     uncontained: true,
-    budget: false,
+    budget: withBudget ? { childSecondsPerDay: 2 ** 31 - 1, namespace: bud.ns } : false,
     slots: { identified: 2, anonymous: 2 },
     onEvent: () => {},
   });
@@ -276,6 +288,27 @@ for (const check of contractChecks) {
     assert.equal(r.status, "pass", r.message);
   });
 }
+
+// T-c10: the same suite with the breaker on and a figure it cannot reach.
+for (const check of contractChecks) {
+  if (check.id in EXCLUDED) continue;
+  test("contract with a budget: " + check.id, { skip: skipNoJspi, timeout: 180_000 }, async () => {
+    const r = await check.run(() => makeFront(undefined, true), {
+      concurrency: 2,
+      makeGated: (gate) => makeFront(gate, true),
+    });
+    assert.equal(r.status, "pass", r.message);
+  });
+}
+
+test("the budget variant leased from its BUDGET namespace", { skip: skipNoJspi }, () => {
+  // The intercept fired: a front that ignored the namespace would pass every check above without a lease.
+  assert.ok(budgets.length > 0, "no budget front was built");
+  assert.ok(
+    budgets.some((b) => b.leases.length > 0),
+    "no front leased from its budget namespace",
+  );
+});
 
 test("the checks ran real children of every kind behind the executor", { skip: skipNoJspi }, () => {
   // The intercept fired: a front that never reached the loader would pass nothing above.

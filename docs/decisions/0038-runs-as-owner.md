@@ -239,15 +239,20 @@ in such a frame that does not run as its owner itself is checked before it runs,
 
 - its record's `codeBy` absent or not its `owner`: `503` `unavailable` with the detail "a composed verb's code was
   not written by its owner, so it cannot run with lent authority now";
-- its current code written by a delegated credential: `403` `delegation-bound` with the detail "a composed verb's
-  code was written by a delegated credential, so it cannot run with lent authority; its owner saving it again ends
-  this".
+- its record's `codeFullAuthority` anything other than `true`: `403` `delegation-bound` with the detail "a composed
+  verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving
+  it again ends this".
 
 Nothing of the child runs and the parent sees the refusal as the call's error, which it can catch. Every code write
-records whether its principal was delegated, beside `codeBy` (ADR 0034), in the same store write; a code write by a
-full-authority principal clears the mark. A child owned by another principal, such as a shared library verb, runs as
+sets `codeFullAuthority: true` beside `codeBy` (ADR 0034), in the same store write, when its principal carries ADR
+0027's full-authority mark, and removes it when the principal is delegated. A policy write keeps it. A child owned by another principal, such as a shared library verb, runs as
 before when its owner wrote its code. Section 3's check covers the switched verb itself; this one covers what it
 composes.
+
+The mark records full authority, so a missing one refuses: a store that drops the member, or a record written before
+it existed, fails closed, as a missing `codeBy` does. A custom `VerbStore` must keep `codeFullAuthority` as it keeps
+`codeBy` (amended 2026-12-13, Nathan Byrd; the first text recorded a delegation mark, which a store that dropped it
+would have read as full authority).
 
 Why: section 2 lets a `write` grantee replace a verb that runs as its caller, and the 2026-12-07 amendment lets a
 delegated credential do so. Without this check either could replace a child that an owner-run verb composes and have

@@ -54,6 +54,15 @@ tree shares the anonymous invoke slots. So a tenant holds S invoke slots, plus S
 tree, and the "S x T per tenant" in sections 8 and 10 and the section 13 row counts the invoke slots. Slices: W6a is
 the front's half of W6. The fenced core half and the flip to a required tree are W6b.
 
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-06, #314 W6b): the core half is done. Section 2: the
+core's tree on every driver call came with #515 (`packages/core/src/callTree.ts`); this change adds nothing to it. The
+front now refuses `invoke` and `wasmVerbs.invoke` without a tree (`host-error`, nothing admitted); `validate` and
+`compile` without one keep the anonymous placement. Section 6: the core reads `fuelClamp` once at construction (a
+present non-boolean is a `TypeError`) and clamps a frame's fuel to the verb's own wall limit when the runner does not
+report `preempts: true` or reports `fuelClamp: true`; discovery and the frame use the same value. Section 11: the gate
+is unchanged (the core's test stays `preempts === true`, and the gate stays closed until W8), and the refusal of ADR
+0019 now appends the runner's `preemptsReason`. Slices: W6b is done.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -122,7 +131,8 @@ child died. In process the same compile kills the front isolate.
 
 1. The core, in the front, calls `driver.invoke(source, input, { deadlineMs, signal, imports, sink, heapBytes, tree })`.
    `tree` is a new additive option: a per-tree token and an opaque tenant key. The core derives the key from the
-   authenticated root principal (a SHA-256 prefix; `anon` for anonymous callers), never from request input.
+   authenticated root principal (a SHA-256 prefix; `anon` for anonymous callers), never from request input. The front's `invoke` requires it
+   (amendment 2026-12-13).
 2. The front fixes `deadlineAt = performance.now() + deadlineMs` on its own clock, makes a per-call `FrameBridge`
    (the call's imports, its handed `(code, message)` pairs, a settled flag, a 64-line log counter and the poll state),
    arms a timer at `deadlineAt` and listens to `signal`.
@@ -289,8 +299,8 @@ varies about 3,000 times and a cap tight enough to matter ends legitimate heavy 
 **Wasm verbs.** The wasm runner reads no clock during a run (`EPOCH_INTERRUPTION = false`; the host's deadline stands in),
 so the poll cannot stop it. The driver reports a read-only flag `fuelClamp: true` (proposed name). The core keeps ADR
 0015 section 5's clamp of 100,000,000 fuel per second of the verb's own wall limit, which ends a wasm loop `429` before
-the wall. Today `invoke.ts:74` clamps only when `preempts !== true`, so W6 changes the core to also clamp on
-`fuelClamp`. ADR 0015's rate came from local workerd (1.89e8 per second); the hosted rate is unmeasured (M22d).
+the wall. The core clamps when `preempts !== true` or `fuelClamp === true` (done in W6b, amendment 2026-12-13). ADR
+0015's rate came from local workerd (1.89e8 per second); the hosted rate is unmeasured (M22d).
 
 ### 7. Isolate ids and reuse
 
@@ -687,7 +697,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W5e (done, 2026-12-04): the package exports, `defineExecutor` in `src/workerd/executor-script.ts`, the child
   subpaths and the pack tests. `preempts` stays `false`.
 - W6a (2026-12-06): the front's tree, keyed slot names and per-tenant deploy slots. W6b is the core half below.
-- W6: core: the additive `tree` option, `fuelClamp` at `invoke.ts:74`, the gate per section 11.
+- W6b (done, 2026-12-13): `fuelClamp`, the runner's reason in the refusal, and the front's required tree on invoke.
+  The core's tree on every driver call came with #515. The gate stays closed until W8 (section 11).
 - W7: spend guards (#317).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.
 - W9: runner README driver row, Cloudflare quickstart, cost section, refusal texts and CHANGELOG (docs-keeper).

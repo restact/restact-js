@@ -28,6 +28,9 @@ createCore({
    `undefined` is absent.
 3. The error says that the runner cannot preempt a running verb, names `createPool` from `@restact/runner/node`, and
    names `trustedVerbs: true` for code the operator trusts.
+   Amended 2026-12-13 (#314 W6b): when the runner has a non-empty string `preemptsReason`, the message ends with
+   "The runner says: <reason>.", the reason cut to 300 characters with each character outside printable ASCII replaced by
+   `?`. A runner without one gets the message as before.
 4. The throw replaces the construction warning. An accepted opt-in logs nothing.
 5. `trustedVerbs` changes nothing else: no check, limit, import or discovery token reads it. Composition still needs
    `preempts` (ADR 0010).

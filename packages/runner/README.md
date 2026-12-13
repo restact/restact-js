@@ -784,7 +784,9 @@ with different keys never share a slot object. Changing the key moves every tena
 nothing a new call reads, and the first calls after a rotation start cold. Without `tenantKey` (`uncontained` only)
 slots are named `tenant:level:index`.
 
-A call may carry a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as. A tenant is
+A call carries a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as;
+`@restact/core` passes one on every driver call. The front requires it on `invoke` and `wasmVerbs.invoke`, and answers
+`host-error` with nothing admitted when it is missing. A tenant is
 `anon` or 16 to 64 lowercase hex characters, and a call with no tenant runs in the anonymous bucket. A composed call
 carries its root's token with `nested: true` and runs on the root's session, and a nested call with a different tenant
 is `host-error`. A nested call whose token names no live tree answers `unavailable` with nothing run, so a call that

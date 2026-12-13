@@ -226,7 +226,7 @@ test("an RPC throw, an unavailable answer or a malformed one is unavailable with
   }
 });
 
-test("no tree: each invoke is an anonymous root with its own session, released at its settle", async () => {
+test("a token alone: each invoke is an anonymous root with its own session, released at its settle", async () => {
   const { driver, fake } = await mk();
   assert.equal((await driver.invoke(SRC, IN, opts())).ok, true);
   assert.equal((await driver.invoke(SRC, IN, opts())).ok, true);

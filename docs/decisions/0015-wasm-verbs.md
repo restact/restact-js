@@ -654,8 +654,9 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
 - Section 5, the fuel bullet: the clamp applies "on one that does not preempt (in process), or one that reports
   `fuelClamp: true` (the Dynamic Workers driver, whose wasm runs read no clock): the smaller of that and 100,000,000 per
   second of the verb's own wall limit". The rate is measured on local workerd; on hosted Cloudflare it is unmeasured
-  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check at `invoke.ts:74` changes in W6
-  of ADR 0026 (#314); today it clamps only when `preempts !== true`.
+  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check changed in W6b
+  of ADR 0026 (#314, 2026-12-13): it clamps when `preempts !== true` or `fuelClamp === true`, read once at
+  construction, and a present non-boolean `fuelClamp` is a `TypeError`.
 - Section 8 and the Runtimes table: the workerd row serves trusted verbs only until the Dynamic Workers driver ships.
   Then hosted Cloudflare serves untrusted wasm verbs under the two-part promise 2 of ADR 0023, a wasm run being ended by
   the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit

@@ -306,13 +306,27 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (opts.trustedVerbs !== undefined && typeof opts.trustedVerbs !== "boolean") {
     throw new TypeError("createCore: trustedVerbs must be a boolean when present");
   }
+  const fuelClamp = (opts.runner as { fuelClamp?: unknown }).fuelClamp;
+  if (fuelClamp !== undefined && typeof fuelClamp !== "boolean") {
+    throw new TypeError("createCore: runner fuelClamp must be a boolean when present");
+  }
+  // One read, so a getter that flips later cannot lift the clamp, and discovery and the frame agree.
+  const preempts = opts.runner.preempts;
+  const fuelClamped = preempts !== true || fuelClamp === true;
   // A verb can run past the deadline inside a native builtin; only a preempting runner bounds it,
   // so a runner that cannot preempt needs the host to vouch for every verb.
-  if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
+  if (preempts !== true && opts.trustedVerbs !== true) {
+    // The reason is advice for the operator, never authority; printable ASCII keeps it from splitting a log line.
+    const why = (opts.runner as { preemptsReason?: unknown }).preemptsReason;
+    const says =
+      typeof why === "string" && why !== ""
+        ? ` The runner says: ${why.slice(0, 300).replace(/[^\x20-\x7e]/g, "?")}.`
+        : "";
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
         "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
-        "trustedVerbs: true only when every verb the store can return is your own.",
+        "trustedVerbs: true only when every verb the store can return is your own." +
+        says,
     );
   }
   const binding = resolveBinding(opts, provider);
@@ -516,6 +530,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
     ...(provider.configured === true ? { keyed: true } : {}),
+    fuelClamped,
     base,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.

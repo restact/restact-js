@@ -449,6 +449,21 @@ Where the changes land: `packages/runner` (`createRunner`, per ADR 0003's amendm
 `hostGrants` already reads `asyncImports`. The root README's object line and the core README's object import section
 gain the JSPI rows with that pull request.
 
+## Amendment, 2026-12-13
+
+Accepted by Nathan 2026-12-13. It corrects the Runtimes list of the amendment of 2026-11-29 (#15), which placed Bun on
+JavaScriptCore among the engines without JSPI. Bun 1.4 has `WebAssembly.Suspending` and `WebAssembly.promising`, and
+the Bun smoke pins `asyncImports: true` (`packages/runner/test/smoke/expect.ts`). Runtimes, in place of that
+amendment's two in-process lines:
+
+- In process where the engine has JSPI: every supplied function on any store. Expected: Node 24 and later, Deno, Bun
+  1.4 and later, and workerd.
+- In process without JSPI, or with `asyncImports: false`: every supplied function on a `sync` store and `path` alone
+  on any other. Expected: Node 22, which lacks `WebAssembly.Suspending` even behind `--experimental-wasm-jspi`
+  (`jspi-run.test.ts`).
+
+Nothing else in that amendment changes, and no code changes with this one.
+
 ## Tests
 
 "stub" drives `core.fetch` or `core.invoke` with a stub runner whose commands call `opts.imports.object.*` and return

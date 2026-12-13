@@ -1165,31 +1165,31 @@ and workerd run one.
   second source, and ADR 0027's cascade refuses at a native anchor. Each gets an amendment line (section "Slices").
 - ADR 0023, ADR 0026, ADR 0029 and ADR 0036 get these amendment lines, which docs-keeper adds under each record's
   status (section "Slices"):
-  - ADR 0023: "Amended by ADR 0040 (2026-12-05): section 5. A native function's `503` `unavailable`, raised through
-    `ctx.unavailable`, is not a 'nothing ran' answer and still carries the handler's `Retry-After`, at the root and when
-    a parent passes it up, while no write has started in the tree; its detail ends with `NOTHING_WRITTEN`. Ruling 31's
-    `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none. Amendment,
-    2026-12-04: the core mints a token once per driver tree, not once per root call. A driver root opens one, and so
-    does an uploaded frame whose ancestors are all native verbs, with its own call id as token and the root's tenant;
-    one request can open several in turn, and no token opens two. A native root that can compose derives the tenant
-    and mints no token, and a driver call is `nested` only below an uploaded frame of its tree (ADR 0040 section 7)."
-  - ADR 0026: "Amended by ADR 0040 (2026-12-05): section 3. A root frame on the front is the call that opens a driver
-    tree, which below native verbs is not the request's root: an uploaded frame whose ancestors are all native verbs
-    opens a tree with its own call id as token and the request root's tenant, so a native verb that composes uploaded
-    verbs in turn opens one tree per child. No token opens two trees, so a nested frame whose token names no live tree
-    is still a late frame of an ended tree, answered `unavailable` (ADR 0040 section 7)."
-  - ADR 0029: "Amended by ADR 0040 (2026-12-05): sections 3 and 5. A native verb's `maxConcurrent` check follows the
-    claim, immediately before the handler is called; its `503` runs nothing and releases the claim by section 4. A
-    native verb's handler can run past its frame's end and past the lease, so 'no frame of the request runs past it'
-    holds for the core's frames and not for host code. The core README tells handler authors to make host writes
-    idempotent across runs of one request that overlap (ADR 0040 section 12, item 10)."
-  - ADR 0036: "Amended by ADR 0040 (2026-12-05): sections 5, 10 and 14. A native function's `ctx.unavailable` that a
-    parent passes up keeps its `Retry-After`, with the detail `NOTHING_WRITTEN`, while the tree-wide write count is 0
-    (ADR 0040 section 6). Admission's own refusals of a child are passed up as written. Under R8 admission no longer
-    follows every refusal that runs nothing, and a refused request can hold a claim: a native verb's `maxConcurrent`
-    `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040 section 5). The
-    per-key share holds only in part in two more cases: a request with a native root opens several trees in turn, and a
-    late grandchild can run past the key's share for about 1 ms (section 7, restact/restact-js#593)."
+  - ADR 0023: "Amended by ADR 0040 (2026-12-13), for #530: section 5. A native function's `503` `unavailable`, raised
+    through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's `Retry-After`, at the root
+    and when a parent passes it up, while no write has started in the tree; its detail ends with `NOTHING_WRITTEN`.
+    Ruling 31's `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none. Ruling
+    33's token changes (Nathan Byrd approved it on 2026-12-13): the core mints a token once per driver tree, not once
+    per root call. A driver root opens one, and so does an uploaded frame whose ancestors are all native verbs, with its
+    own call id as token and the root's tenant. One request can open several in turn, and no token opens two. A native
+    root that can compose derives the tenant and mints no token. The `nested` flag changes with it: a driver call is
+    `nested` only below an uploaded frame of its tree (ADR 0040 section 7)."
+  - ADR 0026: "Amended by ADR 0040 (2026-12-13), for #530: section 3. A root frame on the front is the call that opens a
+    driver tree, which below native verbs is not the request's root: an uploaded frame whose ancestors are all native
+    verbs opens a tree with its own call id as token and the request root's tenant, so a native verb that composes
+    uploaded verbs in turn opens one tree per child. No token opens two trees, so a nested frame whose token names no
+    live tree is still a late frame of an ended tree, answered `unavailable` (ADR 0040 section 7)."
+  - ADR 0029: "Amended by ADR 0040 (2026-12-13), for #530: sections 3 and 5. A native verb's `maxConcurrent` check
+    follows the claim, immediately before the handler is called; its `503` runs nothing and releases the claim by
+    section 4. A native verb's handler can run past its frame's end and past the lease, so "no frame of the request runs
+    past it" holds for the core's frames and not for host code. The core README tells handler authors to make host
+    writes idempotent across runs of one request that overlap (ADR 0040 section 12, item 10)."
+  - ADR 0036: "Amended by ADR 0040 (2026-12-13), for #530: sections 5, 10 and 14. A native function's `ctx.unavailable`
+    that a parent passes up keeps its `Retry-After`, with the detail `NOTHING_WRITTEN`, while the tree-wide write count
+    is 0 (ADR 0040 section 6). Admission's own refusals of a child are passed up as written. Under R8 admission no
+    longer follows every refusal that runs nothing, and a refused request can hold a claim: a native verb's
+    `maxConcurrent` `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040
+    section 5)."
 - No feature token, no discovery member and no conformance cell change. A core with no native verb answers byte for byte
   as before.
 - A native verb's code is not stopped at its limit, has no memory or compute limit and can run beside a verb it
@@ -1459,15 +1459,13 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   another token. The stub holds C2 open until GC1 is answered, answers GC1 `unavailable` with nothing run, and C2's
   bytes reach the root. It fails if C2 reuses C1's token, since GC1 would then join C2's live tree.
 - The same late grandchild on the Node pool, at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
-  `wallMs: 300` on every verb except C2's, which is 3000: a driver wrapper answers C1 `unavailable` as above, giving GC1
-  a
+  `wallMs: 300` on every verb except C2's, which is 3000: a driver wrapper answers C1 `unavailable` as above, giving GC1 a
   `remainingMs` of 2,000, passes every other call to the pool, and passes C2's on only once GC1's has reached the pool.
   GC1 spins until its wall ends it, holding an executor under C1's token. C2, a function that returns at once, settles
   only after GC1 has: its token is not GC1's, so it waits for the key's one place. The pool's job timer starts at
-  submit (ADR 0023), so a queued call spends its wall while it waits, and C2's wall of 3000 outlasts GC1's spin. The
-  test
+  submit (ADR 0023), so a queued call spends its wall while it waits, and C2's wall of 3000 outlasts GC1's spin. The test
   proves who runs first, not what a waiting call is given. It fails if C2 settles first, as it would if it carried C1's
-  token. Safety: two pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
+  token. Safety: four pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
 - No self-deadlock on the Node pool at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
   `wallMs: 300` on every verb: an uploaded root that composes a native function that composes an uploaded function
   answers `200`, its grandchild nested in the root's tree and never waiting on the place the root holds; a native root
@@ -1478,12 +1476,15 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   and C2's bytes reach the root.
 - On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on the spinning verb: caller A
   starts a native root that composes an uploaded function that spins until its wall ends it. The test waits until that
-  child has reached the pool and for 30 ms more, then A starts a second native root that composes a function that
-  returns `qa` with a wall of 3000, and caller B calls a plain uploaded function. B's call finishes while A's first
-  child
-  still spins, and the queued `qa` child finishes only after the spin: A's two roots share the one place, and the queued
-  child's job timer runs from submit (ADR 0023), so its wall outlasts the spin's. Safety: four pool calls in all, the
-  pool's wall ends the spin, and the test has a 10 s timeout.
+  child has reached the pool and taken a worker, then A starts a second native root that composes a function that
+  returns `qa` with a wall of 3000, and, once that child has reached the pool, caller B calls a plain uploaded
+  function. B's call finishes while A's first child still spins, and the queued `qa` child finishes only after the
+  spin: A's two roots share the one place, and the queued child's job timer runs from submit (ADR 0023), so its wall
+  outlasts the spin's. Safety: six pool calls in all, warm-up
+  calls included, the pool's wall ends the spin, and the test has a 10 s timeout.
+- `ctx.compose` with an input that is not bytes: a string, a plain object with a `length`, an array of numbers, and a
+  `Uint8Array` subclass whose `length` getter reports 0 over a buffer of 12 MiB plus one byte. Each call rejects with a
+  `TypeError` before it takes its turn, the child's handler is not called, and the cap reads the real byte length.
 
 Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases in `nativeMcp.test.ts`):
 
@@ -1515,7 +1516,9 @@ counts):
   (`201`); `GET users/alice/timeline:rank` runs the script and `GET users/bob/timeline:rank` the native default; a
   caller who does not own the anchor is refused by binding as today.
 - Under strict binding, `DELETE /v1/feed` with a native verb anchored at `feed` is `403` to a reader and `404` to a
-  non-reader, and nothing is removed; with no native verb anchored there, the cascade is unchanged.
+  non-reader, and nothing is removed. A caller whom the object's own rule lets delete it but not read it gets `404` from
+  the cascade, so the refusal does not confirm the object exists. With no native verb anchored there, the cascade is
+  unchanged.
 
 ## Slices
 

@@ -15,8 +15,9 @@ Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `ident
 and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 2's single invocation path gains a branch
-at the driver call. A path that resolves to a native verb calls the host's handler there, and every step before and
-after it runs as for an uploaded verb.
+at the driver call. A path that resolves to a native verb calls the host's handler there. The steps before it run as for
+an uploaded verb, a native verb's `maxConcurrent` `503` is checked just before the call, and the answer after it follows
+the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
 
 ## Context
 

@@ -1899,8 +1899,7 @@ The core calls `handler(ctx)` once per invocation.
 - `signal`: aborts when the frame ends, however it ends.
 - `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. `input`
   is a `Uint8Array` of at most 12 MiB and defaults to no bytes. Any other `input` rejects with a `TypeError` before the
-  call takes its turn. A refusal rejects with a `VerbError`. Where the core
-  does
+  call takes its turn. A refusal rejects with a `VerbError`. Where the core does
   not advertise composition, in process and on the pool on Deno and Bun, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
   the write scope, the owner quota and function purity hold as they do for a script.
@@ -1933,19 +1932,16 @@ after the read decision, with the detail "the verb has no code representation", 
 list.
 
 A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and
-cannot
-be written": `POST /v1/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
+cannot be written": `POST /v1/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
 operator's root-scope removal does not reach it.
 
 With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
 `forbidden` with the detail "a server-provided verb covers this route". A definition is refused when its verb name
 equals the native verb's and the two patterns agree segment by segment over their common length, where a segment agrees
-when the two are equal or either is `{id}`. It must also be deeper than the native pattern, or at the same depth with
-the
+when the two are equal or either is `{id}`. It must also be deeper than the native pattern, or at the same depth with the
 literal at the first segment where one pattern has a literal and the other `{id}`. A removal is never refused. A stored
-definition that already won when the core starts keeps
-winning, and can be removed but not replaced. List the verb names a host already stores before it registers a native verb
-under one with `deny`.
+definition that already won when the core starts keeps winning, and can be removed but not replaced. List the verb names
+a host already stores before it registers a native verb under one with `deny`.
 
 Under `strict` object binding, a `DELETE` of an object that anchors a native verb is refused as the cascade refuses an
 unowned verb (`403` to a reader, `404` to anyone else), because no caller may delete a native verb. A native verb is not

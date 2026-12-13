@@ -24,6 +24,7 @@ import {
   type FrameBridge,
   type FrameKind,
 } from "./bridge.ts";
+import { type BudgetStub, createLedger, type Hold, type Ledger } from "./budget.ts";
 import { clockFrozen } from "./probe.ts";
 import {
   ANON,
@@ -60,6 +61,8 @@ export type ExecutorNamespace = {
   idFromName(name: string): unknown;
   get(id: unknown): unknown;
 };
+/** The namespace bound to the BUDGET class (defineBudget's), on the front script. */
+export type BudgetNamespace = ExecutorNamespace;
 
 export type WorkerdDriverOptions = {
   executor: ExecutorNamespace;
@@ -69,8 +72,8 @@ export type WorkerdDriverOptions = {
   externallyContained?: boolean;
   /** Trusted code only. Exactly one of the two statements is true. */
   uncontained?: boolean;
-  /** The day's child-time cap, or false to run without the breaker. */
-  budget: { childSecondsPerDay: number } | false;
+  /** The day's child-time cap and the namespace that counts it, or false to run without the breaker. */
+  budget: { childSecondsPerDay: number; namespace: BudgetNamespace } | false;
   /** Names the executor slots: a string or Uint8Array of at least 32 bytes, one per deployment. Required with
    * externallyContained, so two deployments on one executor never share a slot object. */
   tenantKey?: string | Uint8Array;
@@ -140,7 +143,15 @@ const NEITHER =
 const BOTH =
   "createWorkerdDriver: set externallyContained or uncontained, not both: on Cloudflare's hosted platform drop uncontained; for trusted code drop externallyContained.";
 const NO_BUDGET =
-  "createWorkerdDriver: set budget: { childSecondsPerDay } to cap a day's child time, or budget: false to run without the breaker.";
+  "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
+
+const BUDGET_NAME = "restact-budget";
+const BUDGET_WIRE_FIX = "deploy the front script whole, from one @restact/runner version";
+const BUDGET_SPENT = "the day's child-time budget is spent and nothing ran";
+const BUDGET_UNCHECKED = "the child-time budget could not be checked and nothing ran";
+// The platform ends a child about 2.4 s after its cpuMs; the charge cap and the reservation leave 3 s for that.
+const OVERRUN_MS = 3000;
+const MAX_FIGURE_SECONDS = 2_147_483_647;
 
 const MiB = 1024 * 1024;
 const VALIDATE_MS = 10_000; // a validate or a compile runs under the driver's own limit
@@ -149,6 +160,18 @@ const MAX_COMPONENT_BYTES = 2 * MiB;
 const NOTHING_RAN = "the executor was unavailable and nothing ran";
 const ALL_BACKING_OFF = "every slot is backing off after repeated child ends and nothing ran";
 const utf8 = new TextEncoder();
+
+// The most child time a call can hold, as a safe integer: a deadline past the timer's range is ended at the range.
+const needOf = (deadlineMs: number): number =>
+  Math.min(Math.ceil(deadlineMs), MAX_TIMER_MS) + OVERRUN_MS;
+const VALIDATE_NEED = VALIDATE_MS + OVERRUN_MS;
+// An unavailable the front minted itself, with its own delay.
+const failedAfter = (message: string, retryAfterMs: number): Outcome<never> => {
+  const o = failed("unavailable", message);
+  return { ok: false, error: { ...o.error, retryAfterMs: Math.ceil(retryAfterMs) } };
+};
+const budgetText = (reason: string): string =>
+  reason === "budget-spent" ? BUDGET_SPENT : BUDGET_UNCHECKED;
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const own = (o: object, k: string): unknown => (Object.hasOwn(o, k) ? (o as Obj)[k] : undefined);
@@ -222,6 +245,8 @@ type Req = {
   validate?: boolean;
   frame: Uint8Array;
   deadlineAt: number;
+  /** Child time to reserve before the frame is sent, in ms. */
+  needMs: number;
   imports?: BridgeOptions["imports"];
   onLog?: (e: LogEntry) => unknown;
   signal?: AbortSignal;
@@ -272,20 +297,36 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     );
   if (typeof RpcTarget !== "function")
     throw new TypeError("createWorkerdDriver: RpcTarget must be the class from cloudflare:workers");
-  // The budget is validated here; the day's child time is not counted against it yet.
   if (budget === undefined) throw new TypeError(NO_BUDGET);
-  if (
-    budget !== false &&
-    !(
-      isObj(budget) &&
-      typeof budget.childSecondsPerDay === "number" &&
-      Number.isFinite(budget.childSecondsPerDay) &&
-      budget.childSecondsPerDay > 0
+  let budgetNs: BudgetNamespace | undefined;
+  let figureMs = 0;
+  if (budget !== false) {
+    if (!isObj(budget))
+      throw new TypeError(
+        "createWorkerdDriver: budget must be false or { childSecondsPerDay, namespace }",
+      );
+    const { childSecondsPerDay, namespace } = budget;
+    if (
+      typeof childSecondsPerDay !== "number" ||
+      !Number.isInteger(childSecondsPerDay) ||
+      childSecondsPerDay < 1 ||
+      childSecondsPerDay > MAX_FIGURE_SECONDS
     )
-  )
-    throw new TypeError(
-      "createWorkerdDriver: budget must be false or { childSecondsPerDay } with a positive finite number",
-    );
+      throw new TypeError(
+        "createWorkerdDriver: budget.childSecondsPerDay must be a positive integer up to 2147483647",
+      );
+    if (
+      typeof namespace !== "object" ||
+      namespace === null ||
+      typeof namespace.idFromName !== "function" ||
+      typeof namespace.get !== "function"
+    )
+      throw new TypeError(
+        "createWorkerdDriver: budget.namespace must be the namespace bound to the BUDGET class (idFromName and get)",
+      );
+    budgetNs = namespace;
+    figureMs = childSecondsPerDay * 1000;
+  }
   const slots: SlotCounts = checkSlots(o.slots);
   checkMaxTicks(maxTicks);
   if (onEvent !== undefined && typeof onEvent !== "function")
@@ -305,6 +346,27 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (t) => clearTimeout(t as number),
   });
+  // Built with the driver, but the BUDGET stub only on the first lease: construction touches no namespace.
+  const bns = budgetNs;
+  const ledger: Ledger | undefined =
+    bns === undefined
+      ? undefined
+      : createLedger({
+          figureMs,
+          stub: () => bns.get(bns.idFromName(BUDGET_NAME)) as BudgetStub,
+          now: () => performance.now(),
+          wallNow: () => Date.now(),
+          setTimeout: (fn, ms) => setTimeout(fn, ms),
+          clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+          emit: (e) =>
+            emitter.emit({
+              kind: e.kind,
+              slot: null,
+              correlationId: null,
+              classification: e.classification,
+              security: false,
+            }),
+        });
   let closed = false;
   const roots = new Map<string, Root>();
 
@@ -326,6 +388,27 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       ...(untrustedHead === undefined ? {} : { untrustedHead }),
     });
   };
+
+  // A refusal by the breaker: the operator event, and the text the caller gets. The budget object's own text is never read.
+  const budgetRefused = (reason: string, correlationId: string | undefined): string => {
+    if (reason === "budget-spent" || reason === "budget-unreachable")
+      startFailed(correlationId, reason);
+    else if (reason === "budget-wire-mismatch")
+      startFailed(correlationId, reason, { fix: BUDGET_WIRE_FIX });
+    return budgetText(reason);
+  };
+
+  // The synchronous check every call makes before its frame is encoded: when this isolate already knows the budget
+  // cannot cover the call, nothing is copied and no executor is asked.
+  function budgetEntry(
+    needMs: number,
+    correlationId: unknown,
+  ): Promise<Outcome<never>> | undefined {
+    const r = ledger?.check(needMs);
+    if (r === undefined) return undefined;
+    const text = budgetRefused(r.reason, correlationId as string | undefined);
+    return Promise.resolve(failedAfter(text, r.retryAfterMs));
+  }
 
   // Resolves GONE when `gone` does first. A session granted after that is released here, so a settled call never
   // leaves the slot held.
@@ -467,6 +550,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     const gone = new Promise<void>((res) => {
       resolveGone = res;
     });
+    // Reserved before admission, so a lease runs beside it; the frame is sent only once the time is held.
+    const hold: Hold | undefined = ledger?.reserve(req.needMs, gone);
+    let dispatched = false;
 
     const cancelFrame = (t: string) => {
       const s = r.session;
@@ -498,6 +584,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (timer !== undefined) clearTimeout(timer);
         unlisten();
         resolveGone();
+        // A frame never sent returns its hold whole. A sent one whose run has not answered is charged R: the front
+        // cannot tell when the child ends, so the hold is never left outstanding.
+        if (dispatched) hold?.settle("rejected");
+        else hold?.release();
         cancelFrame(token);
         if (owner) endRoot();
       },
@@ -507,6 +597,15 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       Math.min(Math.max(0, req.deadlineAt - performance.now()), MAX_TIMER_MS),
     );
     unlisten = onAbort(req.signal, () => bridge.expire());
+    // A refused hold ends the call at once, without waiting for admission; the session is dropped when it arrives.
+    void hold?.ready.then((h) => {
+      if (h.ok || h.reason === "gone" || settled) return;
+      const text = budgetRefused(h.reason, req.correlationId);
+      return bridge.refuse(
+        text,
+        h.retryAfterMs === undefined ? undefined : Math.ceil(h.retryAfterMs),
+      );
+    });
     // The signal may have aborted between the entry check and the listener.
     if (isAborted(req.signal)) bridge.expire();
 
@@ -547,13 +646,24 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
           return;
         }
+        if (hold) {
+          const h = await hold.ready;
+          // A refusal or the call's end settled the frame already.
+          if (!h.ok || settled) return;
+          if (r.ended) {
+            await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
+            return;
+          }
+        }
         const s = session;
         // The limit is rounded up and never below the time left, so cpuMs cannot end a call before its deadline.
         const cpuMs = Math.min(
           MAX_TIMER_MS,
           Math.max(1, Math.ceil(req.deadlineAt - performance.now())),
         );
+        hold?.shrink(cpuMs + OVERRUN_MS);
         bridge.markSent();
+        dispatched = true;
         r.live.add(token);
         const ended = () => r.live.delete(token);
         let sent: Promise<unknown>;
@@ -567,10 +677,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         await sent.then(
           (res) => {
             ended();
+            hold?.settle("answered");
             return bridge.finish(res);
           },
           () => {
             ended();
+            hold?.settle("rejected");
             // The frame may have run, so a rejected run is a host failure, never "nothing ran".
             return bridge.finish({ kind: "error", code: "host-error", message: "" });
           },
@@ -619,6 +731,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (tree === undefined) return bad(TREE_REQUIRED);
       const early = common(signal, correlationId);
       if (early) return early;
+      const need = needOf(deadlineMs);
+      const refused = budgetEntry(need, correlationId);
+      if (refused) return refused;
       let frame: Uint8Array;
       try {
         if (typeof source !== "string") return bad("the source must be a string");
@@ -631,6 +746,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         kind: "js",
         frame,
         deadlineAt: performance.now() + deadlineMs,
+        needMs: need,
         imports: isObj(imports) ? (imports as Req["imports"]) : undefined,
         onLog,
         signal,
@@ -663,6 +779,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (tree === null) return bad("tree must be { token, tenant?, nested? }");
       const early = common(signal, correlationId);
       if (early) return early;
+      const refused = budgetEntry(VALIDATE_NEED, correlationId);
+      if (refused) return refused;
       let frame: Uint8Array;
       try {
         if (typeof source !== "string") return bad("the source must be a string");
@@ -676,6 +794,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         deploy: deployOf(tree),
         frame,
         deadlineAt: performance.now() + VALIDATE_MS,
+        needMs: VALIDATE_NEED,
         signal,
         correlationId,
         runOpts: { maxTicks, log: false },
@@ -711,6 +830,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         const early = common(signal, correlationId);
         if (early) return early;
         if (!isU8(artifact)) return bad("the artifact must be a Uint8Array");
+        const need = needOf(deadlineMs);
+        const refused = budgetEntry(need, correlationId);
+        if (refused) return refused;
         let frame: Uint8Array;
         try {
           // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
@@ -734,6 +856,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           kind: "wr",
           frame,
           deadlineAt: performance.now() + deadlineMs,
+          needMs: need,
           imports: isObj(imports) ? (imports as Req["imports"]) : undefined,
           onLog,
           signal,
@@ -752,6 +875,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (tree === null) return bad("tree must be { token, tenant?, nested? }");
         const early = common(signal, correlationId);
         if (early) return early;
+        const refused = budgetEntry(VALIDATE_NEED, correlationId);
+        if (refused) return refused;
         let frame: Uint8Array;
         try {
           if (!isU8(component)) return bad("the component must be a Uint8Array");
@@ -765,6 +890,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           deploy: deployOf(tree),
           frame,
           deadlineAt: performance.now() + VALIDATE_MS,
+          needMs: VALIDATE_NEED,
           signal,
           correlationId,
           runOpts: { recompile: recompile === true },

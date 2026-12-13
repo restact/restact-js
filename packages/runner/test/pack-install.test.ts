@@ -155,6 +155,7 @@ const FRONT_SET = [
     "pollk",
     "digest",
     "budget-object",
+    "budget",
   ].map((f) => `dist/workerd/${f}.js`),
   ...[
     "dispatch",

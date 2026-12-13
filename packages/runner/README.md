@@ -743,18 +743,24 @@ Front Worker:
   "compatibility_date": "2026-10-01",
   "durable_objects": {
     "bindings": [
-      { "name": "EXECUTOR", "class_name": "Executor", "script_name": "restact-executor" }
+      { "name": "EXECUTOR", "class_name": "Executor", "script_name": "restact-executor" },
+      { "name": "BUDGET", "class_name": "Budget" }
     ]
   },
+  // Older wrangler: "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Budget"] }].
+  "exports": { "Budget": { "type": "durable-object", "storage": "sqlite" } },
   "d1_databases": [{ "binding": "DB", "database_name": "restact", "database_id": "..." }]
 }
 ```
 
 ```ts
 // src/worker.ts, illustrative: the Hono README's D1 example with the driver as its runner
-import { RpcTarget } from "cloudflare:workers";
-import { createWorkerdDriver } from "@restact/runner/workerd";
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { createWorkerdDriver, defineBudget } from "@restact/runner/workerd";
 // ... Hono, createCore, restact, d1Store as in packages/hono/README.md
+
+// The daily child-time counter; wrangler finds the class by this export.
+export const Budget = defineBudget({ DurableObject });
 app.all("/restact/*", (c) => {
   handler ??= restact(
     createCore({
@@ -765,7 +771,7 @@ app.all("/restact/*", (c) => {
         RpcTarget,
         externallyContained: true,
         tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
-        budget: { childSecondsPerDay: 3600 }, // validated now; counted once the budget breaker lands (#317)
+        budget: { childSecondsPerDay: 86_400, namespace: c.env.BUDGET }, // see the sizing rule below
       }),
       trustedVerbs: true, // required until the hosted contract job passes
       // objects, verbs, artifacts, principal, etagKey as in the Hono README
@@ -817,20 +823,52 @@ classified `kill-rate` for each slot it skips. When every slot is backing off, t
 call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
 [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
+`budget` is required: `{ childSecondsPerDay, namespace }`, or `false` to run without the breaker. `childSecondsPerDay`
+is a positive integer up to 2147483647, and `namespace` is the namespace bound to the `Budget` class, with `idFromName`
+and `get`. Construction touches no namespace; the `BUDGET` object is first reached by the first call that needs time. The
+object is one Durable Object per deployment, named `restact-budget`, so the figure covers every tenant. It counts in
+milliseconds per UTC day and rolls at 00:00 UTC.
+
+Every call, including a deploy, reserves its largest possible child time before the front sends it: `cpuMs` plus 3 s,
+or 13 s for `validate` and `compile`. When the front's isolate holds too little, it leases more from the `BUDGET` object
+(one lease in flight, bounded at 5 s) and spends from that local balance; the object counts each grant before it
+answers. A frame that was sent is charged its wall time from the send to the executor's answer, at most the reservation
+and at least 1 ms. A frame that was sent and never answered, because its `run` rejected or the request ended first, is
+charged the whole reservation. A frame never sent is charged nothing. Wall time includes queueing, cold loads and time
+suspended in imports, and a composed frame is charged on top of its suspended ancestors, so the count runs above the
+CPU a call bills. Size the figure for that.
+
+What a caller sees: when the day's remainder cannot cover a call, or the object cannot be reached, the call answers
+`unavailable` with nothing run, which the core sends as 503 with `Retry-After` between 1 and 30 s. A spent day counts
+down to 00:00 UTC; an unreachable object counts down its backoff, 1 s doubling to 30 s. The front fails closed: frames its
+balance covers still run, the rest are refused, and no trusted or untrusted call is exempt. `budget: false` is the
+named opt-out. Operators see `start-failed` events classified `budget-spent`, `budget-unreachable` or
+`budget-wire-mismatch`, and `backoff-entered` and `backoff-left` events classified `budget-spent`,
+`budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole, from one `@restact/runner` version.
+
+Sizing. Each isolate the platform evicts strands its last balance, about one call's limit plus 3 s plus one lease unit
+(a thousandth of the figure, held between 10 s and 300 s). Count the evictions in a day and add
+`evictions x (longest call limit + 3 s + unit)` to the expected spend. Add the slots too: a tenant that keeps its
+slots computing all day spends one day per slot, 2 x 86,400 child-seconds for an identified tenant and 4 x 86,400 for
+the anonymous bucket by default. A figure below that lets one tenant, or anyone through the anonymous bucket, trip the
+breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
+
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
 
 What refuses a wrong setup:
 
-| Mistake                                                    | What happens                                                                           |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `defineExecutor` without the bases, or a bad `bundles` map | `TypeError` at the executor's module scope; the deploy fails to start                  |
-| A variable, secret or other binding on the executor        | the constructor throws; the front answers `unavailable` with a `start-failed` event    |
-| A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
-| Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
-| Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
-| `externallyContained` without a `tenantKey` of 32 bytes    | `TypeError` from `createWorkerdDriver` naming `tenantKey`                              |
-| `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |
+| Mistake                                                                  | What happens                                                                             |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `defineExecutor` without the bases, or a bad `bundles` map               | `TypeError` at the executor's module scope; the deploy fails to start                    |
+| A variable, secret or other binding on the executor                      | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
+| A bundle that is not this version's                                      | `verify()` rejects; every admit answers `unavailable`                                    |
+| Front and executor from different wire versions                          | `unavailable` with `wire-mismatch` and the fix text                                      |
+| Neither or both containment statements, or no `budget`                   | `TypeError` from `createWorkerdDriver`                                                   |
+| `budget` without `namespace`, or a figure that is not a positive integer | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
+| The `BUDGET` object unreachable or out of version                        | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
+| `externallyContained` without a `tenantKey` of 32 bytes                  | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
+| `createCore` without `trustedVerbs: true`                                | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
 
 ## Limits and memory
 

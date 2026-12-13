@@ -473,6 +473,30 @@ Per call:
   breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
 - The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
 
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7c): the front uses the ledger, so the daily
+budget breaker of section 10 is built. `budget` is `{ childSecondsPerDay, namespace }` or `false`; `namespace` needs
+`idFromName` and `get`, `childSecondsPerDay` is a positive integer up to 2,147,483,647, and the `BUDGET` stub is made on
+the first lease, never at construction. Every call makes a synchronous entry check before its frame is encoded: when
+the isolate already knows the day cannot cover the call, or its unreachable backoff is running and its balance cannot
+cover it, the call answers `unavailable` before any copy of the input and any executor call. Otherwise the front reserves
+before admission, so a lease runs beside it, and sends only once the hold is granted. The need is
+`R = cpuMs + 3,000 ms`, priced as a safe integer from the deadline (capped at the timer's range) before admission, and
+13,000 ms for `validate` and `compile`; at send the hold shrinks to `R` computed from the time then left. A frame never
+sent returns its hold whole. A sent frame is charged its wall time, and the whole `R` when its run rejects. A run still
+unanswered when the request ends is settled `rejected` and charged `R`, so no hold outlives the isolate's request. A
+refused hold ends the call through `bridge.refuse(message, retryAfterMs)`, which settles `unavailable` with
+`minted: true`; the front's fixed text is the only text the caller sees, never the object's. The texts are "the day's
+child-time budget is spent and nothing ran" and "the child-time budget could not be checked and nothing ran".
+`retryAfterMs` is the time to the day's end for a spent day and the backoff left for an unreachable object; the core
+sends 503 with `Retry-After` clamped to 1 to 30 s. Refusals are `start-failed` events classified `budget-spent`,
+`budget-unreachable` or `budget-wire-mismatch` (the last with the fix "deploy the front script whole, from one
+@restact/runner version"); `events.ts` and the core are unchanged. A composed frame reserves its own `R` and a suspended
+ancestor keeps its hold, so a tree of depth d can hold d reservations. The guards apply to every call, trusted or not;
+`budget: false` is the named opt-out. Sizing is in the [runner README](../../packages/runner/README.md#hosted-cloudflare):
+each evicted isolate strands about one call's limit plus 3 s plus one lease unit, and one tenant that keeps its S slots
+busy all day can spend S x 86,400 child-seconds. This is breaking for a host with `budget: { childSecondsPerDay }`, which
+now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
+
 ### 10. Spend guards
 
 - `cpuMs` on every child call; `requestTimeoutMs` stays the host's ceiling.
@@ -483,12 +507,13 @@ Per call:
 - Kill-rate backoff (built, amendment 2026-12-13; #317): a slot whose children's runs reject four times in 60 s backs
   off (1 s, doubling to 30 s), using ADR 0023
   section 5's backoff semantics. A hostile tenant loses only its own capacity.
-- A daily budget breaker (#317; not built, W7). W5 only validates `budget` at construction (`front.ts`): the driver
-  refuses to start without `budget: { childSecondsPerDay }` or the named opt-out `budget: false` (proposed names). W7
-  adds the rest: the front counts each call's child time (the observed end when the executor
-  reports it on the session, otherwise `cpuMs` plus 2.3 s, rounding up) and flushes counts in batches to one `BUDGET`
-  Durable Object in the front's script. Past the figure, untrusted calls answer 503. This is §security's fail-closed
-  circuit breakers and spending caps applied before dispatch. The executor keeps one binding.
+- A daily budget breaker (built, amendments 2026-12-13; #317): the driver refuses to start without
+  `budget: { childSecondsPerDay, namespace }` or the named opt-out `budget: false`. The front reserves each call's
+  child time (`cpuMs` plus 3 s, 13 s for `validate` and `compile`) from one `BUDGET` Durable Object in the front's
+  script through a lease ledger, charges the wall time, and refuses 503 once the day's figure cannot cover a call or the
+  object cannot be reached. This is §security's fail-closed circuit breakers and spending caps applied before dispatch.
+  The executor keeps one binding. The original design flushed counts in batches; the ledger replaced it because a flush
+  loses its counts at eviction (amendment, W7b).
 - A tree-wide log budget in the core (#315).
 - No warm pings and no batching across callers.
 - On the Cloudflare side: account and Durable Object spending limits as a backstop on a dedicated account, alerts, WAF
@@ -758,7 +783,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W6a (2026-12-06): the front's tree, keyed slot names and per-tenant deploy slots. W6b is the core half below.
 - W6b (done, 2026-12-13): `fuelClamp`, the runner's reason in the refusal, and the front's required tree on invoke.
   The core's tree on every driver call came with #515. The gate stays closed until W8 (section 11).
-- W7: spend guards (#317).
+- W7 (done, 2026-12-13): spend guards (#317), as W7a (kill-rate), W7b (the `BUDGET` object and ledger) and W7c (the
+  front's wiring and the docs).
 - W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.
 - W9: runner README driver row, Cloudflare quickstart, cost section, refusal texts and CHANGELOG (docs-keeper).
 

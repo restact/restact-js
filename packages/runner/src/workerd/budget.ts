@@ -170,6 +170,7 @@ export function createLedger(o: LedgerOptions): Ledger {
   function maybeGiveBack() {
     // Inside an answer the give waits for the answer's end, so one answer gives back once.
     if (outstanding > 0 || inFlight || answering || queue.length > 0) return;
+    roll();
     const keep = periodMax + unit;
     periodMax = 0;
     if (day === undefined || idle <= keep) return;
@@ -190,7 +191,11 @@ export function createLedger(o: LedgerOptions): Ledger {
     if (stub === s) stub = undefined;
   }
 
-  function serve() {
+  // Idle belongs to a day: drop a closed day's balance before any waiter is paid from it. A grant just answered is
+  // served as it stands: its endsAt is the object's clock, and rolling on this isolate's skewed clock would strand the
+  // waiter that asked for it with no lease in the air.
+  function serve(fresh = false) {
+    if (!fresh) roll();
     while (queue.length > 0) {
       const h = queue[0] as H;
       if (idle < h.need) break;
@@ -201,6 +206,7 @@ export function createLedger(o: LedgerOptions): Ledger {
 
   // Time already granted stays usable in a backoff: a waiter the idle balance covers is served even behind one it does not.
   function failLease(reason: Refusal["reason"]) {
+    roll();
     backoffReason = reason;
     const ms = backoffMs;
     backoffUntil = o.now() + ms;
@@ -231,7 +237,7 @@ export function createLedger(o: LedgerOptions): Ledger {
         spentEntered = undefined;
         o.emit({ kind: "backoff-left", classification: "day-rolled" });
       }
-      serve();
+      serve(true);
     } else if (a.kind === "spent") {
       spent = { leftMs: a.leftMs, endsAt: a.endsAt, day: a.day };
       if (spentEntered !== a.day) {
@@ -323,8 +329,8 @@ export function createLedger(o: LedgerOptions): Ledger {
     },
 
     reserve(needMs, gone) {
-      // A need that is not a number cannot be priced: refuse it here, never ask the object.
-      if (!Number.isFinite(needMs)) {
+      // A need that is not a safe integer once rounded up cannot be priced: refuse it here, never ask the object.
+      if (!Number.isSafeInteger(Math.ceil(needMs))) {
         const none = () => undefined;
         return {
           ready: Promise.resolve({ ok: false, reason: "bad-need" }),

@@ -448,7 +448,7 @@ export function sqlStore(
     },
   };
 
-  // The writers sit in `extra`; only a string counts, and an extra that is missing or unparseable reads as no writers
+  // The writers sit in `extra`; a string is kept for codeBy and declBy, and exactly true for codeFullAuthority; an extra that is missing or unparseable reads as no writers
   // (not owned) rather than failing the listing.
   const writers = (r: Row): { codeBy?: string; declBy?: string; codeFullAuthority?: true } => {
     if (r.extra == null) return {};
@@ -465,7 +465,7 @@ export function sqlStore(
     };
   };
 
-  // A stored writer that is not a string must not reach a record; header() adds the string ones back.
+  // A stored member of the wrong type must not reach a record; header() adds the valid ones back.
   const withoutWriters = (x: unknown): object => {
     const {
       codeBy: _c,

@@ -1615,7 +1615,8 @@ kept. In order:
    runs as its owner is `403` `delegation-bound`, even from the owner's own delegated credential, and nothing is
    written. The details are "a delegated credential may not replace the code of a verb that runs as its owner" and
    "a delegated credential may not change the policy of a verb that runs as its owner". A delegated write on a verb
-   that runs as its caller is unchanged, and so is any write on a host without the option, where the record is held.
+   that runs as its caller is unchanged. A delegated `PUT …:verb/policy` on a held record (a host without the option) is
+   also `403` `delegation-bound`, on every host.
 3. With `webhooks`, `verify=none` on a verb whose stored record runs as its owner needs `runs_as` in the request.
    Without it the deployment is `400` naming `runs_as`.
 
@@ -1627,8 +1628,8 @@ its caller has no `runsAs` member.
 
 Without the option, a stored record that carries `runsAs` is held. A caller that `execute` admits gets `501`
 `unsupported-feature` with the detail "the stored verb needs runs-as-owner, which this server does not run", and one
-it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`. `DELETE` still
-removes it.
+it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`, except that a delegated
+`PUT …:verb/policy` is `403` `delegation-bound`. `DELETE` still removes it.
 
 ### What a call of such a verb does
 
@@ -1651,8 +1652,8 @@ carry `codeFullAuthority: true` is `403` `delegation-bound` with the detail "a c
 with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this". A
 delegated credential's code write leaves the member off, and so does a record written before it existed. Nothing of
 the child runs, and its parent gets the refusal as the call's error. The store records `codeFullAuthority` beside
-`codeBy` in the same write, and a policy write or an artifact repin keeps it. The owner clears either refusal by
-deploying the verb again, or by a `PUT` of its `:code` with their own full-authority credential.
+`codeBy` in the same write, and a policy write or an artifact repin keeps it. The `503` (`codeBy`) clears when the owner writes the code again. The `403` (`codeFullAuthority`) clears only when the
+owner writes it with their own full-authority credential, by a deploy or a `PUT` of its `:code`.
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can

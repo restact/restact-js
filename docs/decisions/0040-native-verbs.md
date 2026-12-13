@@ -1457,11 +1457,13 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   another token. The stub holds C2 open until GC1 is answered, answers GC1 `unavailable` with nothing run, and C2's
   bytes reach the root. It fails if C2 reuses C1's token, since GC1 would then join C2's live tree.
 - The same late grandchild on the Node pool, at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
-  `wallMs: 300` on every verb: a driver wrapper answers C1 `unavailable` as above, giving GC1 a `remainingMs` of 2,000,
-  passes every other call to the pool, and passes C2's on only once GC1's has reached the pool. GC1 spins until its
-  wall ends it, holding an executor under C1's token. C2, a function that returns at once, settles only after GC1 has:
-  its token is not GC1's, so it waits for the key's one place. It fails if C2 settles first, as it would if it carried
-  C1's token. Safety: two pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
+  `wallMs: 300` on every verb except C2's, which is 3000: a driver wrapper answers C1 `unavailable` as above, giving GC1 a
+  `remainingMs` of 2,000, passes every other call to the pool, and passes C2's on only once GC1's has reached the pool.
+  GC1 spins until its wall ends it, holding an executor under C1's token. C2, a function that returns at once, settles
+  only after GC1 has: its token is not GC1's, so it waits for the key's one place. The pool's job timer starts at
+  submit (ADR 0023), so a queued call spends its wall while it waits, and C2's wall of 3000 outlasts GC1's spin. The test
+  proves who runs first, not what a waiting call is given. It fails if C2 settles first, as it would if it carried C1's
+  token. Safety: two pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
 - No self-deadlock on the Node pool at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
   `wallMs: 300` on every verb: an uploaded root that composes a native function that composes an uploaded function
   answers `200`, its grandchild nested in the root's tree and never waiting on the place the root holds; a native root
@@ -1470,11 +1472,13 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
 - The late grandchild on the workerd driver, written now and skipped until ADR 0026's gate opens (`GATE_OPEN` is
   `false`): C1's session is lost while GC1's record read is held, the front answers GC1 `unavailable` with nothing run,
   and C2's bytes reach the root.
-- On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on every verb: caller A
-  starts two native roots at once, each composing an uploaded function that spins until its wall ends it, and caller B
-  then calls a plain uploaded function. B's call starts while one of A's children runs, and A's second child starts
-  only once a place is free. Safety: three calls in all, the pool's wall ends each spin, and the test has a 10 s
-  timeout.
+- On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on the spinning verb: caller A
+  starts a native root that composes an uploaded function that spins until its wall ends it. The test waits until that
+  child has reached the pool and for 30 ms more, then A starts a second native root that composes a function that
+  returns `qa` with a wall of 3000, and caller B calls a plain uploaded function. B's call finishes while A's first child
+  still spins, and the queued `qa` child finishes only after the spin: A's two roots share the one place, and the queued
+  child's job timer runs from submit (ADR 0023), so its wall outlasts the spin's. Safety: four pool calls in all, the
+  pool's wall ends the spin, and the test has a 10 s timeout.
 
 Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases in `nativeMcp.test.ts`):
 

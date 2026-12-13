@@ -1882,7 +1882,8 @@ these members.
   runs for and to its owner. `write` cannot be set.
 - `produces`, `description`, `calls`: as the deploy parameters of the same names. `calls` lists the edges the handler may
   compose, each with a stated kind.
-- `wallMs`: the wall-clock limit, at most 30000 ms, and 2000 ms when absent.
+- `wallMs`: the wall-clock limit, 2000 ms when absent. It must be a positive integer, and a value above 30000 is
+  clamped to 30000.
 - `maxConcurrent`: how many calls of this verb may have an unsettled handler at once, from 1 to 4096, default 64. A call
   past the cap is refused `503`, on every path the pattern matches.
 - `shadow`: `"deny"` (the default) or `"allow"`.
@@ -1896,8 +1897,9 @@ The core calls `handler(ctx)` once per invocation.
 - `input`: the input bytes, as an uploaded verb receives them.
 - `path` and `ids`: the object path the call names, and the segments the `{id}` positions matched.
 - `signal`: aborts when the frame ends, however it ends.
-- `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. A refusal
-  rejects with a `VerbError`.
+- `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. `input`
+  is a `Uint8Array` of at most 12 MiB and defaults to no bytes. A refusal rejects with a `VerbError`. Where the core does
+  not advertise composition, in process and on the pool on Deno and Bun, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
   the write scope, the owner quota and function purity hold as they do for a script.
 - `log(line, level?)`: an entry on the tree's log sink.
@@ -1912,7 +1914,8 @@ them. A call made after the handler has returned is refused.
 The handler returns bytes of at most 12 MiB for a `200`. A larger result is `500`, and a result that is not a
 `Uint8Array` is `500`. A `VerbError` the handler constructs reaches the caller with the code's usual status:
 `forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`, `409` and `422`. A code only the server
-attests (`unavailable`, `quota`, `timeout`) built by hand becomes `422` `invalid-input`. Any other throw is `500` with a
+attests (`unavailable`, `quota`, `timeout`) built by hand becomes `422` `invalid-input`, as does a malformed code. Any
+other code is the verb's own and is `422`. Any other throw is `500` with a
 fixed detail, and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context
 function passes through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
 
@@ -1924,14 +1927,17 @@ has run. A native action's `503` never carries it, because the core cannot see w
 A native verb appears in discovery and in the MCP `list_verbs` listing with the shape of an uploaded verb's entry, to the
 callers its policy admits for `read` or `execute` and to its owner. A stored header at a native key is not listed. The
 entry has no `maxMemoryBytes`, no `requiresFeatures` and `ownedByCaller: false`. `GET …:verb/code` answers `404`
-`NATIVE_NO_CODE` after the read decision, and `policy` shows an empty `write` list.
+after the read decision, with the detail "the verb has no code representation", and `policy` shows an empty `write` list.
 
-A write at a native key is `403` `forbidden` with the detail `NATIVE_KEY`: `POST /v1/modules?verb=`, `PUT` and `DELETE`
-of `:verb/code`, and `PUT` of `:verb/policy`. The operator's root-scope removal does not reach it.
+A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and cannot
+be written": `POST /v1/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
+operator's root-scope removal does not reach it.
 
 With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
-`NATIVE_SHADOW`. Such a definition is deeper than the native pattern, or at the same depth with the literal where the
-native pattern has `{id}`. A removal is never refused. A stored definition that already won when the core starts keeps
+`forbidden` with the detail "a server-provided verb covers this route". A definition is refused when its verb name
+equals the native verb's and the two patterns agree segment by segment over their common length, where a segment agrees
+when the two are equal or either is `{id}`. It must also be deeper than the native pattern, or at the same depth with the
+literal at the first segment where one pattern has a literal and the other `{id}`. A removal is never refused. A stored definition that already won when the core starts keeps
 winning, and can be removed but not replaced. List the verb names a host already stores before it registers a native verb
 under one with `deny`.
 
@@ -1951,7 +1957,8 @@ documentation. The core enforces these limits on a native verb:
 - Every check on `ctx.objects` and `ctx.compose` that a script faces.
 
 The core sets no memory limit and no compute limit on a handler, and the descriptor shows neither. A native verb can keep
-running beside a verb it composed. The core never runs two invocations of uploaded code in one tree at once.
+running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once, except that a late grandchild can overlap the
+next child for about 1 ms ([#593](https://github.com/restact/restact-js/issues/593)).
 
 ### Rules for handler authors
 
@@ -1967,8 +1974,9 @@ A handler is trusted server code. The core cannot see the host's own state, so t
 5. Never block the thread. A synchronous loop holds every request the runtime serves.
 6. Output can reach untrusted code, since a composing uploaded verb receives it. Under pairwise identity, never return
    the caller's real subject and never pass it in a composed call's input.
-7. Raise `ctx.unavailable(seconds)` before any host write, or make host writes idempotent. A client that retries after a
-   `503` from a function runs the handler again.
+7. Throw the error `ctx.unavailable(seconds)` returns when a backend cannot serve. A function's `Retry-After` hint rests
+   on rule 3: a function that wrote to the host's state would turn the client's retry into a second write. An action's
+   `503` never carries `Retry-After`.
 8. Make host writes idempotent across runs of one request, including overlapping runs. A `504` releases the
    `Idempotency-Key` claim, so a retry under the same key can run while the first handler still runs. Write
    conditionally, or key each write on a value the input carries.

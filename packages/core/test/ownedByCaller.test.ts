@@ -159,6 +159,43 @@ describe("verb-owned-by-caller: artifact repin keeps the writers", () => {
     assert.equal(await owned(r, "alice"), true, "still true after the repin");
   });
 
+  // A repin rewrites the record without a code write, so the full-authority mark must survive it: a wasm child below an
+  // owner-run switch is refused when the mark is missing.
+  it("a repin keeps codeFullAuthority on a wasm record the owner's full authority wrote", async () => {
+    const sp = spyPuts();
+    const store = steerStore();
+    const r = wasmRig({ artifacts: store.wrap, verbs: sp.wrap });
+    const dep = await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src: COMPONENT });
+    assert.equal(dep.status, 201, await dep.clone().text());
+    const mark = async () => (await stored(r))[0]?.codeFullAuthority;
+    assert.equal(await mark(), true, "the deploy set the mark");
+    r.wasm.pin = "pin-fake-2";
+    r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2, artifact: new Uint8Array([8, 8]) });
+    sp.puts.length = 0;
+    const call = await r.call("POST", `/${ROUTE}`, { as: "alice", body: "hi" });
+    assert.equal(call.status, 200, await call.clone().text());
+    assert.equal(sp.puts.length, 1, "the repin wrote the record, so the test exercises it");
+    assert.equal(await mark(), true, "the repin kept the mark");
+  });
+
+  it("replaced() keeps codeFullAuthority unless the write carries code", () => {
+    const cur = {
+      pattern: "a",
+      name: "b",
+      declarations: { kind: "action" },
+      owner: "alice",
+      version: "1",
+      lang: "text/javascript",
+      code: new Uint8Array([1]),
+      codeBy: "alice",
+      codeFullAuthority: true,
+    } as unknown as VerbRecord;
+    const kept = replaced(cur, { artifactHashes: [{ pin: "p", sha256: "00".repeat(32) }] });
+    assert.equal((kept as Record<string, unknown>).codeFullAuthority, true);
+    const fresh = replaced(cur, { code: new Uint8Array([2]), lang: cur.lang });
+    assert.equal((fresh as Record<string, unknown>).codeFullAuthority, undefined);
+  });
+
   it("replaced() carries codeBy and declBy through a record rewrite unless overridden", () => {
     const cur = {
       pattern: "a",

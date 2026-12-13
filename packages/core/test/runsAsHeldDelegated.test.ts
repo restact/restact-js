@@ -1,6 +1,6 @@
-// N1 review minor M2 (ADR 0038 section 1 and the amendment of 2026-12-07): on a host without the option, a delegated
-// PUT :code on a held record gets what the owner's full-authority write gets there, the 501 the README promises.
-// The delegation-bound refusal is for hosts that run the opt-in; here the record is held, not owner-run.
+// ADR 0038 section 1: on a host without the option, a delegated PUT :code on a held record gets the 501 the README
+// promises, as the owner's full-authority write does. The delegation-bound refusal belongs to hosts that run the
+// opt-in; here the record is held, not owner-run.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { putCode, putPolicy } from "./deploy.helpers.ts";
@@ -37,8 +37,8 @@ for (const [what, over] of [
       await refusedHold(await putCode(r, P, { as: DELEGATED }));
       assert.deepEqual(await r.innerVerbs.get("a/b", "v"), before);
     });
-    // Re-review important 1: the policy write is no code write, so the 501 does not apply; a delegated credential
-    // must still not widen who may run a verb that carries the opt-in, with or without the option on this host.
+    // A policy write is no code write, so the 501 does not apply; a delegated credential must still not widen who may
+    // run a verb that carries the opt-in, with or without the option on this host.
     it("the owner's delegated PUT :policy on it is 403 delegation-bound and the policy stays", async () => {
       const r = await held();
       const before = await r.innerVerbs.get("a/b", "v");

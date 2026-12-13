@@ -1,6 +1,6 @@
-// ADR 0038 section 6, amended 2026-12-12 and revised 2026-12-13 (#503, Nathan Byrd): below a switch a composed verb
-// runs only code its own owner wrote, and the record must carry codeFullAuthority: true (full authority wrote it). Composition is advertised on the Node pool only, so these cells run where the
-// runsAsCompose cells run.
+// ADR 0038 section 6: below a switch a composed verb runs only code its own owner wrote, and the record must carry
+// codeFullAuthority: true (full authority wrote it). Composition is advertised on the Node pool only, so these cells
+// run where the runsAsCompose cells run.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy, putPolicy } from "./deploy.helpers.ts";

@@ -57,7 +57,8 @@ What restact-js has, which bounds the design:
 - `json.ts` holds the core's JSON reader, `parseJson`: nesting at most 64 (`tooDeep`, a scan of the text with no
   recursion), no member name repeated in one object, finite numbers, integers within ±(2^53−1) unless its `anyInteger` option lifts that bound, no lone
   surrogate. The data plane reads object values with it (§representations), and `toToolResult` in `mcpResult.ts` re-reads every JSON
-  tool result with it, `list_verbs` included, to build `structuredContent`.
+  tool result with it to build `structuredContent`; `list_verbs` passes `anyInteger`, so a schema with an integer beyond
+  ±(2^53−1) stays structured, and `invoke_verb` output keeps the data plane's bound.
 - A discovery entry holds a declaration four containers deep: the document, `verbs`, the entry, and `verb`.
 - ADR 0009 section 6 lists `verb-schemas` as not advertised, and five tests use it as their example of a token the core
   does not advertise.
@@ -104,7 +105,7 @@ deployment:
    refused), no lone surrogate in a string or a member name. A schema is read as I-JSON, where a number is its nearest
    binary64, so an integer beyond ±(2^53−1) is accepted and `9007199254740993` is stored and reflected as
    `9007199254740992`. `anyInteger` lifts the integer bound alone: the data plane's reader keeps it, and so does every
-   other caller of `parseJson`. The reader builds the value from own members only, so a `__proto__` member is data and
+   other caller of `parseJson` except the read of the `list_verbs` result. The reader builds the value from own members only, so a `__proto__` member is data and
    never reaches a prototype.
 4. Shape. The value is a JSON object, `true` or `false`.
 5. The profile walk (section 3).
@@ -316,7 +317,8 @@ lands.
 
 `tools/list` does not change. The facet's four tools are fixed and the same for every caller (M l.137-155), with fixed
 descriptions, so no deployer text reaches a tool definition. A schema reaches an agent only as data in a `list_verbs`
-result, and section 5's depth bound keeps that result structured, apart from the integer case in the residual risks.
+result, and section 5's depth bound keeps that result structured. `list_verbs` reads its result with `anyInteger`, so a schema
+with an integer beyond ±(2^53−1) is carried in `structuredContent` too.
 
 ADR 0017 carries this amendment line under its status:
 
@@ -451,10 +453,7 @@ restact/restact#265) settles Q1 on 2026-12-12.
 - Residual risks. A schema can lie or drift from its code, as a description can. A client that resolves `$ref` outside
   schema positions can be led to fetch a URL the deployer chose; the draft scopes its rule to schema positions, and the
   ADR 0017 amendment tells clients to treat schemas as untrusted. A schema near the bound does not reach the core
-  through a runtime at its default request-line limit. The meta-schema check covers the keywords section 3 names. A
-  schema integer beyond ±(2^53−1), such as `{"maximum": 1e20}`, is accepted and reflected, and `toToolResult` re-reads
-  the `list_verbs` result under the data plane's integer bound, so that result then carries its text item without
-  `structuredContent` for every caller who may see the verb. The code does not yet read it with `anyInteger`.
+  through a runtime at its default request-line limit. The meta-schema check covers the keywords section 3 names.
 - Docs: the core README's "Discovery document" and "Deploy parameters" sections (the parameters, the bound, the
   request-line limit, `%2B` for `+`) and its "MCP" section (deployer-written schemas in `list_verbs`); the root README's
   status list; the CHANGELOG; the ADR index; the amendment lines above.

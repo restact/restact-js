@@ -1004,8 +1004,8 @@ What a value may be:
 - Every deploy declares both again, so a replacement that leaves one out clears it. `PUT …:verb/code`, a policy write
   and a component repin keep them. A verb may declare `requires=verb-schemas`.
 - The core stores the parsed value and writes it back with `JSON.stringify`, so whitespace, string escapes and number
-  spelling may differ from what was sent, and an integer beyond 2^53−1 reads back as its nearest binary64. A schema
-  holding such an integer makes the MCP `list_verbs` result come back as a text item without `structuredContent`.
+  spelling may differ from what was sent, and an integer beyond 2^53−1 reads back as its nearest binary64. The MCP `list_verbs`
+  result still carries such a schema in `structuredContent`.
 
 A raw `+` in a query value reads as a space, so a `+` in a schema (a `pattern` such as `a+b`) is written `%2B`.
 `--url-query` does this for you; with a hand-built URL, `encodeURIComponent` does.

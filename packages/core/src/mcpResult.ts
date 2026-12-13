@@ -38,16 +38,20 @@ function binaryItem(bytes: Uint8Array, media: string, uri: string): Item {
 }
 
 // ADR 0017 section 6, the non-HTTP-verb forms: one HTTP Response converted once. `uri` is the absolute URL of the
-// equivalent HTTP request, for a binary body that has no better item type.
+// equivalent HTTP request, for a binary body that has no better item type. `anyInteger` is for list_verbs, whose schemas
+// are I-JSON and may hold an integer beyond the data plane's bound; verb output keeps that bound.
 export async function toToolResult(
   res: Response,
   version: string,
   uri: string,
+  anyInteger = false,
 ): Promise<CallToolResult> {
   const bytes = new Uint8Array(await res.arrayBuffer());
   const text = decodeUtf8(bytes);
   const json =
-    text !== undefined && isJsonType(res.headers.get("content-type")) ? parseJson(text) : undefined;
+    text !== undefined && isJsonType(res.headers.get("content-type"))
+      ? parseJson(text, undefined, { anyInteger })
+      : undefined;
   // Under the older revisions only an object is structured; the raw bytes stay in the text item either way.
   const structured =
     json !== undefined &&

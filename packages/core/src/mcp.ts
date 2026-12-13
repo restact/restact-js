@@ -116,7 +116,7 @@ async function callTool(
   if (name === "list_verbs") {
     const verbs = await verbEntries(v, p);
     if (verbs instanceof Response) return refused(verbs, version);
-    return toToolResult(new Response(JSON.stringify({ verbs }), JSON_TYPE), version, "");
+    return toToolResult(new Response(JSON.stringify({ verbs }), JSON_TYPE), version, "", true);
   }
   if (name === "get_object") {
     if (none) return refused(problem(404, "not-found"), version);

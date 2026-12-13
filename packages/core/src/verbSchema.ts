@@ -85,7 +85,7 @@ const SCALARS = new Map<string, (v: Json) => boolean>([
 ]);
 
 // The pointer to the first identifier member under `root` (objects and arrays, any depth), or undefined. Iterative
-// and visits each value once; `parents` links let the pointer be built only when one is found.
+// and visits each value once; `up` links let the pointer be built only when one is found.
 function findIdentifier(root: Json): string[] | undefined {
   type Item = { v: Json; token: string; up: Item | null };
   const stack: Item[] = [{ v: root, token: "", up: null }];

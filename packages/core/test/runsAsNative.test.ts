@@ -64,14 +64,15 @@ describe("below a switch: a native verb is exempt from the writer check", () => 
   }
 });
 
-describe("below a switch: an upload at a native verb's key is a stored record and is checked", () => {
-  it("a record bob wrote at the native key, composed below alice's switch, is refused 503 unavailable", async () => {
+describe("below a switch: a stored record at a native verb's exact key is never resolved; a shadowing upload is checked", () => {
+  it("a record bob wrote at the native key is ignored: alice's composition runs the native handler, not bob's code", async () => {
     const { r, n, route } = await world("action");
     // Only a store written around the core can hold a record at the key (ADR 0040 section 3); it is bob's code.
     await verbAt(r, route, [["set", "m", "bob ran"]], { owner: "alice", codeBy: "bob" });
     const t = await viaParent(r);
-    assert.deepEqual(t.codes, ["unavailable"], JSON.stringify(t));
-    assert.equal(n.st.runs, 0, "the native handler did not run");
+    assert.deepEqual(t.codes, ["ok"], JSON.stringify(t));
+    assert.equal(n.st.runs, 1, "the native handler ran once");
+    assert.deepEqual(n.st.subs, ["alice"]);
     assert.equal((await members(r, "/a/c"))?.m, undefined, "bob's code did not run");
   });
   it("a shadowing upload bob wrote over a shadow: allow native verb is refused 503, and the handler does not run", async () => {

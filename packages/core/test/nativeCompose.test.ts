@@ -288,8 +288,8 @@ describe("a native parent and its child's lifetime", () => {
   });
 });
 
-describe("ctx.compose input that is not bytes (ADR 0040 section 2: input is Uint8Array, default no bytes)", () => {
-  // The ADR names no refusal for a wrong-typed input, so the contract asserted is a rejection with an Error and no child run.
+describe("ctx.compose input that is not bytes (ADR 0040 section 7: a TypeError rejection, no child run)", () => {
+  // The ADR names a TypeError rejection for a wrong-typed input, so that is the contract asserted, with no child run.
   const bad: [string, () => unknown][] = [
     ["a string", () => "hello"],
     ["a plain object", () => ({ length: 5, 0: 1 })],
@@ -317,7 +317,7 @@ describe("ctx.compose input that is not bytes (ADR 0040 section 2: input is Uint
           async (c: Ctx) => {
             await c.compose("c:v", make() as never).then(
               () => seen.push("resolved"),
-              (e: unknown) => seen.push(e instanceof Error ? "rejected" : "rejected-nonerror"),
+              (e: unknown) => seen.push(e instanceof TypeError ? "rejected" : "rejected-nontypeerror"),
             );
             return enc(seen.join());
           },
@@ -333,7 +333,7 @@ describe("ctx.compose input that is not bytes (ADR 0040 section 2: input is Uint
       assert.equal(
         await res.text(),
         "rejected",
-        "the call rejected with an Error, not sent as empty bytes",
+        "the call rejected with a TypeError, not sent as empty bytes",
       );
       assert.equal(ran, 0, "the child handler never ran");
     });
@@ -546,4 +546,85 @@ describe("deploying an uploaded verb with an edge to a native verb", () => {
       "invalid-call-graph",
     );
   });
+});
+
+describe("ctx.compose input whose byte view cannot be read (a rejection, never a synchronous throw)", () => {
+  // Hostile views: a detached buffer and getters that lie or throw must still surface as a rejected promise.
+  const hostile: [string, () => unknown][] = [
+    [
+      "a Uint8Array whose buffer was detached",
+      () => {
+        const u = new Uint8Array(8);
+        structuredClone(u.buffer, { transfer: [u.buffer] });
+        return u;
+      },
+    ],
+    [
+      "a subclass whose byteOffset getter lies",
+      () => {
+        class Liar extends Uint8Array {
+          override get byteOffset() {
+            return 1 << 30;
+          }
+        }
+        return new Liar(8);
+      },
+    ],
+    [
+      "a subclass whose byteOffset getter throws",
+      () => {
+        class Boom extends Uint8Array {
+          override get byteOffset(): number {
+            throw new Error("boom");
+          }
+        }
+        return new Boom(8);
+      },
+    ],
+    [
+      "a subclass whose buffer getter throws",
+      () => {
+        class Boom extends Uint8Array {
+          override get buffer(): ArrayBuffer {
+            throw new Error("boom");
+          }
+        }
+        return new Boom(8);
+      },
+    ],
+  ];
+  for (const [name, make] of hostile) {
+    it(`${name}: compose returns a rejected promise and the child does not run`, async () => {
+      let ran = 0;
+      const seen: string[] = [];
+      const r = crig([
+        act1(
+          "p:v",
+          async (c: Ctx) => {
+            let p: unknown;
+            try {
+              p = c.compose("c:v", make() as never);
+            } catch {
+              seen.push("sync-throw");
+              return enc(seen.join());
+            }
+            await (p as Promise<unknown>).then(
+              () => seen.push("resolved"),
+              () => seen.push("rejected"),
+            );
+            return enc(seen.join());
+          },
+          [["c:v", "function"]],
+        ),
+        fn("c:v", () => {
+          ran++;
+          return enc("child");
+        }),
+      ]);
+      const res = await post(r, "p:v");
+      assert.equal(res.status, 200, await body(res));
+      assert.equal(await res.text(), "rejected", "a rejection, not a synchronous throw");
+      assert.equal(ran, 0, "the child handler never ran");
+    });
+  }
 });

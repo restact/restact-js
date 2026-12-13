@@ -28,6 +28,7 @@ import { clockFrozen } from "./probe.ts";
 import {
   ANON,
   checkSlots,
+  checkTenantKey,
   isId,
   type Level,
   levelFor,
@@ -36,6 +37,7 @@ import {
   slotName,
   startSlot,
   type Tree,
+  tenantNamer,
 } from "./slots.ts";
 import { WIRE_VERSION } from "./wireVersion.ts";
 
@@ -69,6 +71,9 @@ export type WorkerdDriverOptions = {
   uncontained?: boolean;
   /** The day's child-time cap, or false to run without the breaker. */
   budget: { childSecondsPerDay: number } | false;
+  /** Names the executor slots: a string or Uint8Array of at least 32 bytes, one per deployment. Required with
+   * externallyContained, so two deployments on one executor never share a slot object. */
+  tenantKey?: string | Uint8Array;
   slots?: { identified?: number; anonymous?: number };
   freshIsolatePerCall?: boolean;
   maxTicks?: number;
@@ -103,7 +108,7 @@ export type WorkerdDriver = {
   readonly preemptsReason: string | undefined;
   validate(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
   ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
   readonly wasmVerbs: {
@@ -112,7 +117,7 @@ export type WorkerdDriver = {
     readonly maxMemoryBytes: number;
     compile(
       component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
     ): Promise<Outcome<Compiled>>;
     invoke(
       artifact: Uint8Array,
@@ -216,6 +221,8 @@ type Req = {
   signal?: AbortSignal;
   correlationId?: string;
   tree?: Tree;
+  /** A validate or a compile with a tree: admitted on this tenant's d-marked slots, never joined to a tree. */
+  deploy?: { tenant: string };
   runOpts: Obj;
 };
 
@@ -232,6 +239,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     maxTicks,
     wasmMaxMemoryBytes,
     onEvent,
+    tenantKey,
   } = o;
   for (const [name, v] of [
     ["externallyContained", externallyContained],
@@ -242,6 +250,11 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       throw new TypeError(`createWorkerdDriver: ${name} must be a boolean`);
   if (externallyContained === true && uncontained === true) throw new TypeError(BOTH);
   if (externallyContained !== true && uncontained !== true) throw new TypeError(NEITHER);
+  if (tenantKey === undefined && externallyContained === true)
+    throw new TypeError(
+      "createWorkerdDriver: externallyContained needs a tenantKey (a string or Uint8Array of at least 32 bytes, one per deployment)",
+    );
+  const nameOf = tenantKey === undefined ? undefined : tenantNamer(checkTenantKey(tenantKey));
   if (
     typeof executor !== "object" ||
     executor === null ||
@@ -341,6 +354,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   async function admitRoot(
     tenant: string,
     level: Level,
+    deploy: boolean,
     correlationId: string | undefined,
     gone: Promise<void>,
     isGone: () => boolean,
@@ -369,9 +383,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return undefined;
     };
     try {
+      const label = nameOf === undefined ? tenant : await nameOf(tenant);
       for (let k = 0; k < count; k++) {
         if (isGone()) return undefined;
-        const name = slotName(tenant, level, (start + k) % count);
+        const name = slotName(label, level, (start + k) % count, deploy);
         const r = await raceGone(
           stubOf(name).tryAdmit({ slot: name, level, wire: WIRE_VERSION }),
           gone,
@@ -382,7 +397,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (a.status !== "busy") return refused(a);
       }
       if (isGone()) return undefined;
-      const name = slotName(tenant, level, start);
+      const name = slotName(label, level, start, deploy);
       const stub = stubOf(name);
       const ticket = newTicket();
       const r = await raceGone(stub.admit({ ticket, slot: name, level, wire: WIRE_VERSION }), gone);
@@ -402,8 +417,14 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   // One frame of one tree. Never rejects: every path ends in the bridge's outcome.
   function start(req: Req): Promise<Outcome<unknown>> {
     const { tree } = req;
-    const tenant = tree?.tenant ?? ANON;
+    const tenant = req.deploy?.tenant ?? tree?.tenant ?? ANON;
     let root = tree === undefined ? undefined : roots.get(tree.token);
+    // A late frame of an ended tree must not start a new one: the core marks every non-root frame nested, and a root's
+    // token is never reused, so nested with no live root means the tree ended. A root never takes a live token.
+    if (tree?.nested === true && root === undefined)
+      return Promise.resolve(failed("unavailable", NOTHING_RAN));
+    if (tree?.nested !== true && root !== undefined)
+      return Promise.resolve(failed("host-error", "tree.token names a live tree"));
     if (root !== undefined && root.tenant !== tenant)
       return Promise.resolve(failed("host-error", "tree.tenant differs from the tree's root"));
     const owner = root === undefined;
@@ -468,7 +489,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (owner) {
           r.sessionP = admitRoot(
             tenant,
-            levelFor(tenant, fresh, frozen),
+            levelFor(tenant, fresh, frozen, req.deploy !== undefined),
+            req.deploy !== undefined,
             req.correlationId,
             gone,
             () => settled,
@@ -558,7 +580,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
       if (badOpts) return badOpts;
       const tree = parseTree(treeIn);
-      if (tree === null) return bad("tree must be { token, tenant }");
+      if (tree === null) return bad("tree must be { token, tenant?, nested? }");
       const early = common(signal, correlationId);
       if (early) return early;
       let frame: Uint8Array;
@@ -583,12 +605,26 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     });
   }
 
-  function validate(source: string, opts?: { signal?: AbortSignal; correlationId?: string }) {
+  // A deploy with a tree is admitted in that tenant's d-marked slots (the token is not used). With no tree it shares
+  // the anonymous bucket's invoke slots, as a call with no tree option always has.
+  const deployOf = (tree: Tree | undefined): { tenant: string } | undefined =>
+    tree === undefined ? undefined : { tenant: tree.tenant ?? ANON };
+
+  function validate(
+    source: string,
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
+  ) {
     return run(async () => {
       if (closed) return gone_();
-      const { signal, correlationId } = isObj(opts)
+      const {
+        signal,
+        correlationId,
+        tree: treeIn,
+      } = isObj(opts)
         ? opts
-        : ({} as { signal?: undefined; correlationId?: undefined });
+        : ({} as { signal?: undefined; correlationId?: undefined; tree?: undefined });
+      const tree = parseTree(treeIn);
+      if (tree === null) return bad("tree must be { token, tenant?, nested? }");
       const early = common(signal, correlationId);
       if (early) return early;
       let frame: Uint8Array;
@@ -601,6 +637,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return start({
         kind: "js",
         validate: true,
+        deploy: deployOf(tree),
         frame,
         deadlineAt: performance.now() + VALIDATE_MS,
         signal,
@@ -633,7 +670,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
         if (badOpts) return badOpts;
         const tree = parseTree(treeIn);
-        if (tree === null) return bad("tree must be { token, tenant }");
+        if (tree === null) return bad("tree must be { token, tenant?, nested? }");
         const early = common(signal, correlationId);
         if (early) return early;
         if (!isU8(artifact)) return bad("the artifact must be a Uint8Array");
@@ -673,7 +710,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return run(async () => {
         if (closed) return gone_();
         if (!isObj(opts)) return bad("compile needs an options object");
-        const { signal, correlationId, recompile } = opts;
+        const { signal, correlationId, recompile, tree: treeIn } = opts;
+        const tree = parseTree(treeIn);
+        if (tree === null) return bad("tree must be { token, tenant?, nested? }");
         const early = common(signal, correlationId);
         if (early) return early;
         let frame: Uint8Array;
@@ -686,6 +725,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "cc",
+          deploy: deployOf(tree),
           frame,
           deadlineAt: performance.now() + VALIDATE_MS,
           signal,

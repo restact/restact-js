@@ -6,10 +6,10 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/stackumi/restact-js.git",
+    "url": "git+https://github.com/restact/restact-js.git",
     "directory": "packages/core"
   },
-  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/core#readme",
+  "homepage": "https://github.com/restact/restact-js/tree/main/packages/core#readme",
   "keywords": [
     "restact",
     "rest",
@@ -32,7 +32,7 @@
     "smoke:workerd": "node ../runner/scripts/ensure-gen.ts && node --disable-warning=ExperimentalWarning test/smoke/workerd.ts"
   },
   "dependencies": {
-    "jose": "6.2.18"
+    "jose": "6.2.19"
   },
   "devDependencies": {
     "@restact/runner": "workspace:*"

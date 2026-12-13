@@ -7,6 +7,7 @@ import {
   refuseRootScope,
   refuseUnanchorable,
 } from "./binding.ts";
+import { rootTree } from "./callTree.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
@@ -51,6 +52,7 @@ import {
 } from "./objects.ts";
 import {
   ACCESSOR,
+  ACCESSOR_KIND,
   bestHead,
   concreteRoute,
   type ObjectRoute,
@@ -115,8 +117,6 @@ export type VerbsCtx = ObjectsCtx & {
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;
-  // The prefix clients see, for URI references the core writes; `base` is for routing.
-  publicBase: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
   // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
@@ -129,10 +129,14 @@ export type VerbsCtx = ObjectsCtx & {
   // One invocation tree's log budget (ADR 0007).
   maxTreeLogLines: number;
   maxTreeLogBytes: number;
+  // ADR 0039: the six accessor names are routes, not reserved words.
+  accessors: boolean;
   // Present when the host configured `idempotency` (ADR 0029).
   idempotency?: IdemCtx;
   // Absent when the host turned admission off (ADR 0036).
   admission?: AdmissionCtx;
+  // True when a principal provider is configured, so driver calls carry a caller tree; independent of `admission`.
+  keyed?: boolean;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
@@ -364,8 +368,9 @@ function calleeKind(h: Head, ctx: VerbsCtx): { kind: unknown } | Unread {
   }
 }
 
-// webhook-verification is never advertised, so a stored record that carries `verify` is not rewritten (ADR 0025
-// section 7): a replacement would drop the declaration or leave a verb that runs without the check.
+// Without webhook-verification, or with it where the stored `verify` is malformed, a stored record that carries
+// `verify` is not rewritten (ADR 0025 section 7): a replacement would drop the declaration or leave a verb that runs
+// without the check.
 // A record whose declarations are malformed cannot carry `verify`, so a repair over it proceeds; one whose getters
 // throw is refused as a failed read, so a trap cannot hide the declaration.
 function verifyHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
@@ -456,8 +461,10 @@ async function checkSource(
     const c = ctx.executors.begin({ ...base, depth: 0 });
     call = c;
     calls.push(c.id);
+    // The deployer, as a root: the key the deploy's admission charges.
+    const tree = await rootTree(ctx.keyed, base.caller, c.id);
     const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: c.id }),
+      validate.call(ctx.runner, source, { ...o, correlationId: c.id, tree }),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -891,8 +898,14 @@ async function validated(
     const c = ctx.executors.begin({ ...base, depth: 0 });
     call = c;
     calls.push(c.id);
+    const tree = await rootTree(ctx.keyed, base.caller, c.id);
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: c.id }),
+      wasm.driver.compile(code, {
+        recompile: false,
+        signal: o.signal,
+        correlationId: c.id,
+        tree,
+      }),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
@@ -1042,7 +1055,7 @@ async function modules(
     if (seen.has(k) && !isUtf8Param(value)) return bad(k, `parameter ${k} is not valid UTF-8`);
   }
   const verb = q.get("verb") ?? "";
-  const route = parseRoute(verb, ctx.maxPathBytes);
+  const route = parseRoute(verb, ctx.maxPathBytes, ctx.accessors);
   if (route && "tooLong" in route) return bad("verb", route.tooLong);
   if (!route) {
     // An accessor name is refused as a route; H§http-deploy has a redirect grant on one refused naming `redirects`.
@@ -1066,6 +1079,21 @@ async function modules(
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind must be action or function");
+  if (ACCESSOR.test(route.name)) {
+    // Only reachable with `accessors` on: the name is a route then. The kind is checked before any store read, so
+    // a binding 409 can never mask it.
+    const want = ACCESSOR_KIND[route.name as keyof typeof ACCESSOR_KIND];
+    if (kind !== want) {
+      return bad(
+        "kind",
+        `accessor ${route.name} must be ${want === "function" ? "a function" : "an action"}`,
+      );
+    }
+    const redirects = q.get("redirects");
+    if (redirects !== null && redirects !== "none") {
+      return bad("redirects", "parameter redirects must be none on an accessor name");
+    }
+  }
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
   let memTooSmall = false;
@@ -1159,7 +1187,7 @@ async function modules(
   const entries = rawCalls ? rawCalls.split(",").map(formDecode) : [];
   const edges = new Map<string, { pattern: string; name: string }>();
   for (const e of entries) {
-    const r = e.includes("*") ? undefined : concreteRoute(e, ctx.maxPathBytes);
+    const r = e.includes("*") ? undefined : concreteRoute(e, ctx.maxPathBytes, ctx.accessors);
     if (!r || entries.length > MAX_CALLS) {
       return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
     }
@@ -1376,7 +1404,7 @@ async function verbPath(
   if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
   // The route grammar's 400 comes before authentication's 401 (§grammar).
   if (prop === "code" && m === "PUT") {
-    const g = parseRoute(routeKey(r), ctx.maxPathBytes);
+    const g = parseRoute(routeKey(r), ctx.maxPathBytes, ctx.accessors);
     if (!g || "tooLong" in g) return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
@@ -1510,6 +1538,13 @@ async function verbPath(
           rec = rest;
         }
       } else {
+        // A code write carries no kind, so it can only create an action; get and list must be functions.
+        if (
+          ACCESSOR.test(r.name) &&
+          ACCESSOR_KIND[r.name as keyof typeof ACCESSOR_KIND] !== "action"
+        ) {
+          return bad("kind", `accessor ${r.name} must be a function`);
+        }
         rec = {
           pattern: r.pattern,
           name: r.name,

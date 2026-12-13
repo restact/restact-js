@@ -35,6 +35,8 @@ export type ObjectsCtx = {
   vary: string;
   etag: ReturnType<typeof etagMaker>;
   binding: BindingConfig;
+  // The prefix clients see, for URI references the core writes and refusals that name a request; `base` routes.
+  publicBase: string;
   // ADR 0033: the owner caps, frozen at construction.
   quota: Quota;
   // The request's deadline (#240); every store call goes through its gate.
@@ -115,6 +117,8 @@ function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
 }
 
+export const methodNotAllowed = (allow: string) => problem(405, "method-not-allowed", { allow });
+
 export async function serveObject(
   ctx: ObjectsCtx,
   request: Request,
@@ -145,7 +149,7 @@ export async function serveObject(
     }
     return retrying(() => put(ctx, request, principal, path, body));
   }
-  return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
+  return methodNotAllowed(allowFor(ctx));
 }
 
 export function refuseAnon(ctx: ObjectsCtx, p: Principal): Response | null {

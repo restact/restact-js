@@ -43,7 +43,7 @@ restact-js does not implement `data-properties` (O l.757-833), so every property
 `final`, and governed by the object's policy alone (O l.823-825). There is no property `acl`, `inherit` or `shared`
 scope.
 
-Line numbers are to the drafts at stackumi/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
+Line numbers are to the drafts at restact/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
 `H l.` for the HTTP Verbs draft. A verb, an object value and a request are untrusted. Host code, the stores among it,
 is trusted.
 
@@ -342,7 +342,7 @@ Nathan, 2026-11-14:
 
 - Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
 - Q2. HTTP verbs read and never write in this increment. Replaced by the amendment of 2026-11-19, and for other paths by that of 2026-11-23.
-- Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
+- Q3. The size disclosure of the threat model is accepted, and the question goes to restact/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
 

@@ -105,6 +105,22 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     stored,
   );
 
+  // ADR 0039: a bare GET of an object path runs its `get` accessor, on the runtime's own runner and store.
+  const acc = await raw(
+    port,
+    "/restact/v1/modules?verb=smoke%2Faccessor%3Aget&kind=function",
+    true,
+    "function invoke() { return 'from-accessor'; }",
+    "text/javascript",
+  );
+  check("accessor verb deploys", acc.status === 201, acc);
+  const got = await raw(port, "/restact/v1/smoke/accessor", true);
+  check(
+    "a bare GET runs the get accessor",
+    got.status === 200 && got.body.includes("from-accessor"),
+    got,
+  );
+
   // Deno and workerd hand over the URL unparsed, so the core refuses; Bun normalizes first (documented, not a bug).
   const refuses = rt !== "bun";
   for (const [name, target] of [

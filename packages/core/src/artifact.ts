@@ -1,4 +1,5 @@
 import { refusalResponse, type Slot } from "./admit.ts";
+import type { DriverTree } from "./callTree.ts";
 import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
@@ -80,6 +81,7 @@ export async function artifactOf(
   until?: number,
   root = true, // false in a composed child's frame
   slot?: Slot, // the frame's admission slot: a build it leads is charged to it
+  tree: { tree?: DriverTree } = {}, // the call's tree option: a build it leads runs under it
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -121,7 +123,10 @@ export async function artifactOf(
       if (root) ranOrNot.add(res);
       return res;
     }
-    const own: Flight = { out: build(held, rec), at: performance.now() };
+    // Always nested: the build is counted and ordered under the leader's key but never capped, so a same-caller child
+    // does not wait on its leader's cap and a leader's cold build does not hold others' places behind it.
+    const nested = tree.tree ? { tree: { ...tree.tree, nested: true } } : {};
+    const own: Flight = { out: build(held, rec, nested), at: performance.now() };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
@@ -197,7 +202,7 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 // build others wait on. The flight is the compile alone; the leader's writes follow it in store().
 // Its correlation id is its own and names the record, not the caller that led it: later callers wait on the same
 // compile, so no one caller is the one an operator's event concerns.
-async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
+async function build(ctx: FlightCtx, rec: VerbRecord, tree: { tree?: DriverTree }): Promise<Build> {
   let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
     call = ctx.executors.begin({
@@ -209,6 +214,7 @@ async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
     const out = await ctx.wasm.driver.compile(rec.code, {
       recompile: true,
       correlationId: call.id,
+      ...tree,
     });
     if (!out.ok) {
       const { code: c, message, minted, retryAfterMs } = out.error;

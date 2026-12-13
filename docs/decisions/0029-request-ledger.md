@@ -6,6 +6,12 @@ the webhook replay guard of #76 on the seam this record defines.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: the line under "Context" that restact-js does not advertise the write scope is replaced, as marked there.
 
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: in section 2, a request that dispatches to an
+accessor is a bare-path request, so `Idempotency-Key` is ignored on it, including on `POST` to a `create` accessor.
+
+Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in
+that record's ruling of the same date; this record's sections are unchanged.
+
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
@@ -21,7 +27,7 @@ References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "H l." is draft-byrd-restact-http-verbs-00.md, both
-at stackumi/restact a417865. Code references are to main at 7be66fa.
+at restact/restact a417865. Code references are to main at 7be66fa.
 
 ## Context
 
@@ -377,7 +383,7 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
 
 ## Open questions
 
-- SQ6 (plan section 6, optional), stackumi/restact#235: the token `idempotency-key` (provisional) tells a client that
+- SQ6 (plan section 6, optional), restact/restact#235: the token `idempotency-key` (provisional) tells a client that
   a server honors `Idempotency-Key` as the taxonomy section requires. The core advertises it with `idempotency`
   (section 8).
 - Accepted (Nathan, 2026-11-29), no spec change: the limits of section 5 (1024 entries and 16 MiB per caller, 65536

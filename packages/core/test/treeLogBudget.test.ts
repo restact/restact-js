@@ -1,4 +1,4 @@
-// The tree-wide verb log budget (stackumi/restact-js#315): one budget per invocation tree, drawn on by every frame,
+// The tree-wide verb log budget (restact/restact-js#315): one budget per invocation tree, drawn on by every frame,
 // closed by the first entry that does not fit, and reported by one host-made "dropped" marker at the root's settle.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

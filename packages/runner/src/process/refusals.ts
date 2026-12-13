@@ -332,7 +332,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ": " +
       val(v, "reason") +
       (hasErrno(hostFileReason(v)) ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
-    fix: (v) => HOST_FILE_FIX[hostFileReason(v)],
+    fix: (v) => {
+      const reason = hostFileReason(v);
+      // A descriptor directory is not a file the kernel writes, so the 1 MiB wording would mislead.
+      if (reason === "too-large" && /^\/proc\/[0-9]+\/fd$/.test(String(v.path))) {
+        return "the process held more than 4,096 descriptors, which neither a canary's Node nor the sandbox's init opens on its own: report this text";
+      }
+      return HOST_FILE_FIX[reason];
+    },
     optOut: "none",
   },
   "host-pid-one": {
@@ -435,8 +442,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "bwrap-apparmor": {
     cause: (v) =>
-      "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces is " +
-      val(v, "sysctl") +
+      "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces " +
+      (scalar(v, "sysctl") === "unreadable" ? "could not be read" : "is " + val(v, "sysctl")) +
       (scalar(v, "release") === "other" ? "" : " on " + val(v, "release")),
     // Ubuntu 26.04 is named only where the release is 24.04; no profile is advised.
     fix: (v) =>
@@ -762,14 +769,19 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "bwrap-init": {
+    // Check "status" means no init was named at all, so no process and no /proc check exist to speak of.
     cause: (v) =>
-      "the process " +
-      val(v, "childPid") +
-      ", which bubblewrap's status names as the sandbox's init, failed the host's check " +
-      val(v, "check") +
-      " in its own /proc",
-    fix: () =>
-      "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
+      v.check === "status"
+        ? "bubblewrap's status stream named no init within 2000 ms of the child's hello"
+        : "the process " +
+          val(v, "childPid") +
+          ", which bubblewrap's status names as the sandbox's init, failed the host's check " +
+          val(v, "check") +
+          " in its own /proc",
+    fix: (v) =>
+      v.check === "status"
+        ? "report this text with the output of `bwrap --version`; the host read the status stream and found no `child-pid` in it"
+        : "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
     optOut: "launcher",
   },
   "proof-end": {
@@ -791,7 +803,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "pid") +
       " was still in the host's /proc " +
       val(v, "waitMs") +
-      " ms after the idle canary's init was killed",
+      " ms after the idle canary's outer process was killed",
     fix: () =>
       INIT_FIX +
       "; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes",

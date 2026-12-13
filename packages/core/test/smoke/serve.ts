@@ -36,6 +36,7 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
     verbs: m.verbs,
     artifacts: m.artifacts,
     mcp: true,
+    accessors: true, // ADR 0039: the smoke dispatches a bare GET to an accessor verb on each runtime
     principal: {
       configured: false,
       identityFields: [],

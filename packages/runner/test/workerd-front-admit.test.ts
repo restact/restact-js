@@ -62,11 +62,11 @@ test("slot object names carry tenant, level and index (section 6)", async () => 
       "L2",
     ],
     [
-      "identified, fresh",
+      "identified, fresh (L1 only on a frozen clock)",
       { freshIsolatePerCall: true },
       { tenant: TENANT },
-      [TENANT + ":L1:0", TENANT + ":L1:1"],
-      "L1",
+      [TENANT + ":L2:0", TENANT + ":L2:1"],
+      "L2",
     ],
   ];
   for (const [label, extra, tree, names, level] of cases) {
@@ -250,7 +250,7 @@ test("one token, one session: a second frame of the tree runs on the root's sess
   const tree = { token: "tree-1", tenant: TENANT };
   const root = driver.invoke(SRC, IN, opts({ tree }));
   await until(() => fake.sessions[0]?.runs.length === 1, "the root frame");
-  const child = driver.invoke(SRC, IN, opts({ tree }));
+  const child = driver.invoke(SRC, IN, opts({ tree: { ...tree, nested: true } }));
   await until(() => fake.sessions[0]?.runs.length === 2, "the second frame");
   assert.equal(fake.sessions.length, 1, "a second session for one tree");
   assert.equal(fake.ops("tryAdmit").length, 1, "a second admission for one tree");
@@ -292,7 +292,6 @@ test("a bad tree or correlationId is host-error before any RPC: never 'nothing r
     { token: "line\nbreak", tenant: "anon" },
     { token: "caf\xe9", tenant: "anon" },
     { token: 7, tenant: "anon" },
-    { token: "ok" },
     { token: "ok", tenant: "ANON" },
     { token: "ok", tenant: "a".repeat(15) },
     { token: "ok", tenant: "a".repeat(65) },

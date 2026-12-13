@@ -671,8 +671,7 @@ async function frameBody(
   }
   // Before admission, the identity computation and the body read, and reading nothing at a write target: under a
   // scope a verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038
-  // section 7). A verify-gated root's delivery preflight has already read the body (ADR 0038 section 7, amended
-  // 2026-12-13).
+  // section 7). A verify-gated root's delivery preflight (413, route 403, body read) has already run.
   if (optedIn && ctx.writeScope && rec.owner !== ctx.writeScope.by) {
     return problem(403, "forbidden", {}, { detail: OWNER_RUN_OUTSIDE_SCOPE });
   }

@@ -148,7 +148,7 @@ export function runsAsSuite(label: string, mount: Mount) {
       for (const body of [text, meta]) assert.ok(!body.includes("runsAsBy"), body);
     });
 
-    it("R1's refusals over HTTP: a grantee's replacement is 403, a bad value is 400 naming runs_as", async (t) => {
+    it("refusals over HTTP: a grantee's replacement is 403, a bad value is 400 naming runs_as", async (t) => {
       const s = await start(t, mount, true);
       assert.equal((await s.deploy("alice", "a/b:w", "write", "runs_as=owner")).status, 201);
       const grant = await s.send("alice", "PUT", "/a/b:w/policy", {

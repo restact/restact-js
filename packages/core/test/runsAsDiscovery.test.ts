@@ -1,5 +1,5 @@
 // ADR 0038 section 4: with the option on, a verb that runs as its owner says so in discovery, in meta and in MCP
-// list_verbs, and never shows the subject that opted in. The token for the frame switch itself is R2's.
+// list_verbs, and never shows the subject that opted in.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { entryFor, listing } from "./deploy.helpers.ts";

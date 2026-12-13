@@ -30,7 +30,7 @@ const world = async (over: Record<string, unknown> = {}) => {
 };
 
 describe("discovery", () => {
-  it("advertises runs-as-owner while the option is on (R1 added it; kept as a guard)", async () => {
+  it("advertises runs-as-owner while the option is on", async () => {
     const r = await world();
     const doc = (await (await discovery(r, "bob")).json()) as { service: { features: string[] } };
     assert.ok(doc.service.features.includes("runs-as-owner"));

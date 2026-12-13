@@ -1602,12 +1602,14 @@ caller invoked it; the host sees the caller only in `core.executorContext` (see 
 Deploy a verb that runs as its owner with `runs_as=owner`; the call that follows needs no credential of the owner:
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @view.js \
-  "$BASE/v1/modules?verb=alice/notes:view&kind=action&runs_as=owner"
+curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' \
+  --data-binary @view.js "$BASE/v1/modules?verb=alice/notes:view&kind=action&runs_as=owner"
 curl -sS -X POST -H "Authorization: Bearer $BOB" "$BASE/v1/alice/notes:view"
 ```
 
-`view.js` can then write `alice/notes`, which only Alice may write, whichever caller its `execute` policy admits runs it.
+`view.js` can then write `alice/notes`, which only Alice may write, whichever caller its `execute` policy admits runs
+it. The example sends no `exec`, so Bob may call it, and the deploy response carries the warning described below;
+`exec=owner` avoids the warning but admits only Alice.
 
 `runs_as` is `owner` or `caller`; any other value, the empty one included, is `400` `invalid-input` naming
 `runs_as` with the detail "parameter runs_as must be owner or caller". `owner` stores `runsAs: "owner"` and
@@ -1659,9 +1661,9 @@ Storage follows the object's `$owner`, not the caller. An object the frame creat
 its verb owner's stored objects and bytes through the owner's code. Compute stays with the caller, or with the owner's
 webhook account for a delivery (see [ADR 0038 section 9](../../docs/decisions/0038-runs-as-owner.md)).
 
-A composed child is checked against the calling frame's principal, then switches itself
-if it runs as its own owner. A child that runs as its owner below a frame of another owner is off the own chain, so its
-`setSubject` needs consent.
+A composed child is checked against the calling frame's principal, then switches itself if it runs as its own owner.
+A child that runs as its owner below a frame of another owner is off the own chain, so its `setSubject` needs
+consent.
 
 Below a switch, a composed child that does not switch itself runs only if its owner wrote its code with full
 authority. A child whose `codeBy` is absent or is not its owner is `503` `unavailable` with the detail "a composed
@@ -1683,12 +1685,13 @@ authority. A `runsAs` value other than `owner` is `500`. Without the option, `me
 Under `Restact-Write-Scope`, a frame whose verb runs as its owner is refused when that owner is not the request's
 authenticated subject. The refusal is `403` `forbidden` with the detail "this verb runs as another principal,
 outside the request's write scope". It comes before admission, the identity computation and the body read, so nothing
-runs and nothing is charged. For a verify-gated root the delivery preflight (the declared-length `413` and the admitted
-body read, ADR 0032 section 5) comes first; no signature check, ledger claim, webhook-account charge or identity HMAC
-precedes the refusal. At a root it is the response, with the `Restact-Write-Scope` echo; for a composed child
-it is the error of the parent's call, which the parent can catch. An anonymous caller owns no such verb, so every
-scoped call of one is refused to it, including a delivery whose sender adds the field. A frame that runs as
-its owner when the owner is the scoping caller runs, and its writes are checked against the scope like any other
+runs and nothing is charged. For a verify-gated root the delivery preflight comes first: the declared-length `413`,
+the route `403` and the admitted body read (ADR 0032 section 5; ADR 0038 section 7). No signature check, ledger
+claim, webhook-account charge or identity HMAC precedes the refusal. At a root it is the response, with the
+`Restact-Write-Scope` echo; for a composed child it is the error of the parent's call, which the parent can catch.
+An anonymous caller owns no such verb, so every scoped call of one is refused to it, including a delivery whose sender
+adds the field. A frame that runs as its
+owner when the owner is the scoping caller runs, and its writes are checked against the scope like any other
 frame's. `core.invoke` sets no scope.
 
 A verified webhook delivery of a verb that runs as its owner runs as that owner's attenuated principal. The `execute`

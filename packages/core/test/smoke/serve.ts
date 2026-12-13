@@ -38,7 +38,7 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
     mcp: true,
     accessors: { implicitBinding: "allow" }, // ADR 0039: the smoke dispatches a bare GET to an accessor verb on each runtime
     runsAsOwner: true, // ADR 0038: the smoke calls an opted-in verb as another principal on each runtime
-    // Implicit binding: the smoke's anonymous checks deploy without anchors. The option's warning is expected here.
+    // Implicit binding: the smoke's checks deploy without anchors. The option's warning is expected here.
     objectBinding: "implicit",
     // The caller is whoever `x-smoke-as` names; no header is "smoke": an owner needs a name to lend, so no caller is anonymous.
     principal: {

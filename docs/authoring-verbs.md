@@ -334,7 +334,7 @@ curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/j
 
 The frame is the owner's subject with no roles, scopes, groups or claims, so it writes where that subject may and
 nowhere else. The verb never learns who called it. Only the owner may replace such a verb, and the deploy carries a
-warning when its `execute` policy admits the anonymous principal. The host's limits and refusals are in
+warning when its `execute` policy admits the anonymous principal. The `exec=public` deploy above draws that warning. The host's limits and refusals are in
 [Runs as owner](../packages/core/README.md#runs-as-owner).
 
 ## Limits

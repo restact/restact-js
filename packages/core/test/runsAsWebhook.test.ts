@@ -128,7 +128,7 @@ describe("execute is evaluated against the principal the request authenticated a
     const res = await deliver(r, null);
     assert.ok([401, 403].includes(res.status), `${res.status} ${await res.clone().text()}`);
     assert.equal(r.runs.length, 0, "nothing ran");
-    assert.equal(r.rec.claims.length, 0, "no replay claim: the signature was never consulted");
+    assert.equal(r.rec.claims.length, 0, "no replay claim: the refusal comes before the ledger");
   });
   it("another authenticated sender is refused, and carol's signed delivery runs as the owner", async () => {
     const r = await world();

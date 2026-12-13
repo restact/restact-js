@@ -9,6 +9,7 @@ import {
   type FRig,
   fRig,
   members,
+  OPEN,
   OWNER_WRITE,
   type Step,
   seed,
@@ -111,4 +112,43 @@ describe("controls: a native verb outside a switch", () => {
       assert.deepEqual(n.st.subs, ["bob"]);
     });
   }
+});
+
+// Lent authority passes through the native frame (ADR 0038 section 6): the native verb is exempt, but an uploaded child it
+// composes is still checked against its writer. The handler records what its compose saw, so the refusal reads directly.
+describe("a native verb composing an uploaded child below a switch", () => {
+  async function chain(runs: boolean) {
+    const got: string[] = [];
+    const h = async (c: { compose: (r: string) => Promise<unknown> }) => {
+      try {
+        await c.compose("a/c:w");
+        got.push("ok");
+      } catch (e) {
+        got.push((e as { code?: string })?.code ?? String(e));
+      }
+      return enc(JSON.stringify({ codes: ["ok"] }));
+    };
+    const r = fRig({ nativeVerbs: [act("a/n:f", h as never, { calls: [{ route: "a/c:w", kind: "action" }] })] });
+    await seed(r.inner, "/a/c", { owner: "alice", policy: OPEN, members: {} });
+    await verbAt(r, "a/c:w", [["set", "m", "bob ran"]], { owner: "alice", codeBy: "bob" });
+    const decl = { callGraph: [{ verb: "a/n:f", kind: "action" }] };
+    await verbAt(
+      r,
+      "a/r:v",
+      PARENT("a/n:f"),
+      runs ? { runs: true, decl } : { owner: "alice", codeBy: "alice", decl },
+    );
+    await run(r, "a/r:v", "bob");
+    return { got, m: (await members(r, "/a/c"))?.m };
+  }
+  it("alice's owner-run verb -> native -> child bob wrote: the child is refused unavailable and does not run", async () => {
+    const w = await chain(true);
+    assert.deepEqual(w.got, ["unavailable"]);
+    assert.equal(w.m, undefined, "bob's code did not run");
+  });
+  it("control: the same chain with no switch runs the child", async () => {
+    const w = await chain(false);
+    assert.deepEqual(w.got, ["ok"]);
+    assert.equal(w.m, "bob ran");
+  });
 });

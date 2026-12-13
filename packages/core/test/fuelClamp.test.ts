@@ -1,4 +1,4 @@
-// W6b: `fuelClamp` (ADR 0015 section 5, ADR 0026 section 6). A runner whose `preempts` is true but whose deadline cannot
+// `fuelClamp` (ADR 0015 section 5, ADR 0026 section 6). A runner whose `preempts` is true but whose deadline cannot
 // end a wasm loop (the workerd front) says so, and the core then holds a frame's fuel to the verb's own wall, the
 // way it does for a runner that cannot preempt. Checked on the header a frame gets and on what discovery shows.
 import assert from "node:assert/strict";

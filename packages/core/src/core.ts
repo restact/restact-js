@@ -311,10 +311,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError("createCore: runner fuelClamp must be a boolean when present");
   }
   // One read, so a getter that flips later cannot lift the clamp, and discovery and the frame agree.
-  const fuelClamped = opts.runner.preempts !== true || fuelClamp === true;
+  const preempts = opts.runner.preempts;
+  const fuelClamped = preempts !== true || fuelClamp === true;
   // A verb can run past the deadline inside a native builtin; only a preempting runner bounds it,
   // so a runner that cannot preempt needs the host to vouch for every verb.
-  if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
+  if (preempts !== true && opts.trustedVerbs !== true) {
     // The reason is advice for the operator, never authority; printable ASCII keeps it from splitting a log line.
     const why = (opts.runner as { preemptsReason?: unknown }).preemptsReason;
     const says =

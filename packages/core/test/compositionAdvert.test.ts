@@ -1,4 +1,4 @@
-// W6b: the composition advertisement does not move. `fuelClamp` and the tree change what a frame is given, never what
+// The composition advertisement does not move. `fuelClamp` and the tree change what a frame is given, never what
 // the core says it can do: composition needs asyncImports and preempts together (grants.ts, ADR 0025 section 2).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

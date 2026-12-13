@@ -98,7 +98,7 @@ export function wasmLimits(
   const wall = num(stored.maxDurationSeconds);
   const ownMs = wall === undefined ? DEFAULT_WALL_MS : Math.min(wall * 1000, MAX_WALL_MS);
   let fuel = Math.min(num(stored.maxComputeUnits) ?? MAX_FUEL, MAX_FUEL);
-  if (ctx.fuelClamped) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
+  if (ctx.fuelClamped !== false) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
   // A stored value can come from another writer: the header takes an integer in its range, so clamp to it.
   const memoryBytes = Math.floor(
     Math.max(

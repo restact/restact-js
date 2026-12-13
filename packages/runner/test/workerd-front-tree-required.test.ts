@@ -1,4 +1,4 @@
-// W6b (W6 decisions section 3, T-b16): from this slice the front refuses an invoke that names no tree. The core passes a
+// The front refuses an invoke that names no tree. The core passes a
 // tree on every driver call, so a missing one is a host that bypassed it, and a composed frame admitted as a new root
 // could deadlock past the slot count or put an identified caller in the anonymous bucket. validate and compile keep an
 // optional tree and run as before. The wrapper in workerd-front-helpers.ts adds a tree for the other front tests; these

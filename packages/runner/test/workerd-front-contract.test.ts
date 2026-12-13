@@ -173,6 +173,12 @@ function executorNamespace(gate?: Promise<void>) {
   };
 }
 
+// Adds a root tree to options that are an object without one; anything else reaches the front unchanged.
+const addTree = (o: unknown) =>
+  typeof o === "object" && o !== null && !("tree" in o)
+    ? { ...o, tree: { token: crypto.randomUUID() } }
+    : o;
+
 const fronts: Driver[] = [];
 async function makeFront(gate?: Promise<void>): Promise<ContractDriver> {
   const create = await loadFront();
@@ -191,16 +197,12 @@ async function makeFront(gate?: Promise<void>): Promise<ContractDriver> {
     asyncImports: d.asyncImports,
     validate: (s, o) => d.validate(s, o),
     // The front refuses an invoke with no tree; the suite's calls carry none, so each gets a root of its own.
-    invoke: (s, i, o) =>
-      d.invoke(s, i, { ...(o as object), tree: { token: crypto.randomUUID() } } as never),
+    // Options the suite leaves out stay out, so the missing-options case still reaches the front as it is.
+    invoke: (s, i, o) => d.invoke(s, i, addTree(o) as never),
     wasmVerbs: {
       maxMemoryBytes: d.wasmVerbs.maxMemoryBytes,
       compile: (c, o) => d.wasmVerbs.compile(c, o) as never,
-      invoke: (a, i, o) =>
-        d.wasmVerbs.invoke(a, i, {
-          ...(o as object),
-          tree: { token: crypto.randomUUID() },
-        } as never),
+      invoke: (a, i, o) => d.wasmVerbs.invoke(a, i, addTree(o) as never),
     },
     close: () => d.close(),
   };

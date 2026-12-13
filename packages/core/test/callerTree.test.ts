@@ -427,7 +427,7 @@ describe("a webhook run's tree follows the principal it runs as: the anonymous b
   });
 });
 
-// Kept from the earlier core-tree suite: the doors besides HTTP, and a child that outlives its root.
+// The doors besides HTTP, and a child that outlives its root.
 async function mcpInvoke(r: TRig, route: string, as: string) {
   const res = await r.core.fetch(
     new Request(`http://localhost${BASE}/mcp`, {
@@ -480,6 +480,8 @@ describe("the other doors to a root carry the tree an HTTP root does", () => {
     await mcpInvoke(r, "k:v", "alice");
     assert.equal(r.stub.calls.length, 1, "the runner was reached");
     const t = needTree(nth(r, 0), "the MCP call");
+    const id = (r.stub.calls[0]?.opts as { correlationId?: string } | undefined)?.correlationId;
+    assert.equal(t.token, id);
     assert.equal(t.tenant, http.tenant);
     assert.notEqual(t.token, http.token);
     assert.equal(Object.hasOwn(t, "nested"), false);

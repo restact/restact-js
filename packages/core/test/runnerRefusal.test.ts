@@ -1,4 +1,4 @@
-// W6b: the ADR 0019 refusal names the runner's own reason (ADR 0026 section 3). A driver that holds back `preempts`
+// The ADR 0019 refusal names the runner's own reason (ADR 0026 section 11). A driver that holds back `preempts`
 // can say why with `preemptsReason`; the core appends it, bounded and printable, so the operator sees the cause.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -45,10 +45,10 @@ describe("the refusal of a runner that cannot preempt names the runner's reason"
   });
 
   it("replaces every character outside printable ASCII, so a newline cannot split a log line", () => {
-    const odd = String.fromCharCode(13, 0, 0xe9, 0x202e);
+    const odd = String.fromCharCode(13, 0, 0xe9, 0x202e, 0x7f);
     const m = refusal(reasoned(`line one\nline two${odd} end`));
     assert.doesNotMatch(m, /[^\x20-\x7e]/);
-    assert.ok(m.endsWith(`${SAYS}line one?line two???? end.`), m);
+    assert.ok(m.endsWith(`${SAYS}line one?line two????? end.`), m);
   });
 
   it("cuts a 1,000 character reason to 300", () => {
@@ -64,6 +64,7 @@ describe("the refusal of a runner that cannot preempt names the runner's reason"
     ["not a string", 42],
     ["an object", { text: "x" }],
     ["null", null],
+    ["an empty string", ""],
   ] as [string, unknown][]) {
     it(`${name}: the message is today's, byte for byte`, () => {
       assert.equal(refusal(reasoned(reason)), TODAY);

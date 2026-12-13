@@ -368,7 +368,7 @@ describe("one queue per frame", () => {
     assert.ok(!("q" in m), "only the first value is stored");
   });
 
-  it("ctx.compose takes its turn in the queue, and rejects 501 unsupported-feature in slice 1", async () => {
+  it("ctx.compose takes its turn in the queue, and rejects 501 unsupported-feature where composition is not advertised", async () => {
     const order: string[] = [];
     let slow = true;
     const r = await world(
@@ -470,5 +470,91 @@ describe("a context refusal the handler never awaits (ADR 0040 section 2)", () =
     assert.equal((await stored(r, "/x/y")).n, 1, "the queued setAt still ran");
     await flush();
     await un.check();
+  });
+});
+
+describe("ctx.objects.query: order values and the tiers (ADR 0040 section 2)", () => {
+  type Page = { objects: { path: string; orderValue: unknown }[]; cursor?: unknown };
+  const seedRows = async (r: W) => {
+    await seed(r.inner, "/q/a", {
+      owner: "alice",
+      policy: OPEN,
+      members: { rank: 1, title: "ta" },
+    });
+    await seed(r.inner, "/q/b", { owner: "alice", policy: OPEN, members: { title: "tb" } });
+    await seed(r.inner, "/q/c", {
+      owner: "alice",
+      policy: OPEN,
+      members: { rank: 3, title: "tc" },
+    });
+  };
+  const ask = async (r: W, ...q: unknown[]) => {
+    let got: unknown;
+    const res = await post(r, "a/b:q");
+    assert.equal(res.status, 200, "the handler ran");
+    got = (await res.json()) as unknown;
+    return got as Page;
+  };
+
+  it("with no order-by, orderValue is the row's path as text", async () => {
+    const r = await world([
+      act("a/b:q", async (c: Ctx) =>
+        enc(JSON.stringify(await c.objects.query("q/", undefined, false, undefined, 5, undefined))),
+      ),
+    ]);
+    await seedRows(r);
+    const page = await ask(r);
+    assert.equal(page.objects.length, 3);
+    for (const o of page.objects)
+      assert.equal(o.orderValue, o.path, "the path text, not a number or null");
+  });
+
+  it("ordered by a property one row lacks, that row's orderValue is the empty string", async () => {
+    const r = await world([
+      act("a/b:q", async (c: Ctx) =>
+        enc(JSON.stringify(await c.objects.query("q/", "rank", false, undefined, 5, undefined))),
+      ),
+    ]);
+    await seedRows(r);
+    const page = await ask(r);
+    const by = Object.fromEntries(
+      page.objects.map((o) => [o.path.replace(/^\//, ""), o.orderValue]),
+    );
+    assert.equal(by["q/b"], "", "a missing property orders as the empty string");
+    assert.equal(by["q/a"], 1);
+    assert.equal(by["q/c"], 3);
+  });
+
+  it("on a store without scan, a store with write methods rejects 501 with NATIVE_NO_QUERY itself", async () => {
+    let got: unknown;
+    const r = await world(
+      [
+        act("a/b:q", async (c: Ctx) => {
+          got = await settle(c.objects.query("q/", "n", false, undefined, 2, undefined));
+          return enc("done");
+        }),
+      ],
+      { objects: (i: ObjectStore) => ({ ...i, scan: undefined }) as ObjectStore },
+    );
+    assert.equal((await post(r, "a/b:q")).status, 200, "the handler ran");
+    assert.deepEqual(got, ["unsupported-feature", fixed("NATIVE_NO_QUERY")]);
+  });
+
+  it("on a read-tier store without scan, query resolves to a page with no rows and no cursor", async () => {
+    let got: unknown;
+    const r = await world(
+      [
+        act("a/b:q", async (c: Ctx) => {
+          got = await c.objects.query("q/", "n", false, undefined, 2, undefined);
+          return enc("done");
+        }),
+      ],
+      { objects: (i: ObjectStore) => ({ ...readOnly(i), scan: undefined }) as ObjectStore },
+    );
+    await seedRows(r);
+    assert.equal((await post(r, "a/b:q")).status, 200, "the handler ran");
+    const page = got as { objects: unknown[]; cursor?: unknown };
+    assert.deepEqual(page.objects, [], "an empty page");
+    assert.equal(page.cursor ?? null, null, "no cursor");
   });
 });

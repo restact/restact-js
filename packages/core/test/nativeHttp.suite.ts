@@ -1,4 +1,4 @@
-// ADR 0040 slice 1 over HTTP, shared by the Hono and Express adapters so the core's behaviour is asserted through both.
+// ADR 0040 native verbs over HTTP, shared by the Hono and Express adapters so the core's behaviour is asserted through both.
 // A stub runner counts its calls, so "no script ran" is a number and not an inference. Each test names the ADR section it pins.
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";

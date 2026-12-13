@@ -199,14 +199,23 @@ Each member, and why it is there:
 - `objects`: the frame's object import (ADR 0013, ADR 0014, ADR 0031), built by the same `objectImport` call the frame
   makes for an uploaded verb, each function returning a promise and running through the frame's queue (below). Its names
   are the import's: `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`, `shape`, `shapeAt`, `query`, and
-  `setSubject` and `setSubjectAt` while identity is configured. `query` takes the import's positional arguments, prefix,
-  order-by, descending, predicate, limit and cursor, and resolves to the import's query page, as ADR 0031 defines them
-  for an uploaded verb. A value crosses as a JSON value, a string as text, converted to and from the import's tagged
-  form (`wire`, objectImport.ts:96). The tier is the frame's effective grant: under `read` every write rejects `403`
-  `forbidden`, as the read tier answers a script, and under `none` every call rejects `501` `unsupported-feature`.
-  Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR 0033), function purity
-  (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore hold for a native verb
-  with no second implementation.
+  `setSubject` and `setSubjectAt` while identity is configured. A value crosses as a JSON value, a string as text,
+  converted to and from the import's tagged form (`wire`, objectImport.ts:96). The tier is the frame's effective grant:
+  under `read` every write rejects `403` `forbidden`, as the read tier answers a script, and under `none` every call
+  rejects `501` `unsupported-feature`. Policy, data-property ACLs, the write scope (ADR 0035), the owner quota (ADR
+  0033), function purity (objectImport.ts:541), the ancestor-creation guard and the commit at the frame's end therefore
+  hold for a native verb with no second implementation.
+- `objects.query`: the import's positional call, prefix, order-by, descending, predicate, limit and cursor (ADR 0031),
+  resolving to a `NativeQueryPage`, `{ objects, cursor? }`. Each row is `{ path, properties, orderValue }`. `properties`
+  is the import's list of `[name, value]` pairs, sorted by name, with each value converted as `get` converts it.
+  `orderValue` is the value the row was ordered on, converted the same way: the order-by property's value, the path as
+  text when order-by is absent, and `""` when the row has no such property (O l.705-716). `cursor` is the import's own
+  and opaque: the handler passes it back unchanged for the next page. One it alters is parsed as a script's is, so it
+  names another place among the rows the gate admits or reads a page with no rows. Where the host grant has no `query`
+  (a store without `scan`, ADR 0031 section 7), the call resolves under `read` to a page with no rows and no cursor,
+  as for a script, and under `full` rejects `501` `unsupported-feature` with the fixed detail `NATIVE_NO_QUERY`,
+  "object queries are not available here", where a script's call ends its invocation `501`. An empty page there would
+  tell the handler that no objects exist.
 - `log`: an entry on the tree's log sink, inside the tree's budget, bound to the frame's route and depth (ADR 0007), so
   `core.invoke`'s `onLog` sees a native frame beside the others.
 - `unavailable`: returns a `VerbError` whose code is `unavailable` and whose message is the fixed cause
@@ -300,17 +309,22 @@ the same answers, up to the driver call. `frameBody` branches where it would cal
 10. The admission slot (ADR 0036 sections 9 to 11). Every native call holds one, as every verb call does.
 11. The input read, charged to the slot (`413` over the cap).
 12. The `Idempotency-Key` claim for a signed-in `POST` to an action (ADR 0029).
-13. The frame's deadline, the smaller of the wall limit and what the tree has left (invoke.ts:758); none left is `504`.
-    A native frame also answers here when `dl.expired()` reports the request deadline passed (deadline.ts:58-59), with
-    the request deadline's `504` and its fixed detail (`treeTimeout`, invoke.ts:138-139). The request's signal can
-    abort a moment before the clock reads `at`, so the subtraction alone could pass a frame whose request signal has
-    aborted.
-    Steps 13 to 16 run with no `await` between them, so a handler is never called with an aborted request signal.
+13. A native root that can run a child first mints its caller tree (section 7), since the tenant digest may await, as a
+    driver root computes its tenant before its deadline. A digest that fails answers `500` `internal`, the answer a
+    host fault gets before anything runs, and no handler is called. Then the frame's deadline, the smaller of the wall
+    limit and what the tree has left (invoke.ts:758); none left is `504`. A native frame also answers here when
+    `dl.expired()` reports the request deadline passed (deadline.ts:58-59), with the request deadline's `504` and its
+    fixed detail (`treeTimeout`, invoke.ts:138-139). The request's signal can abort a moment before the clock reads
+    `at`, so the subtraction alone could pass a frame whose request signal has aborted.
+    From the deadline's measure through step 16 nothing awaits, so a handler is never called with an aborted request
+    signal.
 
 The native branch then:
 
-14. builds no identity import, since the handler has the principal, and begins no executor, since no driver call is made
-    and no correlation id names the frame;
+14. computes no identity view and builds no identity import, at a root or a child: the handler has the real principal
+    (section 2), so the pairwise HMAC an uploaded frame computes after its admit hook (`frameView`, ADR 0028 section 4)
+    never runs for it. It begins no executor, since no driver call is made and no correlation id names the frame, and
+    computes no tenant digest beyond step 13's;
 15. builds the object import as at invoke.ts:767, with the native record, the frame's grants and refusal record, the
     bound path, the principal, the frame's end, an own chain of `false` (section 12) and the tree's write count (section
     6);
@@ -488,12 +502,17 @@ Both records keep their reason, that no `Retry-After` goes on an answer after wh
 the amendment lines that section "Consequences" gives.
 
 At a child the answer goes to the parent as any refusal does (ADR 0010 section 5), and the parent's record entry keeps
-the hint in a field the core sets, as a child's quota refusal keeps its `errors` (ADR 0033 section 6). The hint is never
-read from a header field or from text a verb returns. A parent that passes the refusal up unchanged, an uploaded verb
-returning the same code and message or a native parent rethrowing the `ctx.compose` rejection, gives the root the same
-`503`, with the hint while the tree's count is 0. Two such refusals in one frame share a record key, and the later one's
-hint is kept, as the record keeps the later entry for any key. `core.invoke` and the MCP facet carry the status, code
-and detail and no `Retry-After` member, as for every `503` (ADR 0023 ruling 31).
+the hint in a field the core sets, as a child's quota refusal keeps its `errors` (ADR 0033 section 6). A child frame
+answers its parent with a problem built from the status, code, detail and `errors` alone (`settledAnswer` at a child),
+so the hint crosses beside that answer: the child tags the answer object with the hint in a `WeakMap` the core holds,
+as it tags answers that ran nothing (`ranOrNot`), and the parent's compose import copies the tag into its record entry.
+Every child frame does this, native or uploaded, at every depth, so a hint passed up through several parents reaches
+the root. The hint is never read from a header field or from text a verb returns. A parent that passes the refusal up
+unchanged, an uploaded verb returning the same code and message or a native parent rethrowing the `ctx.compose`
+rejection, gives the root the same `503`, with the hint while the tree's count is 0. Two such refusals in one frame
+share a record key, and the later one's hint is kept, as the record keeps the later entry for any key. `core.invoke`
+and the MCP facet carry the status, code and detail and no `Retry-After` member, as for every `503` (ADR 0023 ruling
+31).
 
 An uncaught exception is `500` here and `422` `script-error` for a script. A script's exception is its author's failure
 and its message is the author's text. A handler's exception is the server's own failure (`internal`, P l.2108), and its
@@ -517,6 +536,49 @@ native frame has left. It runs as the tree's principal, inside the tree's fan-ou
 A native frame has at most one child running, since its context calls run one at a time. The handler itself is not held.
 It need not await `ctx.compose`, and a handler that does not keeps running beside its child; while it does, the tree is
 not running one invocation at a time.
+
+A child of a native frame is placed as any composed child is: one level deeper, with the tree's ancestors, pairwise
+cache, write count, admission cell and caller tree. Its own chain is `false`, since the chain breaks at a native frame
+(section 12), so neither the child nor any frame below it is owned by the caller, whoever owns it.
+
+The caller tree is the `tree` option every driver call carries, `{ token, tenant?, nested? }` (ADR 0023, amendment
+of 2026-12-04). The pool's scheduler shares its running places per caller key by it (ADR 0036, amendment of
+2026-12-10), and the workerd front holds its slots per tenant by it (ADR 0026). A native frame makes no driver call,
+but its uploaded children do, so it keeps the tree for them:
+
+- A native root that can run a child mints the tree before its deadline (section 4, step 13). The token is a fresh
+  `crypto.randomUUID()`, the form `executors.begin` gives a driver root's call id (ruling 32's id rule). No executor is
+  begun for it, so no operator event names it. The tenant is `tenantOf` of the root's verified principal, as for a
+  driver root: `anon` for the anonymous principal, the domain-separated digest for a subject, and absent on a host with
+  no principal provider (ADR 0036 R2). A native root can run a child when its effective `compose` grant is `full` and
+  its `calls` has an edge. Any other native root mints nothing, since every `ctx.compose` call it makes is refused
+  before a child runs.
+- `ctx.compose` passes the tree to the child through its place, as an uploaded parent's compose import does. A native
+  child takes its parent's tree and mints none. Every driver call in a tree therefore carries its root's token and
+  tenant, whatever native and uploaded frames lie between, and neither is read from a request, an object value, a
+  verb's output or compose arguments.
+- `nested` is `true` on a driver call exactly when an uploaded frame sits above it in its tree. That frame holds an
+  executor or a front slot while it runs or waits on its child, so its driver already counts the tree. A native frame
+  holds neither, so the first driver call below a chain of native frames from the root carries `nested: false` and
+  opens the tree on its driver, as a driver root's own call does. The place carries the mark; it is not derived from
+  the depth.
+
+Without the tree, an uploaded child of a native root would join the pool's keyless group, which has no cap, and on
+workerd it would take the anonymous tenant's slots. A caller could then run past its key's share through native verbs
+that compose, and spend the anonymous bucket's slots on a signed-in tree. With `nested` derived from the depth, the
+same child would be nested in a tree no driver counts. The scheduler never holds a nested call to its key's cap, so the
+share would not apply, and the workerd front answers a nested call whose token names no live tree `unavailable`
+(front.ts:421-427), so no native root could compose an uploaded verb there.
+
+A native root's token can open its tree on a driver more than once, once per uploaded child in sequence, and never twice
+at a time. A native frame runs one context call at a time, so its next uploaded child starts only once the previous
+child has answered, and no child starts after the frame's answer is decided (section 2). The front's rule that a root
+never takes a live token therefore holds.
+
+Cost: an uploaded child of a native root waits on its key's share as a root call does, up to one run (the wall limit,
+at most 30 s) while the key's other trees hold the share, and the wait is time from the native frame's deadline. A
+native root that composes several uploaded children may wait before each. A native root that can compose pays the
+tenant digest even when its handler composes nothing; the digest is memoized per caller key, as for a driver root.
 
 restact-js meets rule 3 by giving each invocation its own fixed compute cap in place of one compute budget for the tree
 (P l.1459-1469, ADR 0010 section 3). That option asks the server to run the tree's invocations one at a time, so that a
@@ -868,6 +930,14 @@ withholds it, and so does a native action that ran, so a retry on the hint repea
 an action. A native function that writes to the host's state breaks the draft's purity rule (P l.787-792), and a retry
 on its hint can repeat that write. That is a host bug, and item 3 of section 12 is the rule the docs give against it.
 
+No verb, object value or request chooses a tree's token, tenant or `nested` mark. A native root mints the token, the
+tenant comes from the root's verified principal, and the mark from whether an uploaded frame sits above the call; none
+is read from input, output, an object value or compose arguments. An uploaded verb that a native verb composes is
+counted and ordered under its root caller's key on the pool, and takes that caller's slots on workerd, so composing
+through native verbs gains a caller no place past its share and spends no slot of the anonymous bucket. The mark
+decides only when a driver call may start, never what it may do. A native frame computes no identity view, so a handler
+never holds a pairwise subject; an uploaded frame below it computes its own view, as under an uploaded parent.
+
 Under strict binding a native verb's anchor cannot be deleted, so no caller removes a native verb through the cascade
 (section 11).
 
@@ -889,6 +959,10 @@ Bun with the pool or in process, and workerd, the Dynamic Workers driver include
   it later (ADR 0023's Runtimes table), section 7 applies there unchanged.
 - workerd: a handler that blocks synchronously is ended only by the platform's CPU limit, which ends the request with no
   `504` (ADR 0019).
+- The caller tree of section 7 reaches a driver only where composition is advertised: the Node pool's scheduler, and
+  the workerd front once it advertises composition (ADR 0026), where a depth-derived `nested` would refuse every
+  uploaded child of a native root. In process and on the pool on Deno and Bun no child runs, so a native root mints no
+  tree and computes no tenant digest there.
 
 The Hono and Express adapters wrap a `Core` (packages/hono/src/index.ts:7, packages/express/src/index.ts:19) and do not
 change. No dependency is added. The runtime smoke (packages/core/test/smoke/checks.ts) gains a native verb, so Deno, Bun
@@ -1012,15 +1086,40 @@ and workerd run one.
   call graph and owner, to anonymous callers. It lost to `execute`'s value.
 - Handing the handler the core's principal. Its `claims` map is not frozen (core.ts:155-173), so a handler could change
   what a composed child reads. It lost to a copy.
+- `ctx.objects.query` resolving to the import's page unconverted, its values in the tagged form. A handler would parse
+  each value itself while `get` gives it a JSON value, and could mistake a tag for data. It lost to the page converted
+  as `get` converts.
+- `query` without `scan` answering the `none` tier's detail, "object access is not available here". The handler's
+  other object calls work, so the detail names the wrong cause. It lost to `NATIVE_NO_QUERY`.
+- A native frame with no caller tree, its uploaded children calling the driver with none. Each child would join the
+  pool's keyless group, outside every key's share, and take the anonymous tenant's slots on workerd. It lost to the
+  root's tree on every child (section 7).
+- `nested` from the depth, as `optionOf` derives it for a tree of uploaded frames. An uploaded child of a native root
+  would be nested in a tree no driver counts: the scheduler would never hold it to its key's cap, and the workerd front
+  refuses it `unavailable`. It lost to marking a driver call nested only below an uploaded frame. Cost: the first
+  uploaded child below native frames waits on its key's share.
+- A fresh token for each uploaded child that opens the tree below native frames, the child's own call id, so the
+  workerd front never sees one token open two trees. ADR 0023's amendment mints one token per root call (ruling 33), and
+  the front's rule that a root never takes a live token already holds, since a native frame's children run one at a
+  time. It lost to one token per native root.
+- The native root beginning an executor to take its call id as the token. An executor event would name a frame that
+  makes no driver call. It lost to a token in the same form with no executor.
+- The tenant digest at the first `ctx.compose` call, so a native root that never composes pays nothing. The digest
+  would await inside the frame's time, after its deadline was measured, and a failed digest would become a refusal the
+  handler could catch and answer past. It lost to the digest before the deadline, only at a root that can run a child.
+  Cost: a root that can compose and does not pays one digest per new caller key.
+- The identity view computed for a native frame, as for an uploaded one. The handler has the real principal and no
+  identity import to read a view through, so the HMAC would be work with no reader. It lost.
 
 ## Consequences
 
-- `@restact/core` exports `VerbError` and the types `NativeVerb`, `NativeContext` and `NativeObjects`, and `CoreOptions`
-  gains `nativeVerbs`. `NativeContext.unavailable` is the only way host code raises a code only the server attests.
+- `@restact/core` exports `VerbError` and the types `NativeVerb`, `NativeContext`, `NativeObjects` and
+  `NativeQueryPage`, and `CoreOptions` gains `nativeVerbs`. `NativeContext.unavailable`, typed to return a `VerbError`,
+  is the only way host code raises a code only the server attests.
 - `ObjectsCtx`, and so `VerbsCtx`, carries the registry.
 - `texts.ts` gains the fixed texts `NATIVE_UNAVAILABLE`, `NOTHING_WRITTEN`, `NATIVE_FAILED`, `NATIVE_TOO_LARGE`,
-  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED` and `NATIVE_FULL`, and `clientAnswer` reads the tree's
-  write count.
+  `NATIVE_KEY`, `NATIVE_SHADOW`, `NATIVE_NO_CODE`, `REVOKED`, `NATIVE_FULL` and `NATIVE_NO_QUERY`, and `clientAnswer`
+  reads the tree's write count.
 - ADR 0009's single invocation path gains a branch at the driver call. ADR 0010's compose import serves a native parent
   and carries a handler's retry hint, and its `Place` carries the tree's write count. ADR 0021's resolution reads a
   second source, and ADR 0027's cascade refuses at a native anchor. Each gets an amendment line (section "Slices").
@@ -1029,7 +1128,10 @@ and workerd run one.
   - ADR 0023: "Amended by ADR 0040 (2026-12-05): section 5. A native function's `503` `unavailable`, raised through
     `ctx.unavailable`, is not a 'nothing ran' answer and still carries the handler's `Retry-After`, at the root and when
     a parent passes it up, while no write has started in the tree; its detail ends with `NOTHING_WRITTEN`. Ruling 31's
-    `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none."
+    `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none. Amendment,
+    2026-12-04: a native root that can compose mints the tree's token and tenant with no executor, and a driver call is
+    `nested` only below an uploaded frame of its tree, so the first driver call below native frames opens the tree
+    (ADR 0040 section 7)."
   - ADR 0029: "Amended by ADR 0040 (2026-12-05): sections 3 and 5. A native verb's `maxConcurrent` check follows the
     claim, immediately before the handler is called; its `503` runs nothing and releases the claim by section 4. A
     native verb's handler can run past its frame's end and past the lease, so 'no frame of the request runs past it'
@@ -1092,6 +1194,9 @@ Slice 1, invocation (`nativeInvoke.test.ts`, through `core.invoke` with a stub r
 - Under pairwise identity with disclosure off, a native action whose `owner` is the caller's subject:
   `ctx.objects.setSubject` rejects `403` `forbidden` and the store sees no write, while the caller's own uploaded
   action, called the same way, writes the subject.
+- Under pairwise identity with disclosure off, through `core.invoke`: a counting `crypto.subtle.sign` sees no call for a
+  native function, and one for an uploaded function called the same way. With a `crypto.subtle.digest` that rejects, a
+  native function with no `calls` answers `200`: it computes no tenant digest.
 
 Slice 1, the deadline and the cap (`nativeDeadline.test.ts`, with short walls):
 
@@ -1184,6 +1289,13 @@ Slice 1, objects and logs (`nativeObjects.test.ts`):
 - A handler that returns while a `setAt` is queued and then calls `ctx.objects.get` from a timer without awaiting it:
   the `get` rejects with `REVOKED`, the store sees no read for it, the queued `setAt` still runs, and no unhandled
   rejection is reported.
+- `ctx.objects.query` over three readable objects under one prefix, each with a numeric `rank` and a string `title`,
+  ordered by `rank` with a limit of 2: two rows whose `properties` values equal what `ctx.objects.getAt` returns for
+  each (a number as a number, a string as text), whose `orderValue` is the row's `rank` as a number, and a `cursor`
+  that, passed back unchanged, reads the third row and no cursor. With no order-by, each `orderValue` is the row's
+  path as text; ordered by a property one row lacks, that row's `orderValue` is `""`.
+- On an ObjectStore without `scan`: with write methods, `query` rejects `501` `unsupported-feature` with
+  `NATIVE_NO_QUERY`; without them (the read tier), it resolves to a page with no rows and no cursor.
 
 Slice 1, over HTTP (`nativeHttp.suite.ts`, Hono and Express):
 
@@ -1240,8 +1352,9 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   takes a place calls its handler; no path refuses a child after its take, so none is tested.
 - Under disclosure, a native parent that clears `ctx.principal.claims` and then composes an uploaded function that
   returns `claim("email")`: the child returns the provider's value.
-- Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns: its
-  `setSubject` is refused `403` `forbidden`.
+- Under pairwise identity, an uploaded action the caller owns, composed by a native action the caller owns, and the same
+  composed by a native action the platform owns: its `setSubject` is refused `403` `forbidden`. So is that of an
+  uploaded action the caller owns, composed by another the caller owns, below a native root.
 - In process (`preempts: false`), and on a stub driver with `preempts: true` and `composes: false`, as the pool on Deno
   and Bun reports: a registration with `calls` constructs, every `ctx.compose` call rejects `501` `unsupported-feature`,
   the declared edge included, discovery shows the `callGraph`, and `interfaces` lists no compose.
@@ -1269,6 +1382,30 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   `ctx.unavailable(3)` and then `ctx.unavailable(9)`, and which passes the refusal up: `Retry-After: 9`.
 - A native child that throws `VerbError("quota", "m")` or `VerbError("timeout", "m")`: its parent sees `422`
   `invalid-input` naming the code, and a root it passes that up to answers `422`, with no `Retry-After`.
+- An uploaded function that composes an uploaded function that composes a native function throwing
+  `ctx.unavailable(7)`, each parent returning the pair unchanged, with no write in the tree: `503` with
+  `Retry-After: 7` and `NOTHING_WRITTEN`. The same with a native function in the middle that rethrows the
+  `ctx.compose` rejection: `Retry-After: 7`. Each fails if a child's answer drops the hint.
+- On a stub driver that records each call's `tree`, signed in as `alice` on a server with authentication: a native
+  root with an edge composes an uploaded function, whose call carries `{ token, tenant, nested: false }`. The token
+  passes the runner's tree parser, the tenant equals `tenantOf(true, "alice")`, and a second request carries another
+  token. The anonymous principal gives the tenant `anon`; a core with no principal provider gives a token and no
+  tenant.
+- A native root that composes two uploaded functions in sequence: both calls carry the root's one token and
+  `nested: false`, and the second starts after the first has settled.
+- A native root, a native child and an uploaded grandchild: the grandchild's call carries the root's token and tenant
+  and `nested: false`. An uploaded root, a native child and an uploaded grandchild: the grandchild's call carries the
+  root's tree, whose token is the root's call id, with `nested: true`.
+- A native root whose tenant digest fails, through a `crypto.subtle.digest` that rejects and a subject new to the memo:
+  with an edge, `500` `internal`, its handler is not called, and the cap check passes afterwards. With no `calls`,
+  and on a stub driver that reports `composes: false`, the handler runs and answers `200`.
+- On a stub driver that applies the workerd front's tree rule (front.ts:421-427): a native root that composes two
+  uploaded functions in sequence gets both children's bytes, and each child is admitted under the root caller's tenant.
+- On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on every verb: caller A
+  starts two native roots at once, each composing an uploaded function that spins until its wall ends it, and caller B
+  then calls a plain uploaded function. B's call starts while one of A's children runs, and A's second child starts
+  only once a place is free. Safety: three calls in all, the pool's wall ends each spin, and the test has a 10 s
+  timeout.
 
 Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases in `nativeMcp.test.ts`):
 
@@ -1311,9 +1448,10 @@ starts with test-engineer writing its tests above, failing.
 1. Registration, resolution, the invoke branch, the context's queue, the deadline, the `maxConcurrent` cap and outcomes
    with the output cap: sections 1 to 6, `ctx.unavailable` at a root with the tree's write count (ruling C3), and the
    own chain of section 12. Files: `packages/core/src/native.ts` (new: the option check, the registry and its path
-   matching, the native record, the context and its queue, `VerbError`, each entry's count of unsettled handlers, the
-   write count a native action adds, the call and its race), `packages/core/src/types.ts`, `packages/core/src/core.ts`,
-   `packages/core/src/invoke.ts` (`resolve`, `frameBody`, the write count on `Place`),
+   matching, the native record, the context and its queue, the query page converted as `get` converts, `VerbError`,
+   each entry's count of unsettled handlers, the write count a native action adds, the call and its race),
+   `packages/core/src/types.ts`, `packages/core/src/core.ts`, `packages/core/src/invoke.ts` (`resolve`, `frameBody`
+   with no identity view and no tenant digest for a native frame, the write count on `Place`),
    `packages/core/src/objectImport.ts` (`put` feeding the tree's count), `packages/core/src/settle.ts` (the retry hint
    on a recorded refusal), `packages/core/src/texts.ts` (the fixed texts section "Consequences" names, and
    `clientAnswer` sending a recorded hint while the tree's count is 0), `packages/core/src/index.ts`, and
@@ -1321,8 +1459,12 @@ starts with test-engineer writing its tests above, failing.
    everywhere, after its turn in the queue. Tests: the slice 1 lists, and the runtime smoke.
 2. Composition, discovery and MCP, writes at a native key, shadowing and the strict cascade: sections 7 to 11, a
    handler's `503` passed up through a composed call (section 6), and a child frame's `504` held until its running
-   `ctx.compose` call settles (section 7). Files: `packages/core/src/invoke.ts` (`composeImport` for a native parent,
-   and the hint copied from a native child's answer), `packages/core/src/native.ts`, `packages/core/src/verbs.ts`
+   `ctx.compose` call settles (section 7), and the own chain and caller tree of a native frame's children (section 7).
+   Files: `packages/core/src/invoke.ts` (`composeImport` for a native parent, the caller tree a native root mints, the
+   `nested` mark on `Place`, and the hint a child's answer carries to its parent's record),
+   `packages/core/src/callTree.ts` (`optionOf` reading the place's mark), the comment at
+   `packages/runner/src/workerd/front.ts:422-423` (a token can open a tree more than once, never twice at a time),
+   `packages/core/src/native.ts`, `packages/core/src/verbs.ts`
    (`verbEntries`, `read`, `modules`, `verbPath`, `register`, the `calls` kind lookup at verbs.ts:1219-1220),
    `packages/core/src/verbList.ts` (native headers merged into a listing), `packages/core/src/objects.ts`
    (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the server-provided

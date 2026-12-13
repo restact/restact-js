@@ -4,6 +4,10 @@ Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" 
 choices. The review of #535 limited ruling C3's `Retry-After` to native functions, and he confirmed the review's rulings
 by merging #535 on 2026-12-07 (recorded on #530). The draft covers native verbs as server-provided verbs since
 restact/restact#280 merged on 2026-12-09 (section "Server-provided verbs in the draft").
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: "the tree's principal" in sections 2 and 6 reads
+"the calling frame's principal". Below a runs-as-owner switch that is the lent owner's attenuated principal, so a native
+handler's `ctx.principal` and its `compose` calls carry it. A native verb never switches, and it is exempt from ADR
+0038 section 6's writer check.
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),

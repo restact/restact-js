@@ -14,6 +14,10 @@ Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: the required
 while the VerbStore is writable. `OPT/VERB-SCHEMAS-01` and `-02` turn from SKIP to PASS, so `EXPECTED_PASSES` is 128 and
 `EXPECTED_SKIPS` is 70.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: the harness turns `runsAsOwner` on in every
+pass and the required features gain `runs-as-owner`. Five core cells move from SKIP to PASS, and the accessors pass
+also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
+
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
 Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.

@@ -15,8 +15,10 @@ Amended 2026-12-13, for #503: section 7, a verify-gated root's delivery prefligh
 (Nathan Byrd).
 Amended 2026-12-13, for #503: sections 8 and 9, spec escalation S1 is ruled, so stored bytes follow `$owner` and the
 delivery-write cells are pinned (Nathan Byrd, ruling of 2026-12-05).
+Amended 2026-12-13, for #503: section 6, a native verb is exempt from the lent-authority writer check, and an upload
+that shadows one is checked.
 
-References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
+References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
 (`set-subject` under runs-as-owner), restact/restactd#1940 (the conformance cells send `runs_as=owner` only where the
 token is advertised), restact/restactd#417 (which account pays), restactd's ADR-0044 (a reference only), ADR 0010
@@ -231,11 +233,11 @@ principal" reads "the calling frame's principal".
 The tree's admission cell, fan-out, depth, deadline and log budget stay the root's (ADR 0036 section 2, ADR 0010
 section 3). A switch changes no limit.
 
-Native verbs (ADR 0040, proposed). A native handler composed below a switch receives the frame's principal, the
+Native verbs (ADR 0040). A native handler composed below a switch receives the frame's principal, the
 attenuated owner, never the request's; ADR 0040 section 2 calls it the tree's principal, which this record makes the
 calling frame's. A native registration takes no `runs_as`, so a native frame never switches. A native frame breaks the
 own chain (ADR 0040 section 12), and a frame below it that runs as its owner is off the chain by section 5's rule. ADR
-0040 gains a line saying so when both are accepted.
+0040 carries an amendment line saying so.
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as
 its owner.
@@ -406,9 +408,9 @@ an object its caller may not. No new dependency.
 - With the option off nothing changes on the wire: `runs_as` stays a `400` and discovery is unchanged.
 - With it on, against the nightly-20261205 pin, the core pass turns AUTHZ/RUNS-AS-OWNER, AUTHZ/OWNER-GIVER-CODE,
   OPT/WSCOPE-RUNS-AS-OWN, OPT/WSCOPE-RUNS-AS-OTHER and OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED from SKIP to PASS:
-  `EXPECTED_PASSES` 126 to 131, `EXPECTED_SKIPS` 72 to 67, and `REQUIRED_FEATURES` gains `runs-as-owner`. The accessors
-  pass also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells (10 PASS). COMPOSE/PATTERN-RAO stays skipped
-  for `compose-patterns`.
+  `EXPECTED_PASSES` 128 to 133, `EXPECTED_SKIPS` 70 to 65 (with ADR 0041's `verb-schemas`), and `REQUIRED_FEATURES`
+  gains `runs-as-owner`. The accessors pass also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells (10
+  PASS). COMPOSE/PATTERN-RAO stays skipped for `compose-patterns`.
 - `frameBody` carries two principals, the request's and the frame's. A test pins each row of section 5's table.
 - The pairwise cache key changes (section 5).
 - An owner's stored objects can grow from callers' runs of its verbs (section 9).

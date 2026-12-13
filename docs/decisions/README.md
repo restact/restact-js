@@ -43,3 +43,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0039](0039-active-properties.md) Active properties (accepted)
 - [0040](0040-native-verbs.md) Native verbs (accepted)
 - [0041](0041-verb-schemas.md) Verb input and output schemas (accepted)
+- [0042](0042-external-executor.md) External executor (proposed)

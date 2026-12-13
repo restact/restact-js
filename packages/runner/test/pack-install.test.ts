@@ -170,9 +170,16 @@ const FRONT_SET = [
   "gen/integrity.js",
 ];
 const EXECUTOR_SET = [
-  ...["executor-script", "durable", "executor", "retire", "code", "digest", "wireVersion"].map(
-    (f) => `dist/workerd/${f}.js`,
-  ),
+  ...[
+    "executor-script",
+    "durable",
+    "executor",
+    "killrate",
+    "retire",
+    "code",
+    "digest",
+    "wireVersion",
+  ].map((f) => `dist/workerd/${f}.js`),
   "dist/integrityError.js",
   "gen/integrity.js",
 ];

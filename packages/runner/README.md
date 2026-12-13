@@ -803,7 +803,16 @@ reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. On 
 advancing clock the option leaves them at the second.
 
 Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
-with a `start-failed` event classified `wire-mismatch`. A deploy smoke that admits once against the bound executor, and
+with a `start-failed` event classified `wire-mismatch`.
+
+An executor slot whose children end by rejecting (a CPU end, a memory end or a child that threw) four times in 60 s
+backs off for 1 s, then 2, 4, 8, 16 and 30 s on later trips; the ladder resets after a quiet minute. The slot refuses
+new work `unavailable` (nothing ran) and the front tries the tenant's other slots, emitting a `start-failed` event
+classified `kill-rate` for each slot it skips. When every slot is backing off, the call answers `unavailable` and no
+call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
+[ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
+
+A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
 
 What refuses a wrong setup:

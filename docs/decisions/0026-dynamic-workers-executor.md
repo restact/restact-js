@@ -63,6 +63,30 @@ report `preempts: true` or reports `fuelClamp: true`; discovery and the frame us
 is unchanged (the core's test stays `preempts === true`, and the gate stays closed until W8), and the refusal of ADR
 0019 now appends the runner's `preemptsReason`. Slices: W6b is done.
 
+Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7a): the kill-rate backoff of section 10 is
+built; it replaces the section's "more than N CPU ends a minute" wording. Each executor object, which is one slot,
+counts its children's runs that reject (`src/workerd/killrate.ts`, a pure rule whose timestamps come from the
+executor's clock, `Date.now()` unless the `now` option replaces it). A rejected run is a kill: a CPU end, a memory end
+or a child that threw. A run that resolves with any outcome, a refusal before a child started and a frame refused while
+queued are not kills. The fourth kill within 60,000 ms, while the slot is not backing off, backs the slot off for
+`min(30,000, 1,000 x 2^ladder)` ms and raises the ladder by one, so successive trips wait 1, 2, 4, 8, 16, 30 and 30 s.
+Kills made during a backoff stay in the window and do not extend it. The ladder returns to 0 when a kill comes 60,000 ms
+or more after the last backoff ended or the last kill. A reading below the largest one seen counts as that one, so a
+clock that steps back neither ends a backoff early nor ages a kill out early. The state is in memory, so an eviction
+resets it. The constants are fixed and have no option. Kill-rate has no named opt-out.
+
+While a slot backs off, `tryAdmit` answers `{ status: "backoff" }` and `admit` answers `unavailable` with
+`reason: "backoff"` and a fixed message. The Durable Object turns the first into the same `unavailable` refusal. A
+waiting admit is refused when the slot frees during a backoff, since the executor has no timer to wake it. A held
+session's `run` refuses a new frame `unavailable`, and so does a frame that was queued when the slot tripped; frames
+already running finish normally. The front reads `reason: "backoff"` as its own status and skips such a slot like a busy
+one, with a `start-failed` event classified `kill-rate` (`security: false`). The queued admit then goes to the first
+slot in try order that answered busy, which is the start slot whenever it is busy. If no slot answered busy, the call
+is refused `unavailable` ("every slot is backing off after repeated child ends and nothing ran"), with no
+`retryAfterMs`; so is a queued admit that is answered `backoff`. The core answers 503 with `Retry-After: 1`. The wire
+version stays 1: an older front reads the new answer as `executor-unavailable`, which is closed, and an older executor
+never sends it. Slices: W7a is done.
+
 Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7b): the daily budget breaker of section 10
 is built as a lease ledger, not as counts flushed in batches, and the front does not use it yet (W7c wires it; the
 `budget` option is still only validated at construction). A flush on a timer would lose the unflushed counts when the
@@ -439,8 +463,8 @@ Per call:
 - A platform CPU end before the front's deadline should not happen; if it does it is `host-error`.
 - A platform memory end is `host-error`, because `memoryLimitBytes` stays absent. The documented 128 MB for a child does
   not match the measured end between 256 and 512 MiB.
-- A full queue is `unavailable`, "nothing ran". An open budget breaker and a kill-rate backoff would be too; neither is
-  built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
+- A full queue is `unavailable`, "nothing ran". A kill-rate backoff is too (amendment 2026-12-13). An open budget
+  breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
 - The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
 
 ### 10. Spend guards
@@ -450,8 +474,8 @@ Per call:
 - The per-slot queue cap and byte admission.
 - The quarantine cap: once 10 ids are quarantined on an executor instance nothing more starts there, so a failing
   retire hook cannot keep growing the number of isolates the slot pays for (fewer than 20 ids in all, section 7).
-- Kill-rate backoff (not built; W7, #317): a slot with more than N CPU ends a minute backs off (1 s, doubling to 30 s),
-  using ADR 0023
+- Kill-rate backoff (built, amendment 2026-12-13; #317): a slot whose children's runs reject four times in 60 s backs
+  off (1 s, doubling to 30 s), using ADR 0023
   section 5's backoff semantics. A hostile tenant loses only its own capacity.
 - A daily budget breaker (#317; not built, W7). W5 only validates `budget` at construction (`front.ts`): the driver
   refuses to start without `budget: { childSecondsPerDay }` or the named opt-out `budget: false` (proposed names). W7

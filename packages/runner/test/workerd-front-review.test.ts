@@ -78,7 +78,11 @@ test("a child waiting for its root's admission settles unavailable when the root
     const tree = { token: "t", tenant: TENANT };
     const root = driver.invoke(SRC, IN, opts({ tree, signal: ac.signal }));
     await until(() => fake.ops("tryAdmit").length === 1, "the root's admission");
-    const child = driver.invoke(SRC, IN, opts({ tree, deadlineMs: 20_000 }));
+    const child = driver.invoke(
+      SRC,
+      IN,
+      opts({ tree: { ...tree, nested: true }, deadlineMs: 20_000 }),
+    );
     grant.resolve(GRANT);
     let p: Promise<void> = Promise.resolve();
     for (let i = 0; i < k; i++) p = p.then(() => {});
@@ -97,7 +101,7 @@ test("a child that settles has only its own frame cancelled (M7)", async () => {
   const tree = { token: "t", tenant: TENANT };
   const root = driver.invoke(SRC, IN, opts({ tree }));
   await until(() => fake.sessions[0]?.runs.length === 1, "the root frame");
-  const child = driver.invoke(SRC, IN, opts({ tree, deadlineMs: 60 }));
+  const child = driver.invoke(SRC, IN, opts({ tree: { ...tree, nested: true }, deadlineMs: 60 }));
   assert.ok(isErr(await child, "timeout"));
   const s = fake.sessions[0];
   await until(() => (s?.cancels.length ?? 0) >= 1, "the child's cancel");
@@ -113,7 +117,7 @@ test("a child that settled while waiting never runs once the grant arrives (M11)
   const tree = { token: "t", tenant: TENANT };
   const root = driver.invoke(SRC, IN, opts({ tree }));
   await until(() => fake.ops("tryAdmit").length === 1, "the root's admission");
-  const child = driver.invoke(SRC, IN, opts({ tree, deadlineMs: 40 }));
+  const child = driver.invoke(SRC, IN, opts({ tree: { ...tree, nested: true }, deadlineMs: 40 }));
   assert.ok(isErr(await child, "timeout"));
   grant.resolve(GRANT);
   assert.equal((await root).ok, true);
@@ -129,7 +133,11 @@ test("the root's end cancels its live children before the session is released (M
   const tree = { token: "t", tenant: TENANT };
   const root = driver.invoke(SRC, IN, opts({ tree }));
   await until(() => fake.sessions[0]?.runs.length === 1, "the root frame");
-  const child = driver.invoke(SRC, IN, opts({ tree, deadlineMs: 20_000 }));
+  const child = driver.invoke(
+    SRC,
+    IN,
+    opts({ tree: { ...tree, nested: true }, deadlineMs: 20_000 }),
+  );
   await until(() => fake.sessions[0]?.runs.length === 2, "the child frame");
   slow.resolve(okRun());
   await root;

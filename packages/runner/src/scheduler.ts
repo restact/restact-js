@@ -7,6 +7,7 @@ import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
+import type { Tree } from "./tree.ts";
 
 // Imports may be async: they run on the host's main thread.
 export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> };
@@ -34,6 +35,9 @@ export type SchedulerJob = {
   http?: boolean;
   heapBytes?: number; // already checked
   wasm?: WasmJob;
+  // The call's tree (ADR 0023 amendment 2026-12-04): its tenant is the caller key the share is counted by. None: the
+  // job is in the single keyless group, which has no share.
+  tree?: Tree;
   // What the job counts against maxQueuedBytes while it waits, when it holds no reservation yet.
   bytes?: number;
   // A reservation the caller took with reserve() before copying; submit takes it over.
@@ -101,6 +105,8 @@ export type SchedulerOptions = {
   maxQueue?: number;
   // Absent: no byte ceiling at the scheduler. createPool passes its checked value.
   maxQueuedBytes?: number;
+  // Most trees of one tenant that hold an executor at once; the pool checks it. Absent: size - 1, at least 1.
+  maxRunningPerKey?: number;
   onEvent?: (e: ExecutorEvent) => unknown;
   onLog?: (e: LogEntry) => void;
   now?: () => number;
@@ -112,11 +118,11 @@ export type Scheduler = {
   // Takes a job's bytes before the caller copies them. `waits`: the job will wait (on a cold load, or as a warm call
   // that finds a queue or no executor), so it also takes a place in maxQueue. Undefined: over a ceiling, nothing was taken.
   // The job is in transit until submit (or release) takes it over.
-  reserve(bytes: number, waits: boolean): Reservation | undefined;
-  // True when a job submitted now would wait: a queue exists, or no executor is free or startable once the calls in
-  // transit (reserved, not yet submitted) have each taken one. The pool takes a queue place for such a job before it
-  // copies anything.
-  wouldWait(): boolean;
+  reserve(bytes: number, waits: boolean, tree?: Tree): Reservation | undefined;
+  // True when a job submitted now would wait: it opens a tree for a tenant at its share, or no executor is free or
+  // startable once the calls in transit (reserved, not yet submitted) have each taken one. The pool takes a queue
+  // place for such a job before it copies anything.
+  wouldWait(tree?: Tree): boolean;
   submit(job: SchedulerJob): Promise<Outcome<Uint8Array>>;
   readonly executors: ExecutorCounts;
   close(): Promise<void>;
@@ -131,7 +137,20 @@ export const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart 
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
 const START_FAILED = "the pool could not start a worker";
 
+// One caller key's standing (ADR 0023 amendment 2026-12-04). It exists while the key has a queued job, a job holding an
+// executor or a reservation in transit, so records number at most maxQueue + maxWorkers + the calls in transit.
+type Tenant = {
+  key: string | undefined; // undefined: the keyless group
+  last: number; // when a job of the key last started; the watermark before any
+  queued: number;
+  active: number; // jobs that hold an executor, keyless ones too
+  transit: number; // reservations of a root that will not wait: each takes an executor
+  held: Map<string, number>; // tokens of the trees that hold an executor (running or blocked), with their job counts
+};
+
 type Job = SchedulerJob & {
+  tenant: Tenant;
+  holds: boolean; // counted in tenant.active and, with a tree, tenant.held
   deadlineAt: number;
   done: boolean;
   logFailed: boolean; // onLog threw: nothing more reaches the embedder, the call ends host-error
@@ -158,6 +177,7 @@ type Slot = {
 export function createScheduler(o: SchedulerOptions): Scheduler {
   const { factory, size, maxWorkers } = o;
   const maxQueue = o.maxQueue ?? 64;
+  const maxPerKey = o.maxRunningPerKey ?? Math.max(1, size - 1);
   const maxBytes = o.maxQueuedBytes ?? Number.POSITIVE_INFINITY;
   let reservedBytes = 0; // jobs reserved and not handed over: in transit, waiting on a cold load, or queued
   let waitPlaces = 0; // maxQueue places held by reservations that wait and have not reached submit
@@ -174,6 +194,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   });
   const slots: (Slot | undefined)[] = Array.from({ length: maxWorkers }, () => undefined);
   const queue: Job[] = [];
+  const tenants = new Map<string | undefined, Tenant>();
+  let starts = 0; // counts job starts, for the order between keys
+  // The last start of keys whose record went idle, bounded, and a watermark that only rises when the oldest entry is
+  // evicted. A key with no record and no entry ranks at the watermark. Without it, rotating newcomers (each one new to
+  // the order) would beat a held tree's key for ever and starve its child.
+  const remembered = new Map<string | undefined, number>();
+  const rememberMax = Number.isFinite(maxQueue) ? maxQueue + maxWorkers : 1024;
+  let watermark = -1;
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
   let wantWarm = false; // a kill left fewer than `size` executors: replace them when a place is free
@@ -365,6 +393,78 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return slot;
   };
 
+  // A tree that names no tenant (an open host) is keyless: no per-key share, first in, first out.
+  const keyOf = (tree: Tree): string | undefined => tree.tenant;
+  const tenantOf = (key: string | undefined): Tenant => {
+    let t = tenants.get(key);
+    if (!t) {
+      const kept = remembered.get(key);
+      remembered.delete(key);
+      t = { key, last: kept ?? watermark, queued: 0, active: 0, transit: 0, held: new Map() };
+      tenants.set(key, t);
+    }
+    return t;
+  };
+  const prune = (t: Tenant) => {
+    if (t.queued === 0 && t.transit === 0 && t.active === 0 && tenants.get(t.key) === t) forget(t);
+  };
+  const forget = (t: Tenant) => {
+    tenants.delete(t.key);
+    if (t.last <= watermark) return; // ranks at the watermark anyway
+    remembered.set(t.key, t.last);
+    if (remembered.size <= rememberMax) return;
+    let oldest: string | undefined;
+    let at = Number.POSITIVE_INFINITY;
+    let found = false;
+    for (const [k, v] of remembered)
+      if (v < at) {
+        oldest = k;
+        at = v;
+        found = true;
+      }
+    if (found) {
+      remembered.delete(oldest);
+      watermark = Math.max(watermark, at);
+    }
+  };
+  // A tree counts against its tenant while any of its jobs holds an executor, blocked or not, and while a root of it is
+  // in transit.
+  const standing = (t: Tenant) => t.held.size + t.transit;
+  // Only a root that opens a tree waits on the share: a frame of a tree that holds an executor, a nested frame (its
+  // root may be on another scheduler) and a job with no tree never do.
+  const capped = (tree: Tree | undefined, t: Tenant | undefined) =>
+    tree !== undefined &&
+    tree.nested !== true &&
+    tree.tenant !== undefined &&
+    t !== undefined &&
+    !t.held.has(tree.token) &&
+    standing(t) >= maxPerKey;
+  const eligible = (job: Job) => !capped(job.tree, job.tenant);
+  const leaveQueue = (job: Job) => {
+    const i = queue.indexOf(job);
+    if (i < 0) return;
+    queue.splice(i, 1);
+    job.tenant.queued--;
+    prune(job.tenant);
+  };
+  // The eligible job of the tenant that started longest ago; the oldest job wins a tie, and within a tenant.
+  const pick = (): Job | undefined => {
+    let best: Job | undefined;
+    for (const j of queue)
+      if (eligible(j) && (best === undefined || j.tenant.last < best.tenant.last)) best = j;
+    return best;
+  };
+
+  // Before the job leaves the queue, so the tenant's record is never empty in between. The job holds its tree from here
+  // until it settles, whether it reaches an executor or not.
+  const claim = (job: Job) => {
+    job.tenant.last = ++starts;
+    job.tenant.active++;
+    job.holds = true;
+    if (job.tree)
+      job.tenant.held.set(job.tree.token, (job.tenant.held.get(job.tree.token) ?? 0) + 1);
+  };
+
   const assign = (slot: Slot, job: Job) => {
     slot.job = job;
     slot.served = false;
@@ -404,13 +504,15 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       const lives = live();
       // Executors blocked in the bridge do not count: their child needs one to finish.
       if (lives.filter((s) => s.job && !s.blocked).length >= size) break;
+      // A job that waits on its tenant's share is skipped, so it never holds up the jobs behind it.
+      const job = pick();
+      if (!job) break;
       let slot = lives.find((s) => !s.job && s.started) ?? lives.find((s) => !s.job);
-      const job = queue.shift() as Job;
+      // A job that finds no executor stays where it is.
+      if (!slot && occupied().length >= maxWorkers) break;
+      claim(job);
+      leaveQueue(job);
       if (!slot) {
-        if (occupied().length >= maxWorkers) {
-          queue.unshift(job);
-          break;
-        }
         // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
         if (inBackoff) {
           job.settle(refusedForBackoff());
@@ -513,7 +615,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       // own. The executor is replaced, never reused, and the outcome it finished with stands.
       if (v.stray) breach(slot, "unread-reply", correlationId);
       else if (!slot.exec.reusable) kill(slot, correlationId, false);
-      else if (live().length > size && queue.length === 0) kill(slot, correlationId, false); // surplus from a deep tree
+      else if (live().length > size && !queue.some(eligible)) kill(slot, correlationId, false); // surplus from a deep tree
       pump();
     } else if (job) {
       slot.served = true;
@@ -568,10 +670,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     reply(slot, m.id, r, m.iface, m.fn);
   };
 
-  const wouldWait = () => {
+  const wouldWait = (tree?: Tree) => {
     // Every slot lost needs the operator, not a queue place: the call must reach that refusal, not "at capacity".
     if (lostCount() === maxWorkers) return false;
-    if (queue.length > 0) return true;
+    // A root of a tenant at its share waits whatever is free. Whether the queue is empty says nothing: it may hold only
+    // jobs that cannot start.
+    if (capped(tree, tree && tenants.get(keyOf(tree)))) return true;
     const lives = live();
     // The same test step() applies, so the answer matches where the job would land: executors the size bound leaves,
     // limited to the idle and the startable ones. A call in transit takes one of them before this call does.
@@ -580,13 +684,26 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return Math.min(room, free) <= transitRuns;
   };
 
-  const reserve = (bytes: number, waits: boolean): Reservation | undefined => {
+  const reserve = (bytes: number, waits: boolean, tree?: Tree): Reservation | undefined => {
     if (reservedBytes + bytes > maxBytes) return undefined;
     if (waits && queue.length + waitPlaces >= maxQueue) return undefined;
     reservedBytes += bytes;
     let inTransit = true;
+    // A root that will not wait counts toward its tenant until it reaches submit, so a second root in the same turn sees it.
+    let counted: Tenant | undefined;
     if (waits) waitPlaces++;
-    else transitRuns++;
+    else {
+      transitRuns++;
+      if (
+        tree &&
+        tree.tenant !== undefined &&
+        tree.nested !== true &&
+        !tenants.get(keyOf(tree))?.held.has(tree.token)
+      ) {
+        counted = tenantOf(keyOf(tree));
+        counted.transit++;
+      }
+    }
     let freed = false;
     // Leaves transit exactly once, whether by hand-over to submit or by release.
     const enter = () => {
@@ -594,6 +711,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       inTransit = false;
       if (waits) waitPlaces--;
       else transitRuns--;
+      if (counted) {
+        counted.transit--;
+        prune(counted);
+        counted = undefined;
+      }
     };
     return {
       enter,
@@ -622,11 +744,16 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // A job that took no reservation on the way in takes its bytes now, before it is queued.
     const reservation = held ?? reserve(spec.bytes ?? 0, false);
     if (!reservation) return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+    // The tenant's record is held by the queue before the reservation lets go of it, so its order survives.
+    const tenant = tenantOf(spec.tree && keyOf(spec.tree));
+    tenant.queued++;
     reservation.enter();
     // Built here, outside the promise's executor, so that the executor does not close over `spec`.
     const job: Job = {
       ...spec,
       reservation,
+      tenant,
+      holds: false,
       deadlineAt: now() + ms,
       done: false,
       logFailed: false,
@@ -637,6 +764,16 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         if (job.done) return;
         job.done = true;
         handedOver(job);
+        if (job.holds) {
+          job.holds = false;
+          job.tenant.active--;
+          if (job.tree) {
+            const n = (job.tenant.held.get(job.tree.token) ?? 1) - 1;
+            if (n > 0) job.tenant.held.set(job.tree.token, n);
+            else job.tenant.held.delete(job.tree.token);
+          }
+          prune(job.tenant);
+        }
         clearT(timer);
         unlisten();
         // A result handled after the deadline is a timeout, not a late success.
@@ -645,8 +782,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the
       // request's abort end it the same way.
       const expire = (outcome: Outcome<never> = failed("timeout", "deadline exceeded")) => {
-        const i = queue.indexOf(job);
-        if (i >= 0) queue.splice(i, 1);
+        leaveQueue(job);
         job.settle(outcome);
         const slot = job.slot;
         if (slot && slot.job === job && slot.state === "live") {
@@ -663,9 +799,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       pump();
       // Still waiting with the queue (and the reserved calls that will wait) over its bound: refuse this one, whatever
       // the executor count.
-      const i = queue.indexOf(job);
-      if (queue.length + waitPlaces > maxQueue && i >= 0) {
-        queue.splice(i, 1);
+      if (queue.length + waitPlaces > maxQueue && queue.includes(job)) {
+        leaveQueue(job);
         job.settle(failed("unavailable", "the pool is at capacity"));
       }
     });
@@ -691,7 +826,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     close: () =>
       (closing ??= (async () => {
         closed = true;
-        for (const j of queue.splice(0)) j.settle(failed("unavailable", "the pool is closed"));
+        for (const j of [...queue]) {
+          leaveQueue(j);
+          j.settle(failed("unavailable", "the pool is closed"));
+        }
         await Promise.allSettled([...inflight]); // each ends at its own deadline
         const waits: Promise<void>[] = [];
         for (const s of occupied()) {

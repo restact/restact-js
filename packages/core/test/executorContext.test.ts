@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, composeRig, post, prog, put as putC } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
+import { until } from "./deadline.helpers.ts";
 import { deploy, putPolicy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { makeCore, stubRunner } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
@@ -112,8 +113,7 @@ describe("Core.executorContext", () => {
       return { ok: true, value: new Uint8Array() };
     };
     const p = r.call("POST", "/a:v", { as: "bob", body: BODY });
-    for (let i = 0; i < 200 && !reached; i++) await new Promise((f) => setImmediate(f));
-    assert.ok(reached, "the runner was reached");
+    await until(() => reached, "the runner was reached");
     // Looked up while the driver call is still pending: the frame is live.
     let live: Ctx | undefined;
     try {

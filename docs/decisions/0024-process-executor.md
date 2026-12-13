@@ -9,7 +9,9 @@ section 6 amended by Nathan, 2026-12-04, issue #247. The stack limit and the `pr
 Nathan, 2026-12-04, issue #247 (sections 2 and 6). The bubblewrap preset's status stream (`--json-status-fd`), its
 tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #247 (sections 7 and 8, and the
 Proposals). The `/dev/null` check, first in both modes, found by the first run of the reach tests under bubblewrap
-(2026-12-04, issue #247; sections 2 and 4).
+(2026-12-04, issue #247; sections 2 and 4). The limit shell reads `overflowuid` with `cat`, amended 2026-12-13 for
+issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so
+`read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -160,7 +162,7 @@ read-only mount writable. dash built with `HAVE_FACCESSAT` and bash's `sh_eacces
 Not shown: the network, loopback services included; sibling children; survivors; a cgroup file system the child can
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
 package (measured); the host's other files, processes, sockets and credentials, its `/proc` mounted elsewhere included;
-what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `readlink`, the loader, shared
+what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `cat`, `readlink`, the loader, shared
 libraries and what those read; another name of a tested path under another device number (an overlay's layers, FUSE, a
 network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
 
@@ -363,10 +365,10 @@ name Node and the package inside it, by default the host's real paths, absolute,
 `..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
 
 It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`,
-`readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything inside gone
-within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command inside has
-ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and `end`), and say
-that it needs `trustedLauncher`.
+`cat`, `readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything
+inside gone within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command
+inside has ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and
+`end`), and say that it needs `trustedLauncher`.
 
 ### 8. The end
 
@@ -501,7 +503,7 @@ its limit free. The stack limit's figures are from 2026-12-04, a GitHub-hosted r
 the same machine at 8 MiB: five thread stacks at 16 MiB count 40 MiB more than at 8 MiB (computed from libuv's and
 Node's sources), and 37 to 40 MiB more were measured on Node 24 and 35 to 42 on Node 22.
 
-The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/stackumi/restact-js/issues/506).
+The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/restact/restact-js/issues/506).
 
 ## What slice 8 checks
 
@@ -539,7 +541,9 @@ implementation.
    6b the bubblewrap preset; 6c the uid preset and the helper; 6d an operator's launcher, `end` and `trustedLauncher`.
 7. The process driver over slices 2, 5 and 6: one job, versions, end, loss, attribution, the suite; measure the 128 MiB,
    a 2 MiB compile, and time to ready and CPU for each kind of job (JS run, wasm run, compile), the `gen/` hash check
-   included, and choose between spares per kind and lazy module compiles.
+   included, and choose between spares per kind and lazy module compiles. It takes `tree` on its four calls and
+   `maxRunningPerKey` on `createProcessPool` and passes both to the shared scheduler (ADR 0023, Amendment 2026-12-04);
+   a wrong-typed `maxRunningPerKey` is a `TypeError` and an out-of-range one a `RangeError`.
 8. The presets' own tests and the deployment docs (`docs/process-executor.md`, linked from the runner README,
    `SECURITY.md` and the catalogue): the container and uid recipes, a testing section, and where each preset starts,
    each cell "by reading" until CI measures it. Its gating set fails, not skips, without bubblewrap: each preset's

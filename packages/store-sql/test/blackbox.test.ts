@@ -148,3 +148,72 @@ describe("a core over sqliteStore on a file", () => {
     }
   });
 });
+
+// ADR 0041 section 6: the stored value is the parsed schema, and the same file gives it back after a restart.
+describe("verb schemas on a core over sqliteStore", () => {
+  const ROUTE = "schemas/cats/tom:meow";
+  const IN = JSON.parse(
+    '{"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"é":{"description":"a\\u0000b 😀"}}}',
+  );
+  const OUT = { type: "array", items: { $ref: "#" } };
+
+  const read = async (core: Core) => {
+    const doc = JSON.parse(
+      await (await call(core, "GET", `${BASE}/.well-known/restact`)).text(),
+    ) as {
+      verbs: { route: string; verb?: Record<string, unknown> }[];
+    };
+    const e = doc.verbs.find((v) => v.route.replace(/^\//, "") === ROUTE);
+    assert.ok(e, "the verb is listed");
+    const meta = JSON.parse(await (await call(core, "GET", `${BASE}/v1/${ROUTE}/meta`)).text());
+    return {
+      entry: (e.verb ?? e) as Record<string, unknown>,
+      meta: (meta.verb ?? meta) as Record<string, unknown>,
+    };
+  };
+
+  it("takes both schemas in a deploy", async () => {
+    const db = new DatabaseSync(file);
+    try {
+      const core = bootCore(db);
+      const anchor = await call(core, "PUT", `${BASE}/v1/schemas/cats/tom`, {
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(anchor.status, 201, "creating the anchor object");
+      const q = `input_schema=${encodeURIComponent(JSON.stringify(IN))}&output_schema=${encodeURIComponent(JSON.stringify(OUT))}`;
+      const dep = await call(
+        core,
+        "POST",
+        `${BASE}/v1/modules?verb=${encodeURIComponent(ROUTE)}&kind=action&${q}`,
+        { headers: { "content-type": "text/javascript" }, body: SRC },
+      );
+      assert.equal(dep.status, 201, await dep.clone().text());
+      const { entry, meta } = await read(core);
+      assert.deepEqual(entry.inputSchema, IN);
+      assert.deepEqual(meta.inputSchema, IN);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("a new core over the same file reads both back, in discovery and in meta", async () => {
+    const db = new DatabaseSync(file);
+    try {
+      const core = bootCore(db);
+      const { entry, meta } = await read(core);
+      for (const [where, v] of [
+        ["discovery", entry],
+        ["meta", meta],
+      ] as const) {
+        assert.deepEqual(v.inputSchema, IN, `${where} inputSchema`);
+        assert.deepEqual(v.outputSchema, OUT, `${where} outputSchema`);
+        const props = (v.inputSchema as { properties: object }).properties;
+        assert.ok(Object.hasOwn(props, "__proto__"), `${where}: __proto__ is an own member`);
+        assert.equal(Object.getPrototypeOf(props), Object.prototype);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});

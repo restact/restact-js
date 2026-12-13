@@ -448,11 +448,11 @@ export function sqlStore(
     },
   };
 
-  // The writers sit in `extra`; only a string counts, and an extra that is missing or unparseable reads as no writers
-  // (not owned) rather than failing the listing.
-  const writers = (r: Row): { codeBy?: string; declBy?: string } => {
+  // The writers sit in `extra`; a string is kept for codeBy and declBy, and exactly true for codeFullAuthority; an
+  // extra that is missing or unparseable reads as no writers (not owned) rather than failing the listing.
+  const writers = (r: Row): { codeBy?: string; declBy?: string; codeFullAuthority?: true } => {
     if (r.extra == null) return {};
-    let x: { codeBy?: unknown; declBy?: unknown } | null;
+    let x: { codeBy?: unknown; declBy?: unknown; codeFullAuthority?: unknown } | null;
     try {
       x = json(r.extra) as typeof x;
     } catch {
@@ -461,12 +461,18 @@ export function sqlStore(
     return {
       ...(typeof x?.codeBy === "string" ? { codeBy: x.codeBy } : {}),
       ...(typeof x?.declBy === "string" ? { declBy: x.declBy } : {}),
+      ...(x?.codeFullAuthority === true ? { codeFullAuthority: true as const } : {}),
     };
   };
 
-  // A stored writer that is not a string must not reach a record; header() adds the string ones back.
+  // A stored member of the wrong type must not reach a record; header() adds the valid ones back.
   const withoutWriters = (x: unknown): object => {
-    const { codeBy: _c, declBy: _d, ...rest } = (x ?? {}) as Record<string, unknown>;
+    const {
+      codeBy: _c,
+      declBy: _d,
+      codeFullAuthority: _f,
+      ...rest
+    } = (x ?? {}) as Record<string, unknown>;
     return rest;
   };
 

@@ -19,7 +19,10 @@ Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
-engine has JSPI. See the amendment before Tests.
+engine has JSPI. See the amendment of 2026-11-29 (#15).
+
+Amended 2026-12-13 (accepted by Nathan): the Runtimes list of the amendment of 2026-11-29, where Bun 1.4 and later
+moves to the engines with JSPI. See the amendment before Tests.
 
 Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectAt` under the `full` grant while the `identity`
 option is configured.
@@ -456,11 +459,13 @@ JavaScriptCore among the engines without JSPI. Bun 1.4 has `WebAssembly.Suspendi
 the Bun smoke pins `asyncImports: true` (`packages/runner/test/smoke/expect.ts`). Runtimes, in place of that
 amendment's two in-process lines:
 
-- In process where the engine has JSPI: every supplied function on any store. Expected: Node 24 and later, Deno, Bun
-  1.4 and later, and workerd.
+- In process where the engine has JSPI: every supplied function on any store, such as the SQL store on Node and Deno,
+  and D1 and Workers KV on workerd. Expected: Node 24 and later, Deno, Bun 1.4 and later, and workerd (the
+  `jspi-workerd` test of #314 W2 runs the JSPI build there). The smokes pin which runtimes report
+  `asyncImports: true`; this list is not assumed.
 - In process without JSPI, or with `asyncImports: false`: every supplied function on a `sync` store and `path` alone
-  on any other. Expected: Node 22, which lacks `WebAssembly.Suspending` even behind `--experimental-wasm-jspi`
-  (`jspi-run.test.ts`).
+  on any other, as before. Expected: Node 22, which lacks `WebAssembly.Suspending` even behind
+  `--experimental-wasm-jspi` (`jspi-run.test.ts`).
 
 Nothing else in that amendment changes, and no code changes with this one.
 

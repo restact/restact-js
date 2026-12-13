@@ -1,7 +1,8 @@
 // The executor core of ADR 0026: one object is one slot. It admits one tree at a time, leases child ids, queues frames,
 // forwards the front's bridge and observes each child's end. It has no storage, timers, alarms or waitUntil so the
 // object can hibernate (the retire hook the Durable Object supplies has timers, bounded in retire.ts), and no deadline
-// of its own: the front's clock is the only one trusted (section 4). The Durable Object subclass that wraps this class,
+// of its own: the front's clock is the only one trusted (section 4). It counts the children whose run rejects and backs
+// the slot off when they come too fast (killrate.ts). The Durable Object subclass that wraps this class,
 // and the cloudflare:workers import, belong to the shipped script.
 //
 // A frame token may be reused once its frame has ended; it only has to be unique among the session's live frames.
@@ -37,6 +38,8 @@ export function checkExecutorEnv(env: unknown): void {
     throw new Error(ENV_REFUSAL);
   }
 }
+
+import { createKillRate } from "./killrate.ts";
 
 export type FrontBridge = {
   call(iface: string, fn: string, args: unknown): unknown;
@@ -106,18 +109,31 @@ export type ExecutorOptions = {
    * createRetire bounds it (#336).
    */
   retire?(id: string, stub: unknown): Promise<void>;
+  /** The clock for the kill-rate rule, in milliseconds. Default: Date.now. Read at each use, never cached. */
+  now?: () => number;
 };
 
 export type RunResult =
   | { kind: "result"; value: unknown }
   | { kind: "error"; code: "unavailable" | "host-error"; message: string };
 
-export type AdmitResult = { status: "admitted"; session: ExecutorSession } | { status: "busy" };
+export type AdmitResult =
+  | { status: "admitted"; session: ExecutorSession }
+  | { status: "busy" }
+  | { status: "backoff" };
 export type QueuedAdmitResult =
   | { status: "admitted"; session: ExecutorSession }
-  | { status: "unavailable"; message: string };
+  | { status: "unavailable"; message: string; reason?: "backoff" };
+
+// Fixed: it names no slot, level or child text.
+export const BACKOFF_MESSAGE = "executor backing off after repeated child ends: nothing ran";
 
 const NOTHING_RAN = "executor unavailable, nothing ran";
+const BACKOFF_REFUSAL: QueuedAdmitResult = {
+  status: "unavailable",
+  message: BACKOFF_MESSAGE,
+  reason: "backoff",
+};
 const unavailable = (why: string): RunResult => ({
   kind: "error",
   code: "unavailable",
@@ -159,6 +175,9 @@ type Host = {
   /** Lets the executor count the session's queued frames toward the same cap. */
   bindQueued(count: () => number): void;
   free(session: ExecutorSession): void;
+  /** A child's run rejected: a CPU end, a memory end or a child that threw. */
+  kill(): void;
+  backingOff(): boolean;
 };
 
 // Only the executor holds this, so a session cannot be built anywhere else.
@@ -172,6 +191,8 @@ export class Executor {
   #session: ExecutorSession | undefined;
   #queuedFrames: () => number = () => 0;
   readonly #bytes = { held: 0 };
+  readonly #kills = createKillRate();
+  readonly #now: () => number;
 
   // ctx is not read: storage, alarms and waitUntil stay unused so the object can hibernate.
   constructor(_ctx: unknown, env: Record<string, unknown>, opts: ExecutorOptions) {
@@ -183,6 +204,8 @@ export class Executor {
       throw new Error("executor reuse L1 needs a retire function");
     }
     this.#env = env;
+    const now = opts.now;
+    this.#now = typeof now === "function" ? now : () => Date.now();
     // Copied so the caller cannot change reuse or retire after construction.
     this.#o = Object.freeze({
       build: opts.build,
@@ -196,6 +219,7 @@ export class Executor {
 
   /** Takes the slot if it is free and nobody is waiting; never queues. */
   async tryAdmit(): Promise<AdmitResult> {
+    if (this.#backingOff()) return { status: "backoff" };
     if (this.#session || this.#waiters.length > 0) return { status: "busy" };
     return { status: "admitted", session: this.#open() };
   }
@@ -204,6 +228,7 @@ export class Executor {
   admit(opts: { signal?: AbortSignal } = {}): Promise<QueuedAdmitResult> {
     const { signal } = opts;
     const refused: QueuedAdmitResult = { status: "unavailable", message: NOTHING_RAN };
+    if (this.#backingOff()) return Promise.resolve(BACKOFF_REFUSAL);
     if (signal?.aborted) return Promise.resolve(refused);
     if (!this.#session && this.#waiters.length === 0) {
       return Promise.resolve({ status: "admitted", session: this.#open() });
@@ -228,10 +253,22 @@ export class Executor {
     if (this.#session !== session) return;
     this.#session = undefined;
     this.#queuedFrames = () => 0;
+    // The executor has no timer to wake a waiter when the backoff ends, so every waiter is refused now.
+    if (this.#backingOff()) {
+      for (const x of this.#waiters.splice(0)) {
+        if (x.signal && x.onAbort) x.signal.removeEventListener("abort", x.onAbort);
+        x.resolve(BACKOFF_REFUSAL);
+      }
+      return;
+    }
     const w = this.#waiters.shift();
     if (!w) return;
     if (w.signal && w.onAbort) w.signal.removeEventListener("abort", w.onAbort);
     w.resolve({ status: "admitted", session: this.#open() });
+  }
+
+  #backingOff(): boolean {
+    return this.#kills.backingOff(this.#now());
   }
 
   #open(): ExecutorSession {
@@ -245,6 +282,8 @@ export class Executor {
         this.#queuedFrames = count;
       },
       free: (s) => this.#free(s),
+      kill: () => this.#kills.kill(this.#now()),
+      backingOff: () => this.#backingOff(),
     };
     const s = new ExecutorSession(MINT, host);
     this.#session = s;
@@ -280,6 +319,7 @@ export class ExecutorSession {
   ): Promise<RunResult> {
     if (this.#released) return Promise.resolve(unavailable("session released"));
     if (this.#capped()) return Promise.resolve(unavailable("executor quarantine cap reached"));
+    if (this.#host.backingOff()) return Promise.resolve(unavailable("executor backing off"));
     // The kind becomes part of an isolate id and picks the code, so only the three known values pass.
     if (typeof kind !== "string" || !KINDS.has(kind))
       return Promise.resolve(unavailable("unknown child kind"));
@@ -403,6 +443,14 @@ export class ExecutorSession {
       this.#maybeFree();
       return;
     }
+    // The slot can trip while this frame waited. Nothing started, so the frame is refused the same way.
+    if (this.#host.backingOff()) {
+      this.#tokens.delete(q.token);
+      q.resolve(unavailable("executor backing off"));
+      this.#drain();
+      this.#maybeFree();
+      return;
+    }
     const o = this.#host.options;
     const k = this.#lease(q.kind);
     const id = `${q.kind}:${o.build}:${o.slot}:${k}`;
@@ -446,7 +494,11 @@ export class ExecutorSession {
     };
     started.then(
       (value) => finish({ kind: "result", value }),
-      () => finish({ kind: "error", code: "host-error", message: "executor child failed" }),
+      () => {
+        // Counted before finish so the drain it runs already sees a slot this end has tripped.
+        this.#host.kill();
+        finish({ kind: "error", code: "host-error", message: "executor child failed" });
+      },
     );
   }
 

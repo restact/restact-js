@@ -76,6 +76,8 @@ const UNREADABLE: [string, unknown][] = [
   ["a record without a count", { v: 1, day: DAY }],
   ["a record without a day", { v: 1, grantedMs: 900 }],
   ["a day that is a number", { v: 1, day: 20261213, grantedMs: 900 }],
+  ["a day that is not a day", { v: 1, day: "not a day", grantedMs: 900 }],
+  ["a day that is not on the calendar", { v: 1, day: "2026-02-30", grantedMs: 900 }],
   ["a record without a version", { day: DAY, grantedMs: 900 }],
   ["a string", "budget"],
   ["a number", 900],
@@ -94,6 +96,32 @@ for (const [name, record] of UNREADABLE) {
     assert.equal(storage.puts.length, 0, "the unreadable record is not overwritten");
   });
 }
+
+for (const [name, record] of UNREADABLE) {
+  test(`a give on ${name} writes nothing`, async (t) => {
+    mockDate(t, "2026-12-13T10:00:00Z");
+    const storage = fakeStorage(new Map([["budget", record]]));
+    const { obj } = await makeObject(storage);
+    const day = (record as { day?: unknown } | null)?.day;
+    await obj.give({ v: 1, day: typeof day === "string" ? day : DAY, ms: 5 });
+    assert.equal(storage.puts.length, 0);
+    assert.deepEqual(storage.map.get("budget"), record, "the record is left as found");
+  });
+}
+
+test("a stored day later than the object's clock answers with that day and its own end", async (t) => {
+  mockDate(t, "2026-12-13T10:00:00Z");
+  const storage = fakeStorage(new Map([["budget", { v: 1, day: "2026-12-14", grantedMs: 900 }]]));
+  const { obj } = await makeObject(storage);
+  const r = await obj.lease(lease({ needMs: 1, wantMs: 50, figureMs: 1000 }));
+  assert.equal(r.status, "granted");
+  assert.equal(r.day, "2026-12-14");
+  assert.equal(r.endsAt, Date.UTC(2026, 11, 15));
+  const s = await obj.lease(lease({ needMs: 500, wantMs: 500, figureMs: 1000 }));
+  assert.equal(s.status, "spent");
+  assert.equal(s.day, "2026-12-14");
+  assert.equal(s.endsAt, Date.UTC(2026, 11, 15));
+});
 
 test("no stored record at all is a fresh object: it grants", async (t) => {
   mockDate(t, "2026-12-13T10:00:00Z");

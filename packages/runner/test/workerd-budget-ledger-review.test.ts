@@ -331,3 +331,115 @@ test("nothing is given back while a lease is in flight and the queue is empty", 
   await flush();
   assert.deepEqual(w.stub.gives, [], "a give-back now would race the lease in flight");
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A closed day's idle is not spent after endsAt
+
+test("a waiter queued before midnight is not served from the old day's idle when the head leaves after endsAt", async () => {
+  const w = await withHeldOne();
+  let go: () => void = () => undefined;
+  const gone = new Promise<void>((r) => (go = r));
+  const a = w.ledger.reserve(20_000, gone);
+  await flush();
+  const b = w.ledger.reserve(5000, NEVER);
+  await flush();
+  w.clock.wall = END1 + 1000;
+  go();
+  await flush();
+  assert.equal((await a.ready).reason, "gone");
+  assert.equal(await peek(b), "pending", "the old day's 10,000 are gone; B waits on a lease");
+});
+
+test("a lease that fails after endsAt does not serve a waiter from the old day's idle", async () => {
+  const w = await withHeldOne();
+  const a = w.ledger.reserve(20_000, NEVER);
+  await flush();
+  const b = w.ledger.reserve(5000, NEVER);
+  await flush();
+  w.clock.wall = END1 + 1000;
+  w.stub.leases[1]?.reject(new Error("down"));
+  await flush();
+  assert.equal((await a.ready).reason, "budget-unreachable");
+  assert.equal(
+    (await b.ready).reason,
+    "budget-unreachable",
+    "B is refused, not paid from the closed day",
+  );
+});
+
+test("a spent answer after endsAt does not serve a waiter from the old day's idle", async () => {
+  const w = await withHeldOne();
+  const a = w.ledger.reserve(20_000, NEVER);
+  await flush();
+  const b = w.ledger.reserve(5000, NEVER);
+  await flush();
+  w.clock.wall = END1 + 1000;
+  w.stub.leases[1]?.resolve({ status: "spent", leftMs: 0, day: DAY2, endsAt: END2 });
+  await flush();
+  assert.equal((await a.ready).reason, "budget-spent");
+  assert.equal((await b.ready).reason, "budget-spent");
+});
+
+test("a waiting hold released after endsAt does not let the next waiter take the old day's idle", async () => {
+  const w = await withHeldOne();
+  const a = w.ledger.reserve(20_000, NEVER);
+  await flush();
+  const b = w.ledger.reserve(5000, NEVER);
+  await flush();
+  w.clock.wall = END1 + 1000;
+  a.release();
+  await flush();
+  assert.equal(await peek(b), "pending");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A need that cannot be priced is refused before anything is sent
+
+for (const need of [2 ** 60, Number.MAX_VALUE, 2 ** 53 - 0.5]) {
+  test(`a need of ${need} is refused as bad-need: nothing sent, no backoff`, async () => {
+    const w = await makeLedger({ figureMs: FIGURE });
+    const r = await w.ledger.reserve(need, NEVER).ready;
+    assert.deepEqual(r, { ok: false, reason: "bad-need" });
+    assert.equal(w.stub.leases.length, 0);
+    assert.equal(w.stub.factoryCalls, 0);
+    assert.deepEqual(w.events, []);
+    assert.equal(w.ledger.check(1000), undefined, "no backoff was entered");
+    assert.deepEqual(await w.ledger.reserve(1000, NEVER).ready, { ok: true });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A give goes out through a fresh stub after a failed lease dropped the old one
+
+test("a give after a dropped stub builds a fresh stub", async () => {
+  const stub = fakeStub();
+  const made: { gives: Any[] }[] = [];
+  stub.factory = () => {
+    stub.factoryCalls++;
+    const rec = { gives: [] as Any[] };
+    made.push(rec);
+    const first = made.length === 1;
+    return {
+      lease: (req: Any) =>
+        first ? Promise.reject(new Error("broken")) : Promise.resolve(grantNeed(req)),
+      give(req: Any) {
+        rec.gives.push(req);
+        return Promise.resolve({});
+      },
+    } as Any;
+  };
+  const w = await makeLedger({ figureMs: FIGURE, stub });
+  assert.equal((await w.ledger.reserve(1000, NEVER).ready).reason, "budget-unreachable");
+  w.clock.advance(1000);
+  const big = w.ledger.reserve(200_000, NEVER);
+  await big.ready;
+  big.release();
+  await flush();
+  const small = w.ledger.reserve(1000, NEVER);
+  await small.ready;
+  small.release();
+  await flush();
+  assert.equal(made.length, 2, "one stub for the failed lease, one for the rest");
+  assert.equal(made[0]?.gives.length, 0, "the dropped stub is not used for the give");
+  assert.ok((made[1]?.gives.length ?? 0) >= 1, "the give went through the fresh stub");
+});

@@ -514,12 +514,30 @@ test("a later need above leftMs is refused with no call until endsAt; check refu
 });
 
 test("a need at or below leftMs asks the object again", async () => {
-  const w = await makeLedger({ figureMs: FIGURE, stub: fakeStub({ grant: spent(500) }) });
+  // An honest object answers spent only when less than the need is left, then grants what a smaller need asks for.
+  const stub = fakeStub({
+    grant: (req: Any, n: number) => (n === 0 ? spent(500)() : grantWant()(req)),
+  });
+  const w = await makeLedger({ figureMs: FIGURE, stub });
   await w.ledger.reserve(1000, NEVER).ready;
   const calls = w.stub.leases.length;
   assert.equal(w.ledger.check(500), undefined);
-  await w.ledger.reserve(500, NEVER).ready;
+  assert.deepEqual(await w.ledger.reserve(500, NEVER).ready, { ok: true });
   assert.equal(w.stub.leases.length, calls + 1);
+});
+
+test("spent with leftMs at or above the need is a bad answer: unreachable, one lease, one backoff", async () => {
+  const stub = fakeStub({
+    grant: (req: Any) => ({ status: "spent", leftMs: req.needMs, day: DAY1, endsAt: END1 }),
+  });
+  const w = await makeLedger({ figureMs: FIGURE, stub });
+  const r = await Promise.race([w.ledger.reserve(5000, NEVER).ready, flush().then(() => "hung")]);
+  assert.equal((r as Any).reason, "budget-unreachable");
+  assert.equal(w.stub.leases.length, 1, "the ask is not repeated");
+  assert.deepEqual(
+    w.events.map((e: Any) => [e.kind, e.classification]),
+    [["backoff-entered", "budget-unreachable"]],
+  );
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

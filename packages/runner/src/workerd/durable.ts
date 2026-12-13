@@ -3,6 +3,7 @@
 // DurableObject and RpcTarget. One object is one slot: the first admit fixes its slot name and level, and the Executor is
 // built then.
 import {
+  BACKOFF_MESSAGE,
   checkExecutorEnv,
   ENV_REFUSAL,
   Executor,
@@ -20,7 +21,7 @@ const BUNDLE_REFUSAL =
   "the executor's child bundle failed its integrity check; redeploy the executor script with the bundle shipped in the same @restact/runner version";
 const WIRE_FIX = "deploy the front and the executor script from one @restact/runner version";
 
-type Unavailable = { status: "unavailable"; message: string; reason?: "wire-mismatch" };
+type Unavailable = { status: "unavailable"; message: string; reason?: "wire-mismatch" | "backoff" };
 const refuse = (message: string): Unavailable => ({ status: "unavailable", message });
 
 type Level = "L1" | "L2";
@@ -141,6 +142,7 @@ export function defineExecutor(
       const x = this.#executor(c.slot, c.level);
       if (!(x instanceof Executor)) return x;
       const r = await x.tryAdmit();
+      if (r.status === "backoff") return { ...refuse(BACKOFF_MESSAGE), reason: "backoff" };
       return r.status === "admitted" ? { status: "admitted", session: new Session(r.session) } : r;
     }
 

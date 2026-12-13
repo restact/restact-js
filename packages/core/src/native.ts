@@ -343,6 +343,13 @@ const byteLen = Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(Uint8Array.prototype) as object,
   "length",
 )?.get as (this: Uint8Array) => number;
+const viewProto = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const bufOf = Object.getOwnPropertyDescriptor(viewProto, "buffer")?.get as (
+  this: Uint8Array,
+) => ArrayBufferLike;
+const offOf = Object.getOwnPropertyDescriptor(viewProto, "byteOffset")?.get as (
+  this: Uint8Array,
+) => number;
 const isBytes = (v: unknown): v is Uint8Array =>
   ArrayBuffer.isView(v) && tagOf.call(v) === "Uint8Array";
 
@@ -515,10 +522,24 @@ export function startNative(a: NativeStart): NativeStarted {
       if (input !== undefined && !isBytes(input)) {
         return Promise.reject(new TypeError("ctx.compose input must be a Uint8Array or undefined"));
       }
-      const bytes =
-        input === undefined
-          ? undefined
-          : new Uint8Array(input.buffer, input.byteOffset, byteLen.call(input));
+      // Intrinsic getters only: an own getter can throw or lie. Building the view throws on a detached buffer.
+      let bytes: Uint8Array | undefined;
+      try {
+        if (input === undefined) bytes = undefined;
+        else {
+          const buf = bufOf.call(input);
+          const off = offOf.call(input);
+          // A view whose own accessors throw or disagree with the real ones is refused, not trusted either way.
+          if (input.buffer !== buf || input.byteOffset !== off) {
+            throw new TypeError("ctx.compose input has inconsistent byte accessors");
+          }
+          bytes = new Uint8Array(buf, off, byteLen.call(input));
+        }
+      } catch (e) {
+        return Promise.reject(
+          e instanceof TypeError ? e : new TypeError("ctx.compose input is not readable"),
+        );
+      }
       return enqueue(() => {
         const f = a.compose;
         if (f === undefined) throw refuse501("composition is not available here");

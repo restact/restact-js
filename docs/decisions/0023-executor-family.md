@@ -6,6 +6,16 @@ ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd,
 new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
 agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
+`unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
+`Retry-After`, at the root and when a parent passes it up, while no write has started in the tree; its detail ends
+with `NOTHING_WRITTEN`. Ruling 31's `retryAfterMs` is no longer the only source of the seconds. A native action's
+`503` carries none. Ruling 33's token changes (Nathan Byrd approved it on 2026-12-13): the core mints a token once per
+driver tree, not once per root call. A driver root opens one, and so does an uploaded frame whose ancestors are all
+native verbs, with its own call id as token and the root's tenant. One request can open several in turn, and no token
+opens two. A native root that can compose derives the tenant and mints no token. The `nested` flag changes with it: a
+driver call is `nested` only below an uploaded frame of its tree (ADR 0040 section 7).
+
 ## Context
 
 Every supported runtime runs untrusted verbs at release (Nathan, 2026-11-24); `trustedVerbs` (ADR 0019) stays an

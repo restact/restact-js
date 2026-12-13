@@ -154,7 +154,8 @@ What works today:
 - Optional features that a `createCore` option turns on: [HTTP verbs](packages/core/README.md#http-verbs)
   (`httpVerbs`), an [MCP endpoint](packages/core/README.md#mcp) (`mcp`), a write-only
   [secrets mount](packages/core/README.md#secrets-mount) (`secrets`), [active properties](packages/core/README.md#accessor-names)
-  (`accessors`) and [caller identity](packages/core/README.md#caller-identity) (`identity`).
+  (`accessors`), [caller identity](packages/core/README.md#caller-identity) (`identity`) and
+  [native verbs](packages/core/README.md#native-verbs) (`nativeVerbs`), which are verbs the host writes in its own code.
 - [Verb schemas](packages/core/README.md#verb-schemas): a deploy can declare a JSON Schema for a verb's input and
   output, which discovery and the MCP `list_verbs` tool show. The core never validates against them.
 - The `Restact-Write-Scope` request field, which limits the objects one call may write

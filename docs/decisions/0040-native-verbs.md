@@ -588,7 +588,8 @@ counts against that share as a tree of its own (scheduler.ts:435-441).
 
 Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits, so a late grandchild there
 meets the rules of a tree of uploaded frames (ADR 0010 section 4, ADR 0026 section 3), as when an uploaded parent
-composes its children in turn.
+composes its children in turn. For about 1 ms a late grandchild joins that live tree and can run past the key's share
+([restact/restact-js#593](https://github.com/restact/restact-js/issues/593)).
 
 No driver call waits on a share its own request holds. A call that opens a driver tree has only native frames above
 it, which hold no executor and no slot, and their earlier children have answered: a native frame runs one context call
@@ -1184,7 +1185,9 @@ and workerd run one.
     parent passes up keeps its `Retry-After`, with the detail `NOTHING_WRITTEN`, while the tree-wide write count is 0
     (ADR 0040 section 6). Admission's own refusals of a child are passed up as written. Under R8 admission no longer
     follows every refusal that runs nothing, and a refused request can hold a claim: a native verb's `maxConcurrent`
-    `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040 section 5)."
+    `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040 section 5). The
+    per-key share holds only in part in two more cases: a request with a native root opens several trees in turn, and a
+    late grandchild can run past the key's share for about 1 ms (section 7, restact/restact-js#593)."
 - No feature token, no discovery member and no conformance cell change. A core with no native verb answers byte for byte
   as before.
 - A native verb's code is not stopped at its limit, has no memory or compute limit and can run beside a verb it

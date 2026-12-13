@@ -11,7 +11,9 @@ tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #
 Proposals). The `/dev/null` check, first in both modes, found by the first run of the reach tests under bubblewrap
 (2026-12-04, issue #247; sections 2 and 4). The limit shell reads `overflowuid` with `cat`, amended 2026-12-13 for
 issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so
-`read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`).
+`read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`). The reach test's
+`unshare` case has its own gate, `RESTACT_UNSHARE=1`, which CI does not set, ruled by Nathan, 2026-12-13, issue #247 (the
+Proposals).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -639,3 +641,4 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | the uid range and the helper's details (ruling 15)           | sections 7, 8    |
 | `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
+| `RESTACT_UNSHARE`: name                                      | slice 6b         |

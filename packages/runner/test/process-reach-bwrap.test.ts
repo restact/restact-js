@@ -7,17 +7,18 @@
 //  - 6b.L00 pure: the spec's flip "6b" entries are exactly the ids that 6b.L01 to 6b.L07 name, so the todo loop in
 //    process-shell.test.ts can skip them.
 //  - 6b.L11 B1: no wrapper in reach mode ends with shell-report-cut, bytes 4,096, the head the host kept (issue #441). Bounded
-//    as 6a.R13 is: 1 spawn, at most 2 processes alive (the shell and a readlink), timeout 10 s, a finally that group-kills
+//    as 6a.R13 is: 1 spawn, at most 2 processes alive (the shell and a cat or readlink), timeout 10 s, a finally that group-kills
 //    the spawn and waits at most 1 s.
 //
 // W tests (6b.L01 to 6b.L09) start the real /usr/bin/bwrap and are skipped unless RESTACT_BWRAP=1; 6b.L10 (U1) starts
-// util-linux unshare and is skipped unless RESTACT_UNSHARE=1 (set by hand, not by CI; see UNSHARE_SKIP). With its variable set
-// each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user namespace is refused (the shell prints no line, and the message holds stderr and the status stream).
+// util-linux unshare and is skipped unless RESTACT_UNSHARE=1 (set by hand, not by CI; see UNSHARE_SKIP). With its
+// variable set each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user namespace is refused
+// (the shell prints no line, and the message holds stderr and the status stream).
 //  - W1 (6b.L01 to 6b.L09): the limit shell under bubblewrap, the reporter fixture as its command, no Node: 1 sandbox each
-//    (the note allows 2), at most 4 processes (outer, init, shell, one readlink), each under 16 MiB; timeout 10 s.
+//    (the note allows 2), at most 4 processes (outer, init, shell, one cat or readlink), each under 16 MiB; timeout 10 s.
 //  - U1 (6b.L10): unshare --user --map-current-user --pid without --fork, the namespace's pid 1 a keeper (a `sleep 10` the
 //    wrapper shell forks first), the limit shell outside it in the host's pid namespace: 1 run, at most 3 processes (the
-//    shell, the keeper's `sleep 10`, and one printf or readlink at a time), each under 16 MiB; timeout 10 s; group SIGKILL
+//    shell, the keeper's `sleep 10`, and one printf, cat or readlink at a time), each under 16 MiB; timeout 10 s; group SIGKILL
 //    in a finally, and the keeper's own 10 s as the last bound. The keeper holds none of the run's pipes (descriptors 1, 2, 4).
 //    host-signal fires, host-environ and pidns-read do not.
 //
@@ -25,7 +26,7 @@
 // scope lines of process-bwrap-start.test.ts passed. The scope line of the design note's section 5 for this file, from
 // packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
-//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-reach-bwrap.test.ts
+//   RESTACT_BWRAP=1 RESTACT_UNSHARE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-reach-bwrap.test.ts
 //
 // Bounds, by construction:
 //  - No loop starts a process: every count is written at its test, and every wait has a timeout (runArgv's 8 s, then at most 1 s
@@ -569,7 +570,7 @@ test(
   "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",
   U1,
   async () => {
-    // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf or readlink), each under 16 MiB,
+    // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf, cat or readlink), each under 16 MiB,
     // a made package of 3 files and the reporter under scratch, timeout 10 s, the group SIGKILL in runArgv's finally, and the
     // keeper's own 10 s as the last bound. The keeper is waited for at most 1 s after the run, polled every 20 ms.
     assert.ok(
@@ -660,7 +661,7 @@ test("6b.L11 B1: prove with reach test and no wrapper ends its refusals with she
   skip: UID === 0 ? "the same-uid expectations are for a host that is not root" : LINUX,
   timeout: 10_000,
 }, async () => {
-  // Bounds as 6a.R13: class B1, 1 spawn, at most 2 processes alive at once (the shell and a readlink), timeout 10 s,
+  // Bounds as 6a.R13: class B1, 1 spawn, at most 2 processes alive at once (the shell and a cat or readlink), timeout 10 s,
   // a finally that group-kills the spawn and waits at most 1 s. The shell exits 3 before it runs Node.
   const spawns: Spawned[] = [];
   try {

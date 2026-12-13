@@ -488,12 +488,10 @@ describe("ctx.objects.query: order values and the tiers (ADR 0040 section 2)", (
       members: { rank: 3, title: "tc" },
     });
   };
-  const ask = async (r: W, ...q: unknown[]) => {
-    let got: unknown;
+  const ask = async (r: W) => {
     const res = await post(r, "a/b:q");
     assert.equal(res.status, 200, "the handler ran");
-    got = (await res.json()) as unknown;
-    return got as Page;
+    return (await res.json()) as Page;
   };
 
   it("with no order-by, orderValue is the row's path as text", async () => {

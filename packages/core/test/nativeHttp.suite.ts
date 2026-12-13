@@ -2,8 +2,16 @@
 // A stub runner counts its calls, so "no script ran" is a number and not an inference. Each test names the ADR section it pins.
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
-import type { Core, CoreOptions, ObjectStore, Principal, PrincipalProvider } from "../src/index.ts";
+import type {
+  Core,
+  CoreOptions,
+  ObjectStore,
+  Principal,
+  PrincipalProvider,
+  VerbStore,
+} from "../src/index.ts";
 import { createCore, memoryLedger, memoryStore } from "../src/index.ts";
+import { spyStore } from "./helpers.ts";
 import {
   act,
   type Ctx,
@@ -62,9 +70,20 @@ const builder =
   (a: Adapter) =>
   async (
     entries: unknown[],
-    o: { ledger?: boolean; objects?: (i: ObjectStore) => ObjectStore; seed?: string[] } = {},
+    o: {
+      ledger?: boolean;
+      objects?: (i: ObjectStore) => ObjectStore;
+      seed?: string[];
+      // Section 11 needs strict binding; the rest of the suite asserts paths with no anchor.
+      binding?: "strict" | "implicit";
+      operator?: (p: Principal) => boolean;
+      // A stored definition that predates the registration (section 10).
+      verbSeed?: (v: VerbStore) => Promise<unknown>;
+    } = {},
   ) => {
     const m = memoryStore();
+    await o.verbSeed?.(m.verbs);
+    const verbs = spyStore(m.verbs);
     for (const p of o.seed ?? ["/a/b", "/x/y"]) {
       await m.objects.putObject?.(
         p,
@@ -78,10 +97,11 @@ const builder =
       runner: sr.runner,
       etagKey: "k".repeat(32),
       objects: o.objects ? o.objects(m.objects) : m.objects,
-      verbs: m.verbs,
+      verbs,
       artifacts: m.artifacts,
       principal: provider,
-      objectBinding: "implicit",
+      objectBinding: o.binding ?? "implicit",
+      ...(o.operator ? { operator: o.operator } : {}),
       nativeVerbs: entries,
       ...(o.ledger ? { idempotency: { ledger: memoryLedger() } } : {}),
     } as unknown as CoreOptions);
@@ -92,7 +112,7 @@ const builder =
       if (sub) headers.set("x-sub", sub);
       return fetch(`${srv.origin}${BASE}${path}`, { ...rest, headers });
     };
-    return { core, srv, send, store: m.objects, runs: sr.runs };
+    return { core, srv, send, store: m.objects, runs: sr.runs, verbCalls: verbs.calls };
   };
 
 const bodyOf = async (res: Response) =>
@@ -384,6 +404,223 @@ export function nativeSuite(a: Adapter) {
       assert.equal(nat.runs.length, 0, "no script ran for the native verb");
       assert.equal(scr.runs.length, 1, "the script ran: the comparison is not against nothing");
       g.open();
+    });
+  });
+  // ADR 0040 section 9: no write names a native key, whoever the caller is, and the store is not read for it.
+  describe(`writes at a native key (${a.name})`, () => {
+    const JS = { "content-type": "text/javascript" };
+    const writes = (route: string): [string, string, RequestInit][] => [
+      [
+        "POST /modules",
+        `/v1/modules?verb=${encodeURIComponent(route)}&kind=function`,
+        { method: "POST", headers: JS, body: "ok" },
+      ],
+      ["PUT code", `/v1/${route}/code`, { method: "PUT", headers: JS, body: "ok" }],
+      ["DELETE code", `/v1/${route}/code`, { method: "DELETE" }],
+      [
+        "PUT policy",
+        `/v1/${route}/policy`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ execute: ["public"] }),
+        },
+      ],
+    ];
+    const REACHED = ["get", "put", "putBound", "delete"];
+    const operator = (p: Principal) => p.sub === "alice";
+
+    for (const route of ["a/x:f", ":search"]) {
+      it(`${route}: 403 forbidden with NATIVE_KEY signed in (the operator included), 401 anonymous, and no verb store read or write`, async () => {
+        const b = await mk([fn(route, () => enc("n"))], { operator });
+        for (const [name, path, init] of writes(route)) {
+          const res = await b.send(path, { ...init, sub: "alice" });
+          const body = await bodyOf(res);
+          assert.equal(res.status, 403, `${name}: ${JSON.stringify(body)}`);
+          assert.equal(body.restact_code, "forbidden", name);
+          assert.equal(body.detail, fixed("NATIVE_KEY"), name);
+          const anon = await b.send(path, init);
+          assert.equal(anon.status, 401, `${name} anonymous`);
+          assert.ok(anon.headers.get("www-authenticate"), `${name}: the challenge`);
+        }
+        assert.deepEqual(
+          b.verbCalls.filter((c) => REACHED.includes(c)),
+          [],
+          "the verb store was not read or written",
+        );
+        // The spy sees a write that is allowed, so the empty list above is not a renamed method.
+        const ok = await b.send("/v1/modules?verb=a%2Fy%3Ag&kind=function", {
+          method: "POST",
+          sub: "alice",
+          headers: JS,
+          body: "ok",
+        });
+        assert.equal(ok.status, 201, await ok.clone().text());
+        assert.ok(
+          b.verbCalls.some((c) => REACHED.includes(c)),
+          "the spy counts store calls",
+        );
+      });
+    }
+
+    it("a body over the cap is still answered 403, unread", async () => {
+      const b = await mk([fn("a/x:f", () => enc("n"))]);
+      const res = await b.send("/v1/modules?verb=a%2Fx%3Af&kind=function", {
+        method: "POST",
+        sub: "alice",
+        headers: JS,
+        body: "x".repeat(300_000),
+      });
+      assert.equal(res.status, 403, await res.clone().text());
+      assert.equal((await bodyOf(res)).detail, fixed("NATIVE_KEY"));
+    });
+
+    it("at a root-scope native key, a signed-in caller who is not the operator gets the root-scope rule's detail, not the native one", async () => {
+      const b = await mk([fn(":search", () => enc("n"))], { operator });
+      const at = async (route: string) =>
+        bodyOf(
+          await b.send(`/v1/modules?verb=${encodeURIComponent(route)}&kind=function`, {
+            method: "POST",
+            sub: "bob",
+            headers: JS,
+            body: "ok",
+          }),
+        );
+      const control = await at(":other");
+      assert.equal(control.status, 403);
+      const native = await at(":search");
+      assert.equal(native.status, 403);
+      assert.equal(native.detail, control.detail, "the draft's own answer keeps its place");
+      assert.notEqual(native.detail, fixed("NATIVE_KEY"));
+    });
+  });
+
+  // ADR 0040 section 10: a definition at a more specific pattern would win over the native verb on some paths.
+  describe(`shadowing (${a.name})`, () => {
+    const JS = { "content-type": "text/javascript" };
+    const NAT = "users/{id}/timeline:rank";
+    const deploy = (b: Built, route: string, sub = "alice") =>
+      b.send(`/v1/modules?verb=${encodeURIComponent(route)}&kind=function`, {
+        method: "POST",
+        sub,
+        headers: JS,
+        body: "ok",
+      });
+    const put = (b: Built, route: string) =>
+      b.send(`/v1/${route}/code`, { method: "PUT", sub: "alice", headers: JS, body: "ok" });
+
+    it("with shadow deny (the default): a deeper or more specific definition is 403 NATIVE_SHADOW, others are admitted", async () => {
+      const b = await mk([fn(NAT, () => enc("native"))]);
+      for (const route of ["users/alice/timeline:rank", "users/{id}/timeline/x:rank"]) {
+        for (const res of [await deploy(b, route), await put(b, route)]) {
+          const body = await bodyOf(res);
+          assert.equal(res.status, 403, `${route}: ${JSON.stringify(body)}`);
+          assert.equal(body.restact_code, "forbidden");
+          assert.equal(body.detail, fixed("NATIVE_SHADOW"), route);
+          assert.ok(!String(body.detail).includes("timeline"), "it names no native route");
+        }
+      }
+      for (const route of ["users/{id}:rank", "posts/{id}/timeline:rank"]) {
+        const res = await deploy(b, route);
+        assert.equal(res.status, 201, `${route}: ${await res.clone().text()}`);
+      }
+    });
+
+    it("a stored shadow that predates the registration can be deleted, and its replacement is refused", async () => {
+      const b = await mk([fn(NAT, () => enc("native"))], {
+        verbSeed: (v) =>
+          Promise.resolve(
+            v.put?.(
+              {
+                pattern: "users/alice/timeline",
+                name: "rank",
+                declarations: { kind: "function" },
+                owner: "alice",
+                lang: "text/javascript",
+                code: enc("ok"),
+              },
+              null,
+            ),
+          ),
+      });
+      const del = await b.send("/v1/users/alice/timeline:rank/code", {
+        method: "DELETE",
+        sub: "alice",
+      });
+      assert.ok(del.status >= 200 && del.status < 300, `DELETE answered ${del.status}`);
+      const again = await deploy(b, "users/alice/timeline:rank");
+      assert.equal(again.status, 403, await again.clone().text());
+      assert.equal((await bodyOf(again)).detail, fixed("NATIVE_SHADOW"));
+    });
+
+    it("with shadow allow under strict binding: the anchor's owner deploys, the script wins where resolution says, and a stranger is refused by binding as today", async () => {
+      const b = await mk([fn(NAT, () => enc("native"), { shadow: "allow" })], {
+        binding: "strict",
+        seed: [],
+      });
+      const own = (path: string, owner = "alice") =>
+        b.store.putObject?.(
+          path,
+          { owner, members: {}, policy: { read: ["public"], write: ["owner"] } } as never,
+          null,
+        );
+      await own("/users/alice/timeline");
+      await own("/other/alice/x");
+      const res = await deploy(b, "users/alice/timeline:rank");
+      assert.equal(res.status, 201, await res.clone().text());
+      const hit = await b.send("/v1/users/alice/timeline:rank", { sub: "alice" });
+      assert.equal(await hit.text(), "script", "the stored script wins at its own path");
+      const miss = await b.send("/v1/users/bob/timeline:rank", { sub: "alice" });
+      assert.equal(await miss.text(), "native", "elsewhere the native default");
+      // The refusal a stranger gets is the one an unshadowed route gets.
+      const control = await deploy(b, "other/alice/x:rank", "bob");
+      const stranger = await deploy(b, "users/alice/timeline:rank", "bob");
+      assert.notEqual(control.status, 201);
+      assert.equal(stranger.status, control.status);
+    });
+  });
+
+  // ADR 0040 section 11: a DELETE of an object cascades to the verbs anchored there, and no caller may delete a native one.
+  describe(`the strict-binding cascade (${a.name})`, () => {
+    const objects = async (b: Built) => {
+      for (const [path, read] of [
+        ["/feed", "public"],
+        ["/hid", "owner"],
+        ["/solo", "public"],
+      ]) {
+        await b.store.putObject?.(
+          path as string,
+          { owner: "alice", members: {}, policy: { read: [read], write: ["owner"] } } as never,
+          null,
+        );
+      }
+    };
+    const world = async () => {
+      const b = await mk([fn("feed:rank", () => enc("n")), fn("hid:rank", () => enc("n"))], {
+        binding: "strict",
+        seed: [],
+      });
+      await objects(b);
+      return b;
+    };
+
+    it("DELETE of an object with a native verb anchored there is 403 to a reader and 404 to a non-reader, and nothing is removed", async () => {
+      const b = await world();
+      const reader = await b.send("/v1/feed", { method: "DELETE", sub: "bob" });
+      assert.equal(reader.status, 403, await reader.clone().text());
+      const blind = await b.send("/v1/hid", { method: "DELETE", sub: "bob" });
+      assert.equal(blind.status, 404, await blind.clone().text());
+      const owner = await b.send("/v1/feed", { method: "DELETE", sub: "alice" });
+      assert.equal(owner.status, 403, "no caller may delete a native verb, its owner included");
+      assert.ok(await b.store.getObject("/feed"), "the object is still there");
+      assert.ok(await b.store.getObject("/hid"), "and the hidden one");
+    });
+
+    it("with no native verb anchored at the object, the cascade is unchanged", async () => {
+      const b = await world();
+      const res = await b.send("/v1/solo", { method: "DELETE", sub: "alice" });
+      assert.ok(res.status >= 200 && res.status < 300, `DELETE answered ${res.status}`);
+      assert.equal(await b.store.getObject("/solo"), undefined);
     });
   });
 }

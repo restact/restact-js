@@ -9,6 +9,8 @@ Amended 2026-12-07, for #503: section 2, a delegated credential is refused on ev
 policy running as the owner (Nathan Byrd).
 Amended 2026-12-12, for #503: section 6, below a switch a composed verb runs only code its own owner wrote with full
 authority (Nathan Byrd).
+Amended 2026-12-13, for #503: section 6, the record marks code written with full authority (`codeFullAuthority`), and
+a missing mark refuses (Nathan Byrd).
 Amended 2026-12-13, for #503: section 7, a verify-gated root's delivery preflight comes before the write-scope refusal
 (Nathan Byrd).
 Amended 2026-12-13, for #503: sections 8 and 9, spec escalation S1 is ruled, so stored bytes follow `$owner` and the
@@ -399,16 +401,15 @@ an object its caller may not. No new dependency.
 ## Consequences
 
 - With the option off nothing changes on the wire: `runs_as` stays a `400` and discovery is unchanged.
-- With it on, the core pass of the conformance harness turns AUTHZ/RUNS-AS-OWNER and AUTHZ/OWNER-GIVER-CODE from SKIP
-  to PASS (`pinned-run.txt` lines 147-148): `EXPECTED_PASSES` 101 to 103, `EXPECTED_SKIPS` 60 to 58, and
-  `REQUIRED_FEATURES` gains `runs-as-owner`. COMPOSE/PATTERN-RAO stays skipped for `compose-patterns`.
-  OPT/WSCOPE-RUNS-AS-OWN, OPT/WSCOPE-RUNS-AS-OTHER and OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED arrive with #463's pin bump.
+- With it on, against the nightly-20261205 pin, the core pass turns AUTHZ/RUNS-AS-OWNER, AUTHZ/OWNER-GIVER-CODE,
+  OPT/WSCOPE-RUNS-AS-OWN, OPT/WSCOPE-RUNS-AS-OTHER and OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED from SKIP to PASS:
+  `EXPECTED_PASSES` 126 to 131, `EXPECTED_SKIPS` 72 to 67, and `REQUIRED_FEATURES` gains `runs-as-owner`. The accessors
+  pass also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells (10 PASS). COMPOSE/PATTERN-RAO stays skipped
+  for `compose-patterns`.
 - `frameBody` carries two principals, the request's and the frame's. A test pins each row of section 5's table.
 - The pairwise cache key changes (section 5).
 - An owner's stored objects can grow from callers' runs of its verbs (section 9).
-- Amendment lines, added when this record is accepted: ADR 0007 line 46; ADR 0009 lines 216 and 446; ADR 0010 sections 2
-  and 7; ADR 0011 line 410; ADR 0028 lines 60 and 169-170 and section 8; ADR 0032 lines 184 and 230; ADR 0033 line 261;
-  ADR 0035 lines 46 and 90 and section 3.
+- ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 each carry an amendment line naming this record.
 - The core README documents the option and what it lends, `runs_as`, the warning, the write-scope refusal, the
   storage note and that a verb never learns its invoker.
 
@@ -430,7 +431,7 @@ Ruled 2026-12-05 by Nathan Byrd: the recommended option for each of 1 to 5.
 
 ## Spec escalations
 
-Both approved by Nathan Byrd on 2026-12-05 with the proposed text below. S1 no longer blocks R3b.
+Both approved by Nathan Byrd on 2026-12-05 with the proposed text below. restact-js builds to that text.
 
 S1. Stored bytes of writes made with the owner's authority. H l.1066-1068 counts "the bytes of content they store" in
 a delivery's cost, and H l.1071-1073 forbids attributing that cost to the account the owner's own requests draw on,
@@ -438,7 +439,7 @@ while an object's count follows its `$owner` (H l.1067-1068). ADR 0033, and rest
 stored bytes against the object's `$owner`, which here is the verb's owner and its own `ownerQuota.objectBytes`. For an
 ordinary call, P l.1759-1760 keeps "compute cost" with the real caller without saying whether stored bytes are part of
 it. Proposed text, in H's cost paragraph and beside P l.1759: "A count of objects or of their bytes that a server keeps
-per owner is not part of this cost; both count for the object's `$owner`." Blocks the delivery-write cells of R3.
+per owner is not part of this cost; both count for the object's `$owner`."
 
 S2. The `runs_as` vocabulary. P names only `runs_as=owner` (P l.1223, P l.1751). H l.865 speaks of a deployment that
 "states `runs_as`" without naming another value, and neither says what an omitted `runs_as` means on a replacement.

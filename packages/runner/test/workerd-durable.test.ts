@@ -1239,3 +1239,81 @@ test("a slot name of 200 characters is accepted and one of 201 is refused", asyn
   assert.equal(r.status, "unavailable", "a 201 character slot name was accepted");
   assert.equal((await over.stub.tryAdmit(A)).status, "admitted", "the refusal fixed the slot");
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Kill-rate backoff (W7 decisions section 3.3, #317). The clock is the mocked Date so the 1,000 ms backoff cannot lapse
+// between two assertions; the executor reads Date.now when it is built, which is after the mock is on.
+
+const BACKOFF_SLOT = "acme:L2:0";
+async function backedOff() {
+  mock.timers.enable({ apis: ["Date"], now: 9_000_000 });
+  const r = await rig();
+  const s = await r.admit(A);
+  for (let n = 1; n <= 4; n++) {
+    const p = run(s, n);
+    await settle();
+    const child = r.fake.children[n - 1];
+    assert.ok(child, "frame " + n + " never reached the loader");
+    child.done.reject(new Error(SECRET));
+    const out = await p;
+    assert.equal(out.code, "host-error", JSON.stringify(out));
+  }
+  s.release();
+  await settle();
+  return r;
+}
+const FIXED_BACKOFF = (m: unknown) => {
+  assert.equal(typeof m, "string");
+  assert.ok((m as string).length > 0, "the refusal has no message");
+  assert.ok(!(m as string).includes("acme"), "the message names the slot: " + m);
+  assert.ok(!/\bL[12]\b/.test(m as string), "the message names a level: " + m);
+  assert.ok(!(m as string).includes(SECRET), "the message carries the child's text");
+};
+
+test("tryAdmit during a backoff answers unavailable with reason backoff and a fixed message", async () => {
+  const { stub } = await backedOff();
+  const r = await stub.tryAdmit(A);
+  assert.equal(r.status, "unavailable", JSON.stringify(r));
+  assert.equal(r.reason, "backoff");
+  assert.equal(r.session, undefined);
+  FIXED_BACKOFF(r.message);
+});
+
+test("admit during a backoff answers unavailable with reason backoff and the same fixed message", async () => {
+  const { stub } = await backedOff();
+  const pending = Symbol("pending");
+  const r = await Promise.race([stub.admit({ ...A, ticket: "tk1" }), settle().then(() => pending)]);
+  assert.notEqual(r, pending, "the admit queued or hung instead of refusing");
+  assert.equal(r.status, "unavailable", JSON.stringify(r));
+  assert.equal(r.reason, "backoff");
+  assert.equal(r.session, undefined);
+  FIXED_BACKOFF(r.message);
+});
+
+test("a wrong wire version is refused as a wire mismatch first, even during a backoff", async () => {
+  const { stub } = await backedOff();
+  for (const call of [
+    () => stub.tryAdmit({ ...A, wire: WIRE_VERSION + 1 }),
+    () => stub.admit({ ...A, ticket: "tk2", wire: WIRE_VERSION + 1 }),
+  ]) {
+    const r = await call();
+    assert.equal(r.status, "unavailable");
+    assert.equal(r.reason, "wire-mismatch", JSON.stringify(r));
+  }
+});
+
+test("a refusal that is not a backoff carries no backoff reason", async () => {
+  const { stub } = await rig();
+  const r = await stub.tryAdmit({ ...A, slot: "" });
+  assert.equal(r.status, "unavailable");
+  assert.notEqual(r.reason, "backoff", "a bad request was reported as a backoff");
+});
+
+test("the slot admits again once the backoff has ended", async () => {
+  const { stub } = await backedOff();
+  mock.timers.tick(999);
+  assert.equal((await stub.tryAdmit(A)).reason, "backoff", "ended early");
+  mock.timers.tick(1);
+  assert.equal((await stub.tryAdmit(A)).status, "admitted");
+  void BACKOFF_SLOT;
+});

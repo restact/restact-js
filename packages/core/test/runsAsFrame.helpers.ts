@@ -124,7 +124,12 @@ export type VOpts = {
   execute?: string[];
   // Merged last, so a test stores the record the deploy route would not make.
   decl?: Record<string, unknown>;
+  // The record's codeFullAuthority. Left out, a record with a codeBy carries true, as this core writes it for a
+  // full-authority writer; pass undefined to store a record with codeBy and no mark.
+  fullAuthority?: unknown;
 };
+const hasCodeBy = (o: VOpts, owner: string | null) =>
+  o.codeBy === undefined ? o.runs === true && owner !== null : o.codeBy !== null;
 export const verbAt = (r: FRig, route: string, steps: Step[], o: VOpts = {}) => {
   const owner = o.owner === undefined ? "alice" : o.owner;
   return putRaw(r, route, {
@@ -136,6 +141,11 @@ export const verbAt = (r: FRig, route: string, steps: Step[], o: VOpts = {}) => 
       : o.codeBy === null
         ? {}
         : { codeBy: o.codeBy }),
+    ...("fullAuthority" in o
+      ? { codeFullAuthority: o.fullAuthority }
+      : hasCodeBy(o, owner)
+        ? { codeFullAuthority: true }
+        : {}),
     policy: { execute: o.execute ?? ["public"] },
     src: JSON.stringify(steps),
     // Descriptors are copied, not spread, so a getter a test planted in `decl` is not read here.

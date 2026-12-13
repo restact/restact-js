@@ -168,6 +168,8 @@ const PATHS = [
 ];
 
 const WRITERS = { codeBy: "bob", declBy: "carol" } satisfies Pick<VerbHeader, "codeBy" | "declBy">;
+const fullOf = (h: unknown) =>
+  (h as { codeFullAuthority?: unknown } | undefined)?.codeFullAuthority;
 const writersOf = (h: VerbHeader | undefined) => ({ codeBy: h?.codeBy, declBy: h?.declBy });
 
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
@@ -259,6 +261,41 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       await s.put?.(rec(WRITERS), null);
       assert.deepEqual(writersOf(await s.get("/animals/dogs", "noise")), WRITERS, "get");
       assert.deepEqual(writersOf((await flat(s))[0]), WRITERS, "list");
+    });
+
+    // ADR 0038 section 6: codeFullAuthority rides beside codeBy. VerbHeader may not name it yet, so it is read through a
+    // cast; the value is compared strictly, as the run-time check does.
+    t.it("round-trips codeFullAuthority through get and list", async () => {
+      const s = await make();
+      await s.put?.(rec({ ...WRITERS, codeFullAuthority: true } as Partial<VerbRecord>), null);
+      assert.equal(fullOf(await s.get("/animals/dogs", "noise")), true, "get");
+      assert.equal(fullOf((await flat(s))[0]), true, "list");
+    });
+
+    t.it("candidates: carries codeFullAuthority", async () => {
+      const s = await make();
+      await s.put?.(
+        rec({
+          ...WRITERS,
+          codeFullAuthority: true,
+          pattern: "animals/dogs",
+        } as Partial<VerbRecord>),
+        null,
+      );
+      const got = await ask(s, "animals/dogs/fido", "noise");
+      assert.equal(got.length, 1, "the record is a candidate for its own path");
+      assert.equal(fullOf(got[0]), true);
+    });
+
+    t.it("a put without the mark over a marked record reads none back", async () => {
+      const s = await make();
+      const v1 = (await s.put?.(
+        rec({ ...WRITERS, codeFullAuthority: true } as Partial<VerbRecord>),
+        null,
+      )) as string;
+      assert.equal(typeof (await s.put?.(rec(WRITERS), v1)), "string", "the replacing put wins");
+      assert.equal(fullOf(await s.get("/animals/dogs", "noise")), undefined, "get");
+      assert.equal(fullOf((await flat(s))[0]), undefined, "list");
     });
 
     // Named for candidates so the suite's own sabotage checks attribute a store that drops it to a candidates case.

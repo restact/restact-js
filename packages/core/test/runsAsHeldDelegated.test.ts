@@ -3,7 +3,7 @@
 // The delegation-bound refusal is for hosts that run the opt-in; here the record is held, not owner-run.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { putCode } from "./deploy.helpers.ts";
+import { putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 import { HOLD_DETAIL, raRig } from "./runsAs.helpers.ts";
@@ -36,6 +36,25 @@ for (const [what, over] of [
       const before = await r.innerVerbs.get("a/b", "v");
       await refusedHold(await putCode(r, P, { as: DELEGATED }));
       assert.deepEqual(await r.innerVerbs.get("a/b", "v"), before);
+    });
+    // Re-review important 1: the policy write is no code write, so the 501 does not apply; a delegated credential
+    // must still not widen who may run a verb that carries the opt-in, with or without the option on this host.
+    it("the owner's delegated PUT :policy on it is 403 delegation-bound and the policy stays", async () => {
+      const r = await held();
+      const before = await r.innerVerbs.get("a/b", "v");
+      const res = await putPolicy(
+        r,
+        P,
+        { execute: ["public"], write: ["public"] },
+        DELEGATED as never,
+      );
+      await assertProblem(res, 403, "delegation-bound");
+      assert.deepEqual(await r.innerVerbs.get("a/b", "v"), before);
+    });
+    it("control: the owner's full-authority PUT :policy on it still succeeds", async () => {
+      const r = await held();
+      const res = await putPolicy(r, P, { execute: ["public"] }, "alice");
+      assert.ok(res.status < 300, await res.clone().text());
     });
   });
 }

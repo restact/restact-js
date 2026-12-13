@@ -1,5 +1,5 @@
-// ADR 0038 section 6, amended 2026-12-12 (#503, Nathan Byrd): below a switch a composed verb runs only code its own
-// owner wrote with full authority. Composition is advertised on the Node pool only, so these cells run where the
+// ADR 0038 section 6, amended 2026-12-12 and revised 2026-12-13 (#503, Nathan Byrd): below a switch a composed verb
+// runs only code its own owner wrote, and the record must carry codeFullAuthority: true (full authority wrote it). Composition is advertised on the Node pool only, so these cells run where the
 // runsAsCompose cells run.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -22,10 +22,9 @@ import {
 const NOT_OWNER =
   "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
 const DELEGATED_CHILD =
-  "a composed verb's code was written by a delegated credential, so it cannot run with lent authority; its owner saving it again ends this";
-// The record member that marks code a delegated credential wrote, beside codeBy. The name is the implementer's to
-// fix; every read of it is here, so renaming is one edit.
-const MARK = "codeDelegated";
+  "a composed verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this";
+// The record member set true when a full-authority principal wrote the code, beside codeBy. Absent means unmarked.
+const MARK = "codeFullAuthority";
 const JS = { "content-type": "text/javascript" };
 const DELEGATED = as("alice", { claims: { act: '{"sub":"svc"}' } });
 const WRITE = ["owner", "sub:bob"];
@@ -38,7 +37,9 @@ type Compose = { invoke?: (...a: unknown[]) => unknown };
 
 // An owner-run parent a/r:v that composes a/c:v and catches what it is refused with, an owner-run a/u:v that does not
 // catch, and a child that writes m, so a run of the child shows as a write.
-async function world(child: { owner?: string; codeBy?: string | null } = {}) {
+async function world(
+  child: { owner?: string; codeBy?: string | null; fullAuthority?: unknown } = {},
+) {
   const r = fRig();
   const play = player();
   r.use((obj, c) => {
@@ -50,12 +51,14 @@ async function world(child: { owner?: string; codeBy?: string | null } = {}) {
   await verbAt(r, "a/c:v", [["set", "m", "child ran"]], {
     owner: child.owner ?? "alice",
     codeBy: child.codeBy === undefined ? (child.owner ?? "alice") : child.codeBy,
+    ...("fullAuthority" in child ? { fullAuthority: child.fullAuthority } : {}),
   });
   await verbAt(r, "a/r:v", PARENT, { runs: true });
   // The same record with the sentinel as its program, so the harness passes the compose error through.
   await putRaw(r, "a/u:v", {
     owner: "alice",
     codeBy: "alice",
+    codeFullAuthority: true,
     policy: { execute: ["public"] },
     src: LEAKY,
     declarations: {
@@ -110,14 +113,14 @@ describe("below a switch: a child whose code its owner did not write", () => {
     const r = await world();
     await replaceBy(r, DELEGATED);
     await refusedChild(r, 403, "delegation-bound", DELEGATED_CHILD);
-    assert.equal((await childRecord(r))?.[MARK], true, "the write is marked delegated");
+    assert.ok(!(await childRecord(r))?.[MARK], "a delegated write leaves no full-authority mark");
   });
-  it("alice's full-authority PUT :code of the same child clears the mark, and the parent runs it again", async () => {
+  it("alice's full-authority PUT :code of the same child sets the mark, and the parent runs it again", async () => {
     const r = await world();
     await replaceBy(r, DELEGATED);
     await refusedChild(r, 403, "delegation-bound", DELEGATED_CHILD);
     await replaceBy(r, "alice", prog(["set", "m", "alice again"]));
-    assert.ok(!(await childRecord(r))?.[MARK], "a full-authority write clears the mark");
+    assert.equal((await childRecord(r))?.[MARK], true, "a full-authority write sets the mark");
     const t = await viaParent(r);
     assert.deepEqual(t.codes, ["ok"], JSON.stringify(t));
     assert.equal((await members(r, "/a/c"))?.m, "alice again");
@@ -133,6 +136,44 @@ describe("below a switch: a child whose code its owner did not write", () => {
     assert.deepEqual(t.codes, ["ok"], JSON.stringify(t));
     assert.deepEqual(t.child?.codes, ["unavailable"], JSON.stringify(t));
     assert.equal((await members(r, "/a/c"))?.m, undefined, "the grand-child did not run");
+  });
+});
+
+describe("below a switch: the record must carry codeFullAuthority true, nothing else", () => {
+  // codeBy is the owner, so the owner check passes and only the mark decides.
+  for (const [what, mark] of [
+    ["absent", undefined],
+    ["false", false],
+    ["the number 1", 1],
+    ['the string "true"', "true"],
+  ] as const) {
+    it(`${what}: 403 delegation-bound with the fixed detail, and nothing of it runs`, async () => {
+      const r = await world({ fullAuthority: mark });
+      assert.equal((await childRecord(r))?.codeBy, "alice");
+      await refusedChild(r, 403, "delegation-bound", DELEGATED_CHILD);
+    });
+  }
+  it("the same unmarked child runs when the parent does not switch", async () => {
+    for (const mark of [undefined, false, 1, "true"]) {
+      const r = await world({ fullAuthority: mark });
+      await verbAt(r, "a/p:v", PARENT); // no opt-in: no lent authority
+      const res = await run(r, "a/p:v", "alice");
+      assert.equal(res.status, 200, JSON.stringify(res.out));
+      assert.deepEqual(trace(res.out).codes, ["ok"], String(mark));
+    }
+  });
+  it("lent authority that starts below the root: caller-run root, a child that switches, a grandchild a grantee wrote", async () => {
+    const r = fRig();
+    await seed(r.inner, "/a/c", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await verbAt(r, "a/g:v", [["set", "m", "grand ran"]], { codeBy: "bob" });
+    await verbAt(r, "a/c:v", [["call", "a/g:v"]], { runs: true });
+    await verbAt(r, "a/root:v", [["call", "a/c:v"]]); // caller-run: no lent authority at the root
+    const res = await run(r, "a/root:v", "bob");
+    assert.equal(res.status, 200, JSON.stringify(res.out));
+    const t = trace(res.out);
+    assert.deepEqual(t.codes, ["ok"], JSON.stringify(t));
+    assert.deepEqual(t.child?.codes, ["unavailable"], JSON.stringify(t));
+    assert.equal((await members(r, "/a/c"))?.m, undefined, "the grandchild did not run");
   });
 });
 
@@ -170,41 +211,47 @@ describe("controls: what runs below a switch", () => {
   });
 });
 
-describe("the delegation mark is written beside codeBy on every code write path", () => {
+describe("the full-authority mark is written beside codeBy on every code write path", () => {
   const RT = "a/c:v";
   const modules = (r: FRig, as: string) => deploy(r, RT, { as, src: "export default () => 1" });
 
-  it("deploy: a delegated create is marked, a full-authority create is not", async () => {
+  it("deploy: a full-authority create is marked, a delegated create is not", async () => {
     const d = fRig();
     const res = await modules(d, DELEGATED);
     assert.ok(res.status < 300, await res.clone().text());
-    assert.equal((await childRecord(d))?.[MARK], true);
+    assert.ok(!(await childRecord(d))?.[MARK]);
     const f = fRig();
     assert.ok((await modules(f, "alice")).status < 300);
-    assert.ok(!(await childRecord(f))?.[MARK]);
+    assert.equal((await childRecord(f))?.[MARK], true);
     assert.equal((await childRecord(f))?.codeBy, "alice");
   });
-  it("replacement through POST /modules: marked when delegated, cleared by a full-authority one", async () => {
+  it("replacement through POST /modules: unmarked when delegated, marked by a full-authority one", async () => {
     const r = fRig();
     assert.ok((await modules(r, "alice")).status < 300);
     assert.ok((await modules(r, DELEGATED)).status < 300);
-    assert.equal((await childRecord(r))?.[MARK], true, "delegated replacement");
+    assert.ok(!(await childRecord(r))?.[MARK], "delegated replacement leaves no mark");
     assert.ok((await modules(r, "alice")).status < 300);
-    assert.ok(!(await childRecord(r))?.[MARK], "full-authority replacement clears");
+    assert.equal((await childRecord(r))?.[MARK], true, "full-authority replacement sets it");
   });
-  it("PUT :code: marked when delegated, with codeBy the principal, cleared by a full-authority one", async () => {
+  it("PUT :code: unmarked when delegated, with codeBy the principal, marked by a full-authority one", async () => {
     const r = await world();
     await replaceBy(r, DELEGATED);
     const rec = await childRecord(r);
-    assert.equal(rec?.[MARK], true);
+    assert.ok(!rec?.[MARK]);
     assert.equal(rec?.codeBy, "alice");
     await replaceBy(r, "alice");
-    assert.ok(!(await childRecord(r))?.[MARK]);
+    assert.equal((await childRecord(r))?.[MARK], true);
   });
   it("a policy write keeps the mark with the code it describes", async () => {
     const r = await world();
-    await replaceBy(r, DELEGATED);
+    assert.equal((await childRecord(r))?.[MARK], true, "the fixture is marked");
     assert.ok((await putPolicy(r, "/a/c:v", { execute: ["public"], write: WRITE })).status < 300);
     assert.equal((await childRecord(r))?.[MARK], true);
+  });
+  it("a policy write keeps the mark absent on code a delegated credential wrote", async () => {
+    const r = await world();
+    await replaceBy(r, DELEGATED);
+    assert.ok((await putPolicy(r, "/a/c:v", { execute: ["public"], write: WRITE })).status < 300);
+    assert.ok(!(await childRecord(r))?.[MARK]);
   });
 });

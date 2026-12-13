@@ -1,4 +1,4 @@
-// Kill-rate backoff, the pure rule (W7 decisions section 3.2, ADR 0026 section 10; #317).
+// Kill-rate backoff, the pure rule (ADR 0026 section 10; #317).
 //
 // Module under test: packages/runner/src/workerd/killrate.ts. It has no clock of its own: every timestamp comes from the
 // caller, in milliseconds. It is loaded by a variable specifier so a missing module fails each test on its own assertion.
@@ -130,4 +130,37 @@ test("a clock that steps back does not drop a kill from the window early", async
     true,
     "kills read from a stepped-back clock left the window early",
   );
+});
+
+test("kills made during a backoff stay in the window: the fourth of them, a minute on, trips again", async () => {
+  const kr = await create();
+  killN(kr, 4, T0);
+  killN(kr, 3, T0 + 500);
+  // The last four kills are the three above and this one, 59,900 ms apart end to end.
+  kr.kill(T0 + 60_400);
+  assert.equal(
+    kr.backingOff(T0 + 60_400),
+    true,
+    "kills made during the first backoff were dropped from the window",
+  );
+});
+
+test("a kill read from a clock behind one already seen counts at the later time: the backoff", async () => {
+  const kr = await create();
+  assert.equal(kr.backingOff(T0 + 5000), false);
+  // Four kills read 5 s early are made at T0 + 5000, so the backoff covers [T0 + 5000, T0 + 6000).
+  killN(kr, 4, T0);
+  assert.equal(kr.backingOff(T0 + 5999), true, "a stale reading started the backoff in the past");
+  assert.equal(kr.backingOff(T0 + 6000), false);
+});
+
+test("a kill read from a clock behind one already seen counts at the later time: the window", async () => {
+  const kr = await create();
+  assert.equal(kr.backingOff(T0 + 5000), false);
+  // The first kill reads 5 s early, so it counts at T0 + 5000 and the fourth, 59,000 ms later, is inside the minute.
+  kr.kill(T0);
+  kr.kill(T0 + 20_000);
+  kr.kill(T0 + 40_000);
+  kr.kill(T0 + 64_000);
+  assert.equal(kr.backingOff(T0 + 64_000), true, "a stale kill aged out of the window early");
 });

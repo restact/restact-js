@@ -1,4 +1,4 @@
-// Kill-rate backoff in the executor (W7 decisions sections 3.1 to 3.3, ADR 0026 section 10; #317).
+// Kill-rate backoff in the executor (ADR 0026 section 10; #317).
 //
 // Module: packages/runner/src/workerd/executor.ts, over a fake loader and an injected clock.
 //
@@ -181,6 +181,8 @@ test("admit during a backoff is refused at once as unavailable, with no session"
   await freeSlot(await trip(h));
   const r = await prompt(h.executor.admit());
   assert.equal(r.status, "unavailable", JSON.stringify(r));
+  // The front reads this field alone, so a refusal without it is a wire-level failure of the backoff.
+  assert.equal((r as any).reason, "backoff", "the refusal does not name the backoff");
   assert.equal((r as any).session, undefined);
   assert.ok(!String(r.message).includes(SECRET), "the child's text reached the refusal");
 });
@@ -238,6 +240,7 @@ test("a tree waiting in admit is refused when the holder releases during the bac
   s.release();
   const r = await prompt(waiter);
   assert.equal(r.status, "unavailable", JSON.stringify(r));
+  assert.equal((r as any).reason, "backoff", "the waiter's refusal does not name the backoff");
   assert.equal((r as any).session, undefined, "the waiter was admitted into a backing-off slot");
   // The slot is not left held for the refused waiter: once the backoff ends it admits again.
   h.clock.t += 1000;

@@ -1241,10 +1241,9 @@ test("a slot name of 200 characters is accepted and one of 201 is refused", asyn
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Kill-rate backoff (W7 decisions section 3.3, #317). The clock is the mocked Date so the 1,000 ms backoff cannot lapse
-// between two assertions; the executor reads Date.now when it is built, which is after the mock is on.
+// Kill-rate backoff (ADR 0026 section 10; #317). The clock is the mocked Date so the 1,000 ms backoff cannot lapse
+// between two assertions; the executor reads Date.now at each use, so the mock has to be on before the first kill.
 
-const BACKOFF_SLOT = "acme:L2:0";
 async function backedOff() {
   mock.timers.enable({ apis: ["Date"], now: 9_000_000 });
   const r = await rig();
@@ -1315,5 +1314,4 @@ test("the slot admits again once the backoff has ended", async () => {
   assert.equal((await stub.tryAdmit(A)).reason, "backoff", "ended early");
   mock.timers.tick(1);
   assert.equal((await stub.tryAdmit(A)).status, "admitted");
-  void BACKOFF_SLOT;
 });

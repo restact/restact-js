@@ -1,4 +1,4 @@
-// The front's side of kill-rate backoff (W7 decisions section 3.4, #317), over a fake namespace.
+// The front's side of kill-rate backoff (ADR 0026 section 10; #317), over a fake namespace.
 //
 // An executor slot in backoff answers { status: "unavailable", reason: "backoff", message } to tryAdmit and admit. The front
 // reads that field alone, never the text. A slot that answers it is skipped like a busy one; the queued admit goes to the

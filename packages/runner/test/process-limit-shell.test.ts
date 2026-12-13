@@ -998,6 +998,21 @@ test(
   },
 );
 
+// Skip mode has no reach controls: a false -w on /dev/null must not stop the child from starting.
+test(
+  "6b.L12 a [ -w /dev/null that is false in skip mode: the child still starts",
+  OPTS,
+  async (t) => {
+    const shim = [
+      '[() { case "$*" in "-w /dev/null ]") return 1 ;; *) ;; esac; command [ "$@"; }',
+      'test() { case "$*" in "-w /dev/null") return 1 ;; *) ;; esac; command test "$@"; }',
+    ].join("\n");
+    const probe = await run(["/bin/sh", "-c", shim]);
+    if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
+    assertStarted(await run(spawnArgv([], shimmed(shim), shellArgs(skipInput()), CHILD)));
+  },
+);
+
 // ---- The limit shell's own kind: reach mode accepts dash and bash and refuses any other (#434) ----
 
 // A shell binary under a name of the test's choosing. The kernel reports the file that was executed, so the name is

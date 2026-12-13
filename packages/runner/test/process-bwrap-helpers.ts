@@ -1,12 +1,15 @@
-// Shared by the bubblewrap preset's W tests (process-bwrap-start.test.ts, process-bwrap-end.test.ts): the gate, the
-// loaders of the modules under test, one canary under the real launcherFor, and the test's own reads of /proc and its
-// own end.
-// The end (endAll, guarded) uses no code under test, so a broken end cannot hide a leftover process.
+// Shared by the bubblewrap tests that start the real bubblewrap (process-bwrap-start.test.ts, process-bwrap-end.test.ts,
+// process-reach-bwrap.test.ts, process-proof-live.test.ts): the gate, the loaders of the modules under test, one canary
+// under the real launcherFor, a plain child_process run of the limit shell with the status descriptor as a pipe, and the
+// test's own reads of /proc and its own end.
+// The leftover check (the holders snapshot and reapSeen) uses no code under test, so a broken end cannot hide a leftover
+// process.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import type { HostFacts } from "../src/node/process/host.ts";
 import type { Spawned, SpawnSpec, Started } from "../src/node/process/spawn.ts";
-import { BWRAP, type SystemLayout } from "../src/process/bubblewrap.ts";
+import { BWRAP, INSIDE, parseStatusStream, type SystemLayout } from "../src/process/bubblewrap.ts";
 import type { Probe, Report } from "../src/process/frames.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
@@ -151,6 +154,129 @@ export const startOf = (pid: number): bigint | undefined => {
   }
 };
 
+export const limitShell = (): string =>
+  readFileSync(new URL("../src/node/process/limit.sh", import.meta.url), "utf8");
+
+export const REPORTER_INSIDE = INSIDE.root + "/test/fixtures/process/reporter.sh";
+
+// A plain child_process run of an argv with the status descriptor as a pipe: for the W1 tests, which start no Node.
+export type Ran = {
+  code: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+  status: string; // descriptor 4
+  timedOut: boolean;
+  // With a marker: the pids that still carried it more than 1 s after the end, each checked by start time.
+  left: string[];
+};
+
+// With a marker (a string that is in the run's argv, so in the command line of the outer, the init and the shell), the run
+// ends as follows: SIGKILL to the init by start time (its pid is the status stream's child-pid, its start time read when
+// the pid first appears), SIGKILL to the group, then a wait of at most 1 s for each process that carried the marker, by
+// start time. What is still there is signalled by pid after its start time is read again, and is reported in left.
+export async function runArgv(argv: readonly string[], o: { marker?: string } = {}): Promise<Ran> {
+  const [cmd, ...args] = argv;
+  assert.ok(cmd, "an argv");
+  const cap = 65_536;
+  const child = spawn(cmd, args, {
+    cwd: "/",
+    env: {},
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
+    shell: false,
+  });
+  const pid = child.pid;
+  const kill = (): void => {
+    if (pid === undefined || pid <= 1) return;
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // The group is gone.
+    }
+  };
+  let init: { pid: number; start: bigint } | undefined;
+  let ran: Ran | undefined;
+  try {
+    ran = await new Promise<Ran>((resolve, reject) => {
+      const bufs: Record<string, Buffer[]> = { out: [], err: [], status: [] };
+      const sizes: Record<string, number> = { out: 0, err: 0, status: 0 };
+      const text = (n: string) => Buffer.concat(bufs[n] as Buffer[]).toString("utf8");
+      const take = (name: string) => (d: Buffer) => {
+        if ((sizes[name] as number) >= cap) return;
+        (bufs[name] as Buffer[]).push(d);
+        sizes[name] = (sizes[name] as number) + d.length;
+        if (name === "status" && init === undefined) {
+          const s = parseStatusStream(text("status"));
+          const start = s.k === "ok" && s.childPid !== undefined ? startOf(s.childPid) : undefined;
+          if (s.k === "ok" && s.childPid !== undefined && start !== undefined) {
+            init = { pid: s.childPid, start };
+          }
+        }
+      };
+      child.stdout?.on("data", take("out"));
+      child.stderr?.on("data", take("err"));
+      (child.stdio[4] as NodeJS.ReadableStream | null)?.on("data", take("status"));
+      let timedOut = false;
+      // 8 s, under the W1 test's 10 s.
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killInit(init);
+        kill();
+      }, 8_000);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({
+          code,
+          signal,
+          stdout: text("out"),
+          stderr: text("err"),
+          status: text("status"),
+          timedOut,
+          left: [],
+        });
+      });
+    });
+    return ran;
+  } finally {
+    const left = await endRun(o.marker, init, kill);
+    if (ran) ran.left = left;
+    else if (left.length > 0) console.error("left after the kill, signalled by pid:", left);
+  }
+}
+
+// The init is signalled by pid only while its start time still matches, so a reused pid is never hit.
+function killInit(init: { pid: number; start: bigint } | undefined): void {
+  if (init === undefined || init.pid <= 1 || startOf(init.pid) !== init.start) return;
+  try {
+    process.kill(init.pid, "SIGKILL");
+  } catch {
+    // Gone between the check and the signal.
+  }
+}
+
+// Ends a run: the init by start time, the group, then a wait of at most 1 s for each process that carried the marker.
+async function endRun(
+  marker: string | undefined,
+  init: { pid: number; start: bigint } | undefined,
+  kill: () => void,
+): Promise<string[]> {
+  const seen: { pid: number; start: bigint }[] = [];
+  if (marker !== undefined) {
+    for (const p of holders(marker)) {
+      const start = startOf(p);
+      if (start !== undefined) seen.push({ pid: p, start });
+    }
+  }
+  killInit(init);
+  kill();
+  return reapSeen(seen);
+}
+
 // The test's own end, with none of the code under test: the snapshot, the group SIGKILL, the wait by start time.
 export async function endAll(list: readonly { spawned: Spawned }[]): Promise<string[]> {
   const seen: { pid: number; start: bigint }[] = [];
@@ -161,6 +287,12 @@ export async function endAll(list: readonly { spawned: Spawned }[]): Promise<str
     }
   }
   for (const c of list) c.spawned.killGroup();
+  return reapSeen(seen);
+}
+
+// The wait of at most 1 s for every snapshotted process, each matched by start time. What is still there is signalled by pid
+// after its start time is read again (never pid 1 or below), and is returned.
+async function reapSeen(seen: readonly { pid: number; start: bigint }[]): Promise<string[]> {
   const alive = (p: { pid: number; start: bigint }) => startOf(p.pid) === p.start;
   const deadline = Date.now() + 1_000;
   let left = seen.filter(alive);
@@ -169,7 +301,7 @@ export async function endAll(list: readonly { spawned: Spawned }[]): Promise<str
     left = left.filter(alive);
   }
   for (const p of left) {
-    if (alive(p)) {
+    if (p.pid > 1 && alive(p)) {
       try {
         process.kill(p.pid, "SIGKILL");
       } catch {

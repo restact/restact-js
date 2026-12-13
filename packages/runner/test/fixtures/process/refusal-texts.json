@@ -130,7 +130,7 @@
       "path": "/dev/null"
     },
     "raw": "restact-limit/1 refuse dev-null-write",
-    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: the shell could not open \"/dev/null\" to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit/1 refuse dev-null-write\""
+    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: the shell could not open \"/dev/null\" to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit/1 refuse dev-null-write\""
   },
   "reach-self-proc-owner": {
     "values": {

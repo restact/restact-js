@@ -1780,9 +1780,11 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
     );
     assert.ok(err instanceof ProcessPoolRefusedError, "prove must reject: " + String(err));
     const codes = err.refusals.map((r) => r.code);
+    // The report is longer than the 4,096 bytes the host keeps, so the list ends with shell-report-cut (6b.L11).
+    const reach = codes.at(-1) === "shell-report-cut" ? codes.slice(0, -1) : codes;
     assert.ok(
-      err.refusals.length > 0 && codes.every((c) => c.startsWith("reach-")),
-      "only reach refusals are expected, a static refusal on this machine would show here: " +
+      reach.length > 0 && reach.every((c) => c.startsWith("reach-")),
+      "only reach refusals and a final shell-report-cut are expected, a static refusal on this machine would show here: " +
         codes.join(","),
     );
     // The proof reads the shell's report from the stderr head, which is 4,096 bytes (6a.C15), and a host with no

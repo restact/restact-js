@@ -35,6 +35,7 @@ export const NATIVE_KEY = "the verb at this route is provided by the server and 
 export const NATIVE_SHADOW = "a server-provided verb covers this route";
 export const NATIVE_NO_CODE = "the verb has no code representation";
 export const REVOKED = "the invocation has ended";
+export const NATIVE_NO_QUERY = "object queries are not available here";
 export const NATIVE_FULL = "the verb is running as many calls as the server allows";
 
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;

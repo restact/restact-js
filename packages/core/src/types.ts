@@ -1,6 +1,7 @@
 import type { AdmissionOptions } from "./admit.ts";
 import type { DriverTree } from "./callTree.ts";
 import type { ExecutorContext } from "./executors.ts";
+import type { VerbError } from "./native.ts";
 
 export type { ExecutorContext };
 // Seam types from ADRs 0004-0006.
@@ -281,7 +282,7 @@ export type NativeObjects = {
   removeAt(at: string, name: string): Promise<void>;
   shape(): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
   shapeAt(at: string): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
-  // The import's own call and page shape (ADR 0031), unconverted.
+  // The import's positional call (ADR 0031); the page's values are converted as get converts them.
   query(
     prefix: string,
     orderBy?: string | null,
@@ -289,10 +290,19 @@ export type NativeObjects = {
     predicate?: [string, string] | null,
     limit?: number | null,
     cursor?: { orderValue: string; path: string } | null,
-  ): Promise<unknown>;
+  ): Promise<NativeQueryPage>;
   // Present while identity is configured (ADR 0028).
   setSubject?(name: string): Promise<void>;
   setSubjectAt?(at: string, name: string): Promise<void>;
+};
+// The cursor is the import's own and opaque: a handler passes it back unchanged.
+export type NativeQueryPage = {
+  objects: {
+    path: string;
+    properties: [string, Json | undefined][];
+    orderValue: Json | undefined;
+  }[];
+  cursor?: { orderValue: string; path: string };
 };
 export type NativeContext = {
   readonly principal: Principal;
@@ -304,7 +314,7 @@ export type NativeContext = {
   readonly objects: NativeObjects;
   log(line: string, level?: string): void;
   // The error to throw when a backend the verb needs cannot serve; `retryAfterSeconds` is an integer from 1 to 30.
-  unavailable(retryAfterSeconds?: number): Error;
+  unavailable(retryAfterSeconds?: number): VerbError;
 };
 export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }

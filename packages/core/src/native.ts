@@ -9,7 +9,13 @@ import { essence, legalHeader, MEDIA_TYPE } from "./objects.ts";
 import { concreteRoute, parseRoute, routeKey } from "./path.ts";
 import { isPlain, parseVerbWritten } from "./policy.ts";
 import { type Settled, settle } from "./settle.ts";
-import { NATIVE_FAILED, NATIVE_TOO_LARGE, NATIVE_UNAVAILABLE, REVOKED } from "./texts.ts";
+import {
+  NATIVE_FAILED,
+  NATIVE_NO_QUERY,
+  NATIVE_TOO_LARGE,
+  NATIVE_UNAVAILABLE,
+  REVOKED,
+} from "./texts.ts";
 import type { NativeContext, Principal, VerbLogEntry, VerbRecord } from "./types.ts";
 import { MAX_DESCRIPTION, MAX_WALL_MS, UI_TYPE } from "./verbRecord.ts";
 
@@ -133,10 +139,12 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
     }
     const tokens = (member: "execute" | "read", v: unknown): string[] => {
       if (v === undefined) throw fail(`policy.${member}`, "is required");
-      if (parseVerbWritten({ [member]: v }) === undefined) {
+      // Copied before it is checked, so a getter-laden array cannot pass on one read and store another.
+      const c: unknown = Array.isArray(v) ? [...(v as unknown[])] : v;
+      if (parseVerbWritten({ [member]: c }) === undefined) {
         throw fail(`policy.${member}`, "is not a policy a verb accepts");
       }
-      return typeof v === "string" ? [v] : [...(v as string[])];
+      return typeof c === "string" ? [c] : (c as string[]);
     };
     const execute = tokens("execute", policy.execute);
     // A listing then shows a native verb only to the callers it runs for and to its owner.
@@ -287,12 +295,18 @@ export type NativeStarted =
 
 type HandlerOutcome = { ok: true; v: unknown } | { ok: false; e: unknown };
 const noop = () => {};
+type Row = { path: string; properties: [string, unknown][]; orderValue: unknown };
 
 // The one TypedArray tag getter, so a subclass cannot spoof a name and another realm's Uint8Array still reads as one.
 const tagOf = Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(Uint8Array.prototype) as object,
   Symbol.toStringTag,
 )?.get as (this: unknown) => unknown;
+// The built-in getter, since a subclass can override `length` while the copy below reads the real one.
+const byteLen = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  "length",
+)?.get as (this: Uint8Array) => number;
 const isBytes = (v: unknown): v is Uint8Array =>
   ArrayBuffer.isView(v) && tagOf.call(v) === "Uint8Array";
 
@@ -405,7 +419,14 @@ export function startNative(a: NativeStart): NativeStarted {
   const imp = (name: string, ...args: unknown[]) =>
     enqueue(() => {
       const f = a.imports[name];
-      if (typeof f !== "function") throw refuse501("object access is not available here");
+      if (typeof f !== "function") {
+        // A store with no scan leaves every other call working, so the cause is the query, not object access.
+        throw refuse501(
+          name === "query" && typeof a.imports.get === "function"
+            ? NATIVE_NO_QUERY
+            : "object access is not available here",
+        );
+      }
       return f(...args);
     });
   const read = (p: Promise<unknown>) => handled(p.then(fromWire));
@@ -421,7 +442,20 @@ export function startNative(a: NativeStart): NativeStarted {
     removeAt: (at: unknown, n: unknown) => done(imp("removeAt", at, n)),
     shape: () => imp("shape"),
     shapeAt: (at: unknown) => imp("shapeAt", at),
-    query: (...q: unknown[]) => imp("query", ...q.slice(0, 6)),
+    query: (...q: unknown[]) =>
+      handled(
+        imp("query", ...q.slice(0, 6)).then((page) => {
+          const pg = page as { objects: Row[]; cursor?: unknown };
+          return {
+            objects: pg.objects.map((o) => ({
+              path: o.path,
+              properties: o.properties.map(([k, v]) => [k, fromWire(v)] as [string, unknown]),
+              orderValue: fromWire(o.orderValue),
+            })),
+            ...(pg.cursor === undefined || pg.cursor === null ? {} : { cursor: pg.cursor }),
+          };
+        }),
+      ),
     ...(a.identity
       ? {
           setSubject: (n: unknown) => done(imp("setSubject", n)),
@@ -436,7 +470,7 @@ export function startNative(a: NativeStart): NativeStarted {
     path: Object.freeze([...a.path]),
     ids: Object.freeze(entry.idAt.map((i) => a.path[i] as string)),
     signal: ctl.signal,
-    // Composition is slice 2: the call takes its turn and is then refused.
+    // The call takes its turn and is then refused.
     compose: (_route: string, _input?: Uint8Array) =>
       enqueue(() => {
         throw refuse501("composition is not available here");
@@ -465,12 +499,13 @@ export function startNative(a: NativeStart): NativeStarted {
     },
   });
 
-  // The cap: the one place a native call can be refused after admission, the input read and the claim.
-  if (entry.active >= entry.maxConcurrent) return { kind: "full" };
+  // The deadline is checked before the cap, so a frame past its end answers as a timeout whatever the load.
   const now = performance.now();
   const left = a.until - now;
   const ms = Math.min(a.own, left);
   if (ms <= 0 || a.dl.expired()) return { kind: "expired" };
+  // The cap: the one place a native call can be refused after admission, the input read and the claim.
+  if (entry.active >= entry.maxConcurrent) return { kind: "full" };
   const frameEnd = now + ms;
   const requestLimited = a.root && left <= a.own;
 
@@ -486,7 +521,8 @@ export function startNative(a: NativeStart): NativeStarted {
     return r;
   };
   try {
-    const h: unknown = entry.handler(ctx);
+    // Not entry.handler(ctx): the handler's this must not be the registry's own entry, whose cap it could reset.
+    const h: unknown = Reflect.apply(entry.handler, undefined, [ctx]);
     if (typeof (h as { then?: unknown } | null | undefined)?.then === "function") {
       outcome = new Promise<unknown>((res) => res(h)).then(
         (v) => settled({ ok: true, v }),
@@ -516,7 +552,7 @@ export function startNative(a: NativeStart): NativeStarted {
     if (r.ok) {
       const v = r.v;
       if (!isBytes(v)) return { kind: "settled", s: failed };
-      if (v.length > a.maxOutput) {
+      if (byteLen.call(v) > a.maxOutput) {
         return { kind: "settled", s: { status: 500, code: "internal", detail: NATIVE_TOO_LARGE } };
       }
       // Copied once, so what the handler keeps changes nothing the frame sends.
@@ -544,7 +580,7 @@ export function startNative(a: NativeStart): NativeStarted {
   const result = (async (): Promise<NativeResult> => {
     try {
       const first = await Promise.race([drained, ended]);
-      // A value that arrives past the limit is never an answer (stackumi/restactd#1407 answered 200).
+      // A value that arrives past the limit is never an answer.
       const over = first === "end" || performance.now() >= frameEnd || a.dl.expired();
       decided = true;
       if (over) {

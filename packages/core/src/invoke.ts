@@ -747,10 +747,11 @@ async function frameBody(
   // A native frame never counts as owned by the caller, whatever its owner, so the chain breaks at it (ADR 0040
   // section 12).
   const ownChain = !nat && at.own && p.sub !== null && p.sub === rec.owner;
+  // Never for a native frame: its handler holds the real principal, so a view would be work with no reader.
   // After admit, so a refused frame pays no HMAC, and before the deadline is measured, so the computation counts
   // against the tree. A record or key this core cannot use is a host fault and nothing runs.
   let identity: ReturnType<typeof identityImport> | undefined;
-  if (eff.identity === "full" && ctx.identity) {
+  if (!nat && eff.identity === "full" && ctx.identity) {
     try {
       identity = identityImport(await frameView(ctx.identity, p, rec.owner, at.ids));
     } catch {
@@ -800,7 +801,8 @@ async function frameBody(
   // A failed digest is held until the try below, where it ends as host-error like any other driver-side fault.
   let tenant: string | undefined;
   let tenantFailed = false;
-  if (!o.at) {
+  // A native frame computes no digest here: its handler has the real principal, and a child run is not yet reachable.
+  if (!o.at && !nat) {
     try {
       tenant = await tenantOf(ctx.keyed, p.sub);
     } catch {

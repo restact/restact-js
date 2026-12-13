@@ -8,12 +8,15 @@ import { test } from "node:test";
 import { runContract } from "../src/contract/index.ts";
 import { decode, encode } from "../src/node/childwire.ts";
 import { createPool } from "../src/node/index.ts";
+import { jspiAvailable } from "../src/suspend.ts";
 import { ensureGen } from "./helpers.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const verb = (body: string) => `function invoke(input) { ${body} }`;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+// createPool refuses child slots without JSPI (#599), so every test that builds one needs it; Node 22 skips them.
+const jspi = jspiAvailable();
 const linux = existsSync("/proc/self/task");
 
 const make = (o: object = {}) => {
@@ -63,7 +66,7 @@ test("the wire round-trips what JSON lacks, and one message is one line", () => 
 });
 
 test("a call runs in a child process and the pool reports preempts: true", {
-  skip: !linux,
+  skip: (!linux && "needs /proc") || (!jspi && "child slots need JSPI (#599)"),
 }, async () => {
   const pool = make();
   try {
@@ -78,7 +81,7 @@ test("a call runs in a child process and the pool reports preempts: true", {
 });
 
 test("a loop only a kill ends is a timeout, the process is gone, and the next call is served", {
-  skip: !linux,
+  skip: (!linux && "needs /proc") || (!jspi && "child slots need JSPI (#599)"),
 }, async () => {
   const pool = make({ maxWorkers: 1 });
   try {
@@ -107,7 +110,7 @@ test("a loop only a kill ends is a timeout, the process is gone, and the next ca
 // The core's largest input crosses the pipe as one line. The reader's own cost is checked in child-framing.test.ts and, at a
 // one-second deadline, in the Deno and Bun smokes; this one proves the whole call on a loaded Node test run.
 test("an input at the core's cap is read whole", {
-  skip: !linux,
+  skip: (!linux && "needs /proc") || (!jspi && "child slots need JSPI (#599)"),
 }, async () => {
   const pool = make({ maxWorkers: 1 });
   try {
@@ -125,7 +128,9 @@ test("an input at the core's cap is read whole", {
   }
 });
 
-test("close() leaves no child process", { skip: !linux }, async () => {
+test("close() leaves no child process", {
+  skip: (!linux && "needs /proc") || (!jspi && "child slots need JSPI (#599)"),
+}, async () => {
   const pool = make();
   const o = await pool.invoke(verb("return ''"), enc.encode(""), { deadlineMs: 30_000 });
   assert.ok(o.ok);
@@ -135,10 +140,8 @@ test("close() leaves no child process", { skip: !linux }, async () => {
   assert.deepEqual(children(), []);
 });
 
-// Node 22 has no JSPI, so its child is the synchronous build and cannot await an import: the whole suite needs Node 24.
-const jspi = typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
 test("the contract suite passes over child slots", {
-  skip: !linux || !jspi,
+  skip: (!linux && "needs /proc") || (!jspi && "child slots need JSPI (#599)"),
   timeout: 600_000,
 }, async () => {
   const gen = ensureGen();

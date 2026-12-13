@@ -419,6 +419,8 @@ and Bun.
 ## Where next
 
 - [Authoring JavaScript verbs](authoring-verbs.md) lists the globals a verb can call, its errors and its limits.
+  [Editor types for JavaScript verbs](../packages/core/README.md#editor-types-for-javascript-verbs) gives a `tsconfig.json` and the
+  `restact.d.ts` that matches the pinned runner.
 - [`packages/core`](../packages/core/README.md) is the reference for every rule the core applies.
 - [`packages/runner`](../packages/runner/README.md) covers the runners and their limits.
 - [`packages/store-sql`](../packages/store-sql/README.md) keeps data in SQL instead of memory.

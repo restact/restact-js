@@ -1045,6 +1045,44 @@ is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 
 32 levels is never refused for its schemas' size or depth, which is the floor the draft sets. [ADR
 0041](../../docs/decisions/0041-verb-schemas.md) has the full rules, the bounds and the reasons for them.
 
+### Editor types for JavaScript verbs
+
+restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
+`compose`, `request`, `response`, `llm` and `publish`. Download
+[`restact.d.ts`](https://github.com/restact/restactd/blob/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)
+into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+
+```json
+{
+  "compilerOptions": { "lib": ["ES2023"], "types": [], "allowJs": true, "checkJs": true, "noEmit": true, "strict": true },
+  "include": ["restact.d.ts", "verbs/*.js"]
+}
+```
+
+`verbs/whoami.js` then type-checks with `tsc -p .`, and `obj.get(1)` in the same file is a type error:
+
+```js
+/** @param {string} name */
+function invoke(name) {
+  return caller.isAnonymous() ? "anonymous" : (obj.get(name) ?? caller.subject());
+}
+```
+
+That link is the copy at restactd commit `c2bf9b5`, the commit [`@restact/runner`](../runner/README.md#provenance)
+pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
+may describe newer runner behaviour, such as an async `invoke` and `handle`, which the pinned runner does not support.
+
+The file declares every global the runner can install, including two this host does not supply. A call to `publish` or
+`llm.complete` type-checks and then throws at run time: the script sees an `Error` whose message carries the code
+`unsupported-feature` and the text `event.publish is not supplied` or `llm.complete is not supplied`, and it can
+catch it. Uncaught, the call ends `501` `unsupported-feature` with that text as the `detail`. `caller.invoker()` and
+`caller.actor()` end the call with `501` even inside `try`/`catch`; [Not supplied](../../docs/authoring-verbs.md#not-supplied)
+lists all four. Any `caller` call ends `501` `unsupported-feature` unless the [`identity`](#caller-identity) option is
+configured.
+
+The file also declares `request` and `response` for a verb deployed with `http=true`, which this host supports (see
+[HTTP verbs](#http-verbs)).
+
 ### WebAssembly components
 
 A component runs through the driver's `invoke` under the same checks as a script. For a pin the record lists, the core

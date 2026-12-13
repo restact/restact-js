@@ -26,7 +26,7 @@ export const WSKIP =
     ? LINUX
     : W
       ? false
-      : "set RESTACT_BWRAP=1: this test starts the real bubblewrap; it runs in CI's ci job and, on a development machine, only by the scope lines in the test file's header";
+      : "set RESTACT_BWRAP=1: this test starts the real bubblewrap; it runs in CI's ci and test-node24 jobs and, on a development machine, only by the scope lines in the test file's header";
 export const W2 = { skip: WSKIP, timeout: 30_000 };
 export const W1 = { skip: WSKIP, timeout: 10_000 };
 

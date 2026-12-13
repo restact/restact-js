@@ -835,7 +835,9 @@ async function frameBody(
   let tenantFailed = false;
   if (!o.at) {
     try {
-      tenant = await tenantOf(ctx.keyed, p.sub);
+      // The request's principal, not the run-as one: authority switches to the owner, cost does not (ADR 0038). A verified
+      // delivery has no requester left, so it stays the anonymous bucket.
+      tenant = await tenantOf(ctx.keyed, p === ANONYMOUS ? null : caller.sub);
     } catch {
       tenantFailed = true;
     }

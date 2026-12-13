@@ -8,7 +8,7 @@ import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { BASE } from "./helpers.ts";
-import { put } from "./invoke.helpers.ts";
+import { put, putRaw } from "./invoke.helpers.ts";
 import { deployWasm, fakeWasm, steerStore } from "./wasm.helpers.ts";
 import { dep, KEY, PATH, putRef, whRig } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
@@ -23,7 +23,9 @@ const sub = (s: string) => JSON.stringify({ sub: s });
 const TENANT = /^[0-9a-f]{32}$/;
 
 // A runner that advertises composition and carries a validate and a wasm driver, each recording what it was given.
-function treeRig(o: { admission?: unknown; configured?: boolean; mcp?: true } = {}) {
+function treeRig(
+  o: { admission?: unknown; configured?: boolean; mcp?: true; runsAsOwner?: true } = {},
+) {
   const w = fakeWasm();
   const validated: { opts: unknown }[] = [];
   const store = steerStore();
@@ -44,6 +46,7 @@ function treeRig(o: { admission?: unknown; configured?: boolean; mcp?: true } = 
     ...(o.admission === undefined ? {} : { admission: o.admission }),
     ...(o.configured === undefined ? {} : { configured: o.configured }),
     ...(o.mcp ? { mcp: true as const } : {}),
+    ...(o.runsAsOwner ? { runsAsOwner: true as const } : {}),
   });
   return Object.assign(r, { w, validated, store, runner, stub: runner });
 }
@@ -414,5 +417,36 @@ describe("a webhook run's tree follows the principal it runs as: the anonymous b
     assert.equal(t.tenant, "anon", "the run executes as anonymous after verification");
     assert.notEqual(t.tenant, owner.tenant, "the verb owner's tenant never shelters a webhook run");
     assert.equal(t.nested, undefined);
+  });
+});
+
+describe("a run as the owner keeps the requester's tenant", () => {
+  it("bob's call of alice's owner-run verb carries bob's tenant, as his own call does, never alice's", async () => {
+    const r = treeRig({ runsAsOwner: true });
+    const base = {
+      owner: "alice",
+      codeBy: "alice",
+      policy: { execute: ["public"] },
+      src: prog(["out", "ok"]),
+    };
+    await putRaw(r, "k:v", {
+      ...base,
+      declarations: { kind: "action", runsAs: "owner", runsAsBy: "alice" },
+    });
+    await putRaw(r, "k:w", { ...base, declarations: { kind: "action" } });
+    for (const [route, as] of [
+      ["k:w", "bob"],
+      ["k:v", "bob"],
+      ["k:w", "alice"],
+    ] as const)
+      assert.equal((await post(r, route, as)).status, 200);
+    const [own, owned, alice] = take(r, 3);
+    assert.equal(
+      owned.tenant,
+      own.tenant,
+      "authority switches to the owner, cost stays with the requester",
+    );
+    assert.notEqual(owned.tenant, alice.tenant, "alice's tenant is not lent to bob's call");
+    assert.equal(owned.nested, undefined);
   });
 });

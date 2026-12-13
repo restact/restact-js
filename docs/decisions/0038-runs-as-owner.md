@@ -280,11 +280,12 @@ from the authenticated principal; `core.invoke` sets no scope. The refusal (P l.
 - An anonymous scoping caller owns no opted-in verb (section 2), so under a scope every opted-in frame is refused to it.
   That covers a verified delivery whose sender adds the field.
 
-Amended 2026-12-13, for #503 (Nathan Byrd): for a verify-gated root, ADR 0032 section 5's delivery preflight (the
-declared-length `413` and the admitted body read) comes before this refusal. Nothing else does: no signature check,
-no ledger claim, no webhook-account charge and no identity HMAC. Moving the refusal ahead of the preflight would put it
-before the `execute` check, so a caller `execute` refuses would learn that the verb runs as its owner, and it would
-reverse ADR 0032 section 5's order. The refusal also covers a delivery whose signature has not been checked yet.
+Amended 2026-12-13, for #503 (Nathan Byrd): for a verify-gated root, ADR 0032 section 5's delivery preflight (step 2's
+route `403`, the declared-length `413` and the admitted body read) comes before this refusal. Nothing else does: no
+signature check, no ledger claim, no webhook-account charge and no identity HMAC. Moving the refusal ahead of the
+preflight would put it before the `execute` check, so a caller `execute` refuses would learn that the verb runs as its
+owner, and it would reverse ADR 0032 section 5's order. The refusal also covers a delivery whose signature has not been
+checked yet.
 
 ### 8. Webhook deliveries
 

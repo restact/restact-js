@@ -294,18 +294,6 @@ describe("ctx.compose input that is not bytes (ADR 0040 section 7: a TypeError r
     ["a string", () => "hello"],
     ["a plain object", () => ({ length: 5, 0: 1 })],
     ["an array of numbers", () => [1, 2, 3]],
-    // Its length getter lies low while the buffer is over the 12 MiB cap: the cap must read the real byte length.
-    [
-      "a Uint8Array subclass whose length lies, over the cap",
-      () => {
-        class Liar extends Uint8Array {
-          override get length() {
-            return 0;
-          }
-        }
-        return new Liar(12 * 1024 * 1024 + 1);
-      },
-    ],
   ];
   for (const [name, make] of bad) {
     it(`${name} is rejected and the child does not run`, async () => {
@@ -338,6 +326,40 @@ describe("ctx.compose input that is not bytes (ADR 0040 section 7: a TypeError r
       assert.equal(ran, 0, "the child handler never ran");
     });
   }
+});
+
+describe("ctx.compose with a Uint8Array subclass (ADR 0040 section 2: valid input, measured by its real byte length)", () => {
+  // A subclass whose length getter lies low must not slip under the 12 MiB cap: the existing size refusal applies.
+  it("an over-cap subclass whose length lies is refused with the compose path's 413 and the child does not run", async () => {
+    class Liar extends Uint8Array {
+      override get length() {
+        return 0;
+      }
+    }
+    let ran = 0;
+    const seen: string[] = [];
+    const r = crig([
+      act1(
+        "p:v",
+        async (c: Ctx) => {
+          await c.compose("c:v", new Liar(12 * 1024 * 1024 + 1)).then(
+            () => seen.push("resolved"),
+            (e: { code?: string; message?: string }) => seen.push(String(e.code), String(e.message)),
+          );
+          return enc(seen.join("|"));
+        },
+        [["c:v", "function"]],
+      ),
+      fn("c:v", () => {
+        ran++;
+        return enc("child");
+      }),
+    ]);
+    const res = await post(r, "p:v");
+    assert.equal(res.status, 200, await body(res));
+    assert.equal(await res.text(), "payload-too-large|the composed call's input is too large");
+    assert.equal(ran, 0, "the child handler never ran");
+  });
 });
 
 describe("a child's 504 is held until its running ctx.compose call settles (section 7)", () => {

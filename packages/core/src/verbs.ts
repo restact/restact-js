@@ -2,6 +2,7 @@ import { type AdmissionCtx, chargedRead, enterBody, refusalResponse, type Slot }
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
+  isFullAuthority,
   isOperator,
   isRootScope,
   refuseRootScope,
@@ -64,7 +65,21 @@ import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { TOKEN } from "./settle.ts";
-import { NATIVE_KEY, NATIVE_NO_CODE, NATIVE_SHADOW, UNAVAILABLE } from "./texts.ts";
+import {
+  DELEGATED_CODE,
+  DELEGATED_POLICY,
+  NATIVE_KEY,
+  NATIVE_NO_CODE,
+  NATIVE_SHADOW,
+  RUNS_AS_ANON,
+  RUNS_AS_CLEARS_GATE,
+  RUNS_AS_HELD,
+  RUNS_AS_OWNER_ONLY,
+  RUNS_AS_TOKEN,
+  RUNS_AS_VALUE,
+  RUNS_AS_WARNING,
+  UNAVAILABLE,
+} from "./texts.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -259,6 +274,7 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
   const eff = effectiveGrants(h, ctx.grants);
   // Copied key by key, so a throwing `httpVerb` getter is never read here (listedTo and runVerb hold such a record).
   const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
+  // `runsAsBy` is the subject that opted in, which discovery never shows (ADR 0038 section 4).
   // `role` is only ever computed, so a stored one never passes through.
   const taken = [
     "httpVerb",
@@ -267,8 +283,11 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     "imports",
     "capabilities",
     "requiresFeatures",
+    "runsAsBy",
     "role",
   ];
+  // A held record's opt-in is hidden where the token is off, as httpVerb and verify are.
+  if (!ctx.features.includes(RUNS_AS_TOKEN)) taken.push("runsAs");
   const rest = Object.fromEntries(
     Object.keys(h.declarations)
       .filter((k) => !taken.includes(k))
@@ -392,6 +411,64 @@ function verifyHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
     { detail: "the stored verb needs webhook-verification, which this server does not run" },
   );
 }
+
+// Whether a record carries the runs-as-owner opt-in, read defensively: any value of `runsAs` counts, so a record this
+// core did not write is never treated as caller-run. A getter that throws is a failed store read.
+function carriesRunsAs(cur: Head): boolean | "unreadable" {
+  try {
+    return (cur.declarations as Record<string, unknown> | null | undefined)?.runsAs !== undefined;
+  } catch {
+    return "unreadable";
+  }
+}
+
+// Without the token a record that carries the opt-in is not rewritten: a replacement would drop it or lend authority
+// this host never agreed to (ADR 0038 section 1). A record with malformed declarations cannot carry it.
+function runsAsHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
+  if (ctx.features.includes(RUNS_AS_TOKEN)) return undefined;
+  const has = carriesRunsAs(cur);
+  if (has === "unreadable") return unavailable(ctx.dl);
+  return has ? problem(501, "unsupported-feature", {}, { detail: RUNS_AS_HELD }) : undefined;
+}
+
+// Only the owner replaces a verb that runs as its owner, or sets the opt-in (P l.1223-1224). A null owner or deployer
+// never matches, so an unowned record is refused to everyone.
+function runsAsReplacement(
+  cur: Head,
+  p: Principal,
+  asks: boolean,
+  ctx: VerbsCtx,
+): Response | undefined {
+  if (!ctx.features.includes(RUNS_AS_TOKEN)) return undefined;
+  const has = carriesRunsAs(cur);
+  if (has === "unreadable") return unavailable(ctx.dl);
+  if (!(has || asks) || (p.sub !== null && p.sub === cur.owner)) return undefined;
+  return problem(403, "forbidden", {}, { detail: RUNS_AS_OWNER_ONLY });
+}
+
+// A delegated credential holds less than its subject, so it never edits a verb that lends the subject's whole
+// authority, even the subject's own verb; otherwise it could swap the code that runs with that authority.
+function delegatedOnOwnerRun(
+  cur: Head,
+  p: Principal,
+  detail: string,
+  ctx: VerbsCtx,
+  codeCall: boolean,
+): Response | undefined {
+  if (isFullAuthority(p)) return undefined;
+  // A code call on a host without the option meets the hold's answer from the checks after this one. A policy write
+  // is no run, so it stays refused here whether or not the option is on.
+  if (codeCall && !ctx.features.includes(RUNS_AS_TOKEN)) return undefined;
+  const has = carriesRunsAs(cur);
+  // An unreadable record is refused as the stricter case: delegation-bound, not a store read failure.
+  if (has === false) return undefined;
+  return problem(403, "delegation-bound", {}, { detail });
+}
+
+// Written beside codeBy in the same store write: only a principal with ADR 0027's full-authority mark wrote this code
+// with its subject's whole authority, and a composed verb below a switch runs nothing else (ADR 0038 section 6).
+const fullAuthorityMark = (p: Principal): { codeFullAuthority?: true } =>
+  p.sub !== null && isFullAuthority(p) ? { codeFullAuthority: true } : {};
 
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
@@ -1061,6 +1138,7 @@ async function modules(
       PARAMS.has(k) ||
       k === "fuel" ||
       (k === "calls" && ctx.features.includes("composition")) ||
+      (k === "runs_as" && ctx.features.includes(RUNS_AS_TOKEN)) ||
       (ctx.http !== undefined && HTTP_PARAMS.has(k)) ||
       (ctx.webhooks !== undefined && (k === "verify" || k === "verify_secret"));
     if (!known) return bad(k, `unrecognized parameter ${k}`);
@@ -1149,6 +1227,17 @@ async function modules(
     return bad("produces", "parameter produces must be a media type");
   }
   if (produces) decl.produces = produces;
+  // Before any store read: the value, then who may lend (ADR 0038 section 2). An act-carrying credential holds less than
+  // its subject's authority, and the opt-in would lend all of it.
+  const runsAs = q.get("runs_as");
+  if (runsAs !== null && runsAs !== "owner" && runsAs !== "caller")
+    return bad("runs_as", RUNS_AS_VALUE);
+  if (runsAs === "owner") {
+    if (p.sub === null) return bad("runs_as", RUNS_AS_ANON);
+    if (!isFullAuthority(p)) return problem(403, "delegation-bound", PRIVATE(ctx));
+    decl.runsAs = "owner";
+    decl.runsAsBy = p.sub;
+  }
   const http = httpDeclaration(ctx, q, produces);
   if (http instanceof Response) return http;
   if (http) decl.httpVerb = http;
@@ -1320,11 +1409,24 @@ async function modules(
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable(ctx.dl);
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
+      const notOwner = runsAsReplacement(cur, p, runsAs === "owner", ctx);
+      if (notOwner) return notOwner;
       if (cv === "unreadable") return unavailable(ctx.dl);
       // Only the owner sets, keeps or clears `verify` (ADR 0032 section 4, item 3); a malformed one is judged below.
       const keeps = hook.mode === "absent" && typeof cv === "object";
       if (hook.mode === "set" || hook.mode === "none" || keeps) {
         if (p.sub !== cur.owner) return forbidden(ctx);
+      }
+      // The gate's clearing must state whether the verb still runs as its owner (H l.864-866). Any stored `verify`
+      // counts, malformed included, so a record this core did not write fails closed.
+      if (
+        hook.mode === "none" &&
+        cv !== undefined &&
+        runsAs === null &&
+        ctx.features.includes(RUNS_AS_TOKEN) &&
+        carriesRunsAs(cur) === true
+      ) {
+        return bad("runs_as", RUNS_AS_CLEARS_GATE);
       }
       // Only the owner may change the policy, so a write-grantee's `exec` is refused (§deployment, §security).
       if (exec && p.sub !== cur.owner)
@@ -1339,6 +1441,8 @@ async function modules(
         ? verifyHeld(cur, ctx)
         : undefined;
     if (held) return held;
+    const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
+    if (raHeld) return raHeld;
     let warnings: string[] | undefined;
     let keptNames: string[] | undefined;
     if (ctx.webhooks) {
@@ -1358,6 +1462,14 @@ async function modules(
       keptNames = gate.kept;
       if (gate.httpVerb === undefined) delete decl.httpVerb;
     }
+    // The born policy admits the anonymous principal, so the opt-in would lend the owner's authority to anyone.
+    if (decl.runsAs === "owner") {
+      const rules = parseVerbStored(policy);
+      if (!rules) return unavailable(ctx.dl);
+      if (admits(rules.execute, ANONYMOUS, cur ? cur.owner : p.sub)) {
+        warnings = [...(warnings ?? []), RUNS_AS_WARNING];
+      }
+    }
     const refusedGraph = await resolveGraph();
     if (refusedGraph) return refusedGraph;
     if (code === null) return problem(413, "payload-too-large");
@@ -1368,6 +1480,7 @@ async function modules(
       owner: cur ? cur.owner : p.sub,
       ...(policy ? { policy } : {}),
       ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
+      ...fullAuthorityMark(p),
       lang,
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
@@ -1495,6 +1608,10 @@ async function verbPath(
         const rules = parseVerbStored(cur.policy);
         if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
+        const notOwner = runsAsReplacement(cur, p, false, ctx);
+        if (notOwner) return notOwner;
+        const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx, true);
+        if (delegatedCode) return delegatedCode;
       }
       // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
       const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
@@ -1502,6 +1619,8 @@ async function verbPath(
       if (cv === "unreadable") return unavailable(ctx.dl);
       const held = cur && (!ctx.webhooks || cv === "malformed") ? verifyHeld(cur, ctx) : undefined;
       if (held) return held;
+      const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
+      if (raHeld) return raHeld;
       if (cur && typeof cv === "object") {
         // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
         // the reference is checked again.
@@ -1555,6 +1674,7 @@ async function verbPath(
           lang,
           code,
           ...(p.sub === null ? {} : { codeBy: p.sub }),
+          ...fullAuthorityMark(p),
           ...wasmOver,
           ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
         });
@@ -1581,6 +1701,7 @@ async function verbPath(
           declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
           owner: p.sub,
           ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
+          ...fullAuthorityMark(p),
           lang,
           code,
           ...wasmOver,
@@ -1625,6 +1746,8 @@ async function verbPath(
     if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
+    const delegated = delegatedOnOwnerRun(cur, p, DELEGATED_POLICY, ctx, false);
+    if (delegated) return delegated;
     if (raw === null) return problem(413, "payload-too-large");
     // Three rules merge from separate requests, so the stored policy is measured, not the patch.
     const merged = { ...cur.policy, ...patch };

@@ -81,6 +81,10 @@ export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   // Carried so a policy write or a repin keeps the writers. A code write drops codeBy: the caller sets it, and a
   // write by a caller the server did not record must not leave the previous author standing (restact#242).
   ...(over.code === undefined && cur.codeBy !== undefined ? { codeBy: cur.codeBy } : {}),
+  // The mark belongs to the code, so a code write sets it afresh and any other write keeps it.
+  ...(over.code === undefined && cur.codeFullAuthority === true
+    ? { codeFullAuthority: true as const }
+    : {}),
   ...(cur.declBy === undefined ? {} : { declBy: cur.declBy }),
   lang: cur.lang,
   code: cur.code,

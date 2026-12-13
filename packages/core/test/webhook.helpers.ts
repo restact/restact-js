@@ -27,6 +27,7 @@ type Opts = {
   httpVerbs?: boolean;
   failResolve?: boolean;
   objectBinding?: "implicit" | "strict";
+  runsAsOwner?: unknown; // ADR 0038
   configured?: boolean;
   objects?: NonNullable<Parameters<typeof rig>[0]>["objects"];
 };
@@ -48,6 +49,7 @@ export function whRig(o: Opts = {}) {
     ...(o.secrets === null ? {} : { secrets: o.secrets ?? { mounts: MOUNTS, backend } }),
     ...(o.webhooks === null ? {} : { webhooks: o.webhooks ?? { ledger: durableLedger() } }),
     ...(o.objectBinding ? { objectBinding: o.objectBinding } : {}),
+    ...(o.runsAsOwner === undefined ? {} : { runsAsOwner: o.runsAsOwner }),
     ...(o.configured === undefined ? {} : { configured: o.configured }),
     ...(o.objects ? { objects: o.objects } : {}),
   });

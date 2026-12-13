@@ -24,6 +24,10 @@ Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's f
 
 Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a verified delivery of a verb that runs as its
+owner runs as that owner's attenuated principal, not the anonymous one (ADR 0038 section 8). The authority bullet holds
+for a verb that runs as its caller.
+
 ## Context
 
 The HTTP Verbs extension lets a verb deployed with `http=true` read the request header fields it declared and set its

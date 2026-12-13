@@ -350,6 +350,7 @@ const bufOf = Object.getOwnPropertyDescriptor(viewProto, "buffer")?.get as (
 const offOf = Object.getOwnPropertyDescriptor(viewProto, "byteOffset")?.get as (
   this: Uint8Array,
 ) => number;
+const COMPOSE_INPUT_UNREADABLE = "ctx.compose input is not readable";
 const isBytes = (v: unknown): v is Uint8Array =>
   ArrayBuffer.isView(v) && tagOf.call(v) === "Uint8Array";
 
@@ -531,14 +532,13 @@ export function startNative(a: NativeStart): NativeStarted {
           const off = offOf.call(input);
           // A view whose own accessors throw or disagree with the real ones is refused, not trusted either way.
           if (input.buffer !== buf || input.byteOffset !== off) {
-            throw new TypeError("ctx.compose input has inconsistent byte accessors");
+            throw new Error(COMPOSE_INPUT_UNREADABLE);
           }
           bytes = new Uint8Array(buf, off, byteLen.call(input));
         }
-      } catch (e) {
-        return Promise.reject(
-          e instanceof TypeError ? e : new TypeError("ctx.compose input is not readable"),
-        );
+      } catch {
+        // The thrown value is never read: a hostile view can throw a revoked Proxy that throws on any inspection.
+        return Promise.reject(new TypeError(COMPOSE_INPUT_UNREADABLE));
       }
       return enqueue(() => {
         const f = a.compose;

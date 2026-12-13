@@ -3,14 +3,7 @@
 // end of the test.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  type CRig,
-  calls as callsQ,
-  prog,
-  putFn,
-  act as upAct,
-  fn as upFn,
-} from "./compose.helpers.ts";
+import { type CRig, calls as callsQ, prog, act as upAct } from "./compose.helpers.ts";
 import { until as untilBase } from "./deadline.helpers.ts";
 import { outOk } from "./helpers.ts";
 import {
@@ -28,7 +21,7 @@ import {
   verbProblem,
   withClause,
 } from "./native.helpers.ts";
-import { composeFrom, crig, dec, sleep } from "./nativeCompose.helpers.ts";
+import { crig, sleep } from "./nativeCompose.helpers.ts";
 
 const until = (cond: () => boolean, what: string) => untilBase(cond, what, 5000);
 const post = (r: CRig, route: string, o: { as?: string | null; body?: string } = {}) =>

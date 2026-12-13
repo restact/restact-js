@@ -13,6 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { runContract } from "../../src/contract/index.ts";
 import { createPool } from "../../src/node/index.ts";
+import { unsuppliedCases } from "../unsupplied-import.ts";
 import {
   alive,
   childCpu,
@@ -47,6 +48,12 @@ export async function poolSmoke(): Promise<string[]> {
     log.push(`${pass ? "ok" : "FAIL"} pool ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
   log.push(...(await preemptsSmoke()));
   const opts = { size: 2, maxWorkers: 4 };
+  // An import the host does not supply is named and minted, as on the in-process runner and the thread pool (#594).
+  {
+    const p = make(opts);
+    for (const c of await unsuppliedCases(p)) check(c.name, c.pass, c.detail);
+    await p.close();
+  }
   // One slot, so the process that runs a call is the only child there is.
   const single = { size: 1, maxWorkers: 1 };
   // The four cold signal checks need a pool whose loads wait for the gate.

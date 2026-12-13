@@ -24,6 +24,7 @@ const WITHIN = [
   "src/workerd/code.ts",
   "src/workerd/digest.ts",
   "src/workerd/durable.ts",
+  "src/workerd/killrate.ts",
   "src/workerd/retire.ts",
   "src/workerd/wireVersion.ts",
   "src/integrityError.ts",

@@ -147,6 +147,7 @@ const VALIDATE_MS = 10_000; // a validate or a compile runs under the driver's o
 const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 const MAX_COMPONENT_BYTES = 2 * MiB;
 const NOTHING_RAN = "the executor was unavailable and nothing ran";
+const ALL_BACKING_OFF = "every slot is backing off after repeated child ends and nothing ran";
 const utf8 = new TextEncoder();
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -171,6 +172,7 @@ const newTicket = (): string =>
 type Admit =
   | { status: "admitted"; session: Session }
   | { status: "busy" }
+  | { status: "backoff" }
   | { status: "unavailable"; message: unknown; wireMismatch: boolean }
   | { status: "bad" };
 
@@ -180,6 +182,8 @@ function parseAdmit(v: unknown): Admit {
   const status = own(v, "status");
   if (status === "busy") return { status };
   if (status === "unavailable") {
+    // Only the reason field names a backoff; the executor's text is untrusted.
+    if (own(v, "reason") === "backoff") return { status: "backoff" };
     return {
       status,
       message: own(v, "message"),
@@ -204,6 +208,8 @@ const GONE = Symbol("gone");
 
 type Root = {
   tenant: string;
+  /** Why admission failed, when the front has a more specific text than NOTHING_RAN. */
+  why?: string;
   session?: Session;
   sessionP?: Promise<Session | undefined>;
   live: Set<string>;
@@ -349,7 +355,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       );
     });
 
-  // Admission of one tree: a try on each slot in turn from a random start, then one queued admit at the start slot.
+  // Admission of one tree: a try on each slot in turn from a random start, then one queued admit at the first slot that answered busy.
   // Returns undefined when the call settled meanwhile or the executor could not take it (the event is emitted here).
   async function admitRoot(
     tenant: string,
@@ -358,6 +364,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     correlationId: string | undefined,
     gone: Promise<void>,
     isGone: () => boolean,
+    why: (m: string) => void,
   ): Promise<Session | undefined> {
     const count = tenant === ANON ? slots.anonymous : slots.identified;
     const start = startSlot(count);
@@ -369,6 +376,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         stubs.set(name, s);
       }
       return s;
+    };
+    const backedOff = (): undefined => {
+      startFailed(correlationId, "kill-rate");
+      return undefined;
     };
     // An answer that is not a grant: nothing ran, so the caller may retry.
     const refused = (a: Admit): undefined => {
@@ -384,6 +395,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     };
     try {
       const label = nameOf === undefined ? tenant : await nameOf(tenant);
+      // The queued admit goes to the first slot, in try order, that answered busy.
+      let waitAt: number | undefined;
       for (let k = 0; k < count; k++) {
         if (isGone()) return undefined;
         const name = slotName(label, level, (start + k) % count, deploy);
@@ -394,10 +407,19 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (r === GONE) return undefined;
         const a = parseAdmit(r);
         if (a.status === "admitted") return a.session;
+        if (a.status === "backoff") {
+          backedOff();
+          continue;
+        }
         if (a.status !== "busy") return refused(a);
+        waitAt ??= (start + k) % count;
       }
       if (isGone()) return undefined;
-      const name = slotName(label, level, start, deploy);
+      if (waitAt === undefined) {
+        why(ALL_BACKING_OFF);
+        return undefined;
+      }
+      const name = slotName(label, level, waitAt, deploy);
       const stub = stubOf(name);
       const ticket = newTicket();
       const r = await raceGone(stub.admit({ ticket, slot: name, level, wire: WIRE_VERSION }), gone);
@@ -406,6 +428,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         return undefined;
       }
       const a = parseAdmit(r);
+      if (a.status === "backoff") {
+        why(ALL_BACKING_OFF);
+        return backedOff();
+      }
       return a.status === "admitted" ? a.session : refused(a);
     } catch {
       // A throw or a rejection says nothing about whether the executor ran anything: it never got a frame.
@@ -495,11 +521,16 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
             req.correlationId,
             gone,
             () => settled,
+            (m) => {
+              r.why = m;
+            },
           );
         }
         session = await r.sessionP;
         if (session === undefined) {
-          await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
+          // The front's own text goes through refuse(): finish() takes the executor's word and drops its text.
+          if (r.why !== undefined) await bridge.refuse(r.why);
+          else await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
           return;
         }
         if (owner) {

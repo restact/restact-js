@@ -31,7 +31,7 @@ import {
   verbTag,
   wasmLimits,
 } from "./invoke.ts";
-import { parseObject, sha256Hex } from "./json.ts";
+import { cut, parseObject, sha256Hex } from "./json.ts";
 import {
   essence,
   FAIL,
@@ -469,7 +469,7 @@ async function checkSource(
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
-      return problem(422, "invalid-source", {}, { detail: String(r.error.message).slice(0, 1024) });
+      return problem(422, "invalid-source", {}, { detail: cut(String(r.error.message), 1024) });
     }
     if (r.error.code === "memory-limit") {
       return problem(
@@ -1155,7 +1155,7 @@ async function modules(
     if (!text) continue;
     const read = readVerbSchema(text);
     if (!read.ok) {
-      const where = read.at === "" ? "(root)" : read.at.slice(0, 256);
+      const where = read.at === "" ? "(root)" : cut(read.at, 256);
       return bad(name, `parameter ${name} is refused at ${where}: ${read.reason}`);
     }
     decl[member] = read.value;

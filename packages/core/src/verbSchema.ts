@@ -24,7 +24,22 @@ const ONE = new Set([
 ]);
 const MAP = new Set(["$defs", "properties", "patternProperties", "dependentSchemas"]);
 const ARRAY = new Set(["prefixItems", "allOf", "anyOf", "oneOf"]);
-const BANNED = new Set(["$id", "$anchor", "$dynamicAnchor", "$dynamicRef", "$vocabulary"]);
+const BANNED = new Set([
+  "$id",
+  "$anchor",
+  "$dynamicAnchor",
+  "$dynamicRef",
+  "$vocabulary",
+  // Keywords of earlier drafts: a draft 2020-12 consumer ignores them, so they would not do what they say.
+  "definitions",
+  "dependencies",
+  "additionalItems",
+  "id",
+  "$recursiveAnchor",
+  "$recursiveRef",
+]);
+const IDENTIFIERS = new Set(["$id", "$anchor", "$dynamicAnchor"]);
+const DATA = new Set(["const", "default", "enum", "examples"]);
 
 const TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
 const isObject = (v: Json): v is Record<string, Json> =>
@@ -69,6 +84,33 @@ const SCALARS = new Map<string, (v: Json) => boolean>([
   ["dependentRequired", (v) => isObject(v) && Object.values(v).every(distinctStrings)],
 ]);
 
+// The pointer to the first identifier member under `root` (objects and arrays, any depth), or undefined. Iterative
+// and visits each value once; `parents` links let the pointer be built only when one is found.
+function findIdentifier(root: Json): string[] | undefined {
+  type Item = { v: Json; token: string; up: Item | null };
+  const stack: Item[] = [{ v: root, token: "", up: null }];
+  for (let item = stack.pop(); item; item = stack.pop()) {
+    const { v } = item;
+    if (v === null || typeof v !== "object") continue;
+    const entries: [string, Json][] = Array.isArray(v)
+      ? v.map((x, i) => [String(i), x])
+      : Object.entries(v);
+    for (const [k, x] of entries) {
+      const child: Item = { v: x, token: k, up: item };
+      if (!Array.isArray(v) && IDENTIFIERS.has(k)) {
+        const tokens: string[] = [];
+        for (let n: Item | null = child; n?.up; n = n.up) tokens.unshift(n.token);
+        return tokens;
+      }
+      stack.push(child);
+    }
+  }
+  return undefined;
+}
+
+// RFC 3986 fragment: unreserved, pct-encoded, sub-delims, ':', '@', '/' and '?'.
+const FRAGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
+
 const esc = (t: string) => t.replaceAll("~", "~0").replaceAll("/", "~1");
 const pointer = (tokens: readonly string[]) => tokens.map((t) => `/${esc(t)}`).join("");
 
@@ -86,7 +128,9 @@ class Refusal {
 function resolve(root: Record<string, Json> | boolean, ref: string): Json | undefined {
   if (ref !== "#" && !ref.startsWith("#/")) return undefined;
   const fragment = ref.slice(1);
-  if (/%(?![0-9A-Fa-f]{2})/.test(fragment)) return undefined;
+  // Checked on the raw text, before decoding, so a name is written percent-encoded. %2F is refused so no
+  // reader can split the pointer differently before and after decoding.
+  if (!FRAGMENT.test(fragment) || /%2f/i.test(fragment)) return undefined;
   let decoded: string;
   try {
     decoded = decodeURIComponent(fragment);
@@ -143,12 +187,13 @@ export function readVerbSchema(text: string): SchemaRead {
   if (tooDeep(text, MAX_SCHEMA_DEPTH)) {
     return fail("", `the value is nested deeper than ${MAX_SCHEMA_DEPTH} levels`);
   }
-  const value = parseJson(text, MAX_SCHEMA_DEPTH);
+  // A schema is I-JSON: a number is its nearest binary64, so the data plane's integer bound does not apply.
+  const value = parseJson(text, MAX_SCHEMA_DEPTH, { anyInteger: true });
   if (value === undefined) return fail("", "the value is not JSON this server reads");
   if (!isSchema(value)) return fail("", "the value is neither an object nor a boolean");
 
   // Every schema object holding a string $ref, with the target it resolves to and the $ref's location.
-  const refs = new Map<object, { target: Json; at: string }>();
+  const refs = new Map<object, { target: Json; path: string[] }>();
   const walk = (schema: Json, path: string[]): void => {
     if (!isObject(schema)) return;
     const here = (kw: string, ...rest: string[]) => pointer([...path, kw, ...rest]);
@@ -165,7 +210,7 @@ export function readVerbSchema(text: string): SchemaRead {
             "$ref must be # or a JSON Pointer to a subschema of this document",
           );
         }
-        refs.set(schema, { target, at: here(kw) });
+        refs.set(schema, { target, path });
       } else if (ONE.has(kw)) {
         if (!isSchema(v)) throw new Refusal(here(kw), `${kw} must be an object or a boolean`);
         walk(v, [...path, kw]);
@@ -188,6 +233,9 @@ export function readVerbSchema(text: string): SchemaRead {
       } else {
         const ok = SCALARS.get(kw);
         if (ok && !ok(v)) throw new Refusal(here(kw), `the value of ${kw} is not valid`);
+        // The identifier rule: no member outside the keywords above may hold an identifier at any depth.
+        const hit = DATA.has(kw) ? undefined : findIdentifier(v);
+        if (hit) throw new Refusal(here(kw, ...hit), `${hit[hit.length - 1]} is not accepted`);
       }
     }
   };
@@ -207,7 +255,7 @@ export function readVerbSchema(text: string): SchemaRead {
         const next: Json = refs.get(cur)?.target;
         if (isObject(next) && state.get(next) === 1) {
           throw new Refusal(
-            refs.get(cur)?.at ?? "",
+            pointer([...(refs.get(cur)?.path ?? []), "$ref"]),
             "$ref references form a cycle with no other keyword",
           );
         }

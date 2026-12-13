@@ -82,6 +82,44 @@ describe("mcp: verb schemas", () => {
     });
   }
 
+  // A schema integer beyond 2^53-1 is legal JSON in a schema; the MCP result must not re-parse it with the data
+  // plane's integer bound and drop structuredContent.
+  for (const version of ["2025-06-18", "2026-07-28"]) {
+    it(`list_verbs stays structured for schemas with large numbers, under ${version}`, async () => {
+      const r = rig({ mcp: true });
+      const enc = encodeURIComponent;
+      const deployed = [
+        ["pets/a:big", `input_schema=${enc('{"maximum":9007199254740993}')}`],
+        ["pets/b:huge", `input_schema=${enc('{"maximum":1e300}')}`],
+        ["pets/c:wide", `output_schema=${enc('{"maximum":18446744073709551615}')}`],
+      ] as const;
+      for (const [route, query] of deployed) {
+        const res = await deploy(r, route, { as: "bob", query });
+        assert.equal(res.status, 201, await res.clone().text());
+      }
+      const out = await listVerbs(r, "alice", { "mcp-protocol-version": version });
+      const sc = out.rpc.result?.structuredContent;
+      assert.ok(sc, `structuredContent is present: ${out.text.slice(0, 300)}`);
+      const disc = await discoveryVerbs(r, "alice");
+      const of = (list: Entry[], tail: string) => {
+        const e = list.find((x) => x.route.endsWith(tail));
+        assert.ok(e, `${tail} is listed`);
+        return (e.verb ?? e) as Record<string, unknown>;
+      };
+      for (const [route] of deployed) {
+        const tail = route.slice(route.indexOf("/") + 1);
+        const want = of(disc, tail);
+        const got = of(sc.verbs, tail);
+        assert.deepEqual(got.inputSchema, want.inputSchema, `${tail} inputSchema`);
+        assert.deepEqual(got.outputSchema, want.outputSchema, `${tail} outputSchema`);
+      }
+      assert.ok(
+        of(disc, "a:big").inputSchema,
+        "discovery has the schema, so the comparison is not vacuous",
+      );
+    });
+  }
+
   it("a schema at the depth bound keeps list_verbs structured", async () => {
     const r = rig({ mcp: true });
     const deep = nest(60);

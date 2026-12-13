@@ -11,7 +11,6 @@ import {
   putPolicy,
   ROUTE,
   rig,
-  SRC,
   SRC2,
   stored,
   VERB,
@@ -273,6 +272,19 @@ describe("POST /v1/modules: input_schema and output_schema", () => {
       await deploy(b, ROUTE, { as: "alice", query: "input_schema=%FF" }),
       "input_schema",
     );
+  });
+
+  // A percent-encoded name is the same parameter once decoded, so a second spelling must not slip past the repeat rule.
+  it("refuses a parameter repeated under an encoded spelling of its name", async () => {
+    const cases: [string, string][] = [
+      ["input_schema", "input_schema=%7B%7D&input%5Fschema=%7B%7D"],
+      ["output_schema", "output_schema=true&output%5fschema=true"],
+      ["output_schema", "output_schema=&output_schema=true"],
+    ];
+    for (const [param, query] of cases) {
+      const r = rig();
+      await refused(r, await deploy(r, ROUTE, { as: "alice", query }), param);
+    }
   });
 
   it("checks other parameters first: kind", async () => {

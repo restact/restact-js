@@ -92,11 +92,20 @@ for (const [name, ex] of MAJORS) {
       const r = rig(ex);
       const s = await listen(r.app);
       try {
-        let deep: unknown = { description: "a".repeat(3000) };
-        for (let i = 1; i < 32; i++) deep = { not: deep };
+        // Pad one 32-level schema to exactly 4096 percent-encoded bytes, the draft's floor.
+        const build = (pad: number) => {
+          let v: unknown = { description: "a".repeat(pad) };
+          for (let i = 1; i < 32; i++) v = { not: v };
+          return v;
+        };
+        let pad = 0;
+        while (encodeURIComponent(JSON.stringify(build(pad + 1))).length <= 4096) pad++;
+        const deep = build(pad);
         const encoded = encodeURIComponent(JSON.stringify(deep));
-        assert.ok(encoded.length <= 4096, `the schema is ${encoded.length} bytes encoded`);
+        assert.equal(encoded.length, 4096);
         const route = "library:floor";
+        const target = `${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=function&input_schema=${encoded}`;
+        assert.ok(target.length < 8000, `the request target is ${target.length} bytes`);
         const dep = await deployWith(s.origin, route, `input_schema=${encoded}`);
         assert.equal(dep.status, 201, await dep.clone().text());
         const meta = (await (await fetch(`${s.origin}${BASE}/v1/${route}/meta`)).json()) as Record<

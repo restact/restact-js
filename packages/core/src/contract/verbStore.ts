@@ -355,7 +355,8 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
         let chain: unknown = { type: "string" };
         for (let i = 0; i < 60; i++) chain = { not: chain };
         const text =
-          '{"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"10":{},"2":{}},' +
+          '{"maximum":9007199254740993,"minimum":-1e300,' +
+          '"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"10":{},"2":{}},' +
           '"description":"é 😀 \\u0000 end","$defs":{"chain":' +
           JSON.stringify(chain) +
           "}}";

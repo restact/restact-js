@@ -190,11 +190,17 @@ async function makeFront(gate?: Promise<void>): Promise<ContractDriver> {
     preempts: true,
     asyncImports: d.asyncImports,
     validate: (s, o) => d.validate(s, o),
-    invoke: (s, i, o) => d.invoke(s, i, o as never),
+    // The front refuses an invoke with no tree; the suite's calls carry none, so each gets a root of its own.
+    invoke: (s, i, o) =>
+      d.invoke(s, i, { ...(o as object), tree: { token: crypto.randomUUID() } } as never),
     wasmVerbs: {
       maxMemoryBytes: d.wasmVerbs.maxMemoryBytes,
       compile: (c, o) => d.wasmVerbs.compile(c, o) as never,
-      invoke: (a, i, o) => d.wasmVerbs.invoke(a, i, o as never),
+      invoke: (a, i, o) =>
+        d.wasmVerbs.invoke(a, i, {
+          ...(o as object),
+          tree: { token: crypto.randomUUID() },
+        } as never),
     },
     close: () => d.close(),
   };

@@ -264,7 +264,7 @@ console.log(JSON.stringify(out));
     const got = JSON.parse(node("subpaths.mjs").trim().split("\n").pop() ?? "");
     const bundle = ["compatibilityDate", "cores", "mainModule", "modules"];
     assert.deepEqual(got, {
-      workerd: ["createWorkerdDriver"],
+      workerd: ["createWorkerdDriver", "defineBudget"],
       "workerd/executor": ["defineExecutor"],
       "workerd/js-child": bundle,
       "workerd/wr-child": bundle,

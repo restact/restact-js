@@ -28,6 +28,13 @@ Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "M l." draft-by
 restact/restact 1abe770. Code references are to main at ecaaed3, and the ledger's to `packages/core/src/admission.ts`
 as #489 holds it at 36ed464.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: sections 5, 10 and 14. A native function's
+`ctx.unavailable` that a parent passes up keeps its `Retry-After`, with the detail `NOTHING_WRITTEN`, while the
+tree-wide write count is 0 (ADR 0040 section 6). Admission's own refusals of a child are passed up as written. Under
+R8 admission no longer follows every refusal that runs nothing, and a refused request can hold a claim: a native
+verb's `maxConcurrent` `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040
+section 5).
+
 ## Context
 
 #248 asks for global and per-tenant limits on retained bytes and outstanding work, reserved before a large buffer is
@@ -596,6 +603,10 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
     the run executes as the anonymous principal. Deliveries share the anonymous tenant's place with every anonymous
     caller, and an owner that signs its own deliveries holds its own tenant and `anon` at once.
   - A cold component build runs outside the share.
+  - A request with a native root opens several trees in turn (ADR 0040 section 7), and each tree is counted as its own
+    call against the key's share.
+  - A late grandchild can run past the key's share for about 1 ms, in the window where it joins the live tree below an
+    uploaded frame (ADR 0040 section 7, restact/restact-js#593).
   - A key new to the scheduler can start ahead of a key that holds a tree, for a while; a nested frame of a tree
     rooted on another scheduler never waits on the cap; and with `admission: false` capped roots can hold queue places.
     ADR 0023's Amendment, 2026-12-04, Residual risk has the rest.

@@ -44,6 +44,7 @@ export async function rootTree(
   return treeOf(token, await tenantOf(keyed, sub));
 }
 
-// The option a frame passes: a composed frame's tree is its root's, marked nested.
-export const optionOf = (tree: DriverTree | undefined, depth: number) =>
-  tree === undefined ? {} : { tree: depth > 0 ? { ...tree, nested: true } : tree };
+// The option a frame passes. `nested` is the place's mark: an uploaded frame sits above, so its driver already counts the
+// tree. It is not derived from the depth, since a native frame holds no slot (ADR 0040 section 7).
+export const optionOf = (tree: DriverTree | undefined, nested: boolean) =>
+  tree === undefined ? {} : { tree: nested ? { ...tree, nested: true } : tree };

@@ -13,6 +13,10 @@ unadvertised in process. See the amendment before Tests.
 
 Amended 2026-11-30 by ADR 0028: section 7 lists `rest-act:plugin/identity` while the `identity` option is configured.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 4's compose import serves a native parent,
+whose `ctx.compose` calls go through the same checks, and section 5's record of a parent takes a child's retry hint. The
+`Place` of section 3 carries the tree's write count.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`

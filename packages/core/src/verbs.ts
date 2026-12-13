@@ -64,7 +64,7 @@ import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { TOKEN } from "./settle.ts";
-import { UNAVAILABLE } from "./texts.ts";
+import { NATIVE_KEY, NATIVE_NO_CODE, NATIVE_SHADOW, UNAVAILABLE } from "./texts.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -81,6 +81,7 @@ import type {
 import { allHeaders } from "./verbList.ts";
 import {
   HEAP,
+  MAX_DESCRIPTION,
   MAX_FUEL,
   MAX_MEMORY,
   MAX_WALL_MS,
@@ -88,6 +89,7 @@ import {
   type Rec,
   replaced,
   sameJson,
+  UI_TYPE,
   WASM,
   withoutImports,
 } from "./verbRecord.ts";
@@ -228,7 +230,6 @@ const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "te
 const MAX_HTTP_LIST = 16;
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
-const MAX_DESCRIPTION = 4096;
 const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
 // A component is held to the smaller of the core's object cap and the driver's own.
 const componentCap = (ctx: VerbsCtx) =>
@@ -250,7 +251,6 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const UI_TYPE = "application/vnd.restact.ui+json";
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 const entryOf = (h: Head, ctx: VerbsCtx) => {
   // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives
@@ -404,7 +404,7 @@ const policyOf = (h: Head) => ({
 export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[] | Response> {
   let all: VerbHeader[];
   try {
-    all = await allHeaders(ctx.verbs, undefined, ctx.dl);
+    all = await allHeaders(ctx.verbs, undefined, ctx.dl, ctx.native);
   } catch {
     return unavailable(ctx.dl);
   }
@@ -424,6 +424,19 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     const own = p.sub !== null && h.owner === p.sub && h.codeBy === p.sub && h.declBy === p.sub;
     return [{ ...entry, ownedByCaller: own }];
   });
+}
+
+// ADR 0040 sections 9 and 10. Both read the route and the registry alone, so they come before the media type, the other
+// parameters and the body, and never read the store. A removal is never refused as a shadow.
+const nativeRefusal = (ctx: ObjectsCtx, detail: string) =>
+  problem(403, "forbidden", PRIVATE(ctx), { detail });
+function refuseNativeKey(ctx: ObjectsCtx, pattern: string, name: string): Response | null {
+  return ctx.native?.has(pattern, name) ? nativeRefusal(ctx, NATIVE_KEY) : null;
+}
+function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Response | null {
+  if (!ctx.native) return null;
+  if (ctx.native.has(pattern, name)) return nativeRefusal(ctx, NATIVE_KEY);
+  return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -525,6 +538,9 @@ function register(
   name: string,
   decide: (cur: VerbRecord | undefined) => Decision | Promise<Decision>,
 ): Promise<Response> {
+  // No write path may reach a native key, whatever its caller checked before.
+  const nk = refuseNativeKey(ctx, pattern, name);
+  if (nk) return Promise.resolve(nk);
   return retrying(async () => {
     let cur: VerbRecord | undefined;
     try {
@@ -1076,7 +1092,10 @@ async function modules(
     return bad("verb", "parameter verb is missing or is not a route this server accepts");
   }
   // Both depend on the route and the credential alone, so they come before the other parameters and the body.
-  const early = refuseRootScope(ctx, p, route.pattern) ?? refuseUnanchorable(ctx, route.pattern);
+  const early =
+    refuseRootScope(ctx, p, route.pattern) ??
+    refuseUnanchorable(ctx, route.pattern) ??
+    refuseNativeWrite(ctx, route.pattern, route.name);
   if (early) return early;
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
@@ -1253,12 +1272,13 @@ async function modules(
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
-      stored = await allHeaders(ctx.verbs, undefined, ctx.dl);
+      stored = await allHeaders(ctx.verbs, undefined, ctx.dl, ctx.native);
     } catch {
       return unavailable(ctx.dl);
     }
     // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
     const self = { pattern: route.pattern, name: route.name, declarations: decl } as VerbHeader;
+    // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
     const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
     const graph: { verb: string; kind: string }[] = [];
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -1412,6 +1432,11 @@ async function verbPath(
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
   const anon = refuseAnon(ctx, p);
   if (anon) return anon;
+  // The operator's root-scope removal does not reach a native key either; the code PUT checks after its own refusals.
+  if (!(prop === "code" && m === "PUT")) {
+    const nk = refuseNativeKey(ctx, r.pattern, r.name);
+    if (nk) return nk;
+  }
 
   if (prop === "code" && m === "DELETE") {
     return register(ctx, r.pattern, r.name, async (cur) => {
@@ -1430,7 +1455,10 @@ async function verbPath(
   }
   if (prop === "code") {
     // Both depend on the route and the credential alone, so they come before the media type and the body.
-    const early = refuseRootScope(ctx, p, r.pattern) ?? refuseUnanchorable(ctx, r.pattern);
+    const early =
+      refuseRootScope(ctx, p, r.pattern) ??
+      refuseUnanchorable(ctx, r.pattern) ??
+      refuseNativeWrite(ctx, r.pattern, r.name);
     if (early) return early;
     const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
@@ -1635,6 +1663,9 @@ async function read(
   if (!rules) return unavailable(ctx.dl);
   if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {
     return refuseAnon(ctx, p) ?? forbidden(ctx);
+  }
+  if (prop === "code" && ctx.native?.entryOf(cur)) {
+    return problem(404, "not-found", PRIVATE(ctx), { detail: NATIVE_NO_CODE });
   }
   const at =
     cur.pattern === "" ? "/" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;

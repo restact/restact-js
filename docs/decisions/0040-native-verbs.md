@@ -1482,9 +1482,13 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   spin: A's two roots share the one place, and the queued child's job timer runs from submit (ADR 0023), so its wall
   outlasts the spin's. Safety: six pool calls in all, warm-up
   calls included, the pool's wall ends the spin, and the test has a 10 s timeout.
-- `ctx.compose` with an input that is not bytes: a string, a plain object with a `length`, an array of numbers, and a
-  `Uint8Array` subclass whose `length` getter reports 0 over a buffer of 12 MiB plus one byte. Each call rejects with a
-  `TypeError` before it takes its turn, the child's handler is not called, and the cap reads the real byte length.
+- `ctx.compose` with an input that is not bytes: a string, a plain object with a `length`, and an array of numbers. Each
+  call rejects with a `TypeError` before it takes its turn, and the child's handler is not called.
+- `ctx.compose` with a `Uint8Array` subclass whose `length` getter reports 0 over a buffer of 12 MiB plus one byte. The
+  cap reads the real byte length, the call rejects `payload-too-large` with the fixed input-size text, and the child's
+  handler is not called.
+- `ctx.compose` with a detached buffer, or a subclass whose `byteOffset` or `buffer` getter lies or throws: the call
+  returns a rejected promise, never a synchronous throw, and the child's handler is not called.
 
 Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases in `nativeMcp.test.ts`):
 

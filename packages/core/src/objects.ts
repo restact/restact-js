@@ -1,4 +1,4 @@
-import { anchoredForm, type BindingConfig } from "./binding.ts";
+import { anchoredForm, anchorOf, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
@@ -830,12 +830,15 @@ async function del(
   // later creator of the path to inherit. The caller must own each, as `DELETE …:verb/code` requires.
   let listed: VerbHeader[] = [];
   if (ctx.binding.mode === "strict") {
-    const heads = await anchoredVerbs(ctx, path);
+    // No caller may delete a native verb, so one anchored here refuses the cascade as an unowned verb does.
+    const nativeHere = ctx.native?.all().some((h) => anchorOf(h.pattern) === path) ?? false;
+    const heads = nativeHere ? [] : await anchoredVerbs(ctx, path);
     if (!heads) return unavailable(ctx.dl);
     // Removing a verb on an existing object needs write authority on it, besides owning the verb.
     if (
-      heads.length > 0 &&
-      (!ctx.binding.verbs.delete ||
+      (nativeHere || heads.length > 0) &&
+      (nativeHere ||
+        !ctx.binding.verbs.delete ||
         !admits(rules.write, p, acc.owner) ||
         heads.some((h) => h.owner !== p.sub))
     )

@@ -1720,6 +1720,174 @@ Without `audit`, the core prints `restact: webhook delivery refused: route=<rout
 newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
 deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
 
+## Native verbs
+
+A native verb is a verb whose code is a function in the host process. The host registers it with the `nativeVerbs`
+option when it creates the core. It is a server-provided verb in the protocol draft: it runs as server code, not in the
+runner, and it is addressed, authorized, discovered and composed as an uploaded verb is. [ADR 0040](../../docs/decisions/0040-native-verbs.md)
+has the full design.
+
+```ts
+import { createCore, VerbError } from "@restact/core";
+
+const core = createCore({
+  // runner, objects, verbs, principal: as above
+  nativeVerbs: [
+    {
+      route: "feed:candidates",
+      kind: "function",
+      owner: "platform",
+      policy: { execute: "public" },
+      produces: "application/json",
+      wallMs: 5000,
+      async handler(ctx) {
+        if (ctx.principal.sub === null) throw new VerbError("forbidden", "sign in to read a feed");
+        // Scoped to the caller: only posts this caller may read.
+        const posts = await db
+          .candidatesFor(ctx.principal.sub, { signal: ctx.signal })
+          .catch((e) => {
+            // An outage the caller may retry. Any other failure becomes a 500 with a fixed detail.
+            throw db.isUnreachable(e) ? ctx.unavailable(5) : e;
+          });
+        return new TextEncoder().encode(JSON.stringify(posts));
+      },
+    },
+    {
+      route: "users/{id}/timeline:rank",
+      kind: "function",
+      owner: "platform",
+      policy: { execute: "public" },
+      produces: "application/json",
+      calls: [{ route: "feed:candidates", kind: "function" }],
+      shadow: "allow",
+      handler: (ctx) => ctx.compose("feed:candidates"),
+    },
+  ],
+});
+```
+
+`GET /v1/feed:candidates` runs the first handler. A user who owns `users/alice/timeline` can deploy a script at
+`users/alice/timeline:rank` because the second verb has `shadow: "allow"`. That script wins on Alice's timeline, and
+every other user's timeline still runs the native default.
+
+### Registration
+
+`createCore` reads the list once and throws a `TypeError` naming the entry and member for anything it does not accept,
+including an unknown member. The registry is frozen: nothing adds, replaces or removes a native verb later. Each entry has
+these members.
+
+- `route`: the discovery form, such as `:search` or `users/{id}/timeline:rank`. It must parse as the `verb` parameter of
+  a deploy does.
+- `kind`: `"function"` or `"action"`. There is no default, because purity follows from it.
+- `owner`: the subject recorded as the verb's owner.
+- `policy`: `execute`, and optionally `read`, which defaults to `execute`. A native verb is listed only to callers it
+  runs for and to its owner. `write` cannot be set.
+- `produces`, `description`, `calls`: as the deploy parameters of the same names. `calls` lists the edges the handler may
+  compose, each with a stated kind.
+- `wallMs`: the wall-clock limit, at most 30000 ms, and 2000 ms when absent.
+- `maxConcurrent`: how many calls of this verb may have an unsettled handler at once, from 1 to 4096, default 64. A call
+  past the cap is refused `503`, on every path the pattern matches.
+- `shadow`: `"deny"` (the default) or `"allow"`.
+- `handler`: `(ctx) => Uint8Array | Promise<Uint8Array>`.
+
+### The context
+
+The core calls `handler(ctx)` once per invocation.
+
+- `principal`: a frozen copy of the caller's principal. It is the real subject, never the pairwise view.
+- `input`: the input bytes, as an uploaded verb receives them.
+- `path` and `ids`: the object path the call names, and the segments the `{id}` positions matched.
+- `signal`: aborts when the frame ends, however it ends.
+- `compose(route, input?)`: calls a verb declared in `calls`, as the caller, and resolves to its output bytes. A refusal
+  rejects with a `VerbError`.
+- `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
+  the write scope, the owner quota and function purity hold as they do for a script.
+- `log(line, level?)`: an entry on the tree's log sink.
+- `unavailable(retryAfterSeconds?)`: returns the error to throw when a backend the handler needs cannot serve. The value
+  is an integer from 1 to 30, and 1 when absent. Any other value throws a `TypeError`.
+
+`compose` and every `objects` call share one queue per invocation and run one at a time, in the order the handler made
+them. A call made after the handler has returned is refused.
+
+### Outcomes
+
+The handler returns bytes of at most 12 MiB for a `200`. A larger result is `500`, and a result that is not a
+`Uint8Array` is `500`. A `VerbError` the handler constructs reaches the caller with the code's usual status:
+`forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`, `409` and `422`. A code only the server
+attests (`unavailable`, `quota`, `timeout`) built by hand becomes `422` `invalid-input`. Any other throw is `500` with a
+fixed detail, and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context
+function passes through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
+
+A native function's `503` carries `Retry-After` while the tree has made no write through the core and no native action
+has run. A native action's `503` never carries it, because the core cannot see what an action wrote to the host's state.
+
+### Discovery and writes
+
+A native verb appears in discovery and in the MCP `list_verbs` listing with the shape of an uploaded verb's entry, to the
+callers its policy admits for `read` or `execute` and to its owner. A stored header at a native key is not listed. The
+entry has no `maxMemoryBytes`, no `requiresFeatures` and `ownedByCaller: false`. `GET …:verb/code` answers `404`
+`NATIVE_NO_CODE` after the read decision, and `policy` shows an empty `write` list.
+
+A write at a native key is `403` `forbidden` with the detail `NATIVE_KEY`: `POST /v1/modules?verb=`, `PUT` and `DELETE`
+of `:verb/code`, and `PUT` of `:verb/policy`. The operator's root-scope removal does not reach it.
+
+With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
+`NATIVE_SHADOW`. Such a definition is deeper than the native pattern, or at the same depth with the literal where the
+native pattern has `{id}`. A removal is never refused. A stored definition that already won when the core starts keeps
+winning, and can be removed but not replaced. List the verb names a host already stores before it registers a native verb
+under one with `deny`.
+
+Under `strict` object binding, a `DELETE` of an object that anchors a native verb is refused as the cascade refuses an
+unowned verb (`403` to a reader, `404` to anyone else), because no caller may delete a native verb. A native verb is not
+deployed, so the existence test for its anchor does not run. A host under `strict` creates each native verb's anchor
+object at startup, and the object cannot be deleted while the native verb is registered.
+
+### Server-provided verbs and their limits
+
+Discovery does not mark a native verb. A host whose clients need to tell them apart lists its native verbs in its own
+documentation. The core enforces these limits on a native verb:
+
+- A wall-clock limit, `wallMs`, within the request's deadline. At the limit the caller is answered `504` and the
+  handler's later outcome is dropped, but its code runs on until it returns.
+- The `maxConcurrent` cap on unsettled handlers, and the 12 MiB output cap.
+- Every check on `ctx.objects` and `ctx.compose` that a script faces.
+
+The core sets no memory limit and no compute limit on a handler, and the descriptor shows neither. A native verb can keep
+running beside a verb it composed. The core never runs two invocations of uploaded code in one tree at once.
+
+### Rules for handler authors
+
+A handler is trusted server code. The core cannot see the host's own state, so these rules are the author's.
+
+1. Do only what the caller could do directly. Scope every query and every effect to `ctx.principal`.
+2. Treat `ctx.input` as untrusted, including when an uploaded verb composed the native one.
+3. A function has no side effect anywhere, the host's state included. The core refuses a function's `ctx.objects` writes
+   and action edges, and nothing else.
+4. Pass `ctx.signal` to every query and fetch, and return when it aborts. A write to the host's state after the `504`
+   may still land. A call holds one of its verb's `maxConcurrent` places until its handler settles, after a `504` too,
+   so set `maxConcurrent` above the call rate times the handler's time.
+5. Never block the thread. A synchronous loop holds every request the runtime serves.
+6. Output can reach untrusted code, since a composing uploaded verb receives it. Under pairwise identity, never return
+   the caller's real subject and never pass it in a composed call's input.
+7. Raise `ctx.unavailable(seconds)` before any host write, or make host writes idempotent. A client that retries after a
+   `503` from a function runs the handler again.
+8. Make host writes idempotent across runs of one request, including overlapping runs. A `504` releases the
+   `Idempotency-Key` claim, so a retry under the same key can run while the first handler still runs. Write
+   conditionally, or key each write on a value the input carries.
+9. Never call `core.invoke` from a handler. It opens a new tree with a fresh deadline, which the protocol forbids for a
+   sub-invocation. Call `ctx.compose`.
+10. Use `ctx.objects` for restact objects. A direct object store write skips the ACL, the write scope, the owner quota and
+    the binding rules.
+11. Await every `ctx.compose` and `ctx.objects` call before returning. A call still pending when the handler returns
+    still runs, and its refusal becomes the answer.
+12. Choose an `owner` subject that no principal provider issues to a person, since `owner` matchers and `meta` read it.
+
+Native verbs add no authority to uploaded code. An uploaded verb reaches a native verb only over an edge it declared, as
+the tree's principal, with input it chose. Uploaded verbs still need a preempting runner or `trustedVerbs: true`
+([Trusted verbs](#trusted-verbs)). A core whose verbs are all native still needs a `runner`. The in-process runner with
+`trustedVerbs: true` is safe beside a verb store with no write methods only. A native frame is never owned by the
+caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` without the caller's consent.
+
 ## Verbs: resolution and invocation
 
 `GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input

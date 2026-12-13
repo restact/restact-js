@@ -67,6 +67,8 @@ export type NativeRegistry = {
   all(): readonly VerbRecord[];
   // The entry of a record this registry built; no stored field marks a native verb.
   entryOf(rec: object): NativeEntry | undefined;
+  // A verb at pattern `q` named `name` would win over a native verb that has shadow "deny" on some paths (section 10).
+  shadows(pattern: string, name: string): boolean;
 };
 
 const KNOWN = [
@@ -260,7 +262,31 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
     has: (pattern: string, name: string) => keys.has(routeKey({ pattern, name })),
     all: () => [...byName.values()].flat(),
     entryOf: (rec: object) => entries.get(rec),
+    shadows: (pattern: string, name: string) =>
+      (byName.get(name) ?? []).some((r) => {
+        const n = entries.get(r) as NativeEntry;
+        return n.shadow === "deny" && shadowedBy(n.pattern, pattern);
+      }),
   });
+}
+
+// Whether pattern `q` can win over `n` somewhere: the two agree over their common length, and `q` is deeper, or
+// equally deep with the literal where one holds a literal and the other {id} (ADR 0040 section 10).
+function shadowedBy(n: string, q: string): boolean {
+  if (n === q) return false;
+  const ns = n === "" ? [] : n.split("/");
+  const qs = q === "" ? [] : q.split("/");
+  const common = Math.min(ns.length, qs.length);
+  let firstMixed: boolean | undefined;
+  for (let i = 0; i < common; i++) {
+    const a = ns[i];
+    const b = qs[i];
+    if (a === b) continue;
+    if (a !== "{id}" && b !== "{id}") return false;
+    firstMixed ??= b !== "{id}";
+  }
+  if (qs.length > ns.length) return true;
+  return qs.length === ns.length && firstMixed === true;
 }
 
 // What the frame needs of a native call, from the frame that makes it.

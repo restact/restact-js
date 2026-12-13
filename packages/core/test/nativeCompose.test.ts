@@ -305,7 +305,8 @@ describe("ctx.compose input that is not bytes (ADR 0040 section 7: a TypeError r
           async (c: Ctx) => {
             await c.compose("c:v", make() as never).then(
               () => seen.push("resolved"),
-              (e: unknown) => seen.push(e instanceof TypeError ? "rejected" : "rejected-nontypeerror"),
+              (e: unknown) =>
+                seen.push(e instanceof TypeError ? "rejected" : "rejected-nontypeerror"),
             );
             return enc(seen.join());
           },
@@ -344,7 +345,8 @@ describe("ctx.compose with a Uint8Array subclass (ADR 0040 section 2: valid inpu
         async (c: Ctx) => {
           await c.compose("c:v", new Liar(12 * 1024 * 1024 + 1)).then(
             () => seen.push("resolved"),
-            (e: { code?: string; message?: string }) => seen.push(String(e.code), String(e.message)),
+            (e: { code?: string; message?: string }) =>
+              seen.push(String(e.code), String(e.message)),
           );
           return enc(seen.join("|"));
         },
@@ -604,6 +606,32 @@ describe("ctx.compose input whose byte view cannot be read (a rejection, never a
       },
     ],
     [
+      "a subclass whose buffer getter lies",
+      () => {
+        class Liar extends Uint8Array {
+          override get buffer(): ArrayBuffer {
+            return new ArrayBuffer(0);
+          }
+        }
+        return new Liar(8);
+      },
+    ],
+    [
+      "an own byteOffset getter that throws a revoked Proxy",
+      () => {
+        // instanceof on a revoked proxy itself throws, so a catch that inspects the thrown value must not.
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        const u = new Uint8Array(8);
+        Object.defineProperty(u, "byteOffset", {
+          get() {
+            throw proxy;
+          },
+        });
+        return u;
+      },
+    ],
+    [
       "a subclass whose buffer getter throws",
       () => {
         class Boom extends Uint8Array {
@@ -632,7 +660,8 @@ describe("ctx.compose input whose byte view cannot be read (a rejection, never a
             }
             await (p as Promise<unknown>).then(
               () => seen.push("resolved"),
-              () => seen.push("rejected"),
+              (e: unknown) =>
+                seen.push(e instanceof TypeError ? "rejected:TypeError" : "rejected:other"),
             );
             return enc(seen.join());
           },
@@ -645,7 +674,11 @@ describe("ctx.compose input whose byte view cannot be read (a rejection, never a
       ]);
       const res = await post(r, "p:v");
       assert.equal(res.status, 200, await body(res));
-      assert.equal(await res.text(), "rejected", "a rejection, not a synchronous throw");
+      assert.equal(
+        await res.text(),
+        "rejected:TypeError",
+        "a TypeError rejection, not a synchronous throw",
+      );
       assert.equal(ran, 0, "the child handler never ran");
     });
   }

@@ -3,7 +3,7 @@
 // The numbers in the test names are the design note's (6a.L09 to 6a.L23).
 //
 // Bounds, by construction:
-//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink in the
+//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
 //    shell, od in the reporter). A test spawns once, or twice in sequence where it says so; no test loops over spawns.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill

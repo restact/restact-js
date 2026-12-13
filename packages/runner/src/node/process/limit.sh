@@ -11,7 +11,7 @@
 # Exit status: 2 for a usage line, 3 for a refusal. A wrapper can change it, so the host reads the lines.
 # A function exported by a bash parent stands in for a regular builtin or utility of its name (special builtins are
 # found first; dash and busybox import no function). unset -f on a name that is not a function succeeds in all three.
-unset -f '[' cd kill printf read readlink test true ulimit 2>/dev/null || :
+unset -f '[' cat cd kill printf read readlink test true ulimit 2>/dev/null || :
 # +C: a noclobber inherited through SHELLOPTS would silently skip the oom_score_adj write.
 set -f -u +e +x +v +C
 NL='
@@ -352,8 +352,9 @@ reach_test() {
   { true 3>>/proc/sys/kernel/core_pattern; } 2>/dev/null && refusep core-pattern /proc/sys/kernel/core_pattern
   # attempt: dev-null-owner
   status_of Uid:
-  overflow=
-  { read -r overflow </proc/sys/kernel/overflowuid; } 2>/dev/null
+  # cat, not read: dash and busybox read one byte per call, and an integer sysctl answers EOF to any read past
+  # offset 0 (#578).
+  overflow=$(cat /proc/sys/kernel/overflowuid 2>/dev/null)
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067
   if test -O /dev/null && [ "$sb" != "$overflow" ]; then

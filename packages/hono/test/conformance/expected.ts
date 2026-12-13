@@ -13,12 +13,12 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 126;
+export const EXPECTED_PASSES = 131;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 72;
+export const EXPECTED_SKIPS = 67;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -47,6 +47,7 @@ export const REQUIRED_FEATURES: string[] = [
   "property-inheritance",
   "put-null-removes",
   "query-input",
+  "runs-as-owner",
   "source-languages",
   "typed-values",
   "verb-object-query",
@@ -83,6 +84,9 @@ export const ACCESSOR_ONLY: string[] = [
   "OPT/ACCESSOR-",
   "OPT/QINPUT-ACCESSOR-01",
   "OPT/FNCOND-ACCESSOR-01",
+  // ADR 0039 with ADR 0038: the write-scope cells that need accessors, and the runs-as cells with accessors on.
+  "OPT/WSCOPE-PATCH",
+  "OPT/WSCOPE-RUNS-AS-",
 ];
 
 // Both send the function input as GET content, which the core refuses with 400: the draft makes ?input= the rule and
@@ -99,8 +103,8 @@ export const ACCESSOR_EXPECTED: Expected[] = [
   },
 ];
 
-// PASS lines of the third pass: six of the eight accessor cells of nightly-20261205; the other two are listed above.
-export const ACCESSOR_PASSES = 6;
+// PASS lines of the third pass: six of the eight accessor cells of nightly-20261205 (the other two are listed above), OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
+export const ACCESSOR_PASSES = 10;
 
 // SKIP lines of the third pass: none, since every cell's feature is advertised.
 export const ACCESSOR_SKIPS = 0;

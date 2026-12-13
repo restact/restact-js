@@ -36,14 +36,24 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
     verbs: m.verbs,
     artifacts: m.artifacts,
     mcp: true,
-    accessors: true, // ADR 0039: the smoke dispatches a bare GET to an accessor verb on each runtime
+    accessors: { implicitBinding: "allow" }, // ADR 0039: the smoke dispatches a bare GET to an accessor verb on each runtime
+    runsAsOwner: true, // ADR 0038: the smoke calls an opted-in verb as another principal on each runtime
+    // Implicit binding: the smoke's anonymous checks deploy without anchors. The option's warning is expected here.
+    objectBinding: "implicit",
+    // The caller is whoever `x-smoke-as` names; no header is "smoke": an owner needs a name to lend, so no caller is anonymous.
     principal: {
-      configured: false,
-      identityFields: [],
+      configured: true,
+      identityFields: ["x-smoke-as"],
       challenge: 'Bearer realm="restact"',
-      authenticate: () =>
+      authenticate: (req: Request) =>
         Promise.resolve({
-          principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() },
+          principal: {
+            sub: req.headers.get("x-smoke-as") ?? "smoke",
+            roles: [],
+            groups: [],
+            scopes: [],
+            claims: new Map(),
+          },
         }),
     },
   });

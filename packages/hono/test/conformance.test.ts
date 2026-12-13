@@ -83,6 +83,7 @@ const FEATURES = [
   "property-inheritance",
   "put-null-removes",
   "query-input",
+  "runs-as-owner",
   "source-languages",
   "typed-values",
   "verb-object-query",
@@ -162,7 +163,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 126, failed: 0, warned: 1, skipped: 72 });
+    assert.deepEqual(p.summary, { passed: 131, failed: 0, warned: 1, skipped: 67 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -225,7 +226,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /125 checks passed, expected 126/,
+      /130 checks passed, expected 131/,
     );
   });
 
@@ -245,7 +246,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /71 checks skipped, expected 72/,
+      /66 checks skipped, expected 67/,
     );
   });
 
@@ -366,7 +367,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     );
   });
 
-  test("8: the required features are the 30 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the 31 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
@@ -466,6 +467,10 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       "OPT/ACCESSOR-PATCH-FALLTHROUGH",
       "OPT/FNCOND-ACCESSOR-01",
       "OPT/QINPUT-ACCESSOR-01",
+      "OPT/WSCOPE-PATCH",
+      "OPT/WSCOPE-RUNS-AS-OTHER",
+      "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED",
+      "OPT/WSCOPE-RUNS-AS-OWN",
     ]);
     const failing = p.results
       .filter((r) => r.outcome === "FAIL")
@@ -476,7 +481,7 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
     assert.ok(
       ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "restact/restactd#1976"),
     );
-    assert.equal(ACCESSOR_PASSES, 6);
+    assert.equal(ACCESSOR_PASSES, 10);
     assert.equal(ACCESSOR_SKIPS, 0);
   });
 
@@ -515,8 +520,8 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
     const skipped = pinnedAccessors
       .replace("PASS OPT/ACCESSOR-CREATE", "SKIP OPT/ACCESSOR-CREATE")
       .replace(
-        "6 passed, 2 failed, 0 warned, 0 skipped",
-        "5 passed, 2 failed, 0 warned, 1 skipped",
+        "10 passed, 2 failed, 0 warned, 0 skipped",
+        "9 passed, 2 failed, 0 warned, 1 skipped",
       );
     const out = judge(
       parseOutput(skipped),
@@ -525,15 +530,17 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       ACCESSOR_PASSES,
       ACCESSOR_SKIPS,
     ).join("\n");
-    assert.match(out, /5 checks passed, expected 6/);
+    assert.match(out, /9 checks passed, expected 10/);
     assert.match(out, /1 checks skipped, expected 0/);
   });
 
-  test("the selection names the three prefixes, and the features add the three accessor tokens", () => {
+  test("the selection names the accessor prefixes and the write-scope cells, and the features add the three accessor tokens", () => {
     assert.deepEqual(ACCESSOR_ONLY, [
       "OPT/ACCESSOR-",
       "OPT/QINPUT-ACCESSOR-01",
       "OPT/FNCOND-ACCESSOR-01",
+      "OPT/WSCOPE-PATCH",
+      "OPT/WSCOPE-RUNS-AS-",
     ]);
     assert.deepEqual(
       [...ACCESSOR_REQUIRED_FEATURES].sort(),
@@ -1030,7 +1037,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     );
     assert.match(
       runs[2] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/ACCESSOR-,OPT\/QINPUT-ACCESSOR-01,OPT\/FNCOND-ACCESSOR-01\] HTTP=\[/,
+      /^ARGS=\[\] ONLY=\[OPT\/ACCESSOR-,OPT\/QINPUT-ACCESSOR-01,OPT\/FNCOND-ACCESSOR-01,OPT\/WSCOPE-PATCH,OPT\/WSCOPE-RUNS-AS-\] HTTP=\[/,
     );
   });
 

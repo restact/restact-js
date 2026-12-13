@@ -33,6 +33,39 @@ function raw(
   });
 }
 
+// A request with a method and the caller the smoke's provider reads from `x-smoke-as`.
+function as(
+  port: number,
+  method: string,
+  target: string,
+  who: string,
+  body?: string,
+  type = "application/json",
+  extra = "",
+) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const len =
+      body === undefined
+        ? ""
+        : `Content-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(body)}\r\n`;
+    const sock = connect(port, "127.0.0.1", () =>
+      sock.write(
+        `${method} ${target} HTTP/1.1\r\nHost: localhost\r\nx-smoke-as: ${who}\r\n${extra}${len}Connection: close\r\n\r\n${body ?? ""}`,
+      ),
+    );
+    sock.on("data", (d) => chunks.push(d));
+    sock.on("error", reject);
+    sock.setTimeout(5000, () => sock.destroy(new Error("no response within 5 s")));
+    sock.on("close", () => {
+      const text = Buffer.concat(chunks).toString("latin1");
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1]);
+      if (!(status > 0)) return reject(new Error(`no HTTP status line in: ${text}`));
+      resolve({ status, body: text.split("\r\n\r\n").slice(1).join("\r\n\r\n") });
+    });
+  });
+}
+
 const code = (body: string) => /"restact_code"\s*:\s*"([^"]+)"/.exec(body)?.[1];
 
 // `seen` holds the request.url each handler call received, or null where the server cannot report it (workerd).
@@ -119,6 +152,33 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     "a bare GET runs the get accessor",
     got.status === 200 && got.body.includes("from-accessor"),
     got,
+  );
+
+  // ADR 0038: a root call of an opted-in verb writes an object its caller may not write, on the runtime's own runner.
+  const anchor = await as(port, "PUT", "/restact/v1/smoke/ra", "alice", "{}");
+  check("owner's object is created", anchor.status < 300, anchor);
+  const ra = await as(
+    port,
+    "POST",
+    "/restact/v1/modules?verb=smoke%2Fra%3Av&kind=action&exec=public&runs_as=owner",
+    "alice",
+    "function invoke() { obj.set('n', 'by-owner'); return 'done'; }",
+    "text/javascript",
+  );
+  check("runs-as-owner verb deploys", ra.status === 201, ra);
+  const direct = await as(port, "PUT", "/restact/v1/smoke/ra", "bob", '{"n":"by-bob"}');
+  check("control: bob may not write the object himself", direct.status >= 400, direct);
+  const lent = await as(port, "POST", "/restact/v1/smoke/ra:v", "bob", "{}");
+  check(
+    "bob's call of the opted-in verb runs",
+    lent.status === 200 && lent.body.includes("done"),
+    lent,
+  );
+  const wrote = await as(port, "GET", "/restact/v1/smoke/ra", "alice");
+  check(
+    "the verb wrote as its owner, what bob may not write",
+    wrote.status === 200 && wrote.body.includes("by-owner") && !wrote.body.includes("by-bob"),
+    wrote,
   );
 
   // Deno and workerd hand over the URL unparsed, so the core refuses; Bun normalizes first (documented, not a bug).

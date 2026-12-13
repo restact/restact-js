@@ -693,8 +693,9 @@ async function frameBody(
     }
   }
   // After the execute check and before anything of the child runs. A child that switches to its owner is held to
-  // section 3's rule above instead.
-  if (lentBelow && !optedIn) {
+  // section 3's rule above instead. A native verb is exempt because its registry is frozen at construction; the
+  // registry decides this, never a stored field, so an upload shadowing a native verb is still checked.
+  if (lentBelow && !optedIn && !nat) {
     if (typeof rec.owner !== "string" || codeBy !== rec.owner) {
       return problem(503, "unavailable", {}, { detail: LENT_CHILD_NOT_OWNER });
     }

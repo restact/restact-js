@@ -1827,7 +1827,8 @@ delegated credential's code write leaves the member off, and so does a record wr
 the child runs, and its parent gets the refusal as the call's error. The store records `codeFullAuthority` beside
 `codeBy` in the same write, and a policy write or an artifact repin keeps it. The `503` (`codeBy`) clears when the
 owner writes the code again. The `403` (`codeFullAuthority`) clears only when the owner writes it with their own
-full-authority credential, by a deploy or a `PUT` of its `:code`.
+full-authority credential, by a deploy or a `PUT` of its `:code`. A native verb is exempt from both checks because
+its registry is frozen at construction, but an upload that shadows a native verb is a stored record and is checked.
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can

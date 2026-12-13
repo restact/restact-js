@@ -93,7 +93,9 @@ function parse(a: unknown, needMs: number, wantMs: number): Answer {
   }
   if (status === "spent") {
     const left = own(a, "leftMs");
-    if (!int(left) || left < 0 || typeof day !== "string" || !int(endsAt)) return { kind: "bad" };
+    // An honest object answers spent only when less than the need is left; anything else would loop the ask.
+    if (!int(left) || left < 0 || left >= needMs || typeof day !== "string" || !int(endsAt))
+      return { kind: "bad" };
     return { kind: "spent", leftMs: left, day, endsAt };
   }
   if (status === "unavailable" && own(a, "reason") === "wire-mismatch") return { kind: "wire" };
@@ -111,6 +113,7 @@ export function createLedger(o: LedgerOptions): Ledger {
   let periodMax = 0;
   const queue: H[] = [];
   let inFlight = false;
+  let answering = false;
   // Unreachable (or wire-mismatch) backoff, on the monotonic clock.
   let backoffUntil = 0;
   let backoffMs = BACKOFF_FIRST_MS;
@@ -165,17 +168,26 @@ export function createLedger(o: LedgerOptions): Ledger {
   // When the isolate goes quiet it keeps the busy period's largest reservation plus one unit and returns the rest. The
   // local balance is lowered first, so a frame arriving while the give is in the air leases rather than spends it.
   function maybeGiveBack() {
-    if (outstanding > 0 || inFlight || queue.length > 0) return;
+    // Inside an answer the give waits for the answer's end, so one answer gives back once.
+    if (outstanding > 0 || inFlight || answering || queue.length > 0) return;
     const keep = periodMax + unit;
     periodMax = 0;
     if (day === undefined || idle <= keep) return;
     const ms = idle - keep;
     idle = keep;
+    // A stub that failed is broken (Cloudflare): the next call builds a new one. A lost give over-counts, which errs
+    // closed.
     try {
-      Promise.resolve(stub?.give({ v: 1, day, ms })).catch(() => undefined);
+      stub ??= o.stub();
+      const s = stub;
+      Promise.resolve(s.give({ v: 1, day, ms })).catch(() => drop(s));
     } catch {
-      // A lost give over-counts, which errs closed.
+      drop(stub);
     }
+  }
+
+  function drop(s: BudgetStub | undefined) {
+    if (stub === s) stub = undefined;
   }
 
   function serve() {
@@ -187,6 +199,7 @@ export function createLedger(o: LedgerOptions): Ledger {
     }
   }
 
+  // Time already granted stays usable in a backoff: a waiter the idle balance covers is served even behind one it does not.
   function failLease(reason: Refusal["reason"]) {
     backoffReason = reason;
     const ms = backoffMs;
@@ -196,7 +209,10 @@ export function createLedger(o: LedgerOptions): Ledger {
       unreachableEntered = true;
       o.emit({ kind: "backoff-entered", classification: "budget-unreachable", retryAfterMs: ms });
     }
-    for (const h of queue.splice(0)) refuse(h, { ok: false, reason, retryAfterMs: ms });
+    for (const h of queue.splice(0)) {
+      if (h.need <= idle) take(h);
+      else refuse(h, { ok: false, reason, retryAfterMs: ms });
+    }
   }
 
   function onAnswer(a: Answer) {
@@ -211,7 +227,7 @@ export function createLedger(o: LedgerOptions): Ledger {
       backoffUntil = 0;
       backoffMs = BACKOFF_FIRST_MS;
       spent = undefined;
-      if (spentEntered !== undefined) {
+      if (spentEntered !== undefined && spentEntered !== grant.day) {
         spentEntered = undefined;
         o.emit({ kind: "backoff-left", classification: "day-rolled" });
       }
@@ -226,20 +242,23 @@ export function createLedger(o: LedgerOptions): Ledger {
           retryAfterMs: Math.max(1, a.endsAt - o.wallNow()),
         });
       }
-      // The head asked and was refused. Other waiters the day's remainder cannot cover are refused too; the rest ask
-      // again for what is left. The head always leaves, so the queue makes progress.
-      let covered = idle;
-      let first = true;
+      // What the idle balance covers is served first. Each waiter left is judged on its own shortfall, with the ones
+      // already refused left out: one the day's remainder cannot cover with those before it is refused, the rest ask
+      // again. A lease the object answers spent leaves less than its need, so every round refuses the head or follows
+      // a rise in idle: the queue makes progress.
+      serve();
+      let kept = 0;
       for (const h of queue.splice(0)) {
-        covered -= h.need;
-        if (first || -covered > a.leftMs) {
-          first = false;
+        if (Math.max(0, kept + h.need - idle) > a.leftMs)
           refuse(h, {
             ok: false,
             reason: "budget-spent",
             retryAfterMs: Math.max(1, a.endsAt - o.wallNow()),
           });
-        } else queue.push(h);
+        else {
+          kept += h.need;
+          queue.push(h);
+        }
       }
       serve();
     } else failLease(a.kind === "wire" ? "budget-wire-mismatch" : "budget-unreachable");
@@ -268,24 +287,32 @@ export function createLedger(o: LedgerOptions): Ledger {
     inFlight = true;
     let over = false;
     let timer: unknown;
-    const end = (a: Answer) => {
+    const end = (a: Answer, broken = false) => {
       if (over) return;
       over = true;
       o.clearTimeout(timer);
       inFlight = false;
-      onAnswer(a);
+      if (broken) drop(leased);
+      answering = true;
+      try {
+        onAnswer(a);
+      } finally {
+        answering = false;
+      }
       if (queue.length > 0) startLease();
       else maybeGiveBack();
     };
-    timer = o.setTimeout(() => end({ kind: "bad" }), LEASE_TIMEOUT_MS);
+    let leased: BudgetStub | undefined;
+    timer = o.setTimeout(() => end({ kind: "bad" }, true), LEASE_TIMEOUT_MS);
     try {
       stub ??= o.stub();
-      stub.lease({ v: 1, needMs, wantMs, figureMs: o.figureMs }).then(
+      leased = stub;
+      leased.lease({ v: 1, needMs, wantMs, figureMs: o.figureMs }).then(
         (a) => end(parse(a, needMs, wantMs)),
-        () => end({ kind: "bad" }),
+        () => end({ kind: "bad" }, true),
       );
     } catch {
-      end({ kind: "bad" });
+      end({ kind: "bad" }, true);
     }
   }
 
@@ -296,6 +323,16 @@ export function createLedger(o: LedgerOptions): Ledger {
     },
 
     reserve(needMs, gone) {
+      // A need that is not a number cannot be priced: refuse it here, never ask the object.
+      if (!Number.isFinite(needMs)) {
+        const none = () => undefined;
+        return {
+          ready: Promise.resolve({ ok: false, reason: "bad-need" }),
+          shrink: none,
+          settle: none,
+          release: none,
+        };
+      }
       roll();
       const need = Math.max(1, Math.ceil(needMs));
       let resolve: (r: HoldResult) => void = () => undefined;
@@ -312,12 +349,15 @@ export function createLedger(o: LedgerOptions): Ledger {
         if (r) refuse(h, { ok: false, ...r });
         else {
           queue.push(h);
-          void gone.then(() => {
+          // A signal that fails counts as gone: the request cannot be told to still want the time.
+          const leave = () => {
             if (h.state !== "waiting") return;
             const i = queue.indexOf(h);
             if (i >= 0) queue.splice(i, 1);
             refuse(h, { ok: false, reason: "gone" });
-          });
+            serve();
+          };
+          gone.then(leave, leave);
           startLease();
         }
       }
@@ -357,6 +397,7 @@ export function createLedger(o: LedgerOptions): Ledger {
             const i = queue.indexOf(h);
             if (i >= 0) queue.splice(i, 1);
             refuse(h, { ok: false, reason: "gone" });
+            serve();
           } else if (h.state === "held") {
             giveBack(h.amount);
             h.amount = 0;

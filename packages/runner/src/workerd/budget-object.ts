@@ -34,6 +34,12 @@ function own(o: unknown, k: string): unknown {
 const int = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x);
 
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+// A real UTC calendar day, as utcDay writes it: the string order is then the date order.
+const isDay = (x: unknown): x is string =>
+  typeof x === "string" &&
+  /^\d{4}-\d{2}-\d{2}$/.test(x) &&
+  Number.isFinite(Date.parse(x)) &&
+  utcDay(Date.parse(x)) === x;
 
 export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknown) => object {
   const { DurableObject } = o ?? ({} as Partial<DefineBudgetOptions>);
@@ -44,18 +50,21 @@ export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknow
     #storage: Storage;
     #day = "";
     #grantedMs = 0;
+    // A stored record that does not read is never loaded as 0 and never overwritten: the object refuses instead.
+    #unreadable = false;
 
     constructor(ctx: Ctx, env: unknown) {
       super(ctx, env);
       this.#storage = ctx.storage;
       void ctx.blockConcurrencyWhile(async () => {
         const saved = await this.#storage.get(KEY);
+        if (saved === undefined) return;
         const day = own(saved, "day");
         const granted = own(saved, "grantedMs");
-        if (own(saved, "v") === 1 && typeof day === "string" && int(granted) && granted >= 0) {
+        if (own(saved, "v") === 1 && isDay(day) && int(granted) && granted >= 0) {
           this.#day = day;
           this.#grantedMs = granted;
-        }
+        } else this.#unreadable = true;
       });
     }
 
@@ -77,13 +86,15 @@ export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknow
         figureMs < 1
       )
         return { status: "unavailable", reason: "bad-request" };
+      if (this.#unreadable) return { status: "unavailable", reason: "bad-store" };
       const now = Date.now();
-      const day = utcDay(now);
-      const endsAt = Math.floor(now / DAY_MS) * DAY_MS + DAY_MS;
-      if (day !== this.#day) {
+      // The count rolls forward only: a stored day later than this clock keeps its count and its day.
+      let day = utcDay(now);
+      if (day > this.#day) {
         this.#day = day;
         this.#grantedMs = 0;
-      }
+      } else day = this.#day;
+      const endsAt = Date.parse(day) + DAY_MS;
       const left = figureMs - this.#grantedMs;
       if (left < needMs) return { status: "spent", leftMs: Math.max(0, left), day, endsAt };
       const grantedMs = Math.min(wantMs, left);
@@ -96,6 +107,7 @@ export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknow
 
     async give(req: unknown) {
       const ms = own(req, "ms");
+      if (this.#unreadable) return {};
       if (own(req, "v") !== 1 || own(req, "day") !== this.#day || !int(ms) || ms < 1) return {};
       this.#grantedMs = Math.max(0, this.#grantedMs - ms);
       await this.#save();

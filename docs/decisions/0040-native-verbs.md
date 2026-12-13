@@ -10,9 +10,9 @@ restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545
 restact/restactd#1407 (a late native success answered `200`), restact/restactd#1972 (shadowing parity),
 restact/restactd#1973 (limits and attested-code parity), ADR 0004 (core and HTTP seam), ADR 0007 (invocation trees), ADR
 0009 (invocation), ADR 0010 (composition), ADR 0013 (object imports), ADR 0019 (trusted verbs), ADR 0021 (indexed route
-lookup), ADR 0022 (request deadline), ADR 0023 (executor family), ADR 0025 (effective grants), ADR 0027 (object
-binding), ADR 0028 (caller identity), ADR 0029 (request ledger), ADR 0031 (verb object query), ADR 0033 (owner quota),
-ADR 0035 (write scope), ADR 0036 (admission), ADR 0037 (presentation verbs).
+lookup), ADR 0022 (request deadline), ADR 0023 (executor family), ADR 0025 (effective grants), ADR 0026 (Dynamic
+Workers executor), ADR 0027 (object binding), ADR 0028 (caller identity), ADR 0029 (request ledger), ADR 0031 (verb
+object query), ADR 0033 (owner quota), ADR 0035 (write scope), ADR 0036 (admission), ADR 0037 (presentation verbs).
 
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md and "O l." draft-byrd-restact-objects-00.md, both at
 restact/restact 1caf594. "P2 l." is the protocol draft at restact/restact ca5e19d, which includes restact/restact#280.
@@ -309,7 +309,7 @@ the same answers, up to the driver call. `frameBody` branches where it would cal
 10. The admission slot (ADR 0036 sections 9 to 11). Every native call holds one, as every verb call does.
 11. The input read, charged to the slot (`413` over the cap).
 12. The `Idempotency-Key` claim for a signed-in `POST` to an action (ADR 0029).
-13. A native root that can run a child first mints its caller tree (section 7), since the tenant digest may await, as a
+13. A native root that can run a child first computes its tree's tenant (section 7), since the digest may await, as a
     driver root computes its tenant before its deadline. A digest that fails answers `500` `internal`, the answer a
     host fault gets before anything runs, and no handler is called. Then the frame's deadline, the smaller of the wall
     limit and what the tree has left (invoke.ts:758); none left is `504`. A native frame also answers here when
@@ -538,30 +538,33 @@ It need not await `ctx.compose`, and a handler that does not keeps running besid
 not running one invocation at a time.
 
 A child of a native frame is placed as any composed child is: one level deeper, with the tree's ancestors, pairwise
-cache, write count, admission cell and caller tree. Its own chain is `false`, since the chain breaks at a native frame
-(section 12), so neither the child nor any frame below it is owned by the caller, whoever owns it.
+cache, write count, admission cell, and its place's tenant and driver tree (below). Its own chain is `false`, since the
+chain breaks at a native frame (section 12), so neither the child nor any frame below it is owned by the caller, whoever
+owns it.
 
 The caller tree is the `tree` option every driver call carries, `{ token, tenant?, nested? }` (ADR 0023, amendment
 of 2026-12-04). The pool's scheduler shares its running places per caller key by it (ADR 0036, amendment of
-2026-12-10), and the workerd front holds its slots per tenant by it (ADR 0026). A native frame makes no driver call,
-but its uploaded children do, so it keeps the tree for them:
+2026-12-10), and the workerd front holds its slots per tenant by it (ADR 0026). A driver tree is the driver calls that
+carry one token: the call that opens it carries no `nested` mark, and every call below that frame carries the same token
+with `nested: true`. A native frame makes no driver call, but its uploaded children do, so the core gives them trees:
 
-- A native root that can run a child mints the tree before its deadline (section 4, step 13). The token is a fresh
-  `crypto.randomUUID()`, the form `executors.begin` gives a driver root's call id (ruling 32's id rule). No executor is
-  begun for it, so no operator event names it. The tenant is `tenantOf` of the root's verified principal, as for a
-  driver root: `anon` for the anonymous principal, the domain-separated digest for a subject, and absent on a host with
-  no principal provider (ADR 0036 R2). A native root can run a child when its effective `compose` grant is `full` and
-  its `calls` has an edge. Any other native root mints nothing, since every `ctx.compose` call it makes is refused
-  before a child runs.
-- `ctx.compose` passes the tree to the child through its place, as an uploaded parent's compose import does. A native
-  child takes its parent's tree and mints none. Every driver call in a tree therefore carries its root's token and
-  tenant, whatever native and uploaded frames lie between, and neither is read from a request, an object value, a
-  verb's output or compose arguments.
-- `nested` is `true` on a driver call exactly when an uploaded frame sits above it in its tree. That frame holds an
-  executor or a front slot while it runs or waits on its child, so its driver already counts the tree. A native frame
-  holds neither, so the first driver call below a chain of native frames from the root carries `nested: false` and
-  opens the tree on its driver, as a driver root's own call does. The place carries the mark; it is not derived from
-  the depth.
+- A native root that can run a child computes the tenant before its deadline (section 4, step 13): `tenantOf` of the
+  root's verified principal, as for a driver root: `anon` for the anonymous principal, the domain-separated digest for
+  a subject, and absent on a host with no principal provider (ADR 0036 R2). A native root can run a child when its
+  effective `compose` grant is `full` and its `calls` has an edge. Any other native root computes nothing, since
+  every `ctx.compose` call it makes is refused before a child runs. A native root mints no token and begins no
+  executor, so no operator event names a frame that makes no driver call.
+- An uploaded frame with no uploaded frame above it opens a driver tree, as a driver root does. Its token is its own
+  call id, the fresh `crypto.randomUUID()` that `executors.begin` gives it (ruling 32's id rule), its tenant is the
+  root's, and its call carries no `nested` mark. Each uploaded child of a native root, or of a chain of native frames
+  from the root, therefore opens a driver tree with a new token, one child after another.
+- An uploaded frame with an uploaded frame above it joins the driver tree the highest of those opened, with
+  `nested: true`. That frame holds an executor or a front slot while it runs or waits on its child, so its driver
+  already counts the tree. `ctx.compose` hands the child the tenant and the driver tree its own place carries, as an
+  uploaded parent's compose import does, so a native frame below an uploaded frame passes that frame's tree through.
+- `nested` is therefore `true` on a driver call exactly when an uploaded frame sits above it in its tree. The place
+  carries the mark; it is not derived from the depth. No token, tenant or mark is read from a request, an object value,
+  a verb's output or compose arguments.
 
 Without the tree, an uploaded child of a native root would join the pool's keyless group, which has no cap, and on
 workerd it would take the anonymous tenant's slots. A caller could then run past its key's share through native verbs
@@ -570,15 +573,35 @@ same child would be nested in a tree no driver counts. The scheduler never holds
 share would not apply, and the workerd front answers a nested call whose token names no live tree `unavailable`
 (front.ts:421-427), so no native root could compose an uploaded verb there.
 
-A native root's token can open its tree on a driver more than once, once per uploaded child in sequence, and never twice
-at a time. A native frame runs one context call at a time, so its next uploaded child starts only once the previous
-child has answered, and no child starts after the frame's answer is decided (section 2). The front's rule that a root
-never takes a live token therefore holds.
+No token opens two driver trees. The workerd front's refusal of a late frame rests on it: the front answers a nested
+call whose token names no live tree `unavailable` with nothing run, and keeps no memory of settled tokens (ADR 0026,
+amendment of 2026-12-06; front.ts:421-427). An uploaded child of a native frame can end early, by the loss of its
+session, a CPU kill or the front's timer firing about 1 ms before the core's, while its own compose call to an uploaded
+grandchild is still in the core. The native frame's queue then moves on, and its next uploaded child opens a new driver
+tree. The late grandchild carries the ended child's token, whose tree has ended, so on workerd the front refuses it and
+it never runs beside the next child (P2 l.1494-1497). On the pool the scheduler refuses no late nested call, since a
+nested call's root may be on another scheduler (scheduler.ts:433-434). There an uploaded frame waiting on its child ends
+at its wall timer, which fires no earlier than its end, or with the request, and its child's end is no later than its
+own (`remainingMs`), so a late grandchild can start only in the gap between two timers set for one instant. It holds its
+own token, not the next child's, so the next child waits on its key's share as a root does, and the late grandchild
+counts against that share as a tree of its own (scheduler.ts:435-441).
+
+Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits, so a late grandchild there
+meets the rules of a tree of uploaded frames (ADR 0010 section 4, ADR 0026 section 3), as when an uploaded parent
+composes its children in turn.
+
+No driver call waits on a share its own request holds. A call that opens a driver tree has only native frames above
+it, which hold no executor and no slot, and their earlier children have answered: a native frame runs one context call
+at a time, and no child starts after its answer is decided (section 2). The only place of its key that its own request
+can hold while it waits is a late grandchild's, which waits on nothing in the request and ends at its own end. A call
+below an uploaded frame is nested and never waits on its key's share (scheduler.ts:433-441), so a native frame between
+an uploaded parent and an uploaded grandchild never leaves the grandchild waiting on the place its own ancestor holds.
 
 Cost: an uploaded child of a native root waits on its key's share as a root call does, up to one run (the wall limit,
 at most 30 s) while the key's other trees hold the share, and the wait is time from the native frame's deadline. A
-native root that composes several uploaded children may wait before each. A native root that can compose pays the
-tenant digest even when its handler composes nothing; the digest is memoized per caller key, as for a driver root.
+native root that composes several uploaded children may wait before each, and each child is a tree of its own to the
+scheduler and to the front, admitted and counted as a driver root is. A native root that can compose pays the tenant
+digest even when its handler composes nothing; the digest is memoized per caller key, as for a driver root.
 
 restact-js meets rule 3 by giving each invocation its own fixed compute cap in place of one compute budget for the tree
 (P l.1459-1469, ADR 0010 section 3). That option asks the server to run the tree's invocations one at a time, so that a
@@ -930,13 +953,16 @@ withholds it, and so does a native action that ran, so a retry on the hint repea
 an action. A native function that writes to the host's state breaks the draft's purity rule (P l.787-792), and a retry
 on its hint can repeat that write. That is a host bug, and item 3 of section 12 is the rule the docs give against it.
 
-No verb, object value or request chooses a tree's token, tenant or `nested` mark. A native root mints the token, the
-tenant comes from the root's verified principal, and the mark from whether an uploaded frame sits above the call; none
-is read from input, output, an object value or compose arguments. An uploaded verb that a native verb composes is
-counted and ordered under its root caller's key on the pool, and takes that caller's slots on workerd, so composing
-through native verbs gains a caller no place past its share and spends no slot of the anonymous bucket. The mark
-decides only when a driver call may start, never what it may do. A native frame computes no identity view, so a handler
-never holds a pairwise subject; an uploaded frame below it computes its own view, as under an uploaded parent.
+No verb, object value or request chooses a tree's token, tenant or `nested` mark. A driver tree's token is the call
+id `executors.begin` gives the uploaded frame that opens it, the tenant comes from the root's verified principal, and
+the mark from whether an uploaded frame sits above the call; none is read from input, output, an object value or
+compose arguments. No token opens two driver trees, so an uploaded child that ends while its own child's call is still
+in the core cannot hand that call to a later sibling's tree: the workerd front refuses it, and on the pool it counts
+against the caller's key as a tree of its own (section 7). An uploaded verb that a native verb composes is counted and
+ordered under its root caller's key on the pool, and takes that caller's slots on workerd, so composing through native
+verbs gains a caller no place past its share and spends no slot of the anonymous bucket. The mark decides only when a
+driver call may start, never what it may do. A native frame computes no identity view, so a handler never holds a
+pairwise subject; an uploaded frame below it computes its own view, as under an uploaded parent.
 
 Under strict binding a native verb's anchor cannot be deleted, so no caller removes a native verb through the cascade
 (section 11).
@@ -961,8 +987,8 @@ Bun with the pool or in process, and workerd, the Dynamic Workers driver include
   `504` (ADR 0019).
 - The caller tree of section 7 reaches a driver only where composition is advertised: the Node pool's scheduler, and
   the workerd front once it advertises composition (ADR 0026), where a depth-derived `nested` would refuse every
-  uploaded child of a native root. In process and on the pool on Deno and Bun no child runs, so a native root mints no
-  tree and computes no tenant digest there.
+  uploaded child of a native root. In process and on the pool on Deno and Bun no child runs, so a native root computes
+  no tenant digest there.
 
 The Hono and Express adapters wrap a `Core` (packages/hono/src/index.ts:7, packages/express/src/index.ts:19) and do not
 change. No dependency is added. The runtime smoke (packages/core/test/smoke/checks.ts) gains a native verb, so Deno, Bun
@@ -1098,12 +1124,23 @@ and workerd run one.
   would be nested in a tree no driver counts: the scheduler would never hold it to its key's cap, and the workerd front
   refuses it `unavailable`. It lost to marking a driver call nested only below an uploaded frame. Cost: the first
   uploaded child below native frames waits on its key's share.
-- A fresh token for each uploaded child that opens the tree below native frames, the child's own call id, so the
-  workerd front never sees one token open two trees. ADR 0023's amendment mints one token per root call (ruling 33), and
-  the front's rule that a root never takes a live token already holds, since a native frame's children run one at a
-  time. It lost to one token per native root.
-- The native root beginning an executor to take its call id as the token. An executor event would name a frame that
-  makes no driver call. It lost to a token in the same form with no executor.
+- One token per native root, minted with `crypto.randomUUID()` and shared by each uploaded child that opens a driver
+  tree in turn. A token would then open a tree more than once, and the workerd front, which keeps no memory of settled
+  tokens, would take a late grandchild of an ended child into the next child's tree (section 7): two uploaded
+  invocations of one tree would run at once, for as long as the grandchild has left, against P2 l.1494-1497. On the
+  pool the late grandchild's hold on the token would let the next child pass its key's share (scheduler.ts:435-441).
+  It lost to a token per driver tree, the call id of the uploaded frame that opens it.
+- The native root beginning an executor to take its call id as that one token. It has the same flaw, and an executor
+  event would name a frame that makes no driver call. It lost.
+- A fresh token for every uploaded child of a native frame, below an uploaded frame too. Marked nested, the child's
+  token names no live tree, and the workerd front refuses it `unavailable`. Unmarked, it waits on its key's share while
+  its uploaded ancestor holds a place of that share, which at a share of 1 lasts until the deadline. It lost to a new
+  token only where no uploaded frame sits above the call.
+- One token per native root, with an uploaded child's answer to a native frame held until the child's running compose
+  call has settled, so that no late grandchild is left when the next child opens the tree. The front's refusal would
+  then rest on the core holding every such answer on every path, and an uploaded frame would answer a native parent by
+  a rule it does not follow for an uploaded one. It lost to a token per driver tree, which keeps the front's rule that
+  a token opens one tree as written.
 - The tenant digest at the first `ctx.compose` call, so a native root that never composes pays nothing. The digest
   would await inside the frame's time, after its deadline was measured, and a failed digest would become a refusal the
   handler could catch and answer past. It lost to the digest before the deadline, only at a root that can run a child.
@@ -1123,15 +1160,21 @@ and workerd run one.
 - ADR 0009's single invocation path gains a branch at the driver call. ADR 0010's compose import serves a native parent
   and carries a handler's retry hint, and its `Place` carries the tree's write count. ADR 0021's resolution reads a
   second source, and ADR 0027's cascade refuses at a native anchor. Each gets an amendment line (section "Slices").
-- ADR 0023, ADR 0029 and ADR 0036 get these amendment lines, which docs-keeper adds under each record's status (section
-  "Slices"):
+- ADR 0023, ADR 0026, ADR 0029 and ADR 0036 get these amendment lines, which docs-keeper adds under each record's
+  status (section "Slices"):
   - ADR 0023: "Amended by ADR 0040 (2026-12-05): section 5. A native function's `503` `unavailable`, raised through
     `ctx.unavailable`, is not a 'nothing ran' answer and still carries the handler's `Retry-After`, at the root and when
     a parent passes it up, while no write has started in the tree; its detail ends with `NOTHING_WRITTEN`. Ruling 31's
     `retryAfterMs` is no longer the only source of the seconds. A native action's `503` carries none. Amendment,
-    2026-12-04: a native root that can compose mints the tree's token and tenant with no executor, and a driver call is
-    `nested` only below an uploaded frame of its tree, so the first driver call below native frames opens the tree
-    (ADR 0040 section 7)."
+    2026-12-04: the core mints a token once per driver tree, not once per root call. A driver root opens one, and so
+    does an uploaded frame whose ancestors are all native verbs, with its own call id as token and the root's tenant;
+    one request can open several in turn, and no token opens two. A native root that can compose derives the tenant
+    and mints no token, and a driver call is `nested` only below an uploaded frame of its tree (ADR 0040 section 7)."
+  - ADR 0026: "Amended by ADR 0040 (2026-12-05): section 3. A root frame on the front is the call that opens a driver
+    tree, which below native verbs is not the request's root: an uploaded frame whose ancestors are all native verbs
+    opens a tree with its own call id as token and the request root's tenant, so a native verb that composes uploaded
+    verbs in turn opens one tree per child. No token opens two trees, so a nested frame whose token names no live tree
+    is still a late frame of an ended tree, answered `unavailable` (ADR 0040 section 7)."
   - ADR 0029: "Amended by ADR 0040 (2026-12-05): sections 3 and 5. A native verb's `maxConcurrent` check follows the
     claim, immediately before the handler is called; its `503` runs nothing and releases the claim by section 4. A
     native verb's handler can run past its frame's end and past the lease, so 'no frame of the request runs past it'
@@ -1388,19 +1431,42 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
   `ctx.compose` rejection: `Retry-After: 7`. Each fails if a child's answer drops the hint.
 - On a stub driver that records each call's `tree`, signed in as `alice` on a server with authentication: a native
   root with an edge composes an uploaded function, whose call carries `{ token, tenant, nested: false }`. The token
-  passes the runner's tree parser, the tenant equals `tenantOf(true, "alice")`, and a second request carries another
-  token. The anonymous principal gives the tenant `anon`; a core with no principal provider gives a token and no
-  tenant.
-- A native root that composes two uploaded functions in sequence: both calls carry the root's one token and
-  `nested: false`, and the second starts after the first has settled.
-- A native root, a native child and an uploaded grandchild: the grandchild's call carries the root's token and tenant
-  and `nested: false`. An uploaded root, a native child and an uploaded grandchild: the grandchild's call carries the
-  root's tree, whose token is the root's call id, with `nested: true`.
+  passes the runner's tree parser and equals the call's `correlationId`, the child's own call id; the tenant equals
+  `tenantOf(true, "alice")`, and a second request carries another token. The anonymous principal gives the tenant
+  `anon`; a core with no principal provider gives a token and no tenant.
+- A native root that composes two uploaded functions in sequence: each call carries its own `correlationId` as token,
+  the two tokens differ, both carry the root's tenant and `nested: false`, and the second starts after the first has
+  settled. It fails if the second call reuses the first one's token.
+- A native root, a native child and an uploaded grandchild: the grandchild's call carries its own `correlationId` as
+  token, the root's tenant and `nested: false`. An uploaded root, a native child and an uploaded grandchild: the
+  grandchild's call carries the root's tree, whose token is the root's call id, with `nested: true`. A native root,
+  an uploaded child and an uploaded grandchild: the grandchild's call carries the child's token with `nested: true`.
 - A native root whose tenant digest fails, through a `crypto.subtle.digest` that rejects and a subject new to the memo:
   with an edge, `500` `internal`, its handler is not called, and the cap check passes afterwards. With no `calls`,
   and on a stub driver that reports `composes: false`, the handler runs and answers `200`.
 - On a stub driver that applies the workerd front's tree rule (front.ts:421-427): a native root that composes two
   uploaded functions in sequence gets both children's bytes, and each child is admitted under the root caller's tenant.
+  The stub also remembers every token that opened a tree and fails the test if one opens a second.
+- A late grandchild, on the same stub, which records each call's `tree`: a native root composes uploaded C1 and then,
+  once C1 has answered, uploaded C2. The stub starts C1's compose call to uploaded GC1 without awaiting it and answers
+  C1 `unavailable` at once, as a lost session does; a store wrapper holds GC1's record read on a gate that the test
+  opens once C2's call has reached the stub. GC1's call carries C1's token with `nested: true`, and C2's carries
+  another token. The stub holds C2 open until GC1 is answered, answers GC1 `unavailable` with nothing run, and C2's
+  bytes reach the root. It fails if C2 reuses C1's token, since GC1 would then join C2's live tree.
+- The same late grandchild on the Node pool, at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
+  `wallMs: 300` on every verb: a driver wrapper answers C1 `unavailable` as above, giving GC1 a `remainingMs` of 2,000,
+  passes every other call to the pool, and passes C2's on only once GC1's has reached the pool. GC1 spins until its
+  wall ends it, holding an executor under C1's token. C2, a function that returns at once, settles only after GC1 has:
+  its token is not GC1's, so it waits for the key's one place. It fails if C2 settles first, as it would if it carried
+  C1's token. Safety: two pool calls, the pool's wall ends the spin, and the test has a 10 s timeout.
+- No self-deadlock on the Node pool at `size: 2` and `maxRunningPerKey: 1` with a principal provider and
+  `wallMs: 300` on every verb: an uploaded root that composes a native function that composes an uploaded function
+  answers `200`, its grandchild nested in the root's tree and never waiting on the place the root holds; a native root
+  that composes two uploaded functions in sequence answers `200`. Safety: four pool calls in all, each ends by its
+  wall at the latest, and the test has a 10 s timeout.
+- The late grandchild on the workerd driver, written now and skipped until ADR 0026's gate opens (`GATE_OPEN` is
+  `false`): C1's session is lost while GC1's record read is held, the front answers GC1 `unavailable` with nothing run,
+  and C2's bytes reach the root.
 - On the Node pool at `size: 2` with a principal provider, admission on and `wallMs: 300` on every verb: caller A
   starts two native roots at once, each composing an uploaded function that spins until its wall ends it, and caller B
   then calls a plain uploaded function. B's call starts while one of A's children runs, and A's second child starts
@@ -1460,15 +1526,16 @@ starts with test-engineer writing its tests above, failing.
 2. Composition, discovery and MCP, writes at a native key, shadowing and the strict cascade: sections 7 to 11, a
    handler's `503` passed up through a composed call (section 6), and a child frame's `504` held until its running
    `ctx.compose` call settles (section 7), and the own chain and caller tree of a native frame's children (section 7).
-   Files: `packages/core/src/invoke.ts` (`composeImport` for a native parent, the caller tree a native root mints, the
-   `nested` mark on `Place`, and the hint a child's answer carries to its parent's record),
-   `packages/core/src/callTree.ts` (`optionOf` reading the place's mark), the comment at
-   `packages/runner/src/workerd/front.ts:422-423` (a token can open a tree more than once, never twice at a time),
+   Files: `packages/core/src/invoke.ts` (`composeImport` for a native parent, the tenant a native root derives, the
+   driver tree an uploaded frame with only native frames above it opens with its own call id, the `nested` mark on
+   `Place`, and the hint a child's answer carries to its parent's record), `packages/core/src/callTree.ts`
+   (`optionOf` reading the place's mark), the comment at `packages/runner/src/workerd/front.ts:422-423` (a frame is
+   nested only below an uploaded frame of its driver tree, and no token opens two trees),
    `packages/core/src/native.ts`, `packages/core/src/verbs.ts`
    (`verbEntries`, `read`, `modules`, `verbPath`, `register`, the `calls` kind lookup at verbs.ts:1219-1220),
    `packages/core/src/verbList.ts` (native headers merged into a listing), `packages/core/src/objects.ts`
    (`anchoredVerbs`), and the "Native verbs" section of `packages/core/README.md` (section 12, and the server-provided
    verbs and limits that section "Server-provided verbs in the draft" lists). Tests: the slice 2 lists.
 
-Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0027, 0029 and 0036, those in
-0023, 0029 and 0036 as section "Consequences" words them.
+Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0026, 0027, 0029 and 0036, those
+in 0023, 0026, 0029 and 0036 as section "Consequences" words them.

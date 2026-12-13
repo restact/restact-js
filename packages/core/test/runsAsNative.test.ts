@@ -128,7 +128,9 @@ describe("a native verb composing an uploaded child below a switch", () => {
       }
       return enc(JSON.stringify({ codes: ["ok"] }));
     };
-    const r = fRig({ nativeVerbs: [act("a/n:f", h as never, { calls: [{ route: "a/c:w", kind: "action" }] })] });
+    const r = fRig({
+      nativeVerbs: [act("a/n:f", h as never, { calls: [{ route: "a/c:w", kind: "action" }] })],
+    });
     await seed(r.inner, "/a/c", { owner: "alice", policy: OPEN, members: {} });
     await verbAt(r, "a/c:w", [["set", "m", "bob ran"]], { owner: "alice", codeBy: "bob" });
     const decl = { callGraph: [{ verb: "a/n:f", kind: "action" }] };

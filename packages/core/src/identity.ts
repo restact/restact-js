@@ -140,7 +140,8 @@ export type IdentityView = Readonly<{
   claims: ReadonlyMap<string, string>;
 }>;
 
-// Per tree, by verb owner (null has its own entry): each frame of one owner reuses one computation.
+// Per tree, by the pair of principal subject and verb owner (null owner has its own entry): a tree whose frames run as
+// different principals never reads one principal's identifier for another.
 export type PairwiseCache = Map<string, Promise<string>>;
 
 // The view for a frame whose verb has `owner`, computed before the runner call because the in-process runner needs
@@ -159,7 +160,8 @@ export async function frameView(
       if (!id.key) throw new TypeError("no pairwise key");
       // Checked before it becomes a cache key, or ["alice"] and "alice" would share one entry.
       if (owner !== null && typeof owner !== "string") throw new TypeError("owner is not text");
-      const k = owner === null ? "n" : `s${owner}`;
+      // Length-prefixed, so no two pairs join to one key.
+      const k = `${p.sub.length}:${p.sub}${owner === null ? "n" : `s${owner}`}`;
       let pending = cache.get(k);
       if (!pending) {
         pending = id.key.then((key) => pairwiseSubject(key, owner, p.sub as string));

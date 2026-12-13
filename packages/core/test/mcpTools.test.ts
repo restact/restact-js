@@ -7,6 +7,8 @@ import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.
 import { putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY, outOk } from "./helpers.ts";
 import { put, putFn, putRaw } from "./invoke.helpers.ts";
+import { fRig, members, OWNER_WRITE, verbAt } from "./runsAsFrame.helpers.ts";
+import { HDR, scopeOf } from "./writeScope.helpers.ts";
 
 const MCP = `${BASE}/mcp`;
 const PUBLIC = { read: ["public"] };
@@ -666,5 +668,60 @@ describe("mcp tools: the request deadline (#240)", () => {
       "verbs.list",
       rpc(r, "tools/call", { name: "list_verbs", arguments: {} }),
     );
+  });
+});
+
+describe("mcp tools: invoke_verb of a verb that runs as its owner (ADR 0038 section 11)", () => {
+  it("switches as an HTTP call does: bob's call writes what only alice may write", async () => {
+    const r = fRig({ mcp: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await verbAt(r, "a/b:v", [["set", "n", "x"]], { runs: true });
+    const out = await tool(r, "invoke_verb", { route: "a/b:v" }, "bob");
+    assert.equal(r.calls.length, 1, "the verb ran (the intercept fired)");
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    assert.equal((await members(r))?.n, "x");
+  });
+  it("control: without the opt-in the same call is refused bob's write", async () => {
+    const r = fRig({ mcp: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await verbAt(r, "a/b:v", [["set", "n", "x"]]);
+    await tool(r, "invoke_verb", { route: "a/b:v" }, "bob");
+    assert.equal(r.calls.length, 1);
+    assert.deepEqual(await members(r), {});
+  });
+});
+
+describe("mcp tools: invoke_verb of an owner-run verb under a write scope (ADR 0038 section 7)", () => {
+  const scope = { [HDR]: scopeOf("a/b") };
+  const world = async () => {
+    const r = fRig({ mcp: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await verbAt(r, "a/b:v", [["set", "n", "x"]], { runs: true });
+    return r;
+  };
+  it("bob's scoped call is the tool error 403 with the fixed detail, and nothing ran", async () => {
+    const r = await world();
+    const out = await tool(r, "invoke_verb", { route: "a/b:v" }, "bob", scope);
+    const p = problemOf(out);
+    assert.equal(p.status, 403);
+    assert.equal(p.restact_code, "forbidden");
+    assert.equal(
+      p.detail,
+      "this verb runs as another principal, outside the request's write scope",
+    );
+    assert.equal(r.calls.length, 0, "the verb did not run");
+    assert.deepEqual(await members(r), {});
+  });
+  it("control: the same call without the scope runs", async () => {
+    const r = await world();
+    const out = await tool(r, "invoke_verb", { route: "a/b:v" }, "bob");
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    assert.equal(r.calls.length, 1, "the verb ran (the intercept fired)");
+  });
+  it("the scoping caller's own call runs", async () => {
+    const r = await world();
+    const out = await tool(r, "invoke_verb", { route: "a/b:v" }, "alice", scope);
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    assert.equal(r.calls.length, 1);
   });
 });

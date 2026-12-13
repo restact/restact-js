@@ -26,6 +26,28 @@ export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries
 export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
 export const TOO_LARGE = "the call is larger than the server will hold for one call";
 
+// ADR 0038: the fixed details of runs-as-owner's refusals; none repeats a value from a caller or a record.
+export const RUNS_AS_HELD = "the stored verb needs runs-as-owner, which this server does not run";
+export const RUNS_AS_VALUE = "parameter runs_as must be owner or caller";
+export const RUNS_AS_ANON = "an anonymous deployer has no authority to lend";
+export const RUNS_AS_OWNER_ONLY = "this verb runs as its owner; only its owner may replace it";
+export const RUNS_AS_CLEARS_GATE =
+  "state runs_as when clearing verify on a verb that runs as its owner";
+export const DELEGATED_CODE =
+  "a delegated credential may not replace the code of a verb that runs as its owner";
+export const DELEGATED_POLICY =
+  "a delegated credential may not change the policy of a verb that runs as its owner";
+// ADR 0038 section 6: a composed child below a switch runs only code its owner wrote with full authority.
+export const LENT_CHILD_NOT_OWNER =
+  "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
+export const LENT_CHILD_DELEGATED =
+  "a composed verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this";
+// ADR 0038 section 7: fixed, so a refusal says nothing about the owner or the write targets.
+export const OWNER_RUN_OUTSIDE_SCOPE =
+  "this verb runs as another principal, outside the request's write scope";
+export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
+export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
+export const RUNS_AS_TOKEN = "runs-as-owner";
 // ADR 0040: fixed causes for native verbs; a host's own error text never reaches a client.
 export const NATIVE_UNAVAILABLE = "a service the verb depends on is unavailable";
 export const NOTHING_WRITTEN = "nothing was written, so the request can be retried";

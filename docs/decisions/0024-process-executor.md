@@ -8,9 +8,9 @@ that would let busybox stay left to issue #435, for slice 8. The growers' stop a
 section 6 amended by Nathan, 2026-12-04, issue #247. The stack limit and the `proof-memory-start` refusal ruled by
 Nathan, 2026-12-04, issue #247 (sections 2 and 6). The bubblewrap preset's status stream (`--json-status-fd`), its
 tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #247 (sections 7 and 8, and the
-Proposals). The limit shell reads `overflowuid` with `cat`, amended 2026-12-13, issue #578 (sections 2 and 7): dash and
-busybox read a sysctl one byte at a time, so `read` fails on it, and a launcher without `cat` fails closed
-(`dev-null-owner`).
+Proposals). The limit shell reads `overflowuid` with `cat`, amended 2026-12-13 for issue #578 and open to Nathan's
+ruling (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so `read` gets only its first
+digit, and a launcher without `cat` fails closed (`dev-null-owner`).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -356,10 +356,10 @@ name Node and the package inside it, by default the host's real paths, absolute,
 `..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
 
 It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`,
-`cat`, `readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything inside gone
-within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command inside has
-ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and `end`), and say
-that it needs `trustedLauncher`.
+`cat`, `readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything
+inside gone within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command
+inside has ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and
+`end`), and say that it needs `trustedLauncher`.
 
 ### 8. The end
 

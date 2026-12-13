@@ -4,7 +4,7 @@
 // and one that does not run as it still is. The rule these tests guard: the shell's uid is compared with the whole overflow
 // uid, and a comparison that cannot be made refuses.
 //
-// 6a.L28 W1: one bubblewrap sandbox per case (at most 10 in all, one after another), each holding the limit shell and at
+// 6a.L28 W1: one bubblewrap sandbox per case (8 in all, one after another), each holding the limit shell and at
 // most one short-lived utility (cat or readlink), under 16 MiB; timeout 10 s each, in a process group that is killed at the
 // end. One more process, `bash --posix -c cat`, runs once without a sandbox. Files only in a directory this file makes under
 // the OS temp directory.
@@ -12,7 +12,7 @@
 // Gate: RESTACT_BWRAP=1 (the ci and test-node24 jobs of CI set it), as the other tests that start the real bubblewrap. With
 // it set, a missing bubblewrap, dash or busybox FAILS rather than skips (a missing tool is a broken image, not a reason to
 // pass), and so does a refused user namespace. The busybox case only checks that the refusal list is accurate: reach mode
-// always refuses busybox (limit-shell), and that is the only refusal it may add. The shells are named, so a missing one is
+// always refuses busybox (limit-shell). The shells are named, so a missing one is
 // seen.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { BWRAP } from "../src/process/bubblewrap.ts";
 import { type ShellInput, shellArgs } from "../src/process/shell.ts";
@@ -231,7 +231,7 @@ for (const sh of SHELLS.filter((s) => s.label !== "busybox sh")) {
     const dud = join(scratch, "cat-dud");
     writeFileSync(dud, "", { mode: 0o644 });
     const cat = realpathSync("/usr/bin/cat");
-    assert.notEqual(cat.slice(-7), "busybox", "the test needs a cat that is a file of its own");
+    assert.equal(basename(cat), "cat", "the test needs a cat that is a file of its own");
     const r = await reach(sh, { uid: "65534", extra: ["--bind", dud, cat] });
     assertShellRan(r);
     assert.ok(

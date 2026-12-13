@@ -167,6 +167,8 @@ export function rig(
     nativeVerbs?: unknown;
     // ADR 0025: the operator's ceiling on object and compose grants.
     grants?: unknown;
+    // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
+    accessors?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -232,6 +234,9 @@ export function rig(
       ? {}
       : { nativeVerbs: over.nativeVerbs }) as Partial<CoreOptions>),
     ...((over.grants === undefined ? {} : { grants: over.grants }) as Partial<CoreOptions>),
+    ...((over.accessors === undefined
+      ? {}
+      : { accessors: over.accessors }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),

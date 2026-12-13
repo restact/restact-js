@@ -1,4 +1,5 @@
 import type { AdmissionOptions } from "./admit.ts";
+import type { DriverTree } from "./callTree.ts";
 import type { ExecutorContext } from "./executors.ts";
 
 export type { ExecutorContext };
@@ -321,7 +322,13 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+    opts: {
+      recompile: boolean;
+      signal?: AbortSignal;
+      correlationId?: string;
+      // Who the call is for, so a runner can share its places between callers.
+      tree?: DriverTree;
+    },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -346,6 +353,7 @@ export type WasmVerbDriver = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
+      tree?: DriverTree;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -356,6 +364,13 @@ export type VerbRunner = {
   // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
+  // True when `preempts` holds but the deadline cannot end a wasm loop: the core then holds a frame's fuel to the
+  // verb's own wall, as for a runner that cannot preempt (ADR 0015 section 5).
+  readonly fuelClamp?: boolean;
+  // Why a driver holds back `preempts`; the refusal appends it (ADR 0019).
+  readonly preemptsReason?: string;
+  // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
+  readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
   // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since
@@ -365,7 +380,7 @@ export type VerbRunner = {
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: DriverTree },
   ): Promise<{ ok: true } | { ok: false; error: DriverError }>;
   invoke(
     source: string,
@@ -383,6 +398,7 @@ export type VerbRunner = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
+      tree?: DriverTree;
     },
   ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
 };
@@ -487,6 +503,10 @@ export type CoreOptions<H = unknown> = {
   // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
   // 65536 entries and 256 MiB in total.
   idempotency?: IdempotencyOptions;
+  // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
+  // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
+  // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.
+  accessors?: boolean | { implicitBinding: "allow" };
   // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
   // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
   // default); deliveriesPerDay a safe integer from 1 (default 65536).

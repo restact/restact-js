@@ -256,7 +256,9 @@ describe("a call refused before its handler is called takes no place (maxConcurr
   it("an Idempotency-Key that the ledger answers in-flight is 409", async () => {
     const m = modal();
     const ledger = recordingLedger({ claim: () => ({ state: "in-flight" }) });
-    const r = nrig([act("k:v", m.handler, { maxConcurrent: 1 })], { idempotency: { ledger: ledger.ledger } });
+    const r = nrig([act("k:v", m.handler, { maxConcurrent: 1 })], {
+      idempotency: { ledger: ledger.ledger },
+    });
     const res = await post(r, "k:v", { body: "hang", headers: { "idempotency-key": "busy-1" } });
     await verbProblem(res, 409, "conflict", ":v");
     assert.equal(ledger.claims.length, 1, "the ledger was asked: the interception fired");
@@ -269,7 +271,9 @@ describe("the cap and the Idempotency-Key claim (ADR 0040 section 5)", () => {
   it("a refusal at the cap releases the claim before it is answered; the key is claimed afresh, and runs once a place is free", async () => {
     const m = modal();
     const ledger = recordingLedger();
-    const r = nrig([act("k:v", m.handler, { maxConcurrent: 1 })], { idempotency: { ledger: ledger.ledger } });
+    const r = nrig([act("k:v", m.handler, { maxConcurrent: 1 })], {
+      idempotency: { ledger: ledger.ledger },
+    });
     const key = { "idempotency-key": "cap-1" };
     const holder = post(r, "k:v", { body: "hang" });
     await until(() => m.entered === 1, "the place is taken");

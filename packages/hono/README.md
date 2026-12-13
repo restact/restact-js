@@ -33,7 +33,7 @@ cannot preempt a verb, so the core needs `trustedVerbs: true`. The option assert
 operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
 clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
 a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
-limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver is
+limit ends a compile or an escaped verb. Untrusted verbs belong on the pool (`createPool`); a hosted Cloudflare driver is
 exported as `@restact/runner/workerd`; it reports `preempts: false` until the hosted contract job passes, so a Worker
 still sets `trustedVerbs: true`
 (ADR 0026, #314; see the [runner README](../runner/README.md#hosted-cloudflare)). See
@@ -130,11 +130,14 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 ## Conformance run
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
-`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` and `OPT/WEBHOOK-`
-checks (HTTP Verbs, the MCP facet and webhook verification) and `OBJ/READ-TIER-GET` against a core with `httpVerbs` and `webhooks` on. It exits 0 only when both runs match their
-expected-red lists in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass
-count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `EXPECTED_SKIPS` or `HTTPV_SKIPS`, or a
-harness fault each fail it. Design:
+`restact-conformance` against it in three passes: `--profile core`; the full profile narrowed to the `OPT/HTTPV-` and
+`OPT/WEBHOOK-` checks (HTTP Verbs, the MCP facet and webhook verification) and `OBJ/READ-TIER-GET`, against a core with
+`httpVerbs` and `webhooks` on; and the full profile narrowed to the accessor checks (`OPT/ACCESSOR-`,
+`OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`), against a core with `accessors: { implicitBinding: "allow" }`
+([ADR 0039](../../docs/decisions/0039-active-properties.md)). It exits 0 only when every run matches its expected-red
+list in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other
+than `EXPECTED_PASSES`, `HTTPV_PASSES` or `ACCESSOR_PASSES`, a skip count other than `EXPECTED_SKIPS`, `HTTPV_SKIPS` or
+`ACCESSOR_SKIPS`, or a harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
 The harness runs the core with `objectBinding: "strict"`, the default under authentication. The runner creates the objects its deploying checks hang from, and the harness creates the ones its own port deploys need.
@@ -160,7 +163,7 @@ RESTACT_CONFORMANCE_TAG=nightly-20261205
 RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
 RESTACT_CONFORMANCE_SHA256=b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
 fx="$(mktemp -d)" && (cd "$fx" \
-  && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
+  && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)

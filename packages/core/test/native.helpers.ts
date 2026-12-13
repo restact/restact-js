@@ -206,7 +206,8 @@ export async function capCheck(
 ) {
   const before = m.entered;
   const g = m.regate();
-  const as = (i: number) => (distinctCallers ? { as: JSON.stringify({ sub: `cap-caller-${i}` }) } : {});
+  const as = (i: number) =>
+    distinctCallers ? { as: JSON.stringify({ sub: `cap-caller-${i}` }) } : {};
   const held = Array.from({ length: max }, (_, i) => post(r, route, { body: "hang", ...as(i) }));
   await until(() => m.entered === before + max, `${max} handlers called`);
   const refused = await post(r, route, { body: "ok", ...as(max) });

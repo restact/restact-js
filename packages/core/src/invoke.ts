@@ -1,3 +1,4 @@
+import type { AccessorName } from "./accessors.ts";
 import {
   type Cell,
   chargedRead,
@@ -9,6 +10,7 @@ import {
   type Slot,
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
+import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -30,7 +32,7 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
+import { ACCESSOR_KIND, bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
@@ -98,7 +100,7 @@ export function wasmLimits(
   const wall = num(stored.maxDurationSeconds);
   const ownMs = wall === undefined ? DEFAULT_WALL_MS : Math.min(wall * 1000, MAX_WALL_MS);
   let fuel = Math.min(num(stored.maxComputeUnits) ?? MAX_FUEL, MAX_FUEL);
-  if (ctx.runner.preempts !== true) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
+  if (ctx.fuelClamped !== false) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
   // A stored value can come from another writer: the header takes an integer in its range, so clamp to it.
   const memoryBytes = Math.floor(
     Math.max(
@@ -140,7 +142,8 @@ export function outputHeaders(contentType: string): Record<string, string> {
 const treeTimeout = (ctx: VerbsCtx) =>
   ctx.dl.expired() ? requestTimeout() : problem(504, "timeout");
 
-type Route = { pattern: string; name: string };
+// `head` is a definition the caller already resolved by header, so the frame does not read the index again.
+type Route = { pattern: string; name: string; head?: VerbHeader };
 type Ran = {
   rec: VerbRecord;
   output: Uint8Array;
@@ -149,12 +152,12 @@ type Ran = {
 };
 type Done = Ran | Response;
 
-export async function resolve(
+// The definition that answers a route, by header alone: one indexed read, no record fetch.
+export async function resolveHead(
   ctx: VerbsCtx,
   pattern: string,
   name: string,
-): Promise<VerbRecord | undefined | Response> {
-  let best: VerbHeader | undefined;
+): Promise<VerbHeader | undefined | Response> {
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
@@ -162,7 +165,7 @@ export async function resolve(
     const native = ctx.native;
     // A native verb joins the same walk (ADR 0040 section 3). The store is read even where one matches, since a deeper
     // definition wins over it; a stored header at a native key is never resolved.
-    best = bestHead(
+    return bestHead(
       native
         ? [...stored.filter((h) => !native.has(h.pattern, h.name)), ...native.named(name)]
         : stored,
@@ -172,7 +175,16 @@ export async function resolve(
   } catch {
     return unavailable(ctx.dl);
   }
-  if (!best) return undefined;
+}
+
+export async function resolve(
+  ctx: VerbsCtx,
+  pattern: string,
+  name: string,
+  head?: VerbHeader,
+): Promise<VerbRecord | undefined | Response> {
+  const best = head ?? (await resolveHead(ctx, pattern, name));
+  if (best instanceof Response || !best) return best;
   // The registry's own frozen record: no stored field marks a native verb, so no store record reaches a handler.
   if (ctx.native?.entryOf(best)) return best as VerbRecord;
   try {
@@ -197,6 +209,8 @@ type Place = {
   writes: { n: number };
   // The tree's admission, absent when the host turned it off (ADR 0036).
   cell?: Cell;
+  // The root's caller tree, which every frame's driver call carries (set once the root's call id is minted).
+  tree?: DriverTree;
 };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
@@ -243,7 +257,10 @@ function composeImport(
   const check = (target: unknown) => {
     if (eff.withheld.compose) throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
-    const t = typeof target === "string" ? concreteRoute(target, ctx.maxPathBytes) : undefined;
+    const t =
+      typeof target === "string"
+        ? concreteRoute(target, ctx.maxPathBytes, ctx.accessors)
+        : undefined;
     const key = t && routeKey(t);
     const kind = key && edgesOf().get(key);
     if (!t || !key || !kind) {
@@ -299,6 +316,7 @@ function composeImport(
           own: at.own,
           writes: at.writes,
           ...(at.cell ? { cell: at.cell } : {}),
+          ...(at.tree ? { tree: at.tree } : {}),
         },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
@@ -516,7 +534,7 @@ async function frameBody(
 ): Promise<Done> {
   // The caller until a verified delivery is accepted; then the anonymous principal (step 9).
   let p = caller;
-  const rec = await resolve(ctx, route.pattern, route.name);
+  const rec = await resolve(ctx, route.pattern, route.name, route.head);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
   // Set only for a record the registry built (section 3); an uploaded verb takes none of the native branches.
@@ -778,6 +796,17 @@ async function frameBody(
   }
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
+  // A root's tenant, before the deadline is measured: its digest may await, and the deadline must be the last thing taken.
+  // A failed digest is held until the try below, where it ends as host-error like any other driver-side fault.
+  let tenant: string | undefined;
+  let tenantFailed = false;
+  if (!o.at) {
+    try {
+      tenant = await tenantOf(ctx.keyed, p.sub);
+    } catch {
+      tenantFailed = true;
+    }
+  }
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = Math.min(own, until - performance.now());
   if (deadlineMs <= 0) return treeTimeout(ctx);
@@ -892,16 +921,9 @@ async function frameBody(
         },
       }
     : {};
-  const compose = composeImport(
-    ctx,
-    rec,
-    eff,
-    record,
-    { ...at, own: ownChain },
-    p,
-    sink,
-    objects.stop,
-  );
+  // Its tree is filled in once the root's call id exists; the compose import reads it when a call is made.
+  const place: Place = { ...at, own: ownChain };
+  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
     ...(eff.compose === "none" ? {} : { compose }),
@@ -910,12 +932,17 @@ async function frameBody(
     ...fr.imports,
   };
   try {
+    if (tenantFailed) throw new Error("tenant digest failed");
     exec = ctx.executors.begin({
       route: frame.route,
       depth: at.depth,
       owner: rec.owner,
       caller: p.sub,
     });
+    // A root's token is its own call id; a webhook run is anonymous once verified, so its tenant is the anonymous
+    // bucket (admission still charges the owner's webhook account).
+    if (!place.tree) place.tree = treeOf(exec.id, tenant);
+    const tree = optionOf(place.tree, at.depth);
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
         { ...ctx, wasm },
@@ -923,6 +950,7 @@ async function frameBody(
         until,
         o.at === undefined,
         slot,
+        tree,
       );
       if (built instanceof Response) {
         if (ranOrNot.has(built)) st.done = true;
@@ -952,6 +980,7 @@ async function frameBody(
           deadlineMs: left,
           signal: ctx.dl.signal,
           correlationId: exec.id,
+          ...tree,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
@@ -972,6 +1001,7 @@ async function frameBody(
         deadlineMs,
         signal: ctx.dl.signal,
         correlationId: exec.id,
+        ...tree,
         ...(fr.isHttp ? { http: true } : {}),
         ...(heapBytes === undefined ? {} : { heapBytes }),
         imports,
@@ -1233,13 +1263,16 @@ function queryInput(url: URL): Uint8Array | Response {
 }
 
 // Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676).
+// `accessor` is set when a bare object path dispatched here (ADR 0039): the method rule is the accessor's, and the
+// request is no delivery and takes no idempotency key.
 export async function serveInvoke(
   ctx: VerbsCtx,
   req: Request,
   p: Principal,
   route: Route,
+  accessor?: AccessorName,
 ): Promise<Response> {
-  const res = await answer(ctx, req, p, route);
+  const res = await answer(ctx, req, p, route, accessor);
   if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
     return res;
   const out = new Response(res.body, res);
@@ -1248,11 +1281,17 @@ export async function serveInvoke(
   return out;
 }
 
-async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): Promise<Response> {
+async function answer(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  route: Route,
+  accessor?: AccessorName,
+): Promise<Response> {
   const idem: { held?: Held; settled?: true } = {};
   const hook: Hook = { req };
   try {
-    return await answerInner(ctx, req, p, route, idem, hook);
+    return await answerInner(ctx, req, p, route, idem, hook, accessor);
   } finally {
     // Every outcome but a committed success gives the claim back (ADR 0029 section 4).
     if (idem.held && !idem.settled && ctx.idempotency)
@@ -1273,6 +1312,7 @@ async function answerInner(
   route: Route,
   idem: { held?: Held; settled?: true },
   hook: Hook,
+  accessor?: AccessorName,
 ): Promise<Response> {
   const m = req.method;
   const get = m === "GET" || m === "HEAD";
@@ -1295,14 +1335,20 @@ async function answerInner(
     request: { method: m, headers: req.headers },
     ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
-    ...(get ? {} : { idem, hook }),
+    ...(get || accessor ? {} : { idem, hook }),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";
+      // A record another writer stored under an accessor name with the other kind never runs, and no other accessor
+      // runs in its place (ADR 0039 section 5).
+      if (accessor && fn !== (ACCESSOR_KIND[accessor] === "function"))
+        return problem(500, "internal");
       const allow = fn ? "GET, HEAD, OPTIONS" : "POST, OPTIONS";
-      if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
-      if (get !== fn || (!get && m !== "POST"))
-        return problem(405, "method-not-allowed", { allow });
+      if (!accessor) {
+        if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
+        if (get !== fn || (!get && m !== "POST"))
+          return problem(405, "method-not-allowed", { allow });
+      }
       if (!get) {
         if (url.searchParams.has("input"))
           return bad("an action's input is the request body, not ?input=");

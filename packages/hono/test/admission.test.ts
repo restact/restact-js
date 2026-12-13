@@ -11,17 +11,19 @@ const LIMITS = {
   anonymous: { calls: 1, bytes: 64 * 1024 * 1024 },
 };
 
-// Opens a POST that declares a 1 MiB body and sends 16 bytes of it, then holds the socket open. The connect is
-// asynchronous, so a poll can take the single slot first and the held request is refused; any bytes back on the
-// socket mean that, and `reopenIfRefused` retries (bounded) so the test never polls with no hold outstanding.
-function holdBody(port: number, path: string) {
+// Opens a POST that declares a 1 MiB body and sends 16 bytes of it, then holds the socket open. Each open waits until
+// the core has the held request, so no poll is in flight when it is admitted: a poll that still held the slot across
+// an await would refuse it. Any bytes back on the socket mean it was refused anyway; `reopenIfRefused` retries
+// (bounded) so the test never polls with no hold outstanding.
+function holdBody(port: number, path: string, fetched: readonly { request: Request }[]) {
   const MAX_OPENS = 5;
   let sock: Socket;
   let refused = false;
   let opens = 0;
-  const open = () => {
+  const open = async () => {
     opens++;
     refused = false;
+    const before = fetched.length;
     const s = connect(port, "127.0.0.1", () => {
       s.write(
         `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\n\r\n`,
@@ -33,11 +35,17 @@ function holdBody(port: number, path: string) {
     });
     s.on("error", () => {});
     sock = s;
+    for (let i = 0; i < 200; i++) {
+      if (fetched.slice(before).some((f) => f.request.headers.get("content-length") === "1048576"))
+        return;
+      await new Promise((f) => setTimeout(f, 10));
+    }
+    throw new Error("the held request never reached the core");
   };
-  open();
   return {
+    opened: open(),
     drop: () => sock.destroy(),
-    reopenIfRefused: () => {
+    reopenIfRefused: async () => {
       if (!refused) return;
       if (opens >= MAX_OPENS) {
         throw new Error(
@@ -45,7 +53,7 @@ function holdBody(port: number, path: string) {
         );
       }
       sock.destroy();
-      open();
+      await open();
     },
   };
 }
@@ -57,10 +65,11 @@ describe("hono: admission", () => {
     let hold: ReturnType<typeof holdBody> | undefined;
     try {
       await deploy(s.origin, "k:v");
-      hold = holdBody(s.port, `${BASE}/v1/k:v`);
+      hold = holdBody(s.port, `${BASE}/v1/k:v`, r.fetched);
+      await hold.opened;
       let res: Response | undefined;
       for (let i = 0; i < 100; i++) {
-        hold.reopenIfRefused();
+        await hold.reopenIfRefused();
         res = await fetch(`${s.origin}${BASE}/v1/k:v`, { method: "POST", body: "x" });
         if (res.status === 429) break;
         await new Promise((f) => setTimeout(f, 50));

@@ -177,14 +177,19 @@ a body with none is charged as it arrives and the read stops at the first chunk 
 limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
 `detail` is the signal. The details name no principal and no figure.
 
-**Sizing.** Set the pool's `size`, the number of calls it runs at once (2 by default), to `calls` for each key that may
-run at once, plus 1. The anonymous bucket and a `w:` webhook account each count as a key on a host with a principal
-provider, and an owner that signs its own deliveries holds both its own key and one. At the defaults that is 17 for one
-identified caller beside anonymous callers, and 25 for two or for one that also receives deliveries. `maxWorkers`, or
-`maxProcesses` for the process executor, only lets a composing tree's waiting parents go beyond `size`. Admission bounds
-what a caller may hold only when `size` exceeds the shares in use: at the default `size` of 2 two spinning calls hold
-every running place and other callers' calls queue until their deadlines, so size it up before relying on the limits. A
-host with `admission: false` sizes at about 8 per concurrent tree.
+**Sizing.** The pool runs `size` calls at once (2 by default), and at most `size` - 1 of them for one caller: one
+verified caller, or every anonymous caller together. **So at the default, one caller, or all anonymous traffic together, runs one call at a time; a public host should
+raise `size`.** A call from a second caller runs beside one caller's calls, and a free place goes to the caller whose
+last call started longest ago. A cold component build runs outside the share, so a caller's concurrent first calls to
+cold verbs can hold every place for one compile. Size `size` for throughput:
+a host whose traffic is mostly one caller, or mostly anonymous, runs `size` - 1 calls at once, so it sets `size` one
+above the calls it wants to run. `maxWorkers`, or `maxProcesses` for the process executor, only lets a composing
+tree's waiting parents go beyond `size`; keep it above `calls` so one caller's deepest tree leaves an executor for
+another (the defaults, `maxWorkers` 9 against `calls` 8, do). The share is per caller, not per person: a caller with several identities, or
+anonymous callers beside an identified one, holds a place for each, and two such callers fill a default pool until
+one call ends. A host with `admission: false` keeps the share for plain calls, but one caller's composing tree can
+then hold every executor, so it sizes `maxWorkers` at about 8 per concurrent tree. On an open host (no principal provider) the calls carry no tenant and
+the pool keeps first-in, first-out order with no share.
 
 The counts live in one core. N processes, or N cores, each admit their own limits, so divide the figures by N for a
 bound over the deployment. On Cloudflare the count is advisory, since each request may reach another isolate. The core
@@ -215,10 +220,12 @@ MiB of its own, so size it as 4 x ceiling + 64 MiB of runner linear memory per c
 and frame buffers come on top); the [runner README](../runner/README.md#the-memory-ceiling-option) has a worked example
 and ADR 0015 section 5 the reasoning.
 
-The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. The Dynamic Workers driver for hosted Cloudflare
+The pool (`createPool` from `@restact/runner/node`) preempts on Node, Deno and Bun and needs no option; use it for verbs you
+do not control. On Deno and Bun its slots are child processes that are killed at the deadline, and Deno needs
+`--allow-run` for it ([the pool on Deno and Bun](../runner/README.md#the-pool-on-deno-and-bun)). The in-process runner
+needs `trustedVerbs: true` on every runtime. The Dynamic Workers driver for hosted Cloudflare
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md),
-[#314](https://github.com/stackumi/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
+[#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
 `preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`. The
 rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
@@ -226,6 +233,16 @@ another host wrote to the same table, and the core cannot see who wrote them. Wi
 present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
 else: composition and discovery read `preempts`, not this option. An accepted opt-in logs nothing. The option does not
 isolate tenants or authorize deployment. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
+
+### The clamp and the refusal
+
+A runner may report `fuelClamp: true`, for a driver that preempts but cannot end a wasm loop at the deadline, and
+`preemptsReason`, a string saying why it does not report `preempts: true`. With `fuelClamp: true`, or when the runner
+does not preempt, a wasm frame's fuel is held to the smaller of its record's value and 100,000,000 per second of the
+verb's own wall limit. The core reads `fuelClamp` once, at construction, and a value that is not a boolean is a
+`TypeError`. The refusal in [Trusted verbs](#trusted-verbs) ends with "The runner says: <reason>." when there is one,
+cut to 300 characters with each character outside printable ASCII shown as `?`. See
+[ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
 ## Grant ceiling
 
@@ -276,17 +293,17 @@ The ceiling only withholds. `"allow"` leaves the kind to what the runner and the
 for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
 The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
-What the host can grant depends on the runner and the stores. For compose, the Node pool grants it and in process
-nothing does. For object, "in process, with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any
-store, as the pool does, and is the default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising`
-(Node 24 and later, Deno, Bun and workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is
-the synchronous build:
+What the host can grant depends on the runner and the stores. For compose, only the pool on Node grants it. The pool on Deno and Bun reports `composes: false` and grants none, and
+neither does any in-process runner. For object, "in process,
+with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any store, as the pool does, and is the
+default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising` (Node 24 and later, Deno, Bun and
+workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is the synchronous build:
 
 | Runner                            | ObjectStore                          | VerbStore | Tier   |
 | --------------------------------- | ------------------------------------ | --------- | ------ |
-| the Node pool                     | writable, with `children`            | any       | `full` |
-| the Node pool                     | writable, without `children`         | any       | `read` |
-| the Node pool                     | read-only                            | any       | `read` |
+| the pool                          | writable, with `children`            | any       | `full` |
+| the pool                          | writable, without `children`         | any       | `read` |
+| the pool                          | read-only                            | any       | `read` |
 | in process, with JSPI             | writable, with `children`            | any       | `full` |
 | in process, with JSPI             | writable, without `children`         | any       | `read` |
 | in process, with JSPI             | read-only                            | any       | `read` |
@@ -336,10 +353,10 @@ A component is judged by its record's `imports`:
 
 A stored record can come from another host, so every rule fails closed. A `grants` that is not a plain object withholds
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
-value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
-`webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
-Setting `webhooks` accepts the `verify` deploy parameters, but a verify-gated verb stays `501` and out of discovery
-until the delivery pipeline is advertised (see [Webhook verification](#webhook-verification)).
+value; the other kind is not affected. On a core without `webhooks`, a stored `httpVerb` with a `verify` member is
+`501` naming `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs`
+is `501` too. With `webhooks` set, the core advertises `webhook-verification`, lists a verify-gated verb in discovery
+and runs it on a signed delivery to its own route (see [Webhook verification](#webhook-verification)).
 A record whose `declarations` is null or not an object is malformed: `500` `internal` for a caller with authority, before
 the two `501` holds; one whose `lang` and `imports` disagree is `500` after them. A record whose header getter throws is
 a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them
@@ -678,7 +695,7 @@ What is counted:
 The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
 for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.
 Exact caps need a store commit that checks and writes together
-([#264](https://github.com/stackumi/restact-js/issues/264)). Each growing write reads once, so a commit of several
+([#264](https://github.com/restact/restact-js/issues/264)). Each growing write reads once, so a commit of several
 paths reads for each one, and the read goes through the request deadline like any store call.
 
 Without authentication every caller is anonymous, and all of them share one owner's caps, so one caller can use them up
@@ -862,7 +879,7 @@ missing one and the opt-out `objectBinding: "implicit"`:
 
 `memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
 guard scans every object key, so a create under `strict` with authentication costs the number of objects held
-([#304](https://github.com/stackumi/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
+([#304](https://github.com/restact/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
 [README](../store-sql/README.md#object-binding).
 
 A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
@@ -874,8 +891,8 @@ Switching a store that already holds verbs from `implicit` to `strict` checks no
 waits for its anchor to be created. A verb on an object that another principal owns keeps running there, and the
 object's owner can remove neither the verb (that needs the verb owner's authority) nor the object (the cascade refuses)
 until the store is cleaned under `implicit`. An audit helper is tracked in
-[#305](https://github.com/stackumi/restact-js/issues/305), and the spec question is
-[stackumi/restact#207](https://github.com/stackumi/restact/issues/207).
+[#305](https://github.com/restact/restact-js/issues/305), and the spec question is
+[restact/restact#207](https://github.com/restact/restact/issues/207).
 
 ## Verbs: deploy and properties
 
@@ -919,7 +936,8 @@ at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel, or a memory limit below 1 MiB, or below 24 MiB on a runner without `heapCap`: that is `501`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
-carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
+carries a redirect grant other than `none`. With the `accessors` option the six accessor names are accepted
+([Accessor names](#accessor-names)); hook names stay refused. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
 the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed
@@ -935,23 +953,22 @@ A component runs through the driver's `invoke` under the same checks as a script
 reads the artifact from the `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss
 it recompiles, and the build must hash to the hash the record lists for this runner's pin or the call is `500` and
 nothing is stored or run. The run frame always expects that hash, so a planted artifact is refused (`500`). The verb is
-given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP
-verb's frame whose record imports them, each as the host grants it (see [Grant ceiling](#grant-ceiling)). `compose=deny`
-is `403` `forbidden` on the pool. In process a compose call from a component is the compose stub's answer (see the
-[grant ceiling](#grant-ceiling)). Memory is 32 MiB unless the record
-stores another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
-that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
-preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
-`maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
-its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record on a
-core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of
-this.
+given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP verb's
+frame whose record imports them, each as the host grants it (see [Grant ceiling](#grant-ceiling)). `compose=deny` is
+`403` `forbidden` on the pool on Node. In process, or on the pool on Deno and Bun, a compose call from a component is
+the compose stub's answer (see the [grant ceiling](#grant-ceiling)). Memory is 32 MiB unless the record stores another
+value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component that
+replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot preempt
+also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
+`maxComputeUnits` only on a core that does not compose: a composing core (the pool on Node) omits it, since each frame
+gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record
+on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.
 
 A component's imports are checked at deploy in this order, before any store call, except a `PUT`'s `400` in item 2, which
 is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
-[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
+[wasm-runner host contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request`,
    `response` and, while the [`identity`](#caller-identity) option is configured, `identity` is `403`
@@ -1030,7 +1047,7 @@ list a pin by redeploying while read-only replicas run on another one.
   `ownedByCaller` read `false` for every owner ([ownedByCaller](#ownedbycaller)).
 - The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
   the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
-  [#173](https://github.com/stackumi/restact-js/issues/173).
+  [#173](https://github.com/restact/restact-js/issues/173).
 
 ### The object import
 
@@ -1119,7 +1136,7 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 - **Predicate.** One `[name, literal]` pair. A readable string matches byte for byte; any other readable value matches
   when its RFC 8785 form equals the literal parsed as JSON. A literal that does not parse matches strings only, and an
   unreadable, reserved or absent name never matches.
-- **Limit.** `limit` is clamped to 1 to 100 (`0` gives 1). A page also stops before a row that would take it past 4 MiB
+- **Limit.** `limit` is clamped to 1 to 100; `0`, or no limit, gives 100. A page also stops before a row that would take it past 4 MiB
   and always holds one row when one remains.
 - **Cursor.** The cursor names the last row returned (or, in ascending path order, the last readable object examined,
   matching or not), as `{ orderValue, path }` with `orderValue` a type tag and the value (`s:`, `n:`, `b:`, `a:`, `o:`).
@@ -1162,7 +1179,7 @@ verb that appends to a list or keeps a running total has the same problem, and s
 
 A verb makes itself safe to retry. [`Idempotency-Key`](#idempotency-key) covers a lost response when the host sets
 `idempotency`, and it frees the key on every failure, so it does not cover a partial commit. A store commit that spans
-objects ([#264](https://github.com/stackumi/restact-js/issues/264)) may come later. What a verb can do:
+objects ([#264](https://github.com/restact/restact-js/issues/264)) may come later. What a verb can do:
 
 - Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
   `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
@@ -1205,15 +1222,17 @@ commit answers as it finished, a true answer that wrote nothing.
 
 ### Composition
 
-`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
-`@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
-the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
-`calls`, `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
-`unsupported-feature`, for a declared edge too. A component's compose call in process is the compose stub's: `403`
-`forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies compose, where the binding is
-`none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives the pool the same answers. The store makes no difference either way: on the pool a verb composes over a synchronous or an async store, and
-in process it composes over neither until
-the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold, JSPI or not.
+`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the pool of
+`@restact/runner/node` on Node. The pool on Deno and Bun reports `composes: false` and gets none, as does a runner
+without either field. In process (`createRunner`, on any runtime) the
+core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming `calls`,
+`requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
+`unsupported-feature`, for a declared edge too. A component's compose call in process
+is the compose stub's: `403` `forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies
+compose, where the binding is `none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives
+the pool on Node the same answers. The store makes no difference either way: on the pool on Node a verb composes over a
+synchronous or an async store, and in process, or on the pool on Deno and Bun, it composes over neither until the
+preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold, JSPI or not.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
 before each entry is form-decoded once, so a `,` inside a route is written `%2C` and the separator is a raw `,`. An
@@ -1254,7 +1273,7 @@ The parent receives the child's output, or a refusal `{ code, message }` settled
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
-stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
+restact/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
 receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size the pool's `size` and `maxWorkers` as [Admission](#admission) says.
 
 Every frame of a tree counts as one call against its root caller's `calls` limit, so a `calls` below 8 caps the depth
@@ -1279,6 +1298,67 @@ verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refuse
 the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
 `GET …/code` carries the output header fields
 described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
+### Accessor names
+
+`accessors: true` lets a verb be deployed, declared in `calls` and invoked under `get`, `list`, `set`, `create`,
+`update` or `delete`, and discovery then lists the features `active-properties`, `set-list-accessors` and `bare-path-accessor-dispatch`, with `service.accessorDispatch: true`. The
+default is off, and then the six names stay refused everywhere and every bare object path is served from storage.
+
+- `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. The kind defaults to
+  `action`, so a `get` deployed without `kind` is `400` naming `kind`, as is any other mismatch. The check runs
+  before any store read.
+- A redirect grant on an accessor name is `400` naming `redirects`.
+- An accessor answers no `3xx`, `201` only from `create`, and `204` only from `create`, `update`, `set` and
+  `delete`. Any other status is `500` `invalid-verb-response`. A record already stored at an accessor name is held
+  to this rule whether or not the option is on.
+- A `PUT …/code` that would create `get` or `list` is `400` naming `kind`, since a code write can only create an
+  action. It stores nothing.
+- With a configured principal provider and implicit binding, `createCore` throws, because any deployer could then bind
+  an accessor above another principal's objects. Set `objectBinding: "strict"`, or name the opt-out with
+  `accessors: { implicitBinding: "allow" }`, which also turns the option on. Any other value throws a `TypeError`.
+
+```ts
+createCore({ /* ... */ accessors: true });
+```
+
+#### Bare-path dispatch
+
+With the option on, a request to an object path runs the accessor its method maps to. The first name of the row that
+resolves on the path wins, by the same rule as an invocation (deepest pattern, then the more literal one). When none
+resolves the request is served from storage as it is with the option off.
+
+| Method        | Accessors tried, in order |
+| ------------- | ------------------------- |
+| `GET`, `HEAD` | `get`, `list`             |
+| `PUT`         | `update`                  |
+| `PATCH`       | `set`, `update`           |
+| `POST`        | `create`                  |
+| `DELETE`      | `delete`                  |
+
+- The accessor runs as the caller and answers as an explicit invocation does: the `execute` check (`401` with the
+  challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission
+  charged to the caller, the deadline. `path()` reads the requested object. A verify-gated accessor answers `403`.
+- `GET` and `HEAD` take their input from `?input=` only. A request that announces content (a `Content-Length` other
+  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. `If-None-Match` and `If-Match` are evaluated against the output's
+  tag. `HEAD` runs the function and sends `GET`'s header fields without a body.
+- `PUT`, `PATCH`, `POST` and `DELETE` pass the content as it arrived, with its media type. `If-Match` or
+  `If-None-Match` is `400` before the body is read. The stored `PUT`'s rules do not run. `Idempotency-Key` is
+  ignored.
+- Under a write scope, `PUT`, `PATCH` and `DELETE` to a path outside it are `403` before the body is read. `POST`
+  names no target, so only the accessor's own writes are checked.
+- `OPTIONS` and every `405` on an object path carry one `Allow`, in the order `GET, HEAD, PUT, PATCH, POST, DELETE,
+  OPTIONS`. It lists storage's methods and adds `PUT` when `update` resolves, `PATCH` when `set` or `update` does,
+  `POST` when `create` does and `DELETE` when `delete` does. It reads definitions only, so every caller gets the same
+  value, and a store failure is `503`.
+- Dispatch reads the verb index on every bare-path request, up to six reads for a `PATCH` with no accessor on a read-only store (the option off makes none), and keeps no resolution between requests. A
+  verb deployed or removed changes the next request's answer.
+- A stored record at an accessor name whose kind is not the name's kind is `500` and does not run. A path under a
+  secrets mount is never dispatched.
+- An accessor is neither a read boundary nor a write boundary. The object's `read` policy governs the MCP facet's
+  `get_object`, `query` and other verbs' object imports whatever `get` returns, and another verb's object import
+  writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs every invocation of the accessor, whether dispatched from the bare path, called
+  as `GET /x:get` or composed; it does not govern the stored object, which the object policy still governs ([ADR 0039](../../docs/decisions/0039-active-properties.md) section 12).
 
 ## HTTP verbs
 
@@ -1356,7 +1436,7 @@ setter answers `500` `invalid-verb-response` even when the verb catches the thro
 
 The response rules are in `src/http.ts`: baseline statuses per kind (`302` from a function and `303` from an action,
 each only under a redirect grant), `Location`, `Content-Disposition` (an empty file name is dropped, pending
-stackumi/restact#149; a file name is refused when it is over 255 bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp
+restact/restact#149; a file name is refused when it is over 255 bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp
 character, or a Zs character other than U+0020), `Cache-Control` (functions only, `no-store` and `must-revalidate`) and
 `Content-Language` as the only fields, a content type matching a declared type, and 8192 bytes of fields. A refusal is
 `500` `invalid-verb-response` whose detail names the rule and never repeats the value. The verb's fields go out with
@@ -1439,7 +1519,7 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
   only. Declaring them from a verb's author is the post-release work in
-  [#186](https://github.com/stackumi/restact-js/issues/186), after the release. [#185](https://github.com/stackumi/restact-js/issues/185),
+  [#186](https://github.com/restact/restact-js/issues/186), after the release. [#185](https://github.com/restact/restact-js/issues/185),
   which it waited on, is settled by [ADR 0027](../../docs/decisions/0027-object-binding.md).
 
 The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
@@ -1887,6 +1967,7 @@ The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUI
 the composition tree (0 for the root), the verb's owner and the caller's subject, or `undefined` for an id the core does
 not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
 component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
+With a principal provider the same calls also carry `tree: { token, tenant, nested? }`, which tells a runner whose call it is (the tenant is a hash of the caller key, never the subject) so it can share its places between callers; a cold build runs nested under its leader's tree.
 
 ```ts
 const pool = createPool({
@@ -2025,9 +2106,9 @@ that is not a positive integer throws a `TypeError` when the store is made.
 
 `memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
 objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL
-([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
-([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
-([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
+([#161](https://github.com/restact/restact-js/issues/161)), MySQL
+([#159](https://github.com/restact/restact-js/issues/159)) and Redis
+([#160](https://github.com/restact/restact-js/issues/160)) are planned for after the first release.
 
 ### The request ledger
 

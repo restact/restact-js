@@ -75,7 +75,11 @@ async function names(
   return { ...rig, seen: slotsSeen(rig.fake) };
 }
 const invokeAs = (tenant?: string) => (d: Driver, i: number) =>
-  d.invoke(SRC, IN, opts(tenant === undefined ? {} : { tree: { token: "tok-" + i, tenant } }));
+  d.invoke(
+    SRC,
+    IN,
+    opts({ tree: { token: "tok-" + i, ...(tenant === undefined ? {} : { tenant }) } }),
+  );
 const want = (prefix: string, level: string, n: number) =>
   Array.from({ length: n }, (_, i) => `${prefix}:${level}:${i}`).sort();
 // Deploy slots carry a role marker so they never share an object with the tenant's invoke slots.
@@ -95,10 +99,9 @@ test("an identified tenant's slots are keyed names at L2 that equal the HMAC; no
   for (const a of fake.ops("tryAdmit")) assert.equal((a.arg as AdmitArg).level, "L2");
 });
 
-test("the anonymous bucket is keyed too, at L1, below slots.anonymous, for no tree, anon and a token alone", async () => {
+test("the anonymous bucket is keyed too, at L1, below slots.anonymous, for anon and a token alone", async () => {
   const prefix = await slotPrefix(TENANT_KEY, "anon");
   const calls: [string, (d: Driver, i: number) => Promise<unknown>][] = [
-    ["no tree", invokeAs()],
     ["anon", invokeAs("anon")],
     ["token only", (d, i) => d.invoke(SRC, IN, opts({ tree: { token: "tok-" + i } }))],
   ];

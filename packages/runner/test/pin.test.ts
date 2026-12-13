@@ -29,7 +29,7 @@ const wrPin = JSON.parse(readFileSync(join(PKG, "vendor", "wasm-runner.pin.json"
 const hex = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 test("the wasm-runner pin names the 20261120 release, commit and run", () => {
-  assert.equal(wrPin.repo, "stackumi/restactd");
+  assert.equal(wrPin.repo, "restact/restactd");
   assert.equal(wrPin.commit, "fcb8f2505bcdfd38a812a3b7a890feb5afaf3450");
   assert.match(wrPin.workflowRun, /\/runs\/44666374396$/);
   assert.equal(wrPin.release, "nightly-20261120");
@@ -45,7 +45,7 @@ test("the wasm-runner pin names the 20261120 release, commit and run", () => {
   assert.match(wrPin.retrieved, /^\d{4}-\d{2}-\d{2}$/);
   assert.match(
     wrPin.evidence,
-    /^https:\/\/github\.com\/stackumi\/restact-js\/issues\/190#issuecomment-/,
+    /^https:\/\/github\.com\/restact\/restact-js\/issues\/190#issuecomment-/,
   );
 });
 

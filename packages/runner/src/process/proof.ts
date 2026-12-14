@@ -36,7 +36,7 @@ export type ProofPlan = Readonly<{
   control: CanaryPlan;
   growers: readonly [CanaryPlan, CanaryPlan];
   batches: readonly (readonly CanaryPlan[])[];
-  // A preset's step 5 canary: idle, started after step 3, outside the batches.
+  // A preset's step 5 canary (under the uid preset, the idle shell of step 5): started after step 3, outside the batches.
   reap?: CanaryPlan;
 }>;
 
@@ -50,13 +50,16 @@ export function growerStop(limit: number, v0: number): number {
   return CANARY_STEP_BYTES * Math.max(1, steps);
 }
 
+// The launcher presets whose plan has a step 5 shell.
+export type ProofPreset = "bubblewrap" | "uid";
+
 // The control has no data limit; two growers sit at the limit; maxProcesses end canaries come in batches of at most
 // size, and the first size of them loop.
 export function planProof(i: {
   memoryLimitBytes: number;
   size: number;
   maxProcesses: number;
-  preset?: boolean;
+  preset?: ProofPreset;
 }): ProofPlan {
   const limit = i.memoryLimitBytes;
   const grower = (): CanaryPlan => ({
@@ -80,7 +83,7 @@ export function planProof(i: {
     },
     growers: [grower(), grower()],
     batches,
-    ...(i.preset === true
+    ...(i.preset !== undefined
       ? { reap: { role: "reap", dataBytes: limit, loops: false } as CanaryPlan }
       : {}),
   };
@@ -91,7 +94,7 @@ export function startProof(i: {
   memoryLimitBytes: number;
   size: number;
   maxProcesses: number;
-  preset?: boolean;
+  preset?: ProofPreset;
   staticRefusals: readonly Refusal[];
 }): ProofPlan {
   if (i.staticRefusals.length > 0) throw refuse(i.staticRefusals);
@@ -569,6 +572,9 @@ export type ContainmentProof = Readonly<{
   growers: readonly [{ reachedBytes: number }, { reachedBytes: number }];
   ended: { count: number; slowestMs: number };
   host: { pid: number; pidNamespace: string; cgroupV2?: string; oomGroup: boolean };
-  // Present under a preset launcher; version is the first line of the launcher's --version.
-  preset?: { name: "bubblewrap"; version: string };
+  // Present under a preset launcher; version is the first line of the launcher's --version. The uid preset also names
+  // its range.
+  preset?:
+    | { name: "bubblewrap"; version: string }
+    | { name: "uid"; version: string; uidBase: number; slots: number };
 }>;

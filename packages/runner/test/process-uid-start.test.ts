@@ -50,9 +50,9 @@
 //  - Not checked here: NSS sources beyond files (issue 557) and setpriv's file chain (issue 558).
 //  - 6a.C04's uid half ("a canary under the uid preset reaches ready with the report's descriptors and environment
 //    matching /proc") is 6c.C04, which takes descriptor 3 and the environment from the canary's own report, and 6c.R08
-//    (the host's reads made as the slot, task 6c.6), which has a test.todo in process-spawn.test.ts.
+//    (the host's reads made as the slot, task 6c.6), in process-uid-proof.test.ts.
 //  - The proof's kind checks in src/node/process/proof.ts (no init, no endBubblewrap under uid) are observed by task
-//    6c.6's tests, which drive prove() under the preset; here 6c.C03 covers the spawn side of the same rule.
+//    6c.6's tests (6c.R11 in process-proof.test.ts), which drive prove() under the preset; here 6c.C03 covers the spawn side of the same rule.
 
 import assert from "node:assert/strict";
 import cp, { type SpawnOptions, spawn } from "node:child_process";
@@ -75,7 +75,6 @@ import {
   type Live,
   limitShell,
   loadLaunchers,
-  loadProof,
   loadSpawn,
   readyPid,
   scan,
@@ -386,39 +385,6 @@ test(
       () => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_RANGE_SLOTS + 1),
       (e: unknown) => e instanceof TypeError && /^restact: .*maxProcesses/.test(e.message),
     );
-  },
-);
-
-test(
-  "6c.C03 pure: prove under the uid preset rejects naming 6c, and starts nothing",
-  UNGATED,
-  async () => {
-    const { launcherFor } = await loadLaunchers();
-    const { prove } = await loadProof();
-    const launcher = launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, SLOTS);
-    await intercepted(async (i) => {
-      let seen = 0;
-      const err = await prove({
-        memoryLimitBytes: 1 << 30,
-        size: 1,
-        maxProcesses: SLOTS,
-        maxQueuedBytes: 1 << 20,
-        reach: "skip",
-        launcher,
-        onSpawn: () => {
-          seen++;
-        },
-      }).then(
-        () => undefined,
-        (e: unknown) => e,
-      );
-      assert.ok(
-        err instanceof Error && /6c/.test(err.message),
-        "prove rejects naming 6c: " + String(err),
-      );
-      assert.equal(i.calls.length, 0, "no process was started");
-      assert.equal(seen, 0, "onSpawn was never called");
-    });
   },
 );
 

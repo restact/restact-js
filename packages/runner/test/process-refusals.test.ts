@@ -1249,6 +1249,62 @@ describe("6c.O05 helper-start at the step kill and at a changed start time", () 
   });
 });
 
+// proof-canary-lost has a second text: step 5 under the uid preset runs a shell, not a canary. Its status goes through the
+// catalogue's quoting and cutting like every string, so no value can start a line of its own, and it is pinned here on
+// every platform (the K and Linux tests of step 5 skip elsewhere).
+describe("6c.O06 proof-canary-lost for the reap shell of step 5", () => {
+  const variants = JSON.parse(
+    readFileSync(
+      new URL("./fixtures/process/refusal-texts-reap-shell.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Record<string, { code: string; values: Record<string, string | number>; text: string }>;
+  test("the file holds the three samples", () => {
+    assert.equal(Object.keys(variants).length, 3);
+  });
+  for (const [name, v] of Object.entries(variants)) {
+    test(`${name}: the text is the one refusalText gives, with the code's Opt-out and Docs lines`, () => {
+      const text = refusalText({ code: v.code, values: v.values } as unknown as Refusal);
+      assert.equal(text, v.text);
+      const have = text.split("\n");
+      const base = (golden["proof-canary-lost"] as Golden).text.split("\n");
+      assert.equal(have.length, base.length, "no value made a line of its own");
+      for (const at of [0, 4, 5]) assert.equal(have[at], base[at], `line ${at}`);
+      assert.ok(!text.includes("Raw:"), "no raw line");
+    });
+  }
+  test("the status is quoted, and one with a line break stays on the Cause line", () => {
+    const v =
+      variants["proof-canary-lost for the reap shell with a status that holds a line break"];
+    assert.ok(v !== undefined);
+    const cause = refusalText({ code: v.code, values: v.values } as unknown as Refusal).split(
+      "\n",
+    )[1] as string;
+    assert.ok(cause.includes(`: ${escapeAndCut(String(v.values.status)).line};`), cause);
+    assert.ok(cause.includes('"exit 1\\n'), "the break is escaped: " + cause);
+  });
+  test("a missing status throws instead of printing undefined", () => {
+    assert.throws(
+      () =>
+        refusalText({
+          code: "proof-canary-lost",
+          values: { canary: "reap shell" },
+        } as unknown as Refusal),
+      TypeError,
+    );
+  });
+  test("a status that is not a string or a number throws", () => {
+    assert.throws(
+      () =>
+        refusalText({
+          code: "proof-canary-lost",
+          values: { canary: "reap shell", status: { toString: () => "exit 0" } },
+        } as unknown as Refusal),
+      TypeError,
+    );
+  });
+});
+
 describe("6b.O04 bwrap-init with check status names no process and no /proc check", () => {
   // The status stream named no child-pid: the Cause says so and the Fix does not send the operator to /proc. The
   // golden holds the full text, so a Cause that names the process 0 or a /proc check fails here.

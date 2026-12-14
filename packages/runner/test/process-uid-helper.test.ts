@@ -126,6 +126,8 @@ type Helper = {
   startTime: bigint;
   kill(slot: number): Promise<{ ok: true } | Refused>;
   close(): Promise<{ ok: true } | Refused>;
+  // A SIGKILL to the helper's own group and nothing else: no kill line, no end of file.
+  abandon(): Promise<void>;
   exited: Promise<Exit>;
 };
 type HelperChild = {
@@ -1286,6 +1288,77 @@ test("6c.P03 B2: a kill after a successful close writes nothing and says the hel
   assert.equal(r.values.step, "kill");
   assert.deepEqual(f.writes(), []);
   assert.deepEqual(f.signals(), []);
+});
+
+// Helper.abandon: a proof that finds another pool's processes in its range must not sweep the range, so
+// it ends its own helper without an end of file, which would start the helper's kill of every slot.
+test("6c.P03 B2: Helper.abandon sends one SIGKILL to the helper's group, no kill line and no end of file", async () => {
+  const { startHelper } = await uidMod();
+  const f = fakeIo({});
+  const h = await startHelper(START, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  assert.notEqual(
+    await Promise.race([h.abandon().then(() => "done"), hung(3000)]),
+    "hung",
+    "abandon settles",
+  );
+  assert.deepEqual(f.signals(), ["signal:SIGKILL"], "one signal, the group's");
+  assert.deepEqual(f.writes(), [], "no kill line");
+  assert.ok(!f.events.includes("stdin-end"), "no end of file: " + f.events.join(","));
+  assert.deepEqual(await h.exited, { code: null, signal: "SIGKILL" });
+});
+
+test("6c.P03 B2: after Helper.abandon a kill and a close are helper-start refusals that write and signal nothing", async () => {
+  const { startHelper } = await uidMod();
+  const f = fakeIo({});
+  const h = await startHelper(START, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  await h.abandon();
+  const k = await h.kill(1);
+  const c = await h.close();
+  for (const [name, r] of [
+    ["kill", k],
+    ["close", c],
+  ] as const) {
+    assert.ok(isRefusal(r), name + ": " + show(r));
+    assert.equal(r.code, "helper-start", name);
+    assert.equal(r.values.status, "abandoned", name);
+    assert.equal(r.values.step, "close", name);
+  }
+  assert.deepEqual(f.writes(), [], "nothing was written");
+  assert.ok(!f.events.includes("stdin-end"), "no end of file: " + f.events.join(","));
+  assert.deepEqual(f.signals(), ["signal:SIGKILL"], "no second signal");
+});
+
+test("6c.P03 B2: Helper.abandon twice sends one signal", async () => {
+  const { startHelper } = await uidMod();
+  const f = fakeIo({});
+  const h = await startHelper(START, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  await h.abandon();
+  await h.abandon();
+  assert.deepEqual(f.signals(), ["signal:SIGKILL"]);
+});
+
+test("6c.P03 B2: Helper.abandon does not wait behind a kill that waits for its reply, and that kill settles as a refusal", async () => {
+  const { startHelper } = await uidMod();
+  // The fake answers no kill line, so the kill is pending when abandon is asked.
+  const f = fakeIo({ replies: () => [] });
+  const h = await startHelper({ ...START, replyMs: 5_000 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  const pending = h.kill(1);
+  const t0 = Date.now();
+  assert.notEqual(
+    await Promise.race([h.abandon().then(() => "done"), hung(1500)]),
+    "hung",
+    "abandon settles while a kill waits",
+  );
+  assert.ok(Date.now() - t0 < 1_000, "abandon took " + String(Date.now() - t0) + " ms");
+  const r = await Promise.race([pending, hung(2000)]);
+  assert.notEqual(r, "hung", "the pending kill settles");
+  assert.ok(typeof r !== "string" && isRefusal(r), show(r));
+  assert.equal(r.code, "helper-start");
+  assert.deepEqual(f.signals(), ["signal:SIGKILL"], "one signal");
 });
 
 test("6c.P03 B2: the helper's first stderr line is the raw line of a refusal at spawn-time steps and of no other", async () => {

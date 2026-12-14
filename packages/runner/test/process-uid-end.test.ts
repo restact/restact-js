@@ -325,6 +325,9 @@ function standHelper(o: {
       log.push("close");
       return o.close === undefined ? { ok: true } : o.close();
     },
+    async abandon() {
+      log.push("abandon");
+    },
   };
   return { helper, log };
 }

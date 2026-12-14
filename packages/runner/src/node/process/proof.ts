@@ -100,9 +100,11 @@ export type ProofInput = Readonly<{
   maxQueuedBytes: number;
   reach: "test" | "skip";
   launcher: Launcher;
-  // Called once per canary right after its spawn: a test's view of every process the proof starts.
+  // Called once per canary and once for step 5's reap shell, right after its spawn: a test's view of the processes the
+  // proof keeps. The readers of step 4 are short processes ended by their own timeout and are not reported.
   onSpawn?: (s: Spawned) => void;
-  // The proof's own reads and starts; a member left out is the real one.
+  // A test seam, never built from an operator's options: the proof's own reads and starts, where a member left out is
+  // the real one. An io whose holders always returns [] passes every scan.
   io?: Partial<ProveIo>;
 }>;
 
@@ -117,6 +119,13 @@ export type ProveIo = Readonly<{
   holders(lo: number, hi: number): readonly number[];
   // The host's /proc scan that finds a canary by its hello's pid.
   procEntries(helloPids: readonly number[]): ProcEntry[];
+  // One process's /proc/<pid>/status and the start time of its stat, as HelperIo's members read them: a failed read
+  // throws an error with .code (ENOENT and ESRCH: the process is gone; any other: unreadable), and undefined is a text
+  // that does not parse. The scans, the canary's identity and the waits for a process to leave read through them.
+  status(pid: number): Status | undefined;
+  startTime(pid: number): bigint | undefined;
+  // The text of /proc/<pid>/stat, for the state letter of a holder that step 5's kill left.
+  readStat(pid: number): string;
 }>;
 
 const REAL_IO: ProveIo = {
@@ -127,6 +136,9 @@ const REAL_IO: ProveIo = {
   startHelper: (o) => startHelper(o),
   holders: (lo, hi) => holdersOfIds(lo, hi),
   procEntries: (hellos) => readProcEntries(hellos),
+  status: (pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),
+  startTime: (pid) => parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime,
+  readStat: (pid) => readStatFile(pid),
 };
 
 export type Answer =
@@ -177,6 +189,31 @@ function readEntry(pid: number): ProcEntry | undefined {
     ...(nspid === undefined ? {} : { nspid }),
     ...(startTime === undefined ? {} : { startTime }),
     ...(ppid === undefined ? {} : { ppid }),
+  };
+}
+
+// The same entry through the proof's io. A read that fails with anything but ENOENT or ESRCH leaves its field out, so the
+// process is neither a match nor proven absent; only both reads gone make it absent.
+function readEntryVia(
+  io: Pick<ProveIo, "status" | "startTime">,
+  pid: number,
+): ProcEntry | undefined {
+  let gone = 0;
+  const attempt = <T>(read: () => T | undefined): T | undefined => {
+    try {
+      return read();
+    } catch (e) {
+      if (vanished(e)) gone++;
+      return undefined;
+    }
+  };
+  const status = attempt(() => io.status(pid));
+  const startTime = attempt(() => io.startTime(pid));
+  if (gone === 2) return undefined;
+  return {
+    pid,
+    ...(status === undefined ? {} : { nspid: status.nspid, ppid: status.ppid }),
+    ...(startTime === undefined ? {} : { startTime }),
   };
 }
 
@@ -451,20 +488,10 @@ const READER_MS = 5000;
 // How long a killed short process is waited for.
 const SHORT_KILL_WAIT_MS = 1000;
 
-// The shell of step 5 starts a sleep, waits (at most 1000 loops of builtins) until the sleep has run its exec, stays 50 ms
-// more (so the sleep is visible to a scan before its parent's exit starts the end) and exits leaving it behind, so the end
-// has a process to find that outlived its parent.
-const STEP5_TEXT = [
-  "/bin/sleep 30 </dev/null >/dev/null 2>&1 &",
-  "n=0",
-  'while [ "$n" -lt 1000 ]; do',
-  '  read -r line <"/proc/$!/stat" || break',
-  '  case $line in *"(sleep)"*) break ;; esac',
-  "  n=$((n + 1))",
-  "done",
-  "/bin/sleep 0.05",
-  "exit 0",
-].join("\n");
+// The shell of step 5 starts a sleep in the background and exits 0: the fork is complete before the shell goes on, so
+// the sleep holds the slot's id when the host sees the shell exit, and the end has a process to find that outlived its
+// parent. The host checks the exit status and looks for the orphan itself.
+const STEP5_TEXT = "/bin/sleep 30 </dev/null >/dev/null 2>&1 & exit 0";
 
 type Short = Readonly<{ spawned: Spawned; out(): string; release(): void }>;
 
@@ -540,10 +567,17 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
 // Step 4's reads of /proc/<pid>/fd and environ under the uid preset. A host with the four capabilities cannot read a slot
 // process's fd directory or environ (it lacks CAP_SYS_PTRACE), and the slot's own uid can, so a short process run as that
 // slot makes the reads. Whatever it cannot say is a denied read, never a pass: a timeout, an output it was not built to
-// print, a start that failed. The limits are the host's own read.
+// print, a start that failed. The limits are the host's own read. The reader runs as the canary's uid, so a canary could
+// trace or signal it, and one that flips its dumpable flag between the two reads would read as "closed"; neither is
+// reachable at startup, where only the package's own canary runs, and every odd result reads as denied.
 export async function readHostStateAsSlot(
   f: { pid: number; startTime: bigint },
-  o: { launcher: Launcher; slot: number; timeoutMs?: number },
+  o: {
+    launcher: Launcher;
+    slot: number;
+    timeoutMs?: number;
+    io?: Pick<ProveIo, "status" | "startTime">;
+  },
 ): Promise<HostState> {
   const preset = o.launcher.preset;
   if (preset?.k !== "uid") {
@@ -588,53 +622,62 @@ export async function readHostStateAsSlot(
   const m = READER_OUT.exec(text);
   if (m === null) return denied("EIO");
   // The reads hold for the process that was found only while its start time is unchanged, so that is read last.
-  const present = readEntry(f.pid)?.startTime === f.startTime;
+  const entry = o.io === undefined ? readEntry(f.pid) : readEntryVia(o.io, f.pid);
+  const present = entry?.startTime === f.startTime;
   const fd3 = m[1] === "denied" ? { denied: "EACCES" } : m[1] === "open" ? "open" : "closed";
   const environ = m[2] === "env=denied\n" ? { denied: "EACCES" } : (m[3] ?? "");
   return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
 }
 
 /**
- * Step 5 under the uid preset: a shell run as the slot starts a sleep and exits; once the host has seen the shell exit,
- * the helper kills the slot, and within END_WAIT_MS no process may hold the slot's id. What is left is a zombie
- * (proof-reap: a pid 1 that does not reap) or a live process (proof-end, check uid). The helper is not closed here.
+ * Step 5 under the uid preset: a shell run as the slot starts a sleep and exits 0; the host's own read then has to find a
+ * process holding the slot's id (the orphan), and only then does the helper kill the slot, and within END_WAIT_MS no
+ * process may hold the id. A shell that did not exit 0 or left no orphan is proof-canary-lost, so a pid 1 is never
+ * judged on a test that did not run. What is left after the kill is a zombie (proof-reap: a pid 1 that does not reap) or
+ * a live process (proof-end, check uid). The helper is not closed here.
  */
 export async function reapUidSlot(o: {
   launcher: Launcher;
   helper: Helper;
   slot: number;
   onSpawn?: (s: Spawned) => void;
+  // The host's own read of the pids holding an id from lo to hi (ProveIo.holders); a member left out is the real one.
+  holders?: (lo: number, hi: number) => readonly number[];
+  // The text of /proc/<pid>/stat for the state letter of a holder left after the kill.
+  readStat?: (pid: number) => string;
 }): Promise<Refusal | undefined> {
   const preset = o.launcher.preset;
   if (preset?.k !== "uid") {
     throw new Error("restact: internal error: step 5 without the uid preset");
   }
+  const holders = o.holders ?? holdersOfIds;
+  const readStat = o.readStat ?? readStatFile;
   const id = preset.range.uidBase + o.slot;
+  const lostShell = (status: string): Refusal => ({
+    code: "proof-canary-lost",
+    values: { canary: "reap shell", status },
+  });
   const run = spawnShort([...uidPrefix(preset, o.slot), "/bin/sh", "-c", STEP5_TEXT], 0);
-  if (run === undefined) {
-    return { code: "proof-canary-lost", values: { canary: "reap", status: "not started" } };
-  }
+  if (run === undefined) return lostShell("not started");
   o.onSpawn?.(run.spawned);
   try {
     const left = await within(run.spawned.exited, ANSWER_MS);
-    if (left === TIMED_OUT) {
-      return {
-        code: "canary-timeout",
-        values: { probe: "reap", step: "reap", waitMs: ANSWER_MS },
-      };
-    }
+    if (left === TIMED_OUT) return lostShell("no exit in " + String(ANSWER_MS) + " ms");
+    if (left.code !== 0 || left.signal !== null) return lostShell(statusOf(left));
+    // The shell has been reaped, so a process of the slot's id is the sleep that outlived it.
+    if (holders(id, id).length === 0) return lostShell("no orphan");
     const killedAtMs = Date.now();
     const answer = await o.helper.kill(o.slot);
     if ("code" in answer) return answer;
     const deadline = killedAtMs + END_WAIT_MS;
-    let held = holdersOfIds(id, id);
+    let held = holders(id, id);
     while (held.length > 0 && Date.now() < deadline) {
       await sleepMs(POLL_MS);
-      held = holdersOfIds(id, id);
+      held = holders(id, id);
     }
     if (held.length === 0) return undefined;
     // A state that cannot be read is not a zombie.
-    const live = held.find((pid) => statEntry(pid, readStatFile).state !== "Z");
+    const live = held.find((pid) => statEntry(pid, readStat).state !== "Z");
     if (live !== undefined) {
       return { code: "proof-end", values: { pid: live, waitMs: END_WAIT_MS, check: "uid" } };
     }
@@ -842,8 +885,9 @@ const helperExit = (x: { code: number | null; signal: string | null }): string =
 const slotsOf = (range: { slots: number }): Set<number> =>
   new Set(Array.from({ length: range.slots }, (_, n) => n));
 
-// Step 2: no process but the proof's own helper may hold an id of the range, the spare included. The helper's pid is
-// the one pid the scan leaves out; any other holder is another pool's or a process a past end left behind.
+// Step 2: no process but the proof's own helper may hold an id of the range, and the helper only the spare. Any other
+// holder is another pool's or a process a past end left behind. Each holder's ids are read through the io: a process
+// that is gone is no holder, any other failed read is one.
 function scanRange(
   io: ProveIo,
   helper: Helper,
@@ -851,27 +895,30 @@ function scanRange(
 ): Refusal | undefined {
   const lo = range.uidBase;
   const hi = range.uidBase + range.slots;
-  const entries: ScanEntry[] = io
-    .holders(lo, hi)
-    .filter((pid) => pid !== helper.pid)
-    .map((pid) => {
-      try {
-        const s = parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8"));
-        return s === undefined ? { pid, unreadable: "malformed" } : { pid, uid: s.uid, gid: s.gid };
-      } catch (e) {
-        return { pid, unreadable: errnoOf(e) ?? "EIO" };
-      }
-    });
+  const entries: ScanEntry[] = [];
+  for (const pid of io.holders(lo, hi)) {
+    try {
+      const s = io.status(pid);
+      entries.push(
+        s === undefined ? { pid, unreadable: "malformed" } : { pid, uid: s.uid, gid: s.gid },
+      );
+    } catch (e) {
+      if (!vanished(e)) entries.push({ pid, unreadable: errnoOf(e) ?? "EIO" });
+    }
+  }
   if (entries.length === 0) return undefined;
   return judgeRangeBusy(
     entries,
     Array.from({ length: range.slots + 1 }, (_, n) => lo + n),
+    helper.pid,
   );
 }
 
 // Steps 1 and 2, then the canaries, and on every path the end of the range: each slot used is killed by the helper, the
-// helper is closed, and the range is read again. A refusal of that end joins the rejection after the primary refusal; with
-// none it is the rejection.
+// helper is closed, and the range is read again. A refusal of that end joins the primary refusal in the rejection; with
+// none it is the rejection. A proof that holds uid-range-busy found processes it did not start: it kills nothing it did
+// not use and sends the helper no end of file (whose sweep, and the kill(-1) of the spare, would reach them), and abandons
+// the helper instead.
 async function proveUid(
   i: ProofInput,
   io: ProveIo,
@@ -924,31 +971,21 @@ async function proveUid(
     failure = e;
   }
   run.closing = true;
+  const busyRange =
+    failure instanceof ProcessPoolRefusedError &&
+    failure.refusals.some((r) => r.code === "uid-range-busy");
   let ended: { refusal?: Refusal; holders: readonly number[] } | undefined;
   let endFailure: unknown;
   try {
-    ended = await reapUidAll(lives, run);
+    ended = await reapUidAll(lives, run, busyRange ? "abandon" : "close");
   } catch (e) {
     endFailure = e;
   }
-  // A holder left that the primary uid-range-busy already names (another pool's process) is not a second fault.
-  const named = new Set(
-    failure instanceof ProcessPoolRefusedError
-      ? failure.refusals
-          .filter((r) => r.code === "uid-range-busy")
-          .flatMap((r) => String(r.values["pids"]).split(","))
-      : [],
-  );
-  const known =
-    ended?.refusal?.code === "proof-end" &&
-    ended.holders.length > 0 &&
-    ended.holders.every((p) => named.has(String(p)));
-  const more = ended?.refusal === undefined || known ? [] : [ended.refusal];
+  const more = ended?.refusal === undefined ? [] : [ended.refusal];
   if (failure !== undefined) {
+    // One order for the refusals and the message: the catalogue's, which refuse() gives.
     if (failure instanceof ProcessPoolRefusedError && more.length > 0) {
-      // The proof's own refusal stays first, since it is the cause; the end's refusals follow. The text is the catalogue's.
-      const all = [...failure.refusals, ...more];
-      throw new ProcessPoolRefusedError(all, refuse(all).message);
+      throw refuse([...failure.refusals, ...more]);
     }
     throw failure;
   }
@@ -961,9 +998,9 @@ async function proveUid(
   };
 }
 
-const killIfSame = (pid: number, startTime: bigint): void => {
+const killIfSame = (pid: number, startTime: bigint, read = readEntry): void => {
   // The start time guards against a reused pid: only the process that was found is signalled.
-  if (readEntry(pid)?.startTime !== startTime) return;
+  if (read(pid)?.startTime !== startTime) return;
   try {
     process.kill(pid, "SIGKILL");
   } catch {
@@ -972,7 +1009,10 @@ const killIfSame = (pid: number, startTime: bigint): void => {
 };
 
 // Waits at most END_WAIT_MS for every canary's spawned process to exit and for the process found for it to leave /proc.
-async function waitGone(lives: readonly Live[]): Promise<void> {
+async function waitGone(
+  lives: readonly Live[],
+  read: (pid: number) => ProcEntry | undefined = readEntry,
+): Promise<void> {
   await Promise.all(
     lives.map(async (l) => {
       const f = l.found;
@@ -981,7 +1021,7 @@ async function waitGone(lives: readonly Live[]): Promise<void> {
       const gone = (async () => {
         if (f === undefined) return;
         while (Date.now() < end) {
-          const e = readEntry(f.pid);
+          const e = read(f.pid);
           if (goneFrom(e === undefined ? [] : [e], f.pid, f.startTime)) return;
           await sleep(POLL_MS);
         }
@@ -1032,6 +1072,7 @@ async function reapAll(lives: readonly Live[]): Promise<void> {
 async function reapUidAll(
   lives: readonly Live[],
   run: UidRun,
+  end: "close" | "abandon",
 ): Promise<{ refusal?: Refusal; holders: readonly number[] }> {
   for (const l of lives) l.c.spawned.closeStdin();
   const spawned = [...lives.map((l) => l.c.spawned), ...run.extra.spawned];
@@ -1046,14 +1087,14 @@ async function reapUidAll(
   let thrown: unknown;
   try {
     reaped = await reapUid(
-      { helper: run.helper, slots, range, spawned },
+      { helper: run.helper, slots, range, spawned, end },
       { holders: (base, count) => run.io.holders(base, base + count - 1) },
     );
   } catch (e) {
     thrown = e;
     for (const s of spawned) if (!s.reaped()) s.killGroup();
   }
-  await waitGone(lives);
+  await waitGone(lives, (pid) => readEntryVia(run.io, pid));
   if (thrown !== undefined) throw thrown;
   return reaped ?? { holders: [] };
 }
@@ -1088,7 +1129,7 @@ async function steps(
       throw new Error("restact: internal error: no free slot for a canary");
     }
     const id = u.preset.range.uidBase + slot;
-    const held = holdersOfIds(id, id);
+    const held = io.holders(id, id);
     if (held.length > 0) {
       throw refuse([{ code: "uid-range-busy", values: { ids: String(id), pids: held.join(",") } }]);
     }
@@ -1183,7 +1224,7 @@ async function steps(
     };
     let status: Status | undefined;
     try {
-      status = parseStatus(readFileSync(path, "utf8"));
+      status = io.status(f.pid);
     } catch (e) {
       if (vanished(e)) return lostNow;
       const errno = errnoOf(e) ?? "EIO";
@@ -1200,7 +1241,7 @@ async function steps(
       return { code: "host-file-unreadable", values: { path, reason: "malformed" } };
     }
     // The status holds for the process that was found only while its start time is unchanged, so that is read last.
-    if (readEntry(f.pid)?.startTime !== f.startTime) return lostNow;
+    if (readEntryVia(io, f.pid)?.startTime !== f.startTime) return lostNow;
     return judgeIdState(
       status,
       { id: uid.preset.range.uidBase + l.slot, caps: 0n, ppid: process.pid },
@@ -1279,7 +1320,7 @@ async function steps(
         );
       }
       // The host's reads of descriptor 3 and the environment are made by a short process run as the slot's uid.
-      const host = await readHostStateAsSlot(f, { launcher: i.launcher, slot: l.slot });
+      const host = await readHostStateAsSlot(f, { launcher: i.launcher, slot: l.slot, io });
       check(
         judgeCanaryState(
           r,
@@ -1469,6 +1510,8 @@ async function steps(
       launcher: i.launcher,
       helper: uid.helper,
       slot,
+      holders: io.holders,
+      readStat: io.readStat,
       onSpawn: (s) => {
         uid.extra.spawned.push(s);
         i.onSpawn?.(s);

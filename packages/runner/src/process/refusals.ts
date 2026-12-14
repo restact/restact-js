@@ -915,14 +915,21 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "proof-canary-lost": {
+    // Step 5 under the uid preset runs a shell, not a canary: its values name the shell and what was found of it.
     cause: (v) =>
-      "the canary " +
-      val(v, "canary") +
-      " ended with " +
-      val(v, "status") +
-      " while another held its memory",
-    fix: () =>
-      "one cgroup around every child with less than two limits of room ends them together: raise its memory.max or lower memoryLimitBytes",
+      v.canary === "reap shell"
+        ? "the reap shell of step 5 was found in this state: " +
+          String(v.status) +
+          "; it had to exit 0 and leave an orphan"
+        : "the canary " +
+          val(v, "canary") +
+          " ended with " +
+          val(v, "status") +
+          " while another held its memory",
+    fix: (v) =>
+      v.canary === "reap shell"
+        ? "run the host where a shell started as the slot's uid can start /bin/sleep and exit 0"
+        : "one cgroup around every child with less than two limits of room ends them together: raise its memory.max or lower memoryLimitBytes",
     optOut: "none",
   },
   "proof-identity": {

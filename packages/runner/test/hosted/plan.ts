@@ -3,6 +3,7 @@
 
 export const COMPOSE_NAMES = ["depth8", "two", "parent-lost", "depth8-busy"] as const;
 export const CORE_NAMES = ["depth8"] as const;
+export const PROBE_NAMES = ["g5", "m3", "m4", "burst"] as const;
 
 export function suiteSteps(checkIds: readonly string[]): { method: "POST"; path: string }[] {
   const post = (path: string) => ({ method: "POST" as const, path });

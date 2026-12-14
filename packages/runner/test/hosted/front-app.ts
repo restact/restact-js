@@ -1,6 +1,7 @@
 // The hosted test front of the one-time run (#318, decisions sections 1, 3 and 7). Every route is a fixed plan step: no request
 // field becomes source, input, a deadline, a slot or a key. Dependencies are injected so this file imports no platform module.
-import { COMPOSE_NAMES, CORE_NAMES } from "./plan.ts";
+import { MEASURE_NAMES, type MeasureCtx, type MeasureName, measures } from "./measure.ts";
+import { COMPOSE_NAMES, CORE_NAMES, PROBE_NAMES } from "./plan.ts";
 import {
   type CoreDeps,
   composeScenarios,
@@ -42,6 +43,8 @@ export type FrontDeps = {
   core: CoreDeps;
   now(): number;
   timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;
+  /** A small wasm component the compile and fuel measurements use; without one they record a failure. */
+  component?: Uint8Array;
 };
 
 // The driver's own text while its gate is closed (front.ts): the clock probe passed and only the hosted contract job is
@@ -50,6 +53,8 @@ const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
 const SLOTS = 2;
+// One object for every probe call: the heavy-call count is per object.
+const PROBE_OBJECT = "w8-probe";
 
 const enc = new TextEncoder();
 const isStr = (x: unknown): x is string => typeof x === "string" && x.length > 0;
@@ -141,9 +146,13 @@ export function createFrontApp(deps: FrontDeps) {
   const known = (kind: string, id: string) =>
     kind === "check"
       ? checks.has(id)
-      : kind === "compose"
-        ? (COMPOSE_NAMES as readonly string[]).includes(id)
-        : (CORE_NAMES as readonly string[]).includes(id);
+      : kind === "measure"
+        ? (MEASURE_NAMES as readonly string[]).includes(id)
+        : kind === "probe"
+          ? (PROBE_NAMES as readonly string[]).includes(id)
+          : kind === "compose"
+            ? (COMPOSE_NAMES as readonly string[]).includes(id)
+            : (CORE_NAMES as readonly string[]).includes(id);
 
   async function fetch(
     req: Request,
@@ -153,7 +162,7 @@ export function createFrontApp(deps: FrontDeps) {
     // The gate: every refusal is the same empty 404, answered before a driver is built or a binding is read.
     if (req.method !== "POST") return refuse();
     const url = new URL(req.url);
-    const m = /^\/w8\/(check|compose|core)\/([^/]+)$/.exec(url.pathname);
+    const m = /^\/w8\/(check|compose|core|measure|probe)\/([^/]+)$/.exec(url.pathname);
     if (!m) return refuse();
     const kind = m[1] as string;
     const id = m[2] as string;
@@ -173,9 +182,11 @@ export function createFrontApp(deps: FrontDeps) {
     if (!deps.timingSafeEqual(await sha256(auth.slice(7)), await sha256(gate))) return refuse();
 
     const route = `${kind}/${id}`;
+    // m6a and m6b ask the same key: b measures what a left behind.
+    const keyRoute = id === "m6a" || id === "m6b" ? "measure/m6" : route;
     const [key, gatedKey] = await Promise.all([
-      hmacHex(root, `w8/${run}/${route}/${attempt}`),
-      hmacHex(root, `w8/${run}/${route}/${attempt}/gated`),
+      hmacHex(root, `w8/${run}/${keyRoute}/${attempt}`),
+      hmacHex(root, `w8/${run}/${keyRoute}/${attempt}/gated`),
     ]);
 
     const events: { kind: unknown; classification: unknown }[] = [];
@@ -185,11 +196,11 @@ export function createFrontApp(deps: FrontDeps) {
     let built = 0;
     const live: DriverLike[] = [];
     // Built synchronously in the handler, so the probe reads the frozen clock the platform gives a handler without I/O.
-    const build = (tenantKey: string, executor: unknown): DriverLike => {
+    const build = (tenantKey: string, executor: unknown, slots = SLOTS): DriverLike => {
       const d = deps.createDriver({
         externallyContained: true,
         tenantKey,
-        slots: { anonymous: SLOTS },
+        slots: { anonymous: slots },
         budget: { childSecondsPerDay: 3600, namespace: env.BUDGET },
         RpcTarget: deps.RpcTarget,
         executor,
@@ -212,6 +223,39 @@ export function createFrontApp(deps: FrontDeps) {
     };
 
     const started = performance.now();
+    if (kind === "measure" || kind === "probe") {
+      const ms = () => Math.round(performance.now() - started);
+      const answer = (status: string, message: string, data: unknown) =>
+        new Response(JSON.stringify({ id: route, status, message, ms: ms(), data }), {
+          status: 200,
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        });
+      // A thrown message can carry a binding's text, so a failure answers a fixed line and no data.
+      try {
+        if (kind === "probe") {
+          const ns = env.W8PROBE as { idFromName: Fn; get: Fn };
+          const stub = ns.get(ns.idFromName(PROBE_OBJECT)) as { run: Fn };
+          const data = (await stub.run(id)) as { ok?: unknown } | null;
+          if (id !== "g5") return answer("recorded", "recorded", data);
+          const ok = data?.ok === true;
+          return answer(
+            ok ? "pass" : "fail",
+            ok ? "no state after a retire" : "state persisted",
+            data,
+          );
+        }
+        const data = await measures[id as MeasureName]({
+          build: (slots) =>
+            build(key, env.EXECUTOR, slots) as unknown as ReturnType<MeasureCtx["build"]>,
+          token,
+          budget: env.BUDGET,
+          component: deps.component,
+        });
+        return answer("recorded", "recorded", data);
+      } catch {
+        return answer(id === "g5" ? "fail" : "failed", "the " + kind + " did not run", null);
+      }
+    }
     let verdict: { id: string; status: string; message: string; ms: number } | undefined;
     try {
       if (kind === "check") {

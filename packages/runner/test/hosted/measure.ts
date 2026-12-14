@@ -1,0 +1,258 @@
+// The measurements of the hosted run (#318, decisions section 4): M2 and M5 to M9. Each is a fixed sequence of calls; nothing
+// here reads a request. A measurement records what it saw and never gates. No cloudflare: and no node: import.
+import type { Fn } from "./scenarios.ts";
+
+export const MEASURE_NAMES = ["m2", "m5", "m6a", "m6b", "m7", "m8", "m9"] as const;
+export type MeasureName = (typeof MEASURE_NAMES)[number];
+
+type Outcome = { ok: true; value: unknown } | { ok: false; error: { code: string } };
+type Driver = {
+  invoke(source: string, input: Uint8Array, opts: Record<string, unknown>): Promise<Outcome>;
+  close(): Promise<void>;
+  wasmVerbs?: {
+    maxMemoryBytes: number;
+    compile(bytes: Uint8Array, opts: Record<string, unknown>): Promise<Outcome>;
+    invoke(artifact: unknown, input: Uint8Array, opts: Record<string, unknown>): Promise<Outcome>;
+  };
+};
+
+export type MeasureCtx = {
+  /** A driver on the route's key and the front's executor; slots default to the plan's. */
+  build(slots?: number): Driver;
+  token(): string;
+  budget: unknown;
+  component?: Uint8Array;
+};
+
+// The budget object's name, as the driver passes it to idFromName (front.ts); the test pins the two together.
+const BUDGET_NAME = "restact-budget";
+const FIGURE_MS = 3_600_000;
+const CALL_MS = 20_000;
+// An identified tenant's id: 16 to 64 lowercase hex characters, named only here.
+const TENANT = "0123456789abcdef0123456789abcdef";
+const ECHO = Uint8Array.of(0, 104, 105);
+const MIB = 1 << 20;
+const EMPTY = new Uint8Array();
+const VERB = "function invoke(input) { return 'm'; }";
+const HUNG = "function invoke(input) { for (;;) {} }";
+const LOG_THEN_COMPOSE = "function invoke(input) { console.log('m7'); return compose('v', ''); }";
+const CLOCK_LOOPS = 2e7;
+
+const wall = async (f: () => Promise<unknown>): Promise<[number, string | null]> => {
+  const t = performance.now();
+  const o = (await f()) as Outcome;
+  return [performance.now() - t, o.ok ? null : o.error.code];
+};
+
+// The compile envelope carries the artifact and its hash; a bare artifact is taken as it is.
+function artifactOf(c: unknown): { artifact: unknown; sha: string } {
+  const e = c as { artifact?: unknown; artifactSha256?: unknown };
+  return {
+    artifact: e.artifact ?? c,
+    sha: typeof e.artifactSha256 === "string" ? e.artifactSha256 : "",
+  };
+}
+
+function compileOpts(): Record<string, unknown> {
+  return { recompile: false };
+}
+
+async function compileTwice(d: Driver, c: Uint8Array, wallMs: number[], codes: string[]) {
+  const w = d.wasmVerbs as NonNullable<Driver["wasmVerbs"]>;
+  let first: Outcome | undefined;
+  for (let i = 0; i < 2; i++) {
+    const t = performance.now();
+    const o = await w.compile(c, compileOpts());
+    wallMs.push(performance.now() - t);
+    if (!o.ok) codes.push("cc#" + (i + 1) + ":" + o.error.code);
+    first ??= o;
+  }
+  return first as Outcome;
+}
+
+function need(ctx: MeasureCtx): Uint8Array {
+  if (ctx.component === undefined) throw new Error("the front was given no component");
+  return ctx.component;
+}
+
+async function m2(ctx: MeasureCtx) {
+  const component = need(ctx);
+  const d = ctx.build();
+  try {
+    const w = d.wasmVerbs as NonNullable<Driver["wasmVerbs"]>;
+    const js: number[] = [];
+    const wr: number[] = [];
+    const cc: number[] = [];
+    const failed: string[] = [];
+    // Two calls with no tenant (the anonymous bucket) and two with one, each pair on its own slots.
+    const trees = () => [
+      { token: ctx.token() },
+      { token: ctx.token() },
+      { token: ctx.token(), tenant: TENANT },
+      { token: ctx.token(), tenant: TENANT },
+    ];
+    for (const [i, tree] of trees().entries()) {
+      const [ms, code] = await wall(() => d.invoke(VERB, EMPTY, { deadlineMs: CALL_MS, tree }));
+      js.push(ms);
+      if (code) failed.push("js#" + (i + 1) + ":" + code);
+    }
+    const compiled = await compileTwice(d, component, cc, failed);
+    if (!compiled.ok) throw new Error("compile failed");
+    const { artifact, sha } = artifactOf(compiled.value);
+    const memoryBytes = Math.min(4 * MIB, w.maxMemoryBytes);
+    for (const [i, tree] of trees().entries()) {
+      const [ms, code] = await wall(() =>
+        w.invoke(artifact, ECHO, {
+          deadlineMs: CALL_MS,
+          expectedSha256: sha,
+          fuel: 1e8,
+          memoryBytes,
+          tree,
+        }),
+      );
+      wr.push(ms);
+      if (code) failed.push("wr#" + (i + 1) + ":" + code);
+    }
+    return { wallMs: { js, wr, cc }, failed };
+  } finally {
+    await Promise.resolve(d.close()).catch(() => {});
+  }
+}
+
+async function m5(ctx: MeasureCtx) {
+  const ns = ctx.budget as { idFromName: Fn; get: Fn };
+  const stub = ns.get(ns.idFromName(BUDGET_NAME)) as {
+    lease: Fn;
+    give: Fn;
+    abort: Fn;
+  };
+  // Needs one ms more than the figure, so it never fits and only reads what is left.
+  const read = { v: 1, needMs: FIGURE_MS + 1, wantMs: FIGURE_MS + 1, figureMs: FIGURE_MS };
+  const left = (r: unknown) => {
+    const a = r as { status?: unknown; leftMs?: unknown; day?: unknown };
+    if (a.status !== "spent" || typeof a.leftMs !== "number" || typeof a.day !== "string")
+      throw new Error("the budget did not answer a read");
+    return { leftMs: a.leftMs, day: a.day };
+  };
+  const before = left(await stub.lease(read));
+  let granted = false;
+  try {
+    const g = (await stub.lease({ v: 1, needMs: 1000, wantMs: 1000, figureMs: FIGURE_MS })) as {
+      status?: unknown;
+    };
+    if (g.status !== "granted") throw new Error("the budget did not grant");
+    granted = true;
+    // A real abort rejects the call that triggered it; what matters is what the object holds afterwards.
+    await Promise.resolve(stub.abort()).catch(() => {});
+    const after = left(await stub.lease(read));
+    return {
+      leftBefore: before.leftMs,
+      leftAfter: after.leftMs,
+      survived: after.leftMs === before.leftMs - 1000,
+    };
+  } finally {
+    if (granted) await stub.give({ v: 1, day: before.day, ms: 1000 });
+  }
+}
+
+// A hung root holds the key's only slot; the request ends without closing the driver, so nothing here disposes the session.
+async function m6a(ctx: MeasureCtx) {
+  const d = ctx.build(1);
+  void d.invoke(HUNG, EMPTY, { deadlineMs: 30_000, tree: { token: ctx.token() } }).then(
+    () => undefined,
+    () => undefined,
+  );
+  return { started: true };
+}
+
+async function m6b(ctx: MeasureCtx) {
+  const d = ctx.build(1);
+  try {
+    const o = await d.invoke(VERB, EMPTY, { deadlineMs: 10_000, tree: { token: ctx.token() } });
+    // The call is admitted only if a's session was disposed at its request end.
+    return { disposed: o.ok, code: o.ok ? null : o.error.code };
+  } finally {
+    await Promise.resolve(d.close()).catch(() => {});
+  }
+}
+
+async function m7(ctx: MeasureCtx) {
+  const d = ctx.build();
+  const order: string[] = [];
+  try {
+    await d.invoke(LOG_THEN_COMPOSE, EMPTY, {
+      deadlineMs: CALL_MS,
+      onLog: () => {
+        order.push("log");
+      },
+      imports: {
+        compose: {
+          invoke: async () => {
+            order.push("call");
+            return Uint8Array.of(1);
+          },
+        },
+      },
+    });
+    return { order };
+  } finally {
+    await Promise.resolve(d.close()).catch(() => {});
+  }
+}
+
+// The same loop at module load and in a handler: a frozen clock shows no span at either place.
+function clockLoop() {
+  const t0 = Date.now();
+  const p0 = performance.now();
+  let x = 1;
+  for (let i = 0; i < CLOCK_LOOPS; i++) x = (x * 31 + i) % 1000003;
+  const spanMs = Date.now() - t0;
+  // x is never negative; reading it keeps the loop from being removed.
+  return { advanced: spanMs > 0 || performance.now() > p0, spanMs: x < 0 ? -1 : spanMs };
+}
+const atLoad = clockLoop();
+
+function m8() {
+  return { global: atLoad, handler: clockLoop() };
+}
+
+async function m9(ctx: MeasureCtx) {
+  const component = need(ctx);
+  const d = ctx.build();
+  try {
+    const w = d.wasmVerbs as NonNullable<Driver["wasmVerbs"]>;
+    const compiled = await w.compile(component, compileOpts());
+    if (!compiled.ok) throw new Error("compile failed");
+    const { artifact, sha } = artifactOf(compiled.value);
+    const memoryBytes = Math.min(4 * MIB, w.maxMemoryBytes);
+    const runs: number[] = [];
+    const codes: (string | null)[] = [];
+    for (const fuel of [1e8, 3e8]) {
+      const [ms, code] = await wall(() =>
+        w.invoke(artifact, ECHO, {
+          deadlineMs: 60_000,
+          expectedSha256: sha,
+          fuel,
+          memoryBytes,
+          tree: { token: ctx.token() },
+        }),
+      );
+      runs.push(ms);
+      codes.push(code);
+    }
+    const gapMs = (runs[1] as number) - (runs[0] as number);
+    return { fuelPerSecond: gapMs > 0 ? (2e8 / gapMs) * 1000 : null, wallMs: runs, codes };
+  } finally {
+    await Promise.resolve(d.close()).catch(() => {});
+  }
+}
+
+export const measures: Record<MeasureName, (ctx: MeasureCtx) => unknown> = {
+  m2,
+  m5,
+  m6a,
+  m6b,
+  m7,
+  m8: () => m8(),
+  m9,
+};

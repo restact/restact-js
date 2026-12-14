@@ -29,6 +29,8 @@ const C = "c".repeat(16);
 const D = "d".repeat(16);
 const E = "e".repeat(16);
 const X = "f".repeat(16);
+const P = "p".repeat(16);
+const Y = "y".repeat(16);
 // A token and a tenant name that must never reach an event.
 const tok = (n: string) => "token-secret-" + n;
 const tree = (tenant: string, token: string, nested?: boolean): Tree =>
@@ -58,16 +60,19 @@ type SetupOpts = {
   maxQueue?: number;
   maxQueuedBytes?: number;
   endMode?: "auto" | "manual";
+  reusable?: boolean;
+  maxRunningPerKey?: number;
   onEvent?: ((e: never) => void) | null;
 };
 async function setup(o: SetupOpts) {
   const clock = new FakeClock();
-  const tf = tracedFactory({ endMode: o.endMode });
+  const tf = tracedFactory({ endMode: o.endMode, reusable: o.reusable });
   const t = await makeSched({
     size: o.size,
     maxWorkers: o.maxWorkers,
     maxQueue: o.maxQueue,
     maxQueuedBytes: o.maxQueuedBytes,
+    maxRunningPerKey: o.maxRunningPerKey,
     factory: tf.f,
     clock,
     onEvent: o.onEvent as never,
@@ -901,5 +906,239 @@ test("stall: the pool is checked again after a refusal, so a tree with two queue
   for (const n of refused) stallRefusal(s.jobs[n], n);
   await s.clock.advance(29_999);
   assert.equal(s.answered(["cA", "cA2", "cB", "cC"]).length, 2, "a third child was refused");
+  await finish(s.t, s.clock);
+});
+
+// ADR 0023 amendment 2026-12-13 (ruling 35), cases 17 to 22: in a full pool the last free executor goes to a queued child
+// of a held tree ahead of roots, so a root cannot compose into the full pool and stall it again.
+
+// Case 17's pool: roots of A and C run and B's root blocks in compose; the pool (maxWorkers 3) is full. A root of D, new
+// to the scheduler and so first in the fair order, is queued next. The caller then queues what it tests.
+async function fullPool(s: S) {
+  s.root("rA", A, "ta");
+  s.root("rB", B, "tb");
+  s.root("rC", C, "tc");
+  await flush();
+  await s.block("rB"); // at size 2, rC starts now
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC"], "the pool did not fill");
+  s.root("rD", D, "td");
+  await flush();
+}
+
+// Case 17.
+test("full pool 17: a freed executor goes to the held tree's child ahead of a new root", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await fullPool(s);
+  s.child("cB", B, "tb");
+  await flush();
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC"], "a queued job started in a full pool");
+  await s.end("rC");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "cB"],
+    "the new root took the last executor ahead of the held tree's child",
+  );
+  assert.equal(s.jobs.rD?.done, false);
+  await s.end("rA");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "cB", "rD"],
+    "D's root did not start after A's",
+  );
+  assert.deepEqual(s.stalls(), []);
+  await finish(s.t, s.clock);
+});
+
+// Case 18.
+test("full pool 18: with an executor to spare the fair pick holds: the new root goes first", async () => {
+  const s = await setup({ size: 2, maxWorkers: 4 });
+  await fullPool(s);
+  s.child("cB", B, "tb");
+  await flush();
+  await s.end("rC"); // its idle executor and the free index make two free
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "rD"],
+    "the fair pick changed with a spare executor",
+  );
+  await s.end("rA");
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC", "rD", "cB"]);
+  await finish(s.t, s.clock);
+});
+
+// Case 19.
+test("full pool 19: an executor that is not reusable frees the pool's last index, and B's child takes it", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3, reusable: false });
+  await fullPool(s);
+  s.child("cB", B, "tb");
+  await flush();
+  await s.end("rC"); // the executor ends after its job and frees its index
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "cB"],
+    "the new root took the freed index ahead of the held tree's child",
+  );
+  await s.end("rA");
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC", "cB", "rD"]);
+  await finish(s.t, s.clock);
+});
+
+test("full pool 19: a reusable executor ended at its deadline frees the last index, and B's child takes it", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  s.root("rA", A, "ta");
+  s.root("rB", B, "tb");
+  s.root("rC", C, "tc", { deadlineMs: 1_000 });
+  await flush();
+  await s.block("rB");
+  s.root("rD", D, "td");
+  s.child("cB", B, "tb");
+  await flush();
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC"]);
+  await s.clock.advance(1_001);
+  assert.equal(code(s.jobs.rC?.value), "timeout");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "cB"],
+    "the new root took the index that a deadline freed ahead of the held tree's child",
+  );
+  await finish(s.t, s.clock);
+});
+
+// Case 20.
+test("full pool 20: two idle executors keep the fair pick until the last", async () => {
+  const s = await setup({ size: 2, maxWorkers: 4 });
+  s.root("rB", B, "tb");
+  await flush();
+  await s.block("rB");
+  s.root("rP", P, "tp");
+  await flush();
+  await s.block("rP", "event");
+  s.root("rX", X, "tx");
+  s.root("rY", Y, "ty");
+  await flush();
+  await s.answer("rP"); // three roots run beside B's, above size: the pool is full
+  assert.deepEqual(s.tf.starts(), ["rB", "rP", "rX", "rY"]);
+  s.root("rD", D, "td");
+  await flush();
+  s.child("cB", B, "tb");
+  await flush();
+  await s.end("rX"); // its executor stays idle: the size bound holds the queue
+  assert.deepEqual(s.tf.starts(), ["rB", "rP", "rX", "rY"], "a job started above size");
+  await s.end("rY");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rB", "rP", "rX", "rY", "rD"],
+    "with two idle executors the held tree's child jumped the fair pick",
+  );
+  await s.end("rP");
+  assert.deepEqual(s.tf.starts(), ["rB", "rP", "rX", "rY", "rD", "cB"]);
+  await finish(s.t, s.clock);
+});
+
+// Case 21.
+async function twoComposing(s: S) {
+  s.root("rA", A, "ta");
+  s.root("rB", B, "tb");
+  await flush();
+  await s.block("rB");
+  s.root("rC", C, "tc");
+  await flush();
+  await s.block("rC");
+  s.root("rE", E, "te");
+  await flush();
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC", "rE"], "the pool did not fill");
+}
+test("full pool 21: children follow the fair order among themselves", async () => {
+  const s = await setup({ size: 2, maxWorkers: 4 });
+  await twoComposing(s);
+  s.child("cC", C, "tc");
+  s.child("cB", B, "tb");
+  await flush();
+  await s.end("rE");
+  assert.deepEqual(
+    s.tf.starts().slice(4),
+    ["cB"],
+    "C's child started before B's, whose last start is older",
+  );
+  await s.end("rA");
+  assert.deepEqual(s.tf.starts().slice(4), ["cB", "cC"]);
+  await finish(s.t, s.clock);
+});
+
+// Case 21 as written has no root queued, so the fair pick passes it too; with a new root queued first, only the
+// child-first rule gives this order.
+test("full pool 21: children follow the fair order among themselves, and both go ahead of a new root", async () => {
+  const s = await setup({ size: 2, maxWorkers: 4 });
+  await twoComposing(s);
+  s.root("rD", D, "td");
+  await flush();
+  s.child("cC", C, "tc");
+  s.child("cB", B, "tb");
+  await flush();
+  await s.end("rE");
+  assert.deepEqual(
+    s.tf.starts().slice(4),
+    ["cB"],
+    "a root, or C's child, took the last executor first",
+  );
+  await s.end("rA");
+  assert.deepEqual(s.tf.starts().slice(4), ["cB", "cC"]);
+  await s.end("cB");
+  assert.deepEqual(s.tf.starts().slice(4), ["cB", "cC", "rD"]);
+  await finish(s.t, s.clock);
+});
+
+// Case 22.
+test("full pool 22: a nested job whose token is not held here does not jump a root", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await fullPool(s);
+  s.child("n", B, "tz"); // its root is on another scheduler: no job here holds tz
+  await flush();
+  await s.end("rC");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "rD"],
+    "the unheld nested job went ahead of a root",
+  );
+  assert.equal(s.jobs.n?.done, false);
+  await s.end("rA");
+  assert.deepEqual(s.tf.starts().slice(4), ["n"]);
+  await finish(s.t, s.clock);
+});
+
+test("full pool 22: a nested job that carries a held token goes first, as a cold build that B's child leads does", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await fullPool(s);
+  s.child("build", B, "tb");
+  await flush();
+  await s.end("rC");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "build"],
+    "the nested job of a held token waited behind a root",
+  );
+  assert.equal(s.jobs.rD?.done, false);
+  await finish(s.t, s.clock);
+});
+
+test("full pool: a capped root stays skipped while its key's held child takes the last executor", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3, maxRunningPerKey: 1 });
+  await fullPool(s);
+  s.root("rB2", B, "tb2"); // B holds its one share, so this root is capped; it is queued before B's child
+  s.child("cB", B, "tb");
+  await flush();
+  await s.end("rC");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "cB"],
+    "a root went ahead of the held tree's child, or the capped root started",
+  );
+  await s.end("rA");
+  assert.deepEqual(
+    s.tf.starts(),
+    ["rA", "rB", "rC", "cB", "rD"],
+    "the capped root started under B's share",
+  );
+  assert.equal(s.jobs.rB2?.done, false);
   await finish(s.t, s.clock);
 });

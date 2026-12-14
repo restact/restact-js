@@ -77,7 +77,7 @@ const STUB = [
   "  systemd-run)",
   // A JSON parse the script asks node for runs for real; every other wrapped command only answers.
   '    case " $* " in *" node -e "*)',
-  "      while [ \"$1\" != node ]; do shift; done; shift",
+  '      while [ "$1" != node ]; do shift; done; shift',
   '      exec "$W8_REAL_NODE" "$@" ;;',
   "    esac",
   "    printf 'Deployed restact-w8 at %s\\n' \"$W8_STUB_URL\" ;;",
@@ -695,15 +695,18 @@ for (const [what, body] of [
   ["a total_pages that is not a number", nsPage(1, '{"total_pages":"3"}')],
   ["a body that is not JSON", "<html>bad gateway</html>"],
 ] as const) {
-  test("teardown fails when the namespace listing has " + what + ", and never reads one page as all", () => {
-    const r = rig({ curlBody: body });
-    const out = r.sh("teardown");
-    assert.notEqual(out.code, 0, out.out);
-    const lists = out.calls.filter(
-      (c) => c.name === "curl" && c.text.includes("durable_objects/namespaces"),
-    );
-    assert.equal(lists.length, 1, "a page count that was never read must not lead to a guess");
-  });
+  test(
+    "teardown fails when the namespace listing has " + what + ", and never reads one page as all",
+    () => {
+      const r = rig({ curlBody: body });
+      const out = r.sh("teardown");
+      assert.notEqual(out.code, 0, out.out);
+      const lists = out.calls.filter(
+        (c) => c.name === "curl" && c.text.includes("durable_objects/namespaces"),
+      );
+      assert.equal(lists.length, 1, "a page count that was never read must not lead to a guess");
+    },
+  );
 }
 
 test("teardown fails when a later page of the namespace listing fails", () => {

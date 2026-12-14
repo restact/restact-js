@@ -83,6 +83,7 @@ export async function runPlan(o: {
   const records: Rec[] = [];
   let requests = 0;
   let stopped: string | undefined;
+  let done = false;
   let refused = false;
   let transportRow = 0;
 
@@ -162,7 +163,10 @@ export async function runPlan(o: {
           : "failed",
       message,
     };
-    if (ok200) rec.clock = a.clock;
+    // Only the two values the front sets are copied; anything else is a header nobody vouches for.
+    if (ok200)
+      rec.clock =
+        a.clock === null || a.clock === "frozen" || a.clock === "advanced" ? a.clock : "invalid";
     if (!gated) rec.detail = scrub(a.text).slice(0, 8000);
     records.push(rec);
     flush();
@@ -195,6 +199,8 @@ export async function runPlan(o: {
       .map(routeOf)
       .filter((r) => gateOf(r) === undefined && typeof first(r)?.clock === "string"),
   ];
+  // The status a file written now would claim: a run that is cut off leaves "running" behind.
+  const statusNow = () => (stopped !== undefined ? "stopped" : done ? "finished" : "running");
   const judgeAll = (): Record<GateName, GateState> => {
     const gate: Record<GateName, GateState> = {
       G1: judge(planned("G1"), passes, (r) => r.outcome !== "pass"),
@@ -208,6 +214,8 @@ export async function runPlan(o: {
       ),
       G5: judge(planned("G5"), passes, (r) => r.outcome !== "pass"),
     };
+    // The routes G4 covers grow as measurements answer, so a pass is final only once the run is.
+    if (gate.G4 === "pass" && statusNow() !== "finished") gate.G4 = "unknown";
     if (o.phase === "burst") for (const k of Object.keys(gate) as GateName[]) gate[k] = "unknown";
     return gate;
   };
@@ -222,16 +230,15 @@ export async function runPlan(o: {
   };
   const flush = () => {
     const gate = judgeAll();
-    const json =
-      o.phase === "burst"
-        ? { phase: o.phase, requests, records }
-        : { phase: o.phase, requests, gate, records };
-    put(stem + ".json", JSON.stringify(json, null, 2) + "\n");
+    const status = statusNow();
+    const head = { phase: o.phase, status, ...(stopped ? { reason: stopped } : {}), requests };
+    const json = o.phase === "burst" ? { ...head, records } : { ...head, gate, records };
+    put(stem + ".json", scrub(JSON.stringify(json, null, 2)) + "\n");
     const md = [
       "# Hosted run: " + o.phase,
       "",
+      "Status: " + status + (stopped ? ": " + stopped : ""),
       "Requests sent: " + requests,
-      ...(stopped ? ["Stopped: " + stopped] : []),
       ...(o.phase === "run"
         ? ["", "## Gate", "", ...Object.entries(gate).map(([k, v]) => "- " + k + ": " + v)]
         : []),
@@ -279,6 +286,7 @@ export async function runPlan(o: {
     }
   }
 
+  done = true;
   const gate = flush();
   const exitCode =
     o.phase === "burst"

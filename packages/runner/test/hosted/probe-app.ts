@@ -1,5 +1,6 @@
-// The probe of the hosted run (#318): a closed list of loader ids, a closed list of ops and a durable cap on the heavy ones. Nothing here takes code, an id or an argument beyond those lists from a caller; the loader,
-// storage, clock and sleep are injected, so this file imports no platform module and never calls load().
+// The probe of the hosted run (#318): a closed list of loader ids, a closed list of ops and a durable cap on the heavy
+// ones. Nothing here takes code, an id or an argument beyond those lists from a caller; the loader, storage, clock and
+// sleep are injected, so this file imports no platform module and never calls load().
 
 export const PROBE_IDS: readonly string[] = [
   "w8p:gc:1",
@@ -190,7 +191,13 @@ export function createProbe(deps: ProbeDeps) {
         for (let tries = 0; !marked && tries < MARK_MAX_TRIES; tries++) {
           if (deps.now() - start >= MARK_WAIT_MS) break;
           const child = await open(id, "ticks", undefined, mark);
-          await Promise.race([invoke(child, "ticks", undefined).then(noop, noop), seen]);
+          // The time left bounds the try too: a call that never settles must not outlast the mark wait.
+          const timeLeft = Math.max(0, MARK_WAIT_MS - (deps.now() - start));
+          await Promise.race([
+            invoke(child, "ticks", undefined).then(noop, noop),
+            seen,
+            deps.sleep(timeLeft),
+          ]);
           if (marked) break;
           await deps.sleep(MARK_EVERY_MS);
         }

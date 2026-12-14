@@ -58,11 +58,27 @@ check_env_file() {
     echo "w8.sh: $file is missing" >&2
     return 1
   }
-  bad=$(awk -v ok='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_+/=.:@-]*$' '$0 !~ /^[[:space:]]*(#.*)?$/ && $0 !~ ok { printf "%s ", NR }' "$file")
+  # A check that cannot run is a refusal: an empty list of bad lines must not stand in for it.
+  bad=$(awk -v ok='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_+/=.:@-]*$' '$0 !~ /^[[:space:]]*(#.*)?$/ && $0 !~ ok { printf "%s ", NR }' "$file") || return 1
   [[ -z $bad ]] || {
     echo "w8.sh: $file: line(s) ${bad% } are not plain NAME=VALUE" >&2
     return 1
   }
+}
+
+# The page count of a listing, read from the parsed answer. An answer without it is an error: a count that was never read
+# must not pass for one page.
+total_pages() {
+  clean guard 30 node -e '
+    let s = "";
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      let n;
+      try {
+        n = JSON.parse(s).result_info.total_pages;
+      } catch {}
+      if (!Number.isSafeInteger(n) || n < 1) process.exit(1);
+      console.log(n);
+    });'
 }
 
 # Every restact-w8-* name in a listing, each once. A paged listing is followed to its last page; a failed call fails the listing.
@@ -76,9 +92,9 @@ list_names() {
     fi
     names+=$(w8_names <<<"$body")$'\n'
     [[ $paged == paged ]] || break
-    pages=$(grep -o '"total_pages":[0-9]*' <<<"$body" | head -n 1 | cut -d: -f2 || true)
+    pages=$(total_pages <<<"$body") || return 1
     # The page count caps the loop even if the API keeps reporting more.
-    ((${pages:-1} > page && page < 50)) || break
+    ((pages > page && page < 50)) || break
     page=$((page + 1))
   done
   sort -u <<<"$names" | sed '/^$/d'

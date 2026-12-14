@@ -12,7 +12,7 @@ w8=packages/runner/test/hosted/w8.sh
 
 $w8 build         # scratch project: packed runner and core, wrangler 4.172.1, three configs
 $w8 dry-run       # wrangler deploy --dry-run for each config, no network to Cloudflare
-$w8 secrets-gen   # writes the two 0600 files; then add the account lines (see Prerequisites)
+$w8 secrets-gen   # writes restact-w8-secrets.env and restact-w8-run.env, both 0600
 $w8 deploy        # operator: probe, executor, front, then the front's secrets
 $w8 run           # the suite, composition, core and measurements: at most 120 requests
 # after 00:00 UTC on the next day, before W8_UNTIL:
@@ -27,14 +27,18 @@ Set `W8_RUN_DATE=YYYY-MM-DD` for `build` and `deploy` to override the UTC date t
 - A Cloudflare account on the Workers Paid plan.
 - Spending limits set on Workers and on Durable Objects before `deploy`.
 - An API token with the Workers Admin permission on that one account only, with a short expiry.
-- The file `~/.config/restact-w8.env` at mode 0600. `secrets-gen` creates it holding `W8_GATE` and `W8_TENANT_ROOT`, two random 32-byte keys, and refuses to run if the file or `restact-w8-run.env` exists. The operator then appends two lines by hand, as plain `NAME=VALUE` with no `export`, no quotes and no spaces:
+- The token file `~/.config/restact-w8.env` at mode 0600, created by hand with two lines. The kit never writes it:
 
 ```
-CLOUDFLARE_API_TOKEN=<the token>
-CLOUDFLARE_ACCOUNT_ID=<the account id>
+export CLOUDFLARE_API_TOKEN=<the token>
+export CLOUDFLARE_ACCOUNT_ID=<the account id>
 ```
 
-`deploy` and `teardown` check the file first and name any line number that is not plain `NAME=VALUE`, without printing the value.
+A line may also be a plain `NAME=VALUE`. The name is upper case, and the value has no whitespace, quotes, `$`, backtick, backslash, semicolon, parenthesis or other character bash reads as syntax.
+
+- `secrets-gen` creates `~/.config/restact-w8-secrets.env` (`W8_GATE` and `W8_TENANT_ROOT`, two random 32-byte keys) and `~/.config/restact-w8-run.env` (`W8_GATE`), both 0600. It refuses to run if either exists.
+
+`deploy` checks the token file and the secrets file, `teardown` the token file only. A check names any line number that does not fit, or a file that is not mode 0600, without printing a value.
 
 ## Phases
 
@@ -42,7 +46,7 @@ CLOUDFLARE_ACCOUNT_ID=<the account id>
 | ------------- | -------- | ------------------ | ------------------------------------------------------------------------------------ |
 | `build`       | anyone   | no                 | `$W8_SCRATCH`: package.json, lockfile, tarballs, three `wrangler.*.jsonc`, the mains |
 | `dry-run`     | anyone   | no                 | `$W8_SCRATCH/dry-run/` and `$W8_SCRATCH/wrangler-logs/`                              |
-| `secrets-gen` | anyone   | no                 | `~/.config/restact-w8.env` and `~/.config/restact-w8-run.env`                        |
+| `secrets-gen` | anyone   | no                 | `~/.config/restact-w8-secrets.env` and `~/.config/restact-w8-run.env`                |
 | `deploy`      | operator | yes, in a subshell | three Workers; `W8_FRONT_URL` appended to `restact-w8-run.env`                       |
 | `run`         | anyone   | no                 | `$W8_OUT` (default `$W8_SCRATCH/results`): `results.md`, `results.json`              |
 | `burst`       | anyone   | no                 | the same directory: `burst.md`, `burst.json`                                         |
@@ -74,7 +78,7 @@ The measurements (M2 to M9) record numbers and do not decide a gate item. `burst
 
 1. Read the period's usage in the dashboard.
 2. Delete the API token.
-3. Remove both files in `~/.config`.
+3. Remove `restact-w8-secrets.env` and `restact-w8-run.env` in `~/.config` (`teardown` prints this), then the token file `restact-w8.env`.
 
 ## Expected cost
 

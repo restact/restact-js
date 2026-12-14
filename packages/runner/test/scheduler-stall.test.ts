@@ -898,10 +898,16 @@ test("stall: the pool is checked again after a refusal, so a tree with two queue
   stallRefusal(s.jobs.cA2, "the newest job of the newest tree");
   // One refusal does not end this stall: A's other child is still queued and A's slot is still stuck.
   const refused = s.answered(["cA", "cA2", "cB", "cC"]);
+  assert.deepEqual(
+    refused,
+    ["cA", "cA2"],
+    "the pool stayed stalled after the first refusal, or another tree lost the second child; refused at once: " +
+      refused,
+  );
   assert.equal(
-    refused.length,
-    2,
-    "the pool stayed stalled after the first refusal; refused at once: " + refused,
+    (s.stalls()[0] as { correlationId: string }).correlationId,
+    "c-cA2",
+    "the first refusal is the newest job of the newest tree",
   );
   for (const n of refused) stallRefusal(s.jobs[n], n);
   await s.clock.advance(29_999);

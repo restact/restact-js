@@ -1030,8 +1030,8 @@ takes a `reusable` option, `true` by default):
     child. X's root ends and its executor stays idle under `size`; when Y's root ends, D's root starts on one of the two
     idle executors, and B's child starts when P's root ends.
 21. Children follow the fair order among themselves: at `size` 2 and `maxWorkers` 4, key A's root runs, the roots of
-    keys B and C start in that order and block in `compose`, and key E's root runs, filling the pool. C's child queues,
-    then B's child. When E's root ends, B's child starts, since B's last start is older; C's child starts when A's root
+    keys B and C start in that order and block in `compose`, and key E's root runs, filling the pool. A root of key D,
+    new to the scheduler, queues, then C's child, then B's child. When E's root ends, B's child starts, since B's last start is older; C's child starts when A's root
     ends.
 22. A nested job whose token is not held here does not jump: in case 17's full pool, before B's child is submitted, D's
     root queues, then a `nested` job of key B whose token no job here holds. When C's root ends, D's root starts and the

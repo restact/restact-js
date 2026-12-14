@@ -6,11 +6,12 @@
 //
 // 6a.L28 W1: one bubblewrap sandbox per case (8 in all, one after another), each holding the limit shell and at
 // most one short-lived utility (cat or readlink), under 16 MiB; timeout 10 s each, in a process group that is killed at the
-// end. One more process, `bash --posix -c cat`, runs once without a sandbox. Files only in a directory this file makes under
-// the OS temp directory.
+// end. Two more processes run outside a sandbox: `bash --posix -c cat` once, and a python3 helper that holds a pty open for
+// the file's life (its slave, under /dev/pts, is bound over /dev/null in the owner cases). Files only in a directory this file
+// makes under the OS temp directory.
 //
 // Gate: RESTACT_BWRAP=1 (the ci and test-node24 jobs of CI set it), as the other tests that start the real bubblewrap. With
-// it set, a missing bubblewrap, dash or busybox FAILS rather than skips (a missing tool is a broken image, not a reason to
+// it set, a missing bubblewrap, dash, busybox or python3 FAILS rather than skips (a missing tool is a broken image, not a reason to
 // pass), and so does a refused user namespace. The busybox case only checks that the refusal list is accurate: reach mode
 // always refuses busybox (limit-shell). The shells are named, so a missing one is
 // seen.
@@ -197,7 +198,8 @@ for (const sh of SHELLS) {
 
 // A /dev/null that the shell owns and can write, so that neither dev-null-write nor the character-device check ends the
 // shell first: a pty slave is a character device owned by the opening uid, which the sandbox maps to the shell's. A helper
-// process holds the master open and drains it, so writes to the slave never block. It is bound with --dev-bind, because
+// process holds the master open and drains it, so writes to the slave never block, and exits when its stdin closes, so a
+// killed test run leaves none behind. It is bound with --dev-bind, because
 // a plain --bind is nodev.
 let pty: ChildProcess | undefined;
 let ptyPath: Promise<string> | undefined;
@@ -212,9 +214,9 @@ async function startPty(): Promise<string> {
     [
       "-I",
       "-c",
-      "import os,pty\nm,s=pty.openpty()\nprint(os.ttyname(s),flush=True)\nwhile os.read(m,4096):pass",
+      "import os,pty,select\nm,s=pty.openpty()\nprint(os.ttyname(s),flush=True)\nwhile 1:\n r=select.select([m,0],[],[])[0]\n if 0 in r and not os.read(0,1):break\n if m in r:os.read(m,4096)",
     ],
-    { stdio: ["ignore", "pipe", "inherit"] },
+    { stdio: ["pipe", "pipe", "inherit"] },
   );
   const out = pty.stdout;
   assert.ok(out, "the pty helper has a stdout");
@@ -224,6 +226,9 @@ async function startPty(): Promise<string> {
       buf += d.toString("utf8");
       if (buf.includes("\n")) resolve(buf.split("\n")[0] as string);
     });
+    pty?.on("error", () =>
+      reject(new Error("python3 is needed for the pty helper and could not start")),
+    );
     out.on("end", () =>
       reject(new Error("the pty helper ended without a path: python3 is needed")),
     );

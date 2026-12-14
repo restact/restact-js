@@ -13,8 +13,8 @@ Proposals). The `/dev/null` check, first in both modes, found by the first run o
 issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so
 `read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`). The reach test's
 `unshare` case has its own gate, `RESTACT_UNSHARE=1`, which CI does not set, ruled by Nathan, 2026-12-13, issue #247 (the
-Proposals). The `/dev/null` check also refuses one that is not a character device or is a link, amended 2026-12-14 for
-issue #509 (sections 2 and 4).
+Proposals). The `/dev/null` check also refuses a `/dev/null` that is not a character device or is a link, amended
+2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.

@@ -456,12 +456,22 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     job.tenant.queued--;
     prune(job.tenant);
   };
-  // The eligible job of the tenant that started longest ago; the oldest job wins a tie, and within a tenant.
-  const pick = (): Job | undefined => {
-    let best: Job | undefined;
-    for (const j of queue)
-      if (eligible(j) && (best === undefined || j.tenant.last < best.tenant.last)) best = j;
-    return best;
+  // The eligible job of the tenant that started longest ago; the oldest job wins a tie, and within a tenant. When one
+  // executor is left (fullPool), a queued job of a tree that already holds one here goes first, in that same order:
+  // handing the last executor to a new root would leave that tree's parent waiting on a child with no place to run.
+  const pick = (fullPool: boolean): Job | undefined => {
+    const best = (held: boolean): Job | undefined => {
+      let b: Job | undefined;
+      for (const j of queue)
+        if (
+          eligible(j) &&
+          (!held || isHeldChild(j)) &&
+          (b === undefined || j.tenant.last < b.tenant.last)
+        )
+          b = j;
+      return b;
+    };
+    return (fullPool ? best(true) : undefined) ?? best(false);
   };
 
   // Before the job leaves the queue, so the tenant's record is never empty in between. The job holds its tree from here
@@ -483,11 +493,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
 
   // Every executor waits on a composed call and no queued job can start until one frees: refuse one queued child so
   // its parent resumes. Only a tree that holds an executor here can be refused; any other job waits for its deadline.
-  const refuseStalled = () => {
-    if (queue.length === 0 || occupied().length < maxWorkers) return;
+  // Returns true after a refusal, so the caller checks again: a tree with a second queued job loses it too while the
+  // stall holds. One refusal per detection.
+  const refuseStalled = (): boolean => {
+    if (queue.length === 0 || occupied().length < maxWorkers) return false;
     const waiting = new Set<string>();
     for (const j of queue) if (isHeldChild(j)) waiting.add((j.tree as Tree).token);
-    if (waiting.size === 0) return;
+    if (waiting.size === 0) return false;
     for (const s of slots) {
       if (!s) continue;
       const lost = s.state === "ending" && s.lost;
@@ -497,7 +509,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         s.compose &&
         s.job?.tree !== undefined &&
         waiting.has(s.job.tree.token);
-      if (!lost && !stuck) return;
+      if (!lost && !stuck) return false;
     }
     let victim: Job | undefined;
     let vActive = 0;
@@ -516,13 +528,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         vFirst = first;
       }
     }
-    if (!victim) return;
+    if (!victim) return false;
     leaveQueue(victim);
     victim.settle(failed("unavailable", COMPOSE_STALLED_MESSAGE));
     // After the refusal settles, so a subscriber that submits from inside the event meets a queue without the child.
     emit("compose-stalled", null, victim.correlationId ?? null, "every-slot-waiting", {
       fix: COMPOSE_STALLED_FIX,
     });
+    return true;
   };
 
   const assign = (slot: Slot, job: Job) => {
@@ -564,10 +577,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       const lives = live();
       // Executors blocked in the bridge do not count: their child needs one to finish.
       if (lives.filter((s) => s.job && !s.blocked).length >= size) break;
-      // A job that waits on its tenant's share is skipped, so it never holds up the jobs behind it.
-      const job = pick();
-      if (!job) break;
       let slot = lives.find((s) => !s.job && s.started) ?? lives.find((s) => !s.job);
+      // One place left (an idle executor or a free index): it must not go to a root while a held tree's child waits.
+      const idle = lives.filter((s) => !s.job).length;
+      const fullPool = idle + (maxWorkers - occupied().length) === 1;
+      // A job that waits on its tenant's share is skipped, so it never holds up the jobs behind it.
+      const job = pick(fullPool);
+      if (!job) break;
       // A job that finds no executor stays where it is.
       if (!slot && occupied().length >= maxWorkers) break;
       claim(job);
@@ -589,7 +605,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       }
       if (closed || live().length >= size) wantWarm = false;
     }
-    refuseStalled();
+    if (refuseStalled()) again = true;
   };
   const pump = () => {
     if (pumping) {

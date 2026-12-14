@@ -42,7 +42,7 @@ export type PoolOptions = {
   maxQueuedBytes?: number;
   // Most trees of one tenant (a call's `tree.tenant`) that hold a worker at once: an integer from 1 to `size`, else a
   // RangeError. Default size - 1, at least 1, so a second tenant's call always finds a place; `size` turns the share off.
-  // A free place goes to the tenant whose last call started longest ago. Calls with no `tree` are one group with no share.
+  // A free place goes to the tenant whose last call started longest ago; the last free place goes first to a call of a tree that already holds a worker. Calls with no `tree` are one group with no share.
   maxRunningPerKey?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;

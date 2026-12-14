@@ -757,8 +757,10 @@ The key that holds the most executors is the one whose trees press hardest on th
 at most `calls` of them. The newest tree has spent the least of its deadline and its work, and a caller that keeps
 starting trees takes the refusal before callers whose trees were already running.
 
-The refused child's tree then has no queued job, so its slots are not stuck, and the pool is not stalled again until
-something changes. One refusal is enough. The refused child's parent resumes once the core answers its compose import,
+One refusal per detection, and the check runs again after each refusal: a tree with a second queued job (two nested
+jobs with one held token, as the late grandchild of #593 produces) loses it too while the stall holds, and a tree left
+with no queued job has no stuck slot, so the pool is not stalled again until something changes. The refused child's
+parent resumes once the core answers its compose import,
 and then it ends, which frees an executor that goes to another stalled tree's queued child before any root (The pick in
 a full pool, below); or it composes again, which may stall the pool again and costs another refusal; or it runs on, and
 a running slot is progress. Each refusal counts against its parent's 16 composed calls (ADR 0010 section 3), since the
@@ -982,7 +984,8 @@ takes a `reusable` option, `true` by default):
 2. Progress: when the refused child's parent is answered and ends, a queued child starts on the freed executor, and
    every other tree ends `ok` with no further refusal and no deadline reached.
 3. One refusal per detection: after case 1, advancing the clock to 1 ms short of the deadline refuses nothing more. When
-   the refused parent composes again, its new child is refused at once.
+   the refused parent composes again, its new child is refused at once. A tree with two queued children loses both at
+   once, one refusal per detection, the check running again after the first, and no third refusal follows.
 4. No refusal while any slot can progress, one case each with every other slot stuck. With a slot running, a slot
    blocked on an import other than `compose`, or a slot blocked on `compose` whose child holds a `reserve(bytes, true,
    tree)` reservation and is not submitted, held so until the deadline, the children stay queued and end `timeout`.

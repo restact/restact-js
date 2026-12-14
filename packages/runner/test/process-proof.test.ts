@@ -2252,6 +2252,75 @@ describe("6c.R13 a kill or close the helper refused during the proof rejects it 
   );
 });
 
+describe("6c.R26 a proof that fails with uid-range-busy after it used a slot sends the helper no kill line (R2-S1)", () => {
+  // Only the first claim is reachable with a stand-in canary (a later one needs a whole proof), so the busy refusal is
+  // thrown from onSpawn, after slot 0 is used and its canary is spawned and unreaped. The proof decides by the refusal
+  // it holds, wherever the claim of slot k raised it, and 6c.E25 and 6c.E26 pin reapUid with several slots used.
+  const busy = (): Error =>
+    refuse([{ code: "uid-range-busy", values: { ids: "unreadable", pids: "9999" } }]);
+
+  test(
+    "no kill, no close: the helper is abandoned, the unreaped canary's group gets its SIGKILL, and the used id is read afterwards",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, FAKE_PID, RANGE } = await loadUidProofHelpers();
+      const d = await driveProve({ canary: true, onSpawnThrows: busy() });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      assert.equal(
+        d.log.filter((l) => l === "onSpawn").length,
+        1,
+        "slot 0 was used: " + d.log.join(","),
+      );
+      assert.deepEqual(
+        d.helper?.kills,
+        [],
+        "no kill line, not even for the slot it used: " + d.log.join(","),
+      );
+      assert.equal(d.helper?.closes(), 0, "no end of file");
+      assert.equal(d.helper?.abandons(), 1, "abandoned once");
+      assert.ok(
+        d.signals.some((s) => s.pid === -FAKE_PID && s.signal === "SIGKILL"),
+        "the host's own unreaped group got its SIGKILL: " + JSON.stringify(d.signals),
+      );
+      // After the first read of the range and slot 0's own per-start read, each read is of a used id alone.
+      const after = d.holdersCalls.slice(2);
+      assert.ok(after.length >= 1, "the used id was read again: " + JSON.stringify(d.holdersCalls));
+      assert.deepEqual(
+        after.filter((c) => c.lo !== RANGE.uidBase || c.hi !== RANGE.uidBase),
+        [],
+        "only slot 0's id: " + JSON.stringify(d.holdersCalls),
+      );
+      assert.ok(
+        d.log.lastIndexOf("scan") > d.log.indexOf("abandon"),
+        "the read came after the abandon: " + d.log.join(","),
+      );
+    },
+  );
+
+  test(
+    "a process left on the used id fails the proof: proof-end names it beside uid-range-busy, and still no kill line",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, RANGE } = await loadUidProofHelpers();
+      const d = await driveProve({
+        canary: true,
+        onSpawnThrows: busy(),
+        // The per-start read of slot 0 (its first) finds nothing; the reads after the abandon find a survivor.
+        holders: ({ lo, hi, n }) =>
+          lo === RANGE.uidBase && hi === RANGE.uidBase && n >= 2 ? [5555] : [],
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const codes = d.err.refusals.map((r) => r.code);
+      assert.ok(codes.includes("uid-range-busy"), codes.join(","));
+      const end = d.err.refusals.find((r) => r.code === "proof-end");
+      assert.ok(end !== undefined, "fails closed with proof-end: " + codes.join(","));
+      assert.equal(vals(end)["pid"], 5555);
+      assert.deepEqual(d.helper?.kills, [], "no kill line: " + d.log.join(","));
+      assert.equal(d.helper?.closes(), 0);
+    },
+  );
+});
+
 describe("6c.R14 the range scan runs after the helper starts, as its own refusal, and does not count the helper itself", () => {
   test(
     "a pid of another process in the range is uid-range-busy alone, naming it and the id it holds; the helper is abandoned and nothing spawns",

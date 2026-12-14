@@ -1290,7 +1290,7 @@ test("6c.P03 B2: a kill after a successful close writes nothing and says the hel
   assert.deepEqual(f.signals(), []);
 });
 
-// Helper.abandon (6c.6 review, B1): a proof that finds another pool's processes in its range must not sweep the range, so
+// Helper.abandon: a proof that finds another pool's processes in its range must not sweep the range, so
 // it ends its own helper without an end of file, which would start the helper's kill of every slot.
 test("6c.P03 B2: Helper.abandon sends one SIGKILL to the helper's group, no kill line and no end of file", async () => {
   const { startHelper } = await uidMod();

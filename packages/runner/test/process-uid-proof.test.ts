@@ -231,19 +231,20 @@ test("6c.R03 B1: prove with the uid launcher as this machine's own user rejects 
 
 // ---- 6c.R23 to 6c.R25: step 5 checks its own shell (B1, ungated) ---------------------------------------------------------
 //
-// Step 5 is reapUidSlot(o: { launcher, helper, slot, onSpawn?, holders? }), where holders is ProveIo.holders (the host's own
-// read of the pids holding an id from lo to hi). It passes only if the shell it starts exits 0 with no signal and the host's
+// Step 5 is reapUidSlot(o: { launcher, helper, slot, onSpawn?, holders?, readStat? }), where holders is ProveIo.holders (the
+// host's own read of the pids holding an id from lo to hi) and readStat is ProveIo.readStat. It passes only if the shell it starts exits 0 with no signal and the host's
 // own read finds a process holding the slot's id before the helper is asked for the kill. The helper here is a fake that
 // answers ok, and the launcher's slotPrefix is replaced, so the shell is whatever the test puts there. 2 processes in
 // this file, one a test, each started as this machine's own user: /bin/false (6c.R23) and /bin/sh -c 'exit 0' x (6c.R24),
 // each bounded by the step's own 10 s wait and the test's 20 s. 6c.R25 starts none (a path that does not exist).
 //
-// The lines of the refusal are the ones these tests propose for step 5 (the code is proof-canary-lost; the values name the
-// reap shell and what was found of it, and the text says so, where the catalogue's text for a canary speaks of memory).
+// The lines of the refusal are step 5's own (the code is proof-canary-lost; the values name the reap shell and what was
+// found of it, and the text says so, where the catalogue's text for a canary speaks of memory). The status is quoted and
+// cut as every string of the catalogue is (refusal-texts-reap-shell.json pins the text off Linux too).
 const STEP5_CAUSE = (status: string): string =>
-  "Cause: the reap shell of step 5 was found in this state: " +
+  'Cause: the reap shell of step 5 was found in this state: "' +
   status +
-  "; it had to exit 0 and leave an orphan.";
+  '"; it had to exit 0 and leave an orphan.';
 const STEP5_FIX =
   "Fix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.";
 const UNGATED = { skip: LINUX, timeout: 20_000 } as const;
@@ -399,8 +400,9 @@ test(
       assert.equal(spawned.length, 1, "onSpawn saw the shell");
       assert.ok(readsBeforeKill >= 1, "the helper was asked after at least one read of the range");
       assert.ok(
-        reads[readsBeforeKill - 1]?.some((h) => h.state === "S") === true,
-        "the last read before the kill found a sleeping process of id " +
+        // Any state but Z: the shell no longer waits for the sleep's exec, so a loaded host can catch it before or in its exec.
+        reads[readsBeforeKill - 1]?.some((h) => h.state !== "Z") === true,
+        "the last read before the kill found a live process of id " +
           String(id) +
           ": " +
           show(reads.slice(0, 3)),
@@ -424,7 +426,6 @@ test(
     const { launcherFor } = await loadLaunchers();
     const host = await hostFacts();
     const slot = 1;
-    const id = base + slot;
     const real = await startRealHelper(base);
     let asked = 0;
     const lazy: Helper = {
@@ -457,11 +458,11 @@ test(
       assert.equal(v["check"], "uid");
       const sleeping = reads
         .flat()
-        .filter((h) => h.state === "S")
+        .filter((h) => h.state !== "Z")
         .map((h) => h.pid);
       assert.ok(
         sleeping.includes(Number(v["pid"])),
-        "the refusal names the sleeping process " + show(sleeping) + ": " + show(v),
+        "the refusal names a live process of the id " + show(sleeping) + ": " + show(v),
       );
       ok = true;
     } finally {
@@ -1183,6 +1184,79 @@ test(
       ok = true;
     } finally {
       await endRange(base, { spawned: spawns, ok });
+    }
+  },
+);
+
+test(
+  "6c.R17 K4 (R2-S3): a proof whose steps all pass but whose final kill throws rejects with that error, not a proof",
+  K4(120_000),
+  async () => {
+    // Bounds: as 6c.R17 (class K4, 1 helper, 7 spawns, 3 canaries alive at most, about 2.0 GiB resident, 120 s). The helper's
+    // kills pass through to the real helper until the 7th spawn (step 5's shell) is out and step 5's own kill is done; the
+    // next kill is reapUid's, and it throws. Deleting the rethrow of the end's failure would return the proof with no slot
+    // shown clear. The finally ends the range as 6c.R17's does.
+    const base = needUid();
+    const { prove } = await loadProof();
+    const { launcherFor } = await loadLaunchers();
+    const { startHelper } = await loadUid();
+    const host = await hostFacts();
+    const slots = 3;
+    const launcher = launcherFor(
+      uidOptions({ uidBase: base, memoryLimitBytes: L }),
+      host,
+      NO_LAYOUT,
+      slots,
+    );
+    const spawns: Spawned[] = [];
+    const stop = new Error("restact-test: the final kill was not answered");
+    let real: Helper | undefined;
+    let killsAfterStep5 = 0;
+    let thrown = 0;
+    let ok = false;
+    try {
+      const err = await prove({
+        ...proofInput(launcher, { maxProcesses: slots }),
+        io: {
+          startHelper: async (o: Parameters<typeof startHelper>[0]) => {
+            const h = await startHelper(o);
+            if ("code" in h) return h;
+            real = h;
+            return {
+              ...h,
+              kill: async (s: number) => {
+                if (spawns.length >= 7) {
+                  killsAfterStep5 += 1;
+                  // The first kill after the shell is step 5's own; the second is the end's.
+                  if (killsAfterStep5 >= 2) {
+                    thrown += 1;
+                    throw stop;
+                  }
+                }
+                return h.kill(s);
+              },
+            };
+          },
+        },
+        onSpawn: (s: Spawned) => {
+          spawns.push(s);
+        },
+      } as never).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      // The interceptions fired: all seven spawns ran, so the steps passed, and the end's kill threw once.
+      assert.equal(spawns.length, 7, "every step ran: " + String(spawns.length) + " spawns");
+      assert.equal(thrown, 1, "the end's kill was asked and threw");
+      assert.equal(err, stop, "the proof rejects with the kill's error: " + show(err));
+      ok = true;
+    } finally {
+      await endRange(base, {
+        helpers: real === undefined ? [] : [real],
+        slots: [0, 1, 2],
+        spawned: spawns,
+        ok,
+      });
     }
   },
 );

@@ -651,6 +651,7 @@ test("fair: no new event kind, and no event carries a tenant or a token", async 
     "slot-recovered",
     "protocol-breach",
     "all-slots-lost",
+    "compose-stalled",
   ];
   assert.ok(t.events.length > 0, "no event was raised");
   for (const k of kinds(t.events)) assert.ok(known.includes(k), "an event kind was added: " + k);

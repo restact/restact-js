@@ -21,6 +21,11 @@ Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 4's 
 whose `ctx.compose` calls go through the same checks, and section 5's record of a parent takes a child's retry hint. The
 `Place` of section 3 carries the tree's write count.
 
+Amended by [ADR 0023](0023-executor-family.md) (2026-12-13), for #586: section 4's full pool. When no executor can free
+until a queued child starts, the scheduler refuses one queued child `unavailable` at once, and its parent receives it as
+any refused composed call (section 5). A tree deeper than `maxWorkers` - 1 frames meets the same refusal. The pool's
+last free executor goes to a queued child of a tree that holds one before any root (ADR 0023 ruling 35).
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`
@@ -252,7 +257,9 @@ may see the verb, and says nothing about the caller.
 ## Runtimes
 
 The Node pool advertises composition. The pool on Deno and Bun, whose slots are child processes (ADR 0023 section 7),
-reports `composes: false` and does not advertise it. The in-process driver on any runtime and workerd do not either.
+reports `composes: false` and does not advertise it; advertising it there is a maintainer ruling, tracked as
+[#614](https://github.com/restact/restact-js/issues/614). The in-process driver on any runtime and workerd do not
+either.
 Each answers a compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
 the full suite; Deno, Bun and workerd run a smoke.
 

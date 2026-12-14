@@ -285,7 +285,16 @@ call over either ceiling resolves `unavailable` with the message "the pool is at
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. `validate` on the pool is limited to 10 s.
 
-Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. When only one worker is free or can be started, it goes to a later frame of a tree that already runs before any other call, in the same order among such frames, so a freed worker serves a waiting composition before a new call can fill the pool again. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+
+A composed child is also refused when no worker can free. When every one of `maxWorkers` workers is held by a call
+blocked in its `compose` import with a queued job of its tree, or by a lost slot, no queued call can start before a
+deadline. The pool then refuses one queued child at once with `unavailable`, the message "the pool is at capacity:
+every executor waits on a composed call" and no `retryAfterMs`, and emits `compose-stalled`. The child it refuses
+belongs to the tenant whose calls hold the most workers, the keyless group counting as one tenant, and among equals to
+the tree that took its first worker last. Its parent receives the refusal as from any composed call and may catch it. A
+tree deeper than `maxWorkers` - 1 frames meets the same refusal on its own ancestors. The pool tells a child from its
+parent by the `tree` token, so calls that carry no `tree` are never refused this way and wait until their deadlines.
 
 ### Pool events and counts
 
@@ -300,8 +309,9 @@ await pool.invoke(source, input, { deadlineMs: 5000, correlationId: "req-7f3a" }
 console.log(pool.executors); // { live: 1, spare: 1, lost: 0, backingOff: 0 }
 ```
 
-`onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill. A throw or a rejection from
-it touches no call. It must be a function, else `createPool` throws a `TypeError`. An event is
+`onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill, and when the pool refuses
+a composed child because no worker can free. A throw or a rejection from it touches no call. It must be a function,
+else `createPool` throws a `TypeError`. An event is
 `{ kind, slot, correlationId, classification, security, dropped, fix?, untrustedHead? }`: `slot` is the 0-based
 worker slot, or `null` for the whole pool; `correlationId` is the id of the call it concerns, or `null`;
 `classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`;
@@ -318,6 +328,7 @@ a worker lost by `error`. It reaches `onEvent` only and is never printed.
 | `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                                                                     |
 | `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                                                                          |
 | `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.                                                       |
+| `compose-stalled` | `every-slot-waiting`                                                                                                              | Every worker waits on a composed call queued behind it; the pool refused one queued child (above). `fix` says to raise `maxWorkers`.   |
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
 in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
@@ -331,7 +342,7 @@ written; an `unavailable` the verb wrote itself stays `minted: false`. Any other
 4,096 UTF-8 bytes, on a character boundary and not escaped (a minted `trap` or `invalid-verb-response` detail is escaped and cut as
 above); in process a verb's message is passed whole. A `protocol-breach` is always printed, with or without `onEvent`.
 
-`start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
+`start-failed`, `executor-lost`, `protocol-breach` and `compose-stalled` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
 set to the number held less one. The other kinds go out once per change.
 
@@ -342,7 +353,7 @@ restact: executor-lost slot=3 correlation=0f8c2d6e-1c4b-4a8e-9d2f-6b3a7c1e5f90 c
 ```
 
 A line has `slot=-` and `correlation=-` where the event has none, then ` dropped=<n>` when `n` is above 0, then `: <fix>`
-for `all-slots-lost`.
+for `all-slots-lost` and `compose-stalled`.
 
 `correlationId` is a call option on `validate`, `invoke`, `wasmVerbs.compile` and `wasmVerbs.invoke`: 1 to 128
 printable ASCII characters (`/^[\x21-\x7e]{1,128}$/`), else the call is `host-error` before a worker starts.
@@ -647,12 +658,12 @@ What differs from the thread pool:
 - **Composition is not advertised on these pools.** `createPool` reports `composes: false` there, so `createCore` lists
   no `composition` token and a script's compose call answers `501` `unsupported-feature`, as in process. The driver itself
   composes: it passes the contract suite's composition checks and the conformance suite's composition cells, run against
-  a Deno host and a Bun host. Two things hold the advertisement back. A maintainer ruling (ADR 0010, 2026-11-10) names the
-  Node pool for it. And composition has a concurrency limit as well as a depth limit: each frame holds its slot while its
-  children run, so a tree `n` frames deep holds `n + 1` slots, and concurrent composing calls can fill the pool with
-  parents, after which none of their children can start and every one ends as `timeout` (nine concurrent calls that each
-  compose once, at the default of 9). The scheduler does this on Node too; it is not particular to child processes, and
-  [#586](https://github.com/restact/restact-js/issues/586) tracks the scheduler change that would end it.
+  a Deno host and a Bun host. A maintainer ruling (ADR 0010, 2026-11-10) names the Node pool for the advertisement, and
+  listing composition here waits on a ruling of its own ([#614](https://github.com/restact/restact-js/issues/614)). The
+  limits are the thread pool's: each frame holds its slot while its children run, so a tree `n` frames deep holds `n +
+  1` slots, and when concurrent composing calls fill the pool with parents the pool refuses one queued child
+  `unavailable` at once rather than let every call wait out its deadline ([The pool and its
+  queue](#the-pool-and-its-queue)).
 - **The first wasm call on a new slot costs 50 to 90 ms more**, since compiled modules cannot be shared between
   processes. A replacement after a kill pays it again.
 - **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's

@@ -7,7 +7,7 @@
 //   2. the contract suite over createPool, as it stands (preempts: true);
 //   3. a JS verb that escapes the QuickJS interrupt (a prototype-chain loop) and a wasm loop, which only a kill ends:
 //      the call ends as timeout, the slot's process is gone, and the pool serves the next call;
-//   4. composition, ending with a lost parent;
+//   4. composition, ending with a lost parent and four trees that each compose once on four slots;
 //   5. what is particular to processes: the default size, close(), a killed host, Deno's --allow-run (pool-child.ts).
 // Processes are counted with ps, so a leak is a pid that is still there, not a guess from CPU or memory.
 import { readFile } from "node:fs/promises";
@@ -350,6 +350,73 @@ export async function poolSmoke(): Promise<string[]> {
     );
     check("the pool serves the next call after a lost parent", await up(kp), null);
     await kp.close();
+  }
+
+  // 4, continued. Four trees that each compose once on four slots (ADR 0023 amendment 2026-12-13): every executor then
+  // waits on a queued child, so the scheduler refuses one child at once and the four calls settle well before their
+  // 20 s deadline. Three end ok; the parent whose child was refused passes the refusal up.
+  {
+    const MESSAGE = "the pool is at capacity: every executor waits on a composed call";
+    const sp = make({ size: 4, maxWorkers: 4 });
+    type Out = { ok: boolean; error?: { code: string; message: string; minted?: boolean } };
+    const seen: Out[] = [];
+    const tree = (i: number, nested?: boolean) => ({
+      token: `stall${i}`,
+      tenant: i.toString(16).padStart(16, "0"),
+      ...(nested ? { nested } : {}),
+    });
+    const imports = (i: number) => ({
+      compose: {
+        invoke: async (_v: string, _in: Uint8Array, call: { remainingMs: number }) => {
+          const o = await sp.invoke(verb("return 'leaf'"), enc.encode(""), {
+            deadlineMs: call.remainingMs,
+            tree: tree(i, true),
+          } as never);
+          seen.push(o as Out);
+          if (!o.ok) throw o.error;
+          return o.value;
+        },
+      },
+    });
+    const t0 = performance.now();
+    const outs = await Promise.race([
+      Promise.all(
+        [1, 2, 3, 4].map((i) =>
+          sp.invoke(verb("return compose('v', '')"), enc.encode(""), {
+            deadlineMs: 20_000,
+            tree: tree(i),
+            imports: imports(i),
+          } as never),
+        ),
+      ),
+      sleep(10_000).then(() => undefined),
+    ]);
+    const ms = Math.round(performance.now() - t0);
+    check("four trees that each compose once on four slots settle by 10 s", outs !== undefined, {
+      ms,
+    });
+    if (outs) {
+      const bad = (outs as Out[]).filter((o) => !o.ok);
+      check(
+        "three of the four end ok and the parent that passed the refusal up ends unavailable",
+        bad.length === 1 &&
+          bad[0]?.error?.code === "unavailable" &&
+          bad[0]?.error?.message === MESSAGE,
+        outs,
+      );
+      check(
+        "exactly one compose import is refused, minted, with the stall message",
+        seen.filter(
+          (o) =>
+            !o.ok &&
+            o.error?.code === "unavailable" &&
+            o.error.message === MESSAGE &&
+            o.error.minted === true,
+        ).length === 1,
+        seen,
+      );
+    }
+    await sp.close();
   }
 
   // 5. Processes: the default size, close(), a killed host, Deno's permission.

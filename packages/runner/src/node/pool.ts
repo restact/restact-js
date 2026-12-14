@@ -43,7 +43,8 @@ export type PoolOptions = {
   maxQueuedBytes?: number;
   // Most trees of one tenant (a call's `tree.tenant`) that hold a worker at once: an integer from 1 to `size`, else a
   // RangeError. Default size - 1, at least 1, so a second tenant's call always finds a place; `size` turns the share off.
-  // A free place goes to the tenant whose last call started longest ago. Calls with no `tree` are one group with no share.
+  // A free place goes to the tenant whose last call started longest ago; the last free place goes first to a call of a
+  // tree that already holds a worker. Calls with no `tree` are one group with no share.
   maxRunningPerKey?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
@@ -180,8 +181,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     checkDenoRun();
   }
   const size = Math.max(1, opts.size ?? 2);
-  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A deeper tree than maxWorkers - 1
-  // stalls until its deadline, as every call does that waits for a slot its own ancestors hold.
+  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
+  // is refused at once: its frames hold every executor and the next one is queued behind them.
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);

@@ -344,7 +344,8 @@ above); in process a verb's message is passed whole. A `protocol-breach` is alwa
 
 `start-failed`, `executor-lost`, `protocol-breach` and `compose-stalled` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
-set to the number held less one. The other kinds go out once per change.
+set to the number held less one. Where a timer cannot fire (workerd, after the request that armed it ends), the next event
+of the kind after the window goes out carrying the count of those held. The other kinds go out once per change.
 
 With no `onEvent`, each event is one `console.warn` line, and a security event is printed even with one:
 

@@ -1,5 +1,5 @@
 // ADR 0011 section 9, "Composition, stub": an HTTP verb as a caller and as a callee. H§ names a section of
-// draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b (l.608-640).
+// draft-byrd-restact-http-verbs-00.md at restact/restact 254f20b (l.608-640).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, put, verbProblem } from "./compose.helpers.ts";

@@ -119,6 +119,7 @@ describe("discovery: the service object (draft Discovery)", () => {
       "verb-reference-deployment",
       "verb-owned-by-caller",
       "data-plane",
+      "verb-schemas",
     ]) {
       assert.ok(writable.includes(t), t);
     }
@@ -138,12 +139,13 @@ describe("discovery: the service object (draft Discovery)", () => {
     assert.ok(!features.includes("code-management"));
     assert.ok(!features.includes("verb-reference-deployment"));
     assert.ok(!features.includes("verb-owned-by-caller"));
+    assert.ok(!features.includes("verb-schemas"));
   });
 
   it("does not advertise what it refuses", async () => {
     const f = (await doc(rig())).service.features as string[];
-    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
-    for (const t of ["composition", "policy-deny-rules", "verb-schemas", "verb-private-default"]) {
+    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006)
+    for (const t of ["composition", "policy-deny-rules", "verb-private-default"]) {
       assert.ok(!f.includes(t), t);
     }
   });
@@ -169,6 +171,18 @@ describe("discovery: the service object (draft Discovery)", () => {
     assert.ok((await featuresOf({ asyncImports: true, preempts: true })).includes("composition"));
     // composeRig opts a non-preempting runner into trustedVerbs: true to construct.
     assert.ok(!(await featuresOf({ asyncImports: true, preempts: false })).includes("composition"));
+  });
+
+  it("advertises no composition for a runner that says composes: false, whatever else it reports", async () => {
+    const featuresOf = async (flags: { composes?: boolean }) =>
+      (await doc(composeRig({ flags: { asyncImports: true, preempts: true, ...flags } }))).service
+        .features as string[];
+    assert.ok(
+      (await featuresOf({})).includes("composition"),
+      "control: the same runner without the flag",
+    );
+    assert.ok((await featuresOf({ composes: true })).includes("composition"));
+    assert.ok(!(await featuresOf({ composes: false })).includes("composition"));
   });
 
   it("states no compute limit, as the core sets none per verb (draft l.1137)", async () => {

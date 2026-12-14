@@ -1,9 +1,14 @@
-// `pnpm conformance`: runs restact-conformance against this repository's core in two passes, --profile core and then the
-// full profile narrowed to the HTTP Verbs and MCP checks, and exits 0 only when both runs are exactly the expected ones
-// (ADR 0008).
+// `pnpm conformance`: runs restact-conformance against this repository's core in three passes, --profile core and then
+// the full profile narrowed to the HTTP Verbs and MCP checks, and to the accessor checks, and exits 0 only when every
+// run is exactly the expected one (ADR 0008, ADR 0039).
 import { spawn } from "node:child_process";
 import type { CoreOptions } from "../../../core/src/index.ts";
 import {
+  ACCESSOR_EXPECTED,
+  ACCESSOR_ONLY,
+  ACCESSOR_PASSES,
+  ACCESSOR_REQUIRED_FEATURES,
+  ACCESSOR_SKIPS,
   EXPECTED,
   EXPECTED_PASSES,
   EXPECTED_SKIPS,
@@ -38,6 +43,7 @@ type Pass = {
   only?: readonly string[];
   requireFeatures: readonly string[];
   httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
+  accessors?: NonNullable<CoreOptions["accessors"]>;
   webhooks?: boolean;
   names: { passes: string; skips: string };
   expected: readonly Expected[];
@@ -67,6 +73,17 @@ const PASSES: Pass[] = [
     skips: HTTPV_SKIPS,
     names: { passes: "HTTPV_PASSES", skips: "HTTPV_SKIPS" },
   },
+  {
+    name: "accessors",
+    args: [], // the OPT/ cells need the full profile
+    only: ACCESSOR_ONLY,
+    requireFeatures: ACCESSOR_REQUIRED_FEATURES,
+    accessors: { implicitBinding: "allow" },
+    expected: ACCESSOR_EXPECTED,
+    passes: ACCESSOR_PASSES,
+    skips: ACCESSOR_SKIPS,
+    names: { passes: "ACCESSOR_PASSES", skips: "ACCESSOR_SKIPS" },
+  },
 ];
 
 // Returns the pass's problems, each already printed.
@@ -77,6 +94,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
     console.log(`\nconformance: pass ${pass.name}`);
     server = await startServer({
       ...(pass.httpVerbs ? { httpVerbs: pass.httpVerbs } : {}),
+      ...(pass.accessors ? { accessors: pass.accessors } : {}),
       ...(pass.webhooks ? { webhooks: true } : {}),
     });
     await deployPorts(
@@ -141,7 +159,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
   }
 };
 
-// Both passes always run, so one red does not hide the other; the worst exit wins.
+// Every pass always runs, so one red does not hide the other; the worst exit wins.
 const main = async (): Promise<number> => {
   let inputs: Inputs;
   try {

@@ -1,5 +1,5 @@
 // Task 6b.6: the reach test under the bubblewrap preset (ADR 0024 sections 6 to 8; design note, "Task 6b.6"). Ids 6b.L01 to
-// 6b.L11 are the note's; each name starts with its id and class. Each W1 test edits the preset's argv once through the
+// 6b.L11 are the note's, and 6b.L13 is the /dev/null type check; each name starts with its id and class. Each W1 test edits the preset's argv once through the
 // launcher's prefix (the shell is never skipped), runs the limit shell with the reporter fixture as Node's stand-in, and
 // checks the shell's refusal set and that every package file keeps its size and mtime.
 //
@@ -7,17 +7,18 @@
 //  - 6b.L00 pure: the spec's flip "6b" entries are exactly the ids that 6b.L01 to 6b.L07 name, so the todo loop in
 //    process-shell.test.ts can skip them.
 //  - 6b.L11 B1: no wrapper in reach mode ends with shell-report-cut, bytes 4,096, the head the host kept (issue #441). Bounded
-//    as 6a.R13 is: 1 spawn, at most 2 processes alive (the shell and a readlink), timeout 10 s, a finally that group-kills
+//    as 6a.R13 is: 1 spawn, at most 2 processes alive (the shell and a cat or readlink), timeout 10 s, a finally that group-kills
 //    the spawn and waits at most 1 s.
 //
-// W tests (6b.L01 to 6b.L09) start the real /usr/bin/bwrap, and 6b.L10 (U1) starts util-linux unshare. Every one is skipped
-// unless RESTACT_BWRAP=1; with it set each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user
-// namespace is refused (the shell prints no line, and the message holds stderr and the status stream).
+// W tests (6b.L01 to 6b.L09) start the real /usr/bin/bwrap and are skipped unless RESTACT_BWRAP=1; 6b.L10 (U1) starts
+// util-linux unshare and is skipped unless RESTACT_UNSHARE=1 (set by hand, not by CI; see UNSHARE_SKIP). With its
+// variable set each FAILS, not skips, when /usr/bin/bwrap (or /usr/bin/unshare) is absent or a user namespace is refused
+// (the shell prints no line, and the message holds stderr and the status stream).
 //  - W1 (6b.L01 to 6b.L09): the limit shell under bubblewrap, the reporter fixture as its command, no Node: 1 sandbox each
-//    (the note allows 2), at most 4 processes (outer, init, shell, one readlink), each under 16 MiB; timeout 10 s.
+//    (the note allows 2), at most 4 processes (outer, init, shell, one cat or readlink), each under 16 MiB; timeout 10 s.
 //  - U1 (6b.L10): unshare --user --map-current-user --pid without --fork, the namespace's pid 1 a keeper (a `sleep 10` the
 //    wrapper shell forks first), the limit shell outside it in the host's pid namespace: 1 run, at most 3 processes (the
-//    shell, the keeper's `sleep 10`, and one printf or readlink at a time), each under 16 MiB; timeout 10 s; group SIGKILL
+//    shell, the keeper's `sleep 10`, and one printf, cat or readlink at a time), each under 16 MiB; timeout 10 s; group SIGKILL
 //    in a finally, and the keeper's own 10 s as the last bound. The keeper holds none of the run's pipes (descriptors 1, 2, 4).
 //    host-signal fires, host-environ and pidns-read do not.
 //
@@ -25,7 +26,7 @@
 // scope lines of process-bwrap-start.test.ts passed. The scope line of the design note's section 5 for this file, from
 // packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
-//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-reach-bwrap.test.ts
+//   RESTACT_BWRAP=1 RESTACT_UNSHARE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-reach-bwrap.test.ts
 //
 // Bounds, by construction:
 //  - No loop starts a process: every count is written at its test, and every wait has a timeout (runArgv's 8 s, then at most 1 s
@@ -56,23 +57,22 @@
 //  - 6b.L04 asserts a non-zero CapPrm in the line's cap=; it does not fix the value.
 //  - 6b.L06 and 6b.L10 use a made package (see above); 6b.L01 to 6b.L05, 6b.L07 to 6b.L09 use the repository's own package
 //    under a read-only bind. 6b.L05 needs gen/ to exist, and fails with a message when it does not.
-//  - 6b.L08's command is /bin/sh -c with a short script instead of the reporter, because the reporter prints no uid. The script
-//    prints the shell's own uid (Uid: in /proc/<pid>/status) and whether test -O /dev/null holds, so that the test shows that
-//    /dev/null is owned by the shell's uid, which dev-null-owner would refuse if the uid were not overflowuid. It fails with
-//    a message when /proc/sys/kernel/overflowuid is not 65534.
+//  - 6b.L08 asserts the preset's facts only: the argv with --uid 65534 --gid 65534 starts and the child's uid is 65534. The
+//    shell's read of overflowuid and its dev-null-owner skip are 6a.L28's (process-limit-overflowuid.test.ts).
 //  - 6b.L09 fails with a message when the package root or its entry is not owned by the test's uid, since owned-mount would
 //    not run and the test would prove nothing.
 //  - 6b.L10's prefix is /usr/bin/unshare --user --map-current-user --pid /bin/sh -c <keeper> keeper, launcher "none" otherwise:
 //    the shell input carries the host's paths and the host's pid and pid namespace. The keeper's pid is read from the run's
 //    stderr, after runArgv's group SIGKILL, so its liveness is checked by command name and state and not by a start time.
 //  - 6b.L11: listed is the number of refusals before the cut, and bytes is the 4,096 the host kept.
-//  - 6a's four todos that name 6b in process-shell.test.ts are removed: 6b.L08 (dev-null-owner skipped), 6b.L09 (owned-mount
+//  - 6a's four todos that name 6b in process-shell.test.ts are removed: 6b.L08 (--uid 65534 starts), 6b.L09 (owned-mount
 //    passes), 6b.L10 (the shell in the host's pid namespace; unshare in place of nsenter) and 6b.C08 (the pass path) replace them.
 //
 // launchers.ts and proof.ts are loaded inside each test, so a missing export fails that test and not the file.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -350,6 +350,30 @@ test(
 );
 
 test(
+  "6b.L13 W1: a 0666 regular file bound over /dev/null: dev-null-write is refused and the file is not opened to truncate",
+  W1,
+  async () => {
+    // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
+    const fake = join(scratch, "l13-not-null");
+    writeFileSync(fake, "kept");
+    chmodSync(fake, 0o666);
+    const host = await hostFacts();
+    const o = await underPreset({
+      host,
+      edit: (p) => swap(p, ["--dev", "/dev"], ["--dev", "/dev", "--bind", fake, "/dev/null"]),
+    });
+    assertRefused(o);
+    assert.deepEqual(o.pairs, [["dev-null-write", "/dev/null"]], "exactly that refusal: " + o.why);
+    assert.equal(o.ran.code, 3, o.why);
+    assert.equal(
+      readFileSync(fake, "utf8"),
+      "kept",
+      "the shell did not open the file to truncate it",
+    );
+  },
+);
+
+test(
   "6b.L04 W1: --cap-add CAP_DAC_OVERRIDE after --cap-drop ALL: cap-prm is refused with a non-zero capability set",
   W1,
   async () => {
@@ -451,21 +475,20 @@ test(
   },
 );
 
-// Prints the shell's own uid and whether /dev/null is owned by it: the reporter prints neither. Two builtins and no fork.
+// Prints the shell's own uid: the reporter prints none. One builtin loop, no fork.
 const UID_SCRIPT = [
   "while read -r k v _; do",
   '  case $k in Uid:) printf "child-uid=%s\\n" "$v" >&2 ;; esac',
   "done </proc/$$/status",
-  "if test -O /dev/null; then echo child-dev-null-owned=yes >&2; else echo child-dev-null-owned=no >&2; fi",
 ].join("\n");
 
+// The preset's own fact: its argv with --uid 65534 --gid 65534 starts. What the limit shell does about /dev/null's owner under
+// that uid (the overflow uid) is 6a.L28's, in process-limit-overflowuid.test.ts, and is not asserted a second time here.
 test(
-  "6b.L08 W1: --uid 65534 --gid 65534: the shell's uid is overflowuid, dev-null-owner is skipped, and the start passes",
+  "6b.L08 W1: --uid 65534 --gid 65534 added to the preset's argv: the sandbox starts and the child runs as uid 65534",
   W1,
   async () => {
     // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
-    const overflow = readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim();
-    assert.equal(overflow, "65534", "this test needs overflowuid 65534");
     const host = await hostFacts();
     const o = await underPreset({
       host,
@@ -473,15 +496,11 @@ test(
         swap(p, ["--new-session"], ["--new-session", "--uid", "65534", "--gid", "65534"]),
       command: (marker) => ["/bin/sh", "-c", UID_SCRIPT, "sh", marker],
     });
+    assert.notDeepEqual(o.edited, o.original, "the edit changed the preset's argv");
     assertStarted(o);
-    const rows = o.ran.stderr.split("\n");
     assert.ok(
-      rows.includes("child-uid=65534"),
-      "the shell and its child run as uid 65534: " + o.why,
-    );
-    assert.ok(
-      rows.includes("child-dev-null-owned=yes"),
-      "/dev/null is owned by that uid, which dev-null-owner skips: " + o.why,
+      o.ran.stderr.split("\n").includes("child-uid=65534"),
+      "the child runs as uid 65534: " + o.why,
     );
   },
 );
@@ -505,6 +524,17 @@ test(
 // ---- 6b.L10: U1, a shell that keeps the host's pid namespace ------------------------------------------------------------------
 
 const UNSHARE = "/usr/bin/unshare";
+
+// Opt-in apart from RESTACT_BWRAP: Ubuntu's apparmor_restrict_unprivileged_userns refuses unshare's uid map while bubblewrap
+// (which has its own profile) is allowed, so CI, which sets RESTACT_BWRAP=1 only, would fail here for the host and not the code.
+// With RESTACT_UNSHARE=1 set, a missing unshare or a refused user namespace FAILS, as the other gates do.
+const UNSHARE_SKIP =
+  process.platform !== "linux"
+    ? LINUX
+    : process.env.RESTACT_UNSHARE === "1"
+      ? false
+      : "set RESTACT_UNSHARE=1: this test starts util-linux unshare --user, which Ubuntu's apparmor_restrict_unprivileged_userns refuses (bubblewrap is allowed), so CI does not set it";
+const U1 = { skip: UNSHARE_SKIP, timeout: 10_000 };
 
 // The wrapper that gives the new pid namespace a pid 1 before the limit shell runs. Without --fork, unshare execs the wrapper
 // shell in the host's namespace; its first fork becomes the namespace's pid 1. Were that first fork the limit shell's own
@@ -531,14 +561,16 @@ const keeperAlive = (pid: number): boolean => {
 
 test(
   "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",
-  W1,
+  U1,
   async () => {
-    // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf or readlink), each under 16 MiB,
+    // Bounds: 1 run, at most 3 processes (the limit shell, the keeper's sleep 10, one printf, cat or readlink), each under 16 MiB,
     // a made package of 3 files and the reporter under scratch, timeout 10 s, the group SIGKILL in runArgv's finally, and the
     // keeper's own 10 s as the last bound. The keeper is waited for at most 1 s after the run, polled every 20 ms.
     assert.ok(
       existsSync(UNSHARE),
-      "RESTACT_BWRAP=1 needs " + UNSHARE + " (util-linux; a missing binary fails here, not skips)",
+      "RESTACT_UNSHARE=1 needs " +
+        UNSHARE +
+        " (util-linux; a missing binary fails here, not skips)",
     );
     const made = madePackage("l10", await hostFacts());
     const tree = {
@@ -622,7 +654,7 @@ test("6b.L11 B1: prove with reach test and no wrapper ends its refusals with she
   skip: UID === 0 ? "the same-uid expectations are for a host that is not root" : LINUX,
   timeout: 10_000,
 }, async () => {
-  // Bounds as 6a.R13: class B1, 1 spawn, at most 2 processes alive at once (the shell and a readlink), timeout 10 s,
+  // Bounds as 6a.R13: class B1, 1 spawn, at most 2 processes alive at once (the shell and a cat or readlink), timeout 10 s,
   // a finally that group-kills the spawn and waits at most 1 s. The shell exits 3 before it runs Node.
   const spawns: Spawned[] = [];
   try {

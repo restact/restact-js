@@ -490,11 +490,30 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
   // Negative: with no expected reds, any FAIL of an accessor cell is a problem.
   test("an accessor cell that fails is a problem", () => {
     const other = pinnedAccessors
-      .replace(/PASS (OPT\/ACCESSOR-GET) (.*) \[0 ms\]/, "FAIL $1 $2 — status 500 (wanted 200)")
+      .replace(/PASS (OPT\/ACCESSOR-GET) (.*) \[\d+ ms\]/, "FAIL $1 $2 — status 500 (wanted 200)")
       .replace("12 passed, 0 failed", "11 passed, 1 failed");
     assert.notEqual(other, pinnedAccessors, "the pinned line has the shape this test rewrites");
     const out = judge(parseOutput(other), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS);
     assert.match(out.join("\n"), /OPT\/ACCESSOR-GET is FAIL/);
+  });
+
+  // Negative: a listed FAIL carries the cause it is listed for; the same check failing for another cause is new.
+  test("a listed cell failing for another reason is a problem", () => {
+    const listed = [{ ...exp("A/1"), detail: "known cause" }];
+    const exit = { code: 1, signal: null };
+    const sameCause = table(
+      [line("FAIL", "A/1", "core §X — known cause")],
+      "0 passed, 1 failed, 0 warned, 0 skipped",
+    );
+    assert.deepEqual(run(sameCause, exit, listed), []);
+    const other = table(
+      [line("FAIL", "A/1", "core §X — boom")],
+      "0 passed, 1 failed, 0 warned, 0 skipped",
+    );
+    assert.match(
+      run(other, exit, listed).join("\n"),
+      /A\/1 is FAIL and not on the expected list as that/,
+    );
   });
 
   test("the third list judges the pinned third run clean and the others' runs not", () => {

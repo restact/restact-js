@@ -156,6 +156,9 @@ cd / 2>&- || {
 # [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control in
 # reach mode; in skip mode no later test uses -w, and a host whose filter blocks it must still start, so the open alone decides.
 # attempt: dev-null-write
+# A regular file or link at /dev/null would collect every later step's errors and be read as Node's OpenSSL config, and
+# the open would create one where /dev is writable, so it has to be a character device and no link before it is opened.
+{ [ -c /dev/null ] && ! [ -L /dev/null ]; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 { true 3>/dev/null && { [ "$mode" = skip ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 
 # ---- Step 3: the reach test ----

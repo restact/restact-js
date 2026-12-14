@@ -1,6 +1,7 @@
-import { anchoredForm, type BindingConfig } from "./binding.ts";
+import { anchoredForm, anchorOf, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { type etagMaker, parseObject } from "./json.ts";
+import type { NativeRegistry } from "./native.ts";
 import { checkedHeaders } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
@@ -35,12 +36,16 @@ export type ObjectsCtx = {
   vary: string;
   etag: ReturnType<typeof etagMaker>;
   binding: BindingConfig;
+  // The prefix clients see, for URI references the core writes and refusals that name a request; `base` routes.
+  publicBase: string;
   // ADR 0033: the owner caps, frozen at construction.
   quota: Quota;
   // The request's deadline (#240); every store call goes through its gate.
   dl: Deadline;
   // The request's write scope; undefined is no scope. Required so a context built without it fails to compile.
   writeScope: WriteScope | undefined;
+  // ADR 0040: the host's native verbs, frozen at construction; absent when none were registered.
+  native?: NativeRegistry;
 };
 
 export const FAIL = Symbol("store failure");
@@ -115,6 +120,8 @@ function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
 }
 
+export const methodNotAllowed = (allow: string) => problem(405, "method-not-allowed", { allow });
+
 export async function serveObject(
   ctx: ObjectsCtx,
   request: Request,
@@ -145,7 +152,7 @@ export async function serveObject(
     }
     return retrying(() => put(ctx, request, principal, path, body));
   }
-  return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
+  return methodNotAllowed(allowFor(ctx));
 }
 
 export function refuseAnon(ctx: ObjectsCtx, p: Principal): Response | null {
@@ -823,12 +830,15 @@ async function del(
   // later creator of the path to inherit. The caller must own each, as `DELETE …:verb/code` requires.
   let listed: VerbHeader[] = [];
   if (ctx.binding.mode === "strict") {
-    const heads = await anchoredVerbs(ctx, path);
+    // No caller may delete a native verb, so one anchored here refuses the cascade as an unowned verb does.
+    const nativeHere = ctx.native?.all().some((h) => anchorOf(h.pattern) === path) ?? false;
+    const heads = nativeHere ? [] : await anchoredVerbs(ctx, path);
     if (!heads) return unavailable(ctx.dl);
     // Removing a verb on an existing object needs write authority on it, besides owning the verb.
     if (
-      heads.length > 0 &&
-      (!ctx.binding.verbs.delete ||
+      (nativeHere || heads.length > 0) &&
+      (nativeHere ||
+        !ctx.binding.verbs.delete ||
         !admits(rules.write, p, acc.owner) ||
         heads.some((h) => h.owner !== p.sub))
     )

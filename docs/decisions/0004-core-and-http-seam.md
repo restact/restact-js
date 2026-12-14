@@ -15,7 +15,7 @@ mount point the path prefix of the server's base URL. Callers are untrusted: the
 field, the body and the credential.
 
 Section references in this record and in records 0005 to 0008 are to `draft-byrd-restact-protocol-00.md` at
-stackumi/restact be1b753, by section anchor and, inside a long section, by paragraph name.
+restact/restact be1b753, by section anchor and, inside a long section, by paragraph name.
 
 ## Decision
 
@@ -50,7 +50,7 @@ re-dispatch or a binding named `incoming` cannot stand in. With no target (`null
 `\`, in the `Request`'s own `url` (Nathan, 2026-11-12; the `\`, 2026-11-14). Deno and workerd hand that over as
 received, dot segments included, so the core refuses them there too. Where the runtime parsed it first (Node's
 `Request`, Bun 1.4) it has none left, and the core serves the path as the platform normalized it, which §grammar exempts
-(stackumi/restact#115). The core's smokes run `core.fetch` behind each runtime's own server, since `new Request()`
+(restact/restact#115). The core's smokes run `core.fetch` behind each runtime's own server, since `new Request()`
 parses the URL on every runtime and would never show a dot segment, and workerd loads the type-stripped sources with
 no bundler. They assert `400` on Deno and workerd and `200` on Bun (#95). A Worker on `workers.dev` received
 `/a/../b`, `/a/%2e%2e/b`, `/a/./b`, `/a\b` and `/a%5cb` unchanged in `request.url` over HTTP/1.1 and HTTP/2 (#120,

@@ -37,7 +37,7 @@ supports (`>=22.18`), needs no dependency, and is synchronous, so it can serve t
 The compare-and-swap statements carry the ownership guarantee. Written once, they are reviewed and fixed in one
 place.
 
-Line numbers are to the core draft at stackumi/restact a271075. A verb, an object value and a request are untrusted.
+Line numbers are to the core draft at restact/restact a271075. A verb, an object value and a request are untrusted.
 Host code is trusted, and that includes the stores, the dialect and the host's database connection.
 
 ## Decision
@@ -535,7 +535,7 @@ Each has an issue, and each fits the seam without changing it. The package READM
 - `query` on the SQL store: added with the store interface method, when the core serves the Objects query.
 - An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact key format: #27 decides.
 - Storing the ETag (#41) and fewer reads per write (#134): each changes the store interface.
-- Publishing to npm: blocked on stackumi/restactd#476.
+- Publishing to npm: blocked on restact/restactd#476.
 
 ### Not planned
 
@@ -548,7 +548,7 @@ Each has an issue, and each fits the seam without changing it. The package READM
 No spec change is needed. The draft leaves the storage engine to the server (l.1769-1772), and every rule this store
 serves fits a server that writes with single statements and no transactions: the `atomic-conditional` guarantee
 (l.1744-1750), first-writer-owns (l.1649-1651) and the trust rule for precompiled artifacts (l.2186-2189). The
-path-length question is the one #163 took to stackumi/restact (ADR 0005).
+path-length question is the one #163 took to restact/restact (ADR 0005).
 
 ## Rulings
 

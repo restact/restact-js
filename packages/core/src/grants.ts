@@ -67,7 +67,7 @@ export function checkGrants(raw: unknown): Ceiling {
 // What this host can give any verb, from its ceiling, its runner and its stores (ADR 0025 section 2).
 export function hostGrants(o: {
   ceiling: Ceiling;
-  runner: Pick<VerbRunner, "asyncImports" | "preempts">;
+  runner: Pick<VerbRunner, "asyncImports" | "preempts" | "composes">;
   objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;
@@ -77,7 +77,7 @@ export function hostGrants(o: {
   const compose =
     o.ceiling.compose === "deny"
       ? "denied"
-      : async && o.runner.preempts === true
+      : async && o.runner.preempts === true && o.runner.composes !== false
         ? "full"
         : "unadvertised";
   // On the synchronous build a read must answer synchronously, so only a sync store binds; on the JSPI build any store
@@ -161,8 +161,8 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
 // Whether a stored record is an HTTP verb: the one test every path shares.
 export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) => httpDecl(rec) !== undefined;
 
-// A stored `httpVerb` with a `verify` member, own or inherited, needs the webhook verification this core does not
-// advertise (ADR 0025 section 7). A read that throws counts as gated, so a trap cannot hide it.
+// A stored `httpVerb` with a `verify` member, own or inherited, is held where webhook-verification is not advertised
+// (ADR 0025 section 7). A read that throws counts as gated, so a trap cannot hide it.
 export function verifyGated(rec: Pick<VerbHeader, "declarations">): boolean {
   try {
     const h: unknown = rec.declarations.httpVerb;

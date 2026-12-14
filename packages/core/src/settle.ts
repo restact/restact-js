@@ -8,6 +8,8 @@ export type Settled = {
   detail: string;
   // A refusal that names several causes, one entry each (the owner quota's dimensions).
   errors?: { detail: string }[];
+  // A native handler's Retry-After seconds, set by the core only (ADR 0040 section 6); never read from a verb's output.
+  retryAfter?: number;
 };
 
 export const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

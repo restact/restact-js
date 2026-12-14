@@ -1,10 +1,29 @@
 import type { Deadline } from "./deadline.ts";
+import type { NativeRegistry } from "./native.ts";
 import { isThenable } from "./objects.ts";
 import type { MaybePromise, Page, VerbHeader, VerbStore } from "./types.ts";
 
 // Every header (or every one named `verb`), page by page, for discovery and the deploy `calls` check. Sync pages are
-// walked in a loop, so a sync store gives an array, not a promise, and a long walk adds no stack.
+// walked in a loop, so a sync store gives an array, not a promise, and a long walk adds no stack. A native registry adds
+// its headers after the stored ones, less any stored header at a native key (that one never runs), ADR 0040 section 8.
 export function allHeaders(
+  verbs: VerbStore,
+  verb: string | undefined,
+  dl: Deadline,
+  native?: NativeRegistry,
+): MaybePromise<VerbHeader[]> {
+  const stored = storedHeaders(verbs, verb, dl);
+  if (!native) return stored;
+  const add = (hs: VerbHeader[]): VerbHeader[] => [
+    ...hs.filter((h) => !native.has(h.pattern, h.name)),
+    ...native.all().filter((h) => verb === undefined || h.name === verb),
+  ];
+  return isThenable(stored)
+    ? (stored as Promise<VerbHeader[]>).then(add)
+    : add(stored as VerbHeader[]);
+}
+
+function storedHeaders(
   verbs: VerbStore,
   verb: string | undefined,
   dl: Deadline,

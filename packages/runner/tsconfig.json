@@ -1,5 +1,17 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true },
+  "compilerOptions": {
+    "noEmit": true,
+    // test/hosted/front-main.ts imports the packed packages by name; the type check reads their source.
+    "paths": {
+      "@restact/core": ["../core/src/index.ts"],
+      "@restact/runner/contract": ["./src/contract/index.ts"],
+      "@restact/runner/workerd": ["./src/workerd/index.ts"],
+      "@restact/runner/workerd/executor": ["./src/workerd/executor-script.ts"],
+      "@restact/runner/workerd/js-child": ["./gen/workerd/js-child.d.ts"],
+      "@restact/runner/workerd/wr-child": ["./gen/workerd/wr-child.d.ts"],
+      "@restact/runner/workerd/cc-child": ["./gen/workerd/cc-child.d.ts"]
+    }
+  },
   "include": ["src", "test", "scripts"]
 }

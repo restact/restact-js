@@ -21,9 +21,9 @@
 //    11 to 15 threads, about 100 MiB resident each, RLIMIT_DATA 896 MiB, RLIMIT_CPU 300 s; timeout 30 s.
 //  - W1 (6b.C06, C08): the limit shell under bubblewrap, the reporter fixture as its command, no Node: at most 2
 //    sandboxes (6b.C06 makes 1 and its inner bubblewrap makes none), at most 4 processes each (outer, init, shell,
-//    one readlink), each under 16 MiB; timeout 10 s.
+//    one readlink or cat), each under 16 MiB; timeout 10 s.
 //
-// The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope lines below, one at a
+// The W tests run in CI's ci and test-node24 jobs (RESTACT_BWRAP=1) and, on a development machine, only by the scope lines below, one at a
 // time, each after the one before passed. The scope lines for this file, from packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=60 timeout -k 10 30 node --test --test-name-pattern='^6b\.C08 ' test/process-bwrap-start.test.ts
@@ -897,7 +897,7 @@ test(
     const live: Live[] = [];
     await guarded(live, async () => {
       // Measured with bubblewrap 0.13.1 and Node 22.23.4: task limits 4 and 6 give no hello within 10 s, 8 to 11 give ready,
-      // and no value gives an exit. Node waits on its threads instead of exiting. https://github.com/stackumi/restact-js/issues/506
+      // and no value gives an exit. Node waits on its threads instead of exiting. https://github.com/restact/restact-js/issues/506
       // The hello wait is 3 s here (startOne's helloMs), so the test costs less than the default 10 s.
       const c = await startOne({ taskLimit: 4, mode: "skip", helloMs: 3_000 });
       live.push(c);

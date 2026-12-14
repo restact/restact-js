@@ -1,0 +1,21 @@
+// The test front of the one-time hosted run. The two vars are filled by build.ts; the placeholder expiry is long past, so a
+// deploy of this file as it stands answers 404 to every request. Its secrets are set by w8.sh after the deploy.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "restact-w8-front",
+  "main": "front-main.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      { "name": "EXECUTOR", "class_name": "Executor", "script_name": "restact-w8-executor" },
+      { "name": "W8PROBE", "class_name": "W8Probe", "script_name": "restact-w8-probe" },
+      { "name": "BUDGET", "class_name": "Budget" }
+    ]
+  },
+  "exports": { "Budget": { "type": "durable-object", "storage": "sqlite" } },
+  "vars": { "W8_RUN": "unfilled", "W8_UNTIL": "2000-01-01T00:00:00Z" },
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 30000 }
+}

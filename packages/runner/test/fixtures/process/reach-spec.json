@@ -5,7 +5,7 @@
       "id": "dev-null-write",
       "rule": 1,
       "kind": "control",
-      "does": "opens /dev/null to write, before any other use of /dev/null, in both modes; a failure ends the shell",
+      "does": "requires /dev/null to be a character device and no symbolic link, then opens it to write, before any other use of /dev/null, in both modes; a failure ends the shell",
       "values": ["path"],
       "seed": "#247 attempt 1",
       "flip": "6b"

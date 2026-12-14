@@ -8,7 +8,8 @@ export type PoolEventKind =
   | "slot-lost"
   | "slot-recovered"
   | "protocol-breach"
-  | "all-slots-lost";
+  | "all-slots-lost"
+  | "compose-stalled";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;
@@ -36,7 +37,12 @@ export type PendingEvent = Omit<ExecutorEvent, "dropped">;
 
 const WINDOW_MS = 1000;
 // One event of these kinds a second: a call-driven storm must not become a log storm.
-const PER_CALL: ReadonlySet<string> = new Set(["start-failed", "executor-lost", "protocol-breach"]);
+const PER_CALL: ReadonlySet<string> = new Set([
+  "start-failed",
+  "executor-lost",
+  "protocol-breach",
+  "compose-stalled",
+]);
 
 // The default sink's one line (ruling 20).
 export function formatEvent(e: ExecutorEvent): string {

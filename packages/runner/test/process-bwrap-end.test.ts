@@ -35,7 +35,7 @@
 //    6b.E06 adds one stray, sh -c 'sleep 30; :' restact-stray-<token> and its one sleep: a fixed count of two
 //    processes, bounded at 30 s.
 //
-// The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, after
+// The W tests run in CI's ci and test-node24 jobs (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, after
 // the lines of process-bwrap-start.test.ts passed. The scope line for this file, from packages/runner:
 //   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
 //   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-bwrap-end.test.ts

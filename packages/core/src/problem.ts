@@ -1,5 +1,6 @@
 const TITLES: Record<string, string> = {
   forbidden: "Forbidden",
+  "delegation-bound": "Delegation bound",
   "invalid-input": "Invalid input",
   "invalid-source": "Invalid source",
   "not-found": "Not found",

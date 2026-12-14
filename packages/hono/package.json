@@ -6,10 +6,10 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/stackumi/restact-js.git",
+    "url": "git+https://github.com/restact/restact-js.git",
     "directory": "packages/hono"
   },
-  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/hono#readme",
+  "homepage": "https://github.com/restact/restact-js/tree/main/packages/hono#readme",
   "keywords": [
     "restact",
     "rest",

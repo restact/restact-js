@@ -10,6 +10,12 @@ Done, Tasks 1 to 4: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfa
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: a `tools/call` of `invoke_verb` reads the `Restact-Write-Scope` field of the HTTP request and the response carries its echo. On any other tool, or on any other message, the field is `400`. Section 7 of that record has the answer forms.
 
+Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: `list_verbs` entries carry each verb's `inputSchema` and
+`outputSchema` beside its `description`. All three are written by the verb's deployer, possibly an attacker, and reach a
+model only as data in a tool result, never in a tool name or description. `tools/list` does not change. A client
+attributes them to the deployer and treats them, every `title` and `description` inside a schema included, as untrusted
+input (§deployment, M§mcp-security).
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R10): a `/mcp` `POST` is authenticated from
 its header fields before its body is read, and the body is charged to that caller's admission share. A failed credential
 is an HTTP `401` before any byte is read, for every message. Sections 2, 3 and 5 carry notes, and so does the first of
@@ -29,7 +35,8 @@ What the draft fixes, and so what this record does not choose:
   on every server: with the facet off, `/mcp` is answered as a path the server does not serve.
 - Exactly four tools, the same for every caller and connection: `invoke_verb`, `list_verbs`, `list_objects` and
   `get_object`. A tool per verb or route is forbidden, because a verb's descriptor is written by another principal and
-  a client's model reads tool names and descriptions as instructions (M§mcp-security).
+  a client's model reads tool names and descriptions as instructions (M§mcp-security). A verb's description and
+  schemas are part of that descriptor.
 - Parity: each tool's outcome is the outcome of the equivalent HTTP request by the same principal, with the same
   policies and quotas. A refusal is a tool error (`isError: true`) whose structured content is the Problem Details
   object the HTTP request would have got. A verb's output is never rewritten.

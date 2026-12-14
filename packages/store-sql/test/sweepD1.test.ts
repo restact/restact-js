@@ -1,4 +1,4 @@
-// The artifact sweep (stackumi/restact-js#173) over a real D1 binding served by miniflare, a statement of which may
+// The artifact sweep (restact/restact-js#173) over a real D1 binding served by miniflare, a statement of which may
 // bind at most 100 parameters.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

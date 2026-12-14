@@ -2056,7 +2056,11 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
     async () => {
       const { driveProve } = await loadUidProofHelpers();
       const t0 = Date.now();
-      const d = await driveProve({ canary: true });
+      const d = await driveProve({
+        canary: true,
+        // The canary answers its state ask, so the proof goes on to start the host's reader as a second process.
+        stateReport: { k: "state", env: [], fds: [{ fd: 3, open: false }], limits: "" },
+      });
       const took = Date.now() - t0;
       assert.ok(
         d.log.includes("procEntries"),
@@ -2256,7 +2260,9 @@ describe("6c.R14 the range scan runs after the helper starts, as its own refusal
       const { driveProve, holding, RANGE } = await loadUidProofHelpers();
       const held = RANGE.uidBase + 1;
       const d = await driveProve({
-        holders: ({ n }) => (n === 1 ? [9999] : []),
+        // The whole-range scan's first call only: the per-start scan of (base, base) is its own span and finds nothing.
+        holders: ({ lo, hi, n }) =>
+          lo === RANGE.uidBase && hi === RANGE.uidBase + RANGE.slots && n === 1 ? [9999] : [],
         status: (pid) => holding(pid, held),
       });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
@@ -2303,7 +2309,8 @@ describe("6c.R14 the range scan runs after the helper starts, as its own refusal
       const spare = RANGE.uidBase + RANGE.slots;
       // The fake helper's pid is 4194302; the scan reports it, as the real scan reports the helper holding the spare id.
       const d = await driveProve({
-        holders: ({ n }) => (n === 1 ? [4_194_302] : []),
+        holders: ({ lo, hi, n }) =>
+          lo === RANGE.uidBase && hi === RANGE.uidBase + RANGE.slots && n === 1 ? [4_194_302] : [],
         status: (pid) => holding(pid, spare),
       });
       assert.ok(
@@ -2324,7 +2331,8 @@ describe("6c.R14 the range scan runs after the helper starts, as its own refusal
     async () => {
       const { driveProve, holding, RANGE } = await loadUidProofHelpers();
       const d = await driveProve({
-        holders: ({ n }) => (n === 1 ? [4_194_302] : []),
+        holders: ({ lo, hi, n }) =>
+          lo === RANGE.uidBase && hi === RANGE.uidBase + RANGE.slots && n === 1 ? [4_194_302] : [],
         status: (pid) => holding(pid, RANGE.uidBase),
       });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
@@ -2344,7 +2352,7 @@ describe("6c.R18 the scan reads each holder through the io: a gone process is no
     "ENOENT and ESRCH are gone and the proof goes on; EACCES, EIO and an unparseable text are busy with the id 'unreadable'",
     UNGATED_6C,
     async () => {
-      const { driveProve, errnoError } = await loadUidProofHelpers();
+      const { driveProve, errnoError, RANGE } = await loadUidProofHelpers();
       // Five proofs, each stopped at its first canary or its scan: no process starts.
       const cases: [string, (pid: number) => never | undefined, boolean][] = [
         [
@@ -2379,7 +2387,9 @@ describe("6c.R18 the scan reads each holder through the io: a gone process is no
       ];
       for (const [name, status, busy] of cases) {
         const d = await driveProve({
-          holders: ({ n }) => (n === 1 ? [9999] : []),
+          // The whole-range scan only: the per-start scan (R19) does not read status, so it must not see this pid.
+          holders: ({ lo, hi, n }) =>
+            lo === RANGE.uidBase && hi === RANGE.uidBase + RANGE.slots && n === 1 ? [9999] : [],
           status: status as never,
         });
         const refused =

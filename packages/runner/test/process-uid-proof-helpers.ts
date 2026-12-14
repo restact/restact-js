@@ -20,7 +20,7 @@ import { mock } from "node:test";
 import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper, HelperIo, StartHelperOptions } from "../src/node/process/uid.ts";
-import { encodeHello, PROTOCOL_VERSION } from "../src/process/frames.ts";
+import { encodeHello, encodeReport, PROTOCOL_VERSION, type Report } from "../src/process/frames.ts";
 import type { StaticReadings, UidStatics } from "../src/process/preconditions.ts";
 import type { Status } from "../src/process/procfs.ts";
 import type { ProcEntry } from "../src/process/proof.ts";
@@ -167,7 +167,12 @@ type FakeChild = EventEmitter & {
 
 // Replaces spawn; a child that is "ready" writes a hello and exits after the first probe it is sent, one that is not
 // exits at once with code 1. The caller restores, and asserts that the stand-in was reached.
-export function stubSpawn(o: { hello?: { pin: string; integrity: string }; log: string[] }): {
+export function stubSpawn(o: {
+  hello?: { pin: string; integrity: string };
+  // What the canary answers to its first probe (the state ask) before it exits; without it the canary just exits.
+  report?: Report;
+  log: string[];
+}): {
   calls: Call[];
   probes: number[];
   restore: () => void;
@@ -184,6 +189,15 @@ export function stubSpawn(o: { hello?: { pin: string; integrity: string }; log: 
       stderr: new PassThrough(),
       stdio: [],
     });
+    // Step 4's reader answers the shape READER_OUT parses, then exits 0.
+    if (args.some((a) => a.includes("fd3="))) {
+      setImmediate(() => {
+        f.stdout.write("fd3=closed\nenv=denied\n");
+        f.emit("exit", 0, null);
+        f.emit("close", 0, null);
+      });
+      return f;
+    }
     // Step 5's shell leaves a sleep and exits 0; every other stand-in exits 1.
     const reapShell = args.some((a) => a.includes("/bin/sleep 30"));
     const quit = (): void => {
@@ -201,6 +215,10 @@ export function stubSpawn(o: { hello?: { pin: string; integrity: string }; log: 
         probes.push(index);
         o.log.push("probe");
         clearTimeout(idle);
+        if (o.report !== undefined) {
+          const e = encodeReport(o.report);
+          if (e.ok) f.stdout.write(e.bytes);
+        }
         setImmediate(quit);
       });
       setImmediate(() => {
@@ -258,6 +276,8 @@ export type Drive = {
   onSpawnThrows?: Error;
   // A fake canary says hello, is found in the fake /proc and exits after the first probe.
   canary?: boolean;
+  // With canary: the report the canary answers its state ask with, so the proof reaches the host's reader.
+  stateReport?: Report;
   taskLimit?: number;
   maxProcesses?: number;
   // A launcher built from the real one (the test wraps slotPrefix, say).
@@ -381,6 +401,7 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   stub = stubSpawn({
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),
+    ...(d.stateReport === undefined ? {} : { report: d.stateReport }),
   });
   // The guard on the real /proc: a read of /proc/<pid>/... is recorded and throws, so a seam the proof missed fails loudly.
   const procReads: string[] = [];
@@ -393,6 +414,10 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const guards = (Object.keys(originals) as (keyof typeof originals)[]).map((name) =>
     mock.method(fs, name, (...a: unknown[]) => {
       const p = a[0];
+      // The host reads the canary's limits table itself (mode 0444, no io member); the fake canary's pid has none.
+      if (p === "/proc/" + String(FAKE_NODE_PID) + "/limits") {
+        throw Object.assign(new Error("restact-test: no such process"), { code: "ENOENT" });
+      }
       if (typeof p === "string" && PROC_PATH.test(p)) {
         procReads.push(name + " " + p);
         throw Object.assign(new Error("restact-test: the real /proc was read: " + p), {

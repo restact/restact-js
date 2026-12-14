@@ -427,7 +427,11 @@ for (const phase of ["run", "burst"] as const) {
         "the API token reached " + phase,
       );
       noSecretIn(out.calls.map((x) => x.text).join("\n"), "argv");
-      assert.ok(!out.calls.some((x) => x.text.includes(FRONT_URL)), "the front URL is in argv");
+      // An absence check: split() finds the URL anywhere in argv without a substring test on a URL.
+      assert.ok(
+        out.calls.every((x) => x.text.split(FRONT_URL).length === 1),
+        "the front URL is in argv",
+      );
       noSecretIn(out.out, "output");
     },
   );

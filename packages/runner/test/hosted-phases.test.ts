@@ -73,7 +73,10 @@ const STUB = [
   'case "$name" in',
   "  curl)",
   '    case " $* " in *" @- "*) { cat; printf \'\\n\'; } >> "$W8_STUB_LOG.stdin" ;; esac',
-  '    if [ -n "${W8_STUB_CURL_BODY:-}" ]; then printf \'%s\' "$W8_STUB_CURL_BODY"; else printf \'{"success":true,"result":[],"result_info":{"page":1,"total_pages":1}}\'; fi ;;',
+  '    if [ -n "${W8_STUB_CURL_BODY:-}" ]; then printf \'%s\' "$W8_STUB_CURL_BODY"; else printf \'{"success":true,"result":[],"result_info":{"page":1,"total_pages":1}}\'; fi',
+  // The call answered, then failed: a body that parses does not make a failed call a good one.
+  '    case " $* " in *"${W8_STUB_LATE:-@@none@@}"*) exit 1 ;; esac',
+  "    ;;",
   "  systemd-run)",
   // A JSON parse the script asks node for runs for real; every other wrapped command only answers.
   '    case " $* " in *" node -e "*)',
@@ -708,6 +711,15 @@ for (const [what, body] of [
     },
   );
 }
+
+test("teardown fails when a page call fails after it answered with a good body", () => {
+  const r = rig({
+    curlBody: nsPage(1, '{"page":1,"total_pages":2}'),
+    callerEnv: { W8_STUB_LATE: "durable_objects/namespaces?page=2" },
+  });
+  const out = r.sh("teardown");
+  assert.notEqual(out.code, 0, out.out);
+});
 
 test("teardown fails when a later page of the namespace listing fails", () => {
   const r = rig({

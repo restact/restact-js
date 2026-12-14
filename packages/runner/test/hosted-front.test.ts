@@ -458,7 +458,9 @@ test("keys: deterministic, distinct per route, attempt and gated, and equal to t
   r.created.length = 0;
   await r.send("/w8/check/a", { ...env(), W8_TENANT_ROOT: ROOT + "2" });
   await r.send("/w8/check/a", { ...env(), W8_RUN: RUN + "2" });
-  assert.equal(new Set([...r.created.map((o) => o.tenantKey), seen[0]]).size, 3);
+  // Each request also builds the gated driver (the body asks for it), so the plain keys are every other one.
+  const plain = r.created.filter((_, i) => i % 2 === 0).map((o) => o.tenantKey);
+  assert.equal(new Set([...plain, seen[0]]).size, 3);
 });
 
 // ---- what the route gives createDriver, and what it answers ----
@@ -580,6 +582,38 @@ for (const c of wrapperCases) {
       assert.equal(stub.calls.validate, 0);
       assert.equal(stub.calls.compile + stub.calls.wasmInvoke, 0);
     }
+  });
+}
+
+// G4: each answer records whether every driver the route built saw a frozen clock, in a header, so the run's report can
+// show the gate item without the body gaining a member.
+for (const c of [
+  { name: "a frozen clock", driver: { preempts: true }, header: "frozen" },
+  {
+    name: "the gate text as the reason",
+    driver: { preempts: false, preemptsReason: GATE_TEXT },
+    header: "frozen",
+  },
+  {
+    name: "an advancing clock",
+    driver: { preempts: false, preemptsReason: ADVANCED_TEXT },
+    header: "advanced",
+  },
+]) {
+  test("G4: the answer's x-w8-clock header is " + c.header + " for " + c.name, async () => {
+    const { check } = stubCheck("c1");
+    const r = await rig({ checks: [check], create: () => stubDriver(c.driver).driver });
+    const env = guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+    const res = await r.app.fetch(
+      new Request("https://front.test" + goodPath, {
+        method: "POST",
+        headers: { authorization: "Bearer " + GATE },
+      }),
+      env,
+      { waitUntil: () => {} },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-w8-clock"), c.header);
   });
 }
 

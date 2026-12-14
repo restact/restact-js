@@ -1,5 +1,13 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true },
+  "compilerOptions": {
+    "noEmit": true,
+    // test/hosted/front-main.ts imports the packed packages by name; the type check reads their source.
+    "paths": {
+      "@restact/core": ["../core/src/index.ts"],
+      "@restact/runner/contract": ["./src/contract/index.ts"],
+      "@restact/runner/workerd": ["./src/workerd/index.ts"]
+    }
+  },
   "include": ["src", "test", "scripts"]
 }

@@ -487,6 +487,96 @@ test("results are on disk after every attempt: a run that never finishes keeps t
   );
 });
 
+type Saved = { status?: string; reason?: string; gate: Record<string, string> } & Json;
+const saved = (dir: string) =>
+  JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as Saved;
+
+// A run that is killed leaves the last write behind, so every write must say whether the run is over.
+test("the files say running until the last attempt is done, and a G4 pass is not final before then", async () => {
+  const { runPlan } = await load();
+  let dir = "";
+  let midJson: Saved | undefined;
+  let midMd = "";
+  const r = rig((c) => {
+    if (c.path === "measure/m9") {
+      midJson = saved(dir);
+      midMd = readFileSync(join(dir, "results.md"), "utf8");
+    }
+    return /^measure\/m(2|6a|6b|7|9)$/.test(c.path) ? reply("recorded", { clock: "frozen" }) : ordinary(c);
+  });
+  dir = outDir();
+  const p = runPlan({
+    phase: "run",
+    baseUrl: URL_BASE,
+    secret: SECRET,
+    checkIds: IDS,
+    fetch: r.fetch,
+    outDir: dir,
+    log: () => {},
+  });
+  const out = await drive(p);
+  assert.equal(midJson?.status, "running", "a file written mid-run reads as finished");
+  assert.match(midMd, /Status: running/);
+  assert.equal(midJson?.gate.G4, "unknown", "G4 reported final before the last measurement answered");
+  const end = saved(dir);
+  assert.equal(end.status, "finished");
+  assert.match(readFileSync(join(dir, "results.md"), "utf8"), /Status: finished/);
+  assert.equal(end.gate.G4, "pass");
+  assert.equal(out.gate.G4, "pass");
+});
+
+test("a run that stops says stopped and why, and G4 is not reported as held", async () => {
+  const g = await go((c) =>
+    /^measure\/m(2|6a|6b|7|9)$/.test(c.path)
+      ? reply("recorded", { clock: "frozen" })
+      : c.path === "probe/m4"
+        ? new Response(null, { status: 404 })
+        : ordinary(c),
+  );
+  const end = saved(g.dir);
+  assert.equal(end.status, "stopped");
+  assert.equal(typeof end.reason, "string");
+  assert.match(String(end.reason), /gate refused/);
+  assert.match(files(g.dir, ["results.md"])[0] ?? "", /Status: stopped.*gate refused/);
+  assert.notEqual(end.gate.G4, "pass");
+});
+
+// R4: a transport error is on disk before the pause that precedes its retry.
+test("a transport error is written before the retry pause", async () => {
+  const { runPlan } = await load();
+  let dir = "";
+  let seen: string[] | undefined;
+  const r = rig((c) => {
+    if (c.path === "check/c-one" && c.attempt === "1") throw new TypeError("fetch failed");
+    if (c.path === "check/c-one" && c.attempt === "2") seen = records(dir).map((x) => String(x.outcome));
+    return ordinary(c);
+  });
+  dir = outDir();
+  await drive(
+    runPlan({
+      phase: "run",
+      baseUrl: URL_BASE,
+      secret: SECRET,
+      checkIds: IDS,
+      fetch: r.fetch,
+      outDir: dir,
+      log: () => {},
+    }),
+  );
+  assert.deepEqual(seen, ["transport-error"]);
+});
+
+// The clock header is copied only when it is one of the two values the front sets.
+test("an x-w8-clock value that is neither frozen nor advanced is recorded as invalid, never copied, and fails G4", async () => {
+  const odd = "weird-" + HOST + "-" + SECRET;
+  const g = await go((c) => (c.path === "measure/m2" ? reply("recorded", { clock: odd }) : ordinary(c)));
+  const rec = records(g.dir).find((x) => x.route === "measure/m2");
+  assert.equal(rec?.clock, "invalid");
+  const all = files(g.dir, ["results.md", "results.json"]).join("\n") + g.lines.join("\n");
+  assert.ok(!all.includes("weird-"), "the header value reached a file or the log");
+  assert.equal(g.result.gate.G4, "fail");
+});
+
 test("a failed measurement is recorded, never retried, and never changes the exit code", async () => {
   const g = await go((c) => {
     if (c.path === "measure/m2" || c.path === "probe/m3") return reply("failed", { clock: null });

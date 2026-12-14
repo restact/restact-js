@@ -73,8 +73,14 @@ const STUB = [
   'case "$name" in',
   "  curl)",
   '    case " $* " in *" @- "*) { cat; printf \'\\n\'; } >> "$W8_STUB_LOG.stdin" ;; esac',
-  '    if [ -n "${W8_STUB_CURL_BODY:-}" ]; then printf \'%s\' "$W8_STUB_CURL_BODY"; else printf \'{"success":true,"result":[]}\'; fi ;;',
-  "  systemd-run) printf 'Deployed restact-w8 at %s\\n' \"$W8_STUB_URL\" ;;",
+  '    if [ -n "${W8_STUB_CURL_BODY:-}" ]; then printf \'%s\' "$W8_STUB_CURL_BODY"; else printf \'{"success":true,"result":[],"result_info":{"page":1,"total_pages":1}}\'; fi ;;',
+  "  systemd-run)",
+  // A JSON parse the script asks node for runs for real; every other wrapped command only answers.
+  '    case " $* " in *" node -e "*)',
+  "      while [ \"$1\" != node ]; do shift; done; shift",
+  '      exec "$W8_REAL_NODE" "$@" ;;',
+  "    esac",
+  "    printf 'Deployed restact-w8 at %s\\n' \"$W8_STUB_URL\" ;;",
   "esac",
   "exit 0",
   "",
@@ -184,6 +190,7 @@ function rig(
     W8_SCRATCH: scratch,
     W8_STUB_LOG: log,
     W8_STUB_URL: FRONT_URL,
+    W8_REAL_NODE: process.execPath,
     ...(o.curlBody ? { W8_STUB_CURL_BODY: o.curlBody } : {}),
     ...(o.fail ? { W8_STUB_FAIL: o.fail } : {}),
     ...o.callerEnv,
@@ -449,6 +456,7 @@ test("teardown deletes front, executor, probe, then lists, and prints only resta
       { id: "restact-w8-leftover", script: "restact-w8-leftover", name: "restact-w8-ns" },
       { id: "unrelated-worker", script: "unrelated-worker", name: "unrelated-ns" },
     ],
+    result_info: { page: 1, total_pages: 1 },
   });
   const r = rig({ curlBody: body });
   const out = r.sh("teardown");
@@ -466,7 +474,7 @@ test("teardown deletes front, executor, probe, then lists, and prints only resta
     front >= 0 && front < executor && executor < probe,
     "delete order is " + [front, executor, probe].join(","),
   );
-  assert.ok(w.every((c) => /\bdelete\b/.test(c.text)));
+  assert.ok(w.filter((c) => /wrangler/.test(c.text)).every((c) => /\bdelete\b/.test(c.text)));
   const lists = out.calls.map((c, i) => [c, i] as const).filter(([c]) => c.name === "curl");
   assert.ok(lists.length >= 2, "expected two listings");
   assert.ok(
@@ -639,13 +647,18 @@ test("teardown still lists the namespaces when the scripts listing fails, and ex
   );
 });
 
+const nsPage = (n: number, resultInfo?: string) =>
+  '{"success":true,"result":[{"name":"restact-w8-ns' +
+  n +
+  '"},{"name":"other' +
+  n +
+  '"}]' +
+  (resultInfo === undefined ? "" : ',"result_info":' + resultInfo) +
+  "}";
+
 test("teardown reads every page of the namespace listing and prints each leftover once", () => {
   const page = (n: number) =>
-    JSON.stringify({
-      success: true,
-      result: [{ name: "restact-w8-ns" + n }, { name: "other" + n }],
-      result_info: { page: n, per_page: 2, total_pages: 3, count: 2, total_count: 6 },
-    });
+    nsPage(n, '{"page":' + n + ',"per_page":2,"total_pages":3,"count":2,"total_count":6}');
   const r = rig({ curlBody: page(1) });
   const out = r.sh("teardown");
   assert.equal(out.code, 0, out.out);
@@ -663,4 +676,79 @@ test("teardown reads every page of the namespace listing and prints each leftove
     1,
     "a name was printed more than once",
   );
+});
+
+// The page count is read with a JSON parser: spacing, key order and nesting in the answer do not matter.
+test("teardown reads total_pages from the parsed answer, whatever its spacing", () => {
+  const r = rig({ curlBody: nsPage(1, '{ "total_count" : 6, "total_pages" : 2 , "page":1}') });
+  const out = r.sh("teardown");
+  assert.equal(out.code, 0, out.out);
+  const pages = out.calls
+    .filter((c) => c.name === "curl" && c.text.includes("durable_objects/namespaces"))
+    .map((c) => /page=(\d+)/.exec(c.text)?.[1]);
+  assert.deepEqual(pages, ["1", "2"]);
+});
+
+for (const [what, body] of [
+  ["no result_info", nsPage(1)],
+  ["no total_pages", nsPage(1, '{"page":1,"per_page":2}')],
+  ["a total_pages that is not a number", nsPage(1, '{"total_pages":"3"}')],
+  ["a body that is not JSON", "<html>bad gateway</html>"],
+] as const) {
+  test("teardown fails when the namespace listing has " + what + ", and never reads one page as all", () => {
+    const r = rig({ curlBody: body });
+    const out = r.sh("teardown");
+    assert.notEqual(out.code, 0, out.out);
+    const lists = out.calls.filter(
+      (c) => c.name === "curl" && c.text.includes("durable_objects/namespaces"),
+    );
+    assert.equal(lists.length, 1, "a page count that was never read must not lead to a guess");
+  });
+}
+
+test("teardown fails when a later page of the namespace listing fails", () => {
+  const r = rig({
+    curlBody: nsPage(1, '{"page":1,"total_pages":3}'),
+    fail: "durable_objects/namespaces?page=2",
+  });
+  const out = r.sh("teardown");
+  assert.notEqual(out.code, 0, out.out);
+});
+
+// ---- the checks fail closed ----
+
+for (const phase of ["deploy", "teardown"]) {
+  test(phase + " refuses to go on when the env file check itself cannot run", () => {
+    const r = rig();
+    // A broken awk prints nothing and exits non-zero: an empty list of bad lines must not read as a clean file.
+    rmSync(join(r.bin, "awk"));
+    writeFileSync(join(r.bin, "awk"), "#!/bin/sh\nexit 2\n");
+    chmodSync(join(r.bin, "awk"), 0o755);
+    const out = r.sh(phase);
+    assert.notEqual(out.code, 0, out.out);
+    assert.deepEqual(out.calls, [], "a command ran although the env file was never checked");
+    noSecretIn(out.out, "output");
+  });
+}
+
+// ---- the build steps never see the account credential ----
+
+test("deploy's stamp and migration steps run without the token, even when the caller has exported it", () => {
+  const r = rig({
+    callerEnv: {
+      CLOUDFLARE_API_TOKEN: TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+      W8_TENANT_ROOT: ROOTKEY,
+      W8_MIGRATIONS: "1",
+    },
+  });
+  const out = r.sh("deploy");
+  assert.equal(out.code, 0, out.out);
+  const builds = out.calls.filter((c) => c.name === "systemd-run" && /build\.ts/.test(c.text));
+  assert.ok(
+    builds.some((c) => c.text.includes("--stamp")) &&
+      builds.some((c) => c.text.includes("--migrations")),
+    "the stamp and the migration step did not both run",
+  );
+  for (const c of builds) assert.ok(!c.tok, "build.ts saw the token: " + c.text);
 });

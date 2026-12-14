@@ -28,7 +28,8 @@
 //       // runs 3 times, on w8p:gc:1, :2, :3, each: get, ping, get, ping, retire, then get (with a getCode that sets a mark) and
 //       // a light call on the stub raced with the mark, as the retire hook does (the platform may run getCode in get() or at
 //       // the first call), until the mark is set, 2000 ms of deps.now() pass or 100 tries are spent (sleeping 25 ms between
-//       // tries), then ping. pings has the 3 answers (a run that never saw the mark has the first 2 only). restarted: the last ping is 1. ok: all 3 runs are
+//       // tries), then ping. Each try is bounded by the time left, so a call that never settles ends the try. pings has the 3
+//       // answers (a run that never saw the mark has the first 2 only). restarted: the last ping is 1. ok: all 3 runs are
 //       // marked and restarted. Never rejects: a loader failure is { ok: false, error: <string> }.
 //     Probe.m3(): Promise<{ spins: Item[]; memory: Item; error?: string }>
 //       // spins: spin(3000) on w8p:cpu:1 then w8p:cpu:2; memory: alloc(2 ** 30) on w8p:mem. Item = { id, ended: boolean,
@@ -67,7 +68,8 @@
 //        3_600_000 and v 1. give runs even when abort rejects. data = { leftBefore, leftAfter, survived } with survived
 //        true when leftAfter === leftBefore - 1000.
 //   m6a: driver on slots { anonymous: 1 }; starts one invoke of a fixed hung verb, does not await it, waits until the
-//        executor admits that call (or 1500 ms pass), answers data = { started, admitted }, and does not close the driver. m6b: a new driver on the same key and slots; one invoke with deadlineMs of at most 10000, then
+//        executor admits that call (or 1500 ms pass), answers data = { started, admitted }, and does not close the driver.
+//        m6b: a new driver on the same key and slots; one invoke with deadlineMs of at most 10000, then
 //        close. data = { disposed: boolean, code: string | null }: disposed is true when that invoke came back ok (the
 //        slot was free, so a's session was disposed at its request end) and false otherwise, code being the error code.
 //   m7:  driver; exactly one invoke whose options carry onLog and imports.compose.invoke. data = { order: string[] } where
@@ -467,6 +469,56 @@ test("G5: the wait for the mark stops after a fixed number of tries when the clo
   for (const id of ["w8p:gc:1", "w8p:gc:2", "w8p:gc:3"]) {
     const gets = r.rec.gets.filter((x) => x === id).length;
     assert.ok(gets <= 110, id + " was asked for " + gets + " times");
+  }
+});
+
+// A try is bounded by the time left, as the retire hook bounds its own: a call that never settles must not hang G5.
+const orHung = <T>(p: Promise<T>, ms = 2000) =>
+  Promise.race([
+    p,
+    new Promise<"HUNG">((r) => {
+      setTimeout(() => r("HUNG"), ms).unref();
+    }),
+  ]);
+
+test("G5: a light call that never settles ends the try at the bound and records a failure", async () => {
+  const r = await probeRig({ neverEnds: true, hangAfterRetire: true });
+  const g = await orHung(r.probe.g5());
+  assert.notEqual(g, "HUNG", "g5 is still waiting on a call that never answers");
+  assert.equal((g as Json).ok, false);
+  const runs = (g as Json).runs as Json[];
+  assert.equal(runs.length, 3);
+  for (const run of runs) {
+    assert.equal(run.marked, false);
+    assert.equal(run.restarted, false);
+  }
+});
+
+test("G5: a first call on the fresh isolate that never settles still ends the try once getCode has run", async () => {
+  const clock = fakeClock();
+  const r = await probeRig({ getCodeAtCall: true, freshCallHangs: true }, memStorage(), {
+    ...clock,
+    // The bound's own timer never fires here, so only the mark can end the try.
+    sleep: (ms) => (ms >= 100 ? new Promise<void>(() => {}) : clock.sleep(ms)),
+  });
+  const g = await orHung(r.probe.g5());
+  assert.notEqual(g, "HUNG", "the mark did not end a try whose call hangs");
+  assert.equal((g as Json).ok, true, JSON.stringify(g));
+  for (const run of (g as Json).runs as Json[]) assert.deepEqual(run.pings, [1, 2, 1]);
+});
+
+test("G5: the time bound ends the wait before the try cap does", async () => {
+  const clock = fakeClock();
+  // Each poll pause costs 16 times its length, so 2000 ms pass in a handful of tries; the 100-try cap is far off.
+  const r = await probeRig({ neverEnds: true }, memStorage(), {
+    ...clock,
+    sleep: (ms) => clock.sleep(ms * 16),
+  });
+  const g = await r.probe.g5();
+  assert.equal(g.ok, false);
+  for (const id of ["w8p:gc:1", "w8p:gc:2", "w8p:gc:3"]) {
+    const gets = r.rec.gets.filter((x) => x === id).length;
+    assert.ok(gets <= 20, id + " was asked for " + gets + " times");
   }
 });
 

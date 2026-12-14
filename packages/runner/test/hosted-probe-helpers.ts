@@ -5,16 +5,38 @@ import assert from "node:assert/strict";
 
 export type Json = Record<string, unknown>;
 
+/**
+ * Virtual time: a sleep ends only when nothing else is ready to run, and time then jumps to the earliest sleeper. A call that
+ * answers, or never answers, therefore races a sleep the way it would race a real timer.
+ */
 export function fakeClock(start = 1_000_000) {
   let t = start;
+  let pumping = false;
+  const sleepers: { at: number; wake(): void }[] = [];
+  const pump = () => {
+    if (pumping || sleepers.length === 0) return;
+    pumping = true;
+    setImmediate(() => {
+      pumping = false;
+      sleepers.sort((a, b) => a.at - b.at);
+      const next = sleepers.shift();
+      if (next) {
+        t = Math.max(t, next.at);
+        next.wake();
+      }
+      pump();
+    });
+  };
   return {
     now: () => t,
     advance: (ms: number) => {
       t += ms;
     },
-    sleep: async (ms: number) => {
-      t += Math.max(1, ms);
-    },
+    sleep: (ms: number) =>
+      new Promise<void>((wake) => {
+        sleepers.push({ at: t + Math.max(1, ms), wake });
+        pump();
+      }),
   };
 }
 export type Clock = ReturnType<typeof fakeClock>;
@@ -55,6 +77,10 @@ export type LoaderOpts = {
   throwOnGet?: boolean;
   /** getCode runs at the isolate's first entrypoint call, not inside get(): the two moments a platform may pick. */
   getCodeAtCall?: boolean;
+  /** Calls on an isolate that was retired and has not ended never settle. */
+  hangAfterRetire?: boolean;
+  /** The first call on an isolate created after a retire runs its getCode and then never settles. */
+  freshCallHangs?: boolean;
 };
 
 type Iso = {
@@ -62,6 +88,8 @@ type Iso = {
   endIn: number | null;
   bgStart: number | null;
   pendingCode: (() => unknown) | null;
+  recreated: boolean;
+  firstCallDone: boolean;
 };
 
 export function fakeLoader(clock: Clock, o: LoaderOpts = {}) {
@@ -107,6 +135,8 @@ export function fakeLoader(clock: Clock, o: LoaderOpts = {}) {
           endIn: null,
           bgStart: null,
           pendingCode: o.getCodeAtCall ? getCode : null,
+          recreated: lastCounter.has(id),
+          firstCallDone: false,
         };
         if (!o.getCodeAtCall) {
           rec.getCodeCalls[id] = (rec.getCodeCalls[id] ?? 0) + 1;
@@ -126,36 +156,42 @@ export function fakeLoader(clock: Clock, o: LoaderOpts = {}) {
               run();
             }
             rec.ops.push({ id, op, arg, at: clock.now() });
+            const first = !here.firstCallDone;
+            here.firstCallDone = true;
+            const hangs =
+              (o.hangAfterRetire === true && here.endIn !== null) ||
+              (o.freshCallHangs === true && here.recreated && first);
+            return hangs ? new Promise<never>(() => {}) : undefined;
           };
           return {
             async ping() {
-              log("ping");
+              await log("ping");
               return ++here.counter;
             },
             async retire() {
-              log("retire");
+              await log("retire");
               rec.retired++;
               here.endIn = endsAfter;
             },
             async spin(ms: number) {
-              log("spin", ms);
+              await log("spin", ms);
               clock.advance(o.spinTakesMs ?? 2500);
               if (o.spinRejects === false) return "done";
               throw new Error("Worker exceeded CPU time limit.");
             },
             async alloc(bytes: number) {
-              log("alloc", bytes);
+              await log("alloc", bytes);
               clock.advance(40);
               if (o.allocRejects === false) return "allocated";
               throw new Error("Memory limit would be exceeded before EOF.");
             },
             async background(ms: number) {
-              log("background", ms);
+              await log("background", ms);
               here.bgStart = clock.now();
               return "started";
             },
             async ticks() {
-              log("ticks");
+              await log("ticks");
               if (!o.backgroundKeeps || here.bgStart === null) return 0;
               return Math.floor((clock.now() - here.bgStart) / 10);
             },

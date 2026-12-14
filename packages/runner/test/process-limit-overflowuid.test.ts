@@ -15,7 +15,7 @@
 // always refuses busybox (limit-shell). The shells are named, so a missing one is
 // seen.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -195,12 +195,41 @@ for (const sh of SHELLS) {
   });
 }
 
-// A /dev/null that the shell owns and can write, so that dev-null-write does not end the shell first. Owned by the test's
-// uid, which the sandbox maps to the shell's.
-function ownedNull(): string {
-  const f = join(scratch, "owned-null");
-  writeFileSync(f, "");
-  return f;
+// A /dev/null that the shell owns and can write, so that neither dev-null-write nor the character-device check ends the
+// shell first: a pty slave is a character device owned by the opening uid, which the sandbox maps to the shell's. A helper
+// process holds the master open and drains it, so writes to the slave never block. It is bound with --dev-bind, because
+// a plain --bind is nodev.
+let pty: ChildProcess | undefined;
+let ptyPath: Promise<string> | undefined;
+after(() => pty?.kill("SIGKILL"));
+function ownedNull(): Promise<string> {
+  ptyPath ??= startPty();
+  return ptyPath;
+}
+async function startPty(): Promise<string> {
+  pty = spawn(
+    "python3",
+    [
+      "-I",
+      "-c",
+      "import os,pty\nm,s=pty.openpty()\nprint(os.ttyname(s),flush=True)\nwhile os.read(m,4096):pass",
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const out = pty.stdout;
+  assert.ok(out, "the pty helper has a stdout");
+  const first = await new Promise<string>((resolve, reject) => {
+    let buf = "";
+    out.on("data", (d: Buffer) => {
+      buf += d.toString("utf8");
+      if (buf.includes("\n")) resolve(buf.split("\n")[0] as string);
+    });
+    out.on("end", () =>
+      reject(new Error("the pty helper ended without a path: python3 is needed")),
+    );
+  });
+  assert.match(first, /^\/dev\/pts\/\d+$/, "a pty slave path");
+  return first;
 }
 
 for (const sh of SHELLS.filter((s) => s.label !== "busybox sh")) {
@@ -210,7 +239,10 @@ for (const sh of SHELLS.filter((s) => s.label !== "busybox sh")) {
     skip: WSKIP,
     timeout: 10_000,
   }, async () => {
-    const r = await reach(sh, { uid: "1000", extra: ["--bind", ownedNull(), "/dev/null"] });
+    const r = await reach(sh, {
+      uid: "1000",
+      extra: ["--dev-bind", await ownedNull(), "/dev/null"],
+    });
     assertShellRan(r);
     assert.ok(
       shellLines(r.stderr).some(
@@ -258,7 +290,11 @@ test("6a.L28 W1 B1: an exported function named cat does not stand in for cat (ba
   });
   assert.equal(probe.stdout.trim(), "1000", "the exported cat took effect: " + probe.stderr);
   const bash = { cmd: ["/usr/bin/bash", "--posix"] };
-  const r = await reach(bash, { uid: "1000", extra: ["--bind", ownedNull(), "/dev/null"], env });
+  const r = await reach(bash, {
+    uid: "1000",
+    extra: ["--dev-bind", await ownedNull(), "/dev/null"],
+    env,
+  });
   assertShellRan(r);
   assert.ok(
     shellLines(r.stderr).some(

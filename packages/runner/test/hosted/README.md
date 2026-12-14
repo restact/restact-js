@@ -1,0 +1,81 @@
+# Hosted contract run kit
+
+This directory holds the one-time run of the contract suite, the composition scenarios and the core on real Cloudflare Dynamic Workers. Its result decides the gate of [ADR 0026](../../../../docs/decisions/0026-dynamic-workers-executor.md) ([#318](https://github.com/restact/restact-js/issues/318)). Recurring runs reuse it ([#609](https://github.com/restact/restact-js/issues/609)). It is test code: it is not in the package tarball, and it has no CHANGELOG entry.
+
+## Command sequence
+
+Run from the repository root with Node 22.18 or later first on PATH. `w8.sh` wraps every Node, npm and wrangler process in `systemd-run --user --scope` with a 2 GB memory cap, no swap and 256 tasks.
+
+```sh
+export W8_SCRATCH=$HOME/restact-w8-scratch
+w8=packages/runner/test/hosted/w8.sh
+
+$w8 build         # scratch project: packed runner and core, wrangler 4.172.1, three configs
+$w8 dry-run       # wrangler deploy --dry-run for each config, no network to Cloudflare
+$w8 secrets-gen   # writes the two 0600 files; then add the account lines (see Prerequisites)
+$w8 deploy        # operator: probe, executor, front, then the front's secrets
+$w8 run           # the suite, composition, core and measurements: at most 120 requests
+# after 00:00 UTC on the next day, before W8_UNTIL:
+$w8 burst         # one request: four 3 s spins across the day boundary
+$w8 teardown      # operator: delete all three scripts, list what is left
+```
+
+Set `W8_RUN_DATE=YYYY-MM-DD` for `build` and `deploy` to override the UTC date the run is stamped with.
+
+## Prerequisites
+
+- A Cloudflare account on the Workers Paid plan.
+- Spending limits set on Workers and on Durable Objects before `deploy`.
+- An API token with the Workers Admin permission on that one account only, with a short expiry.
+- The file `~/.config/restact-w8.env` at mode 0600. `secrets-gen` creates it holding `W8_GATE` and `W8_TENANT_ROOT`, two random 32-byte keys, and refuses to run if the file or `restact-w8-run.env` exists. The operator then appends two lines by hand, as plain `NAME=VALUE` with no `export`, no quotes and no spaces:
+
+```
+CLOUDFLARE_API_TOKEN=<the token>
+CLOUDFLARE_ACCOUNT_ID=<the account id>
+```
+
+`deploy` and `teardown` check the file first and name any line number that is not plain `NAME=VALUE`, without printing the value.
+
+## Phases
+
+| Phase         | Who      | Reads the token    | Writes                                                                               |
+| ------------- | -------- | ------------------ | ------------------------------------------------------------------------------------ |
+| `build`       | anyone   | no                 | `$W8_SCRATCH`: package.json, lockfile, tarballs, three `wrangler.*.jsonc`, the mains |
+| `dry-run`     | anyone   | no                 | `$W8_SCRATCH/dry-run/` and `$W8_SCRATCH/wrangler-logs/`                              |
+| `secrets-gen` | anyone   | no                 | `~/.config/restact-w8.env` and `~/.config/restact-w8-run.env`                        |
+| `deploy`      | operator | yes, in a subshell | three Workers; `W8_FRONT_URL` appended to `restact-w8-run.env`                       |
+| `run`         | anyone   | no                 | `$W8_OUT` (default `$W8_SCRATCH/results`): `results.md`, `results.json`              |
+| `burst`       | anyone   | no                 | the same directory: `burst.md`, `burst.json`                                         |
+| `teardown`    | operator | yes, in a subshell | nothing; prints what is left                                                         |
+
+`restact-w8-run.env` holds `W8_GATE` and `W8_FRONT_URL` and nothing of the account. `run` and `burst` unset every Cloudflare variable before they start, and the runner refuses a run file readable by group or others. The results scrub the front's URL, the gate token and 32-digit hex ids, so they are safe to attach to an issue.
+
+`deploy` stamps the expiry `W8_UNTIL` into the front as 00:00 UTC two days after the run date, so a forgotten teardown answers 404 on its own. It refuses to start if any `restact-w8-*` script already exists on the account. If `wrangler` rejects the `exports` key in the configs, run `W8_MIGRATIONS=1 $w8 deploy`: the three configs are rewritten to declare the same classes as SQLite migrations before anything is deployed.
+
+## The run
+
+`run` sends the fixed plan one request at a time, 180 s each. A transport error, or a gate item that fails, is sent once more as attempt 2 after 70 s, and both results are kept. Two transport errors in a row stop the run, and results are written after every attempt, so a stopped run keeps what it finished.
+
+| Item | What it covers                                                                                   |
+| ---- | ------------------------------------------------------------------------------------------------ |
+| G1   | each contract check from `contractChecks`, one request per check                                 |
+| G2   | the four composition scenarios: depth 8, two children, a lost parent, depth 8 under load         |
+| G3   | the core composing to depth 8 over a memory store                                                |
+| G4   | every G1 to G3 answer, and each measurement that built a driver, carries the frozen-clock header |
+| G5   | a retired child is replaced by a fresh isolate, for three ids                                    |
+
+A gate item holds only when it passed on attempt 1. The exit code is 0 only when G1 to G5 all pass and the run was not stopped; it is 1 otherwise, including when an item ran only once as attempt 2 or never ran (reported as `unknown`). A gate item that passes on attempt 2 still needs its cause in an issue before the gate PR.
+
+The measurements (M2 to M9) record numbers and do not decide a gate item. `burst` is the overrun-billing measurement: it keeps the deployment up across 00:00 UTC, so run it after that time and before `W8_UNTIL`. Its exit code is 0 when at least one answer carried the clock header.
+
+## Teardown and revocation
+
+`teardown` deletes the front, the executor and the probe, then prints the `restact-w8-*` scripts and Durable Object namespaces still on the account, which should be none. It exits 1 if a delete or a listing failed. Afterward:
+
+1. Read the period's usage in the dashboard.
+2. Delete the API token.
+3. Remove both files in `~/.config`.
+
+## Expected cost
+
+About 150 to 250 Dynamic Worker creations, plus 4 on the burst day, against 1,000 included each month on the Paid plan. CPU, requests, Durable Object duration and SQLite rows stay far below their included amounts, so the bill beyond the plan is `$0`. A runaway is capped by `childSecondsPerDay: 3600`, a limit of 12 heavy probe calls, `W8_UNTIL` and the account's spending limits. The design and the estimate are in [ADR 0026](../../../../docs/decisions/0026-dynamic-workers-executor.md).

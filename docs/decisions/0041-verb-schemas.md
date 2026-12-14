@@ -150,7 +150,8 @@ depth within objects and arrays, an object with a member named `$id`, `$anchor` 
 consumer that collects identifiers from every object it walks would record one the deployer chose. The scan visits each
 value once, without recursion, and the refusal's pointer names the identifier member itself
 (`/x-meta/inner/$id`), not the keyword that holds it. A data keyword's value is never scanned, so `{"const": {"$id": 1}}`
-is accepted, and a property named `$id` under `properties` is a name, not an identifier.
+is accepted, and a property named `$id` under `properties`, or a name in `dependentRequired`, is a name, not an identifier. The scan still visits
+`dependentRequired`'s values.
 
 `$ref` (§deployment MUST). The value is a string that is `#`, or `#/` followed by characters the `fragment` rule of
 RFC 3986 section 3.5 allows: letters, digits, `-._~`, the sub-delimiters `!$&'()*+,;=`, `:`, `@`, `/`, `?` and `%`

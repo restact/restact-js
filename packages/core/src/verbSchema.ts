@@ -234,7 +234,10 @@ export function readVerbSchema(text: string): SchemaRead {
         const ok = SCALARS.get(kw);
         if (ok && !ok(v)) throw new Refusal(here(kw), `the value of ${kw} is not valid`);
         // The identifier rule: no member outside the keywords above may hold an identifier at any depth.
-        const hit = DATA.has(kw) ? undefined : findIdentifier(v);
+        // dependentRequired's member names are property names, like those under properties, so only its values are scanned.
+        const hit = DATA.has(kw)
+          ? undefined
+          : findIdentifier(kw === "dependentRequired" && isObject(v) ? Object.values(v) : v);
         if (hit) throw new Refusal(here(kw, ...hit), `${hit[hit.length - 1]} is not accepted`);
       }
     }

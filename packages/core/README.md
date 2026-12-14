@@ -1022,7 +1022,7 @@ What a value may be:
   only of `$ref`, such as a `$ref` that points at itself or two `$defs` entries that refer to each other.
 - The identifier rule: an identifier (`$id`, `$anchor`, `$dynamicAnchor`) nested at any depth under a member that is
   neither a schema keyword nor a data keyword, such as `x-meta`, is refused. An identifier is accepted inside the
-  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties`.
+  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties` or in `dependentRequired`.
 - A refusal is `400` `invalid-input` that deploys nothing. Its detail names the parameter and the JSON Pointer of the
   offending node:
 

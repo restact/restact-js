@@ -2,7 +2,8 @@
 
 Status: Accepted, 2026-12-06, for #545. Nathan Byrd ruled Q1 to Q5 under "Rulings" as recommended. Amended 2026-12-12,
 per restact/restact#282 (which closed restact/restact#265), for #580: the approved draft settles Q1, and sections 2 to 5
-follow its rules.
+follow its rules. Amended 2026-12-14, per restact/restact#284: section 3's identifier rule does not count the member names
+of `dependentRequired`.
 
 References: #545 and #580. "§x" is a section of draft-byrd-restact-protocol-00 at restact/restact ca5e19d: §deployment
 "Unrecognized parameters" (l.1130), "Description" (l.1157) and "Input and output schemas (OPTIONAL, feature
@@ -150,7 +151,8 @@ depth within objects and arrays, an object with a member named `$id`, `$anchor` 
 consumer that collects identifiers from every object it walks would record one the deployer chose. The scan visits each
 value once, without recursion, and the refusal's pointer names the identifier member itself
 (`/x-meta/inner/$id`), not the keyword that holds it. A data keyword's value is never scanned, so `{"const": {"$id": 1}}`
-is accepted, and a property named `$id` under `properties` is a name, not an identifier.
+is accepted, and a property named `$id` under `properties`, or a name in `dependentRequired`, is a name, not an
+identifier. The scan still visits `dependentRequired`'s values.
 
 `$ref` (§deployment MUST). The value is a string that is `#`, or `#/` followed by characters the `fragment` rule of
 RFC 3986 section 3.5 allows: letters, digits, `-._~`, the sub-delimiters `!$&'()*+,;=`, `:`, `@`, `/`, `?` and `%`

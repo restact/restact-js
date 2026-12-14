@@ -82,6 +82,31 @@ describe("POST /v1/modules: input_schema and output_schema", () => {
     await assertReflected(r, "outputSchema", S2, answer);
   });
 
+  it("deploys a dependentRequired whose member name is $id", async () => {
+    const r = rig();
+    const s = {
+      type: "object",
+      properties: { $id: { type: "string" }, a: {} },
+      dependentRequired: { $id: ["a"] },
+    };
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: one("input_schema", JSON.stringify(s)),
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+    await assertReflected(r, "inputSchema", s, await res.json());
+  });
+
+  it("refuses a dependentRequired member that is not an array of strings", async () => {
+    const r = rig();
+    const s = { properties: { $id: {} }, dependentRequired: { $id: { $id: "x" } } };
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: one("input_schema", JSON.stringify(s)) }),
+      "input_schema",
+    );
+  });
+
   it("reflects the boolean schemas as booleans", async () => {
     const r = rig();
     const res = await deploy(r, ROUTE, {

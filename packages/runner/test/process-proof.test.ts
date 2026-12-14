@@ -2613,7 +2613,7 @@ describe("6c.R20 paths of the proof's end and identity that the fakes reach", ()
   );
 });
 
-describe("6c.R21 the helper's exit after end of file is one of ADR 0024's 1 s windows", () => {
+describe("6c.R21 the helper's exit after end of file is held to 1 s (the design note's window)", () => {
   test(
     "a close that answers ok after 1.2 s rejects the proof with helper-start at step close and the time it took",
     UNGATED_6C,

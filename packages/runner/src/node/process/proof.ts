@@ -916,9 +916,9 @@ function scanRange(
 
 // Steps 1 and 2, then the canaries, and on every path the end of the range: each slot used is killed by the helper, the
 // helper is closed, and the range is read again. A refusal of that end joins the primary refusal in the rejection; with
-// none it is the rejection. A proof that holds uid-range-busy found processes it did not start: it kills nothing it did
-// not use and sends the helper no end of file (whose sweep, and the kill(-1) of the spare, would reach them), and abandons
-// the helper instead.
+// none it is the rejection. A proof that holds uid-range-busy found processes it did not start: it sends the helper no
+// kill line and no end of file (a kill reaches every process of the slot's uid and of the spare, the sweep every slot),
+// abandons the helper, SIGKILLs only its own unreaped groups, and reads the used slots' ids; a survivor joins the refusal.
 async function proveUid(
   i: ProofInput,
   io: ProveIo,
@@ -998,9 +998,9 @@ async function proveUid(
   };
 }
 
-const killIfSame = (pid: number, startTime: bigint, read = readEntry): void => {
+const killIfSame = (pid: number, startTime: bigint): void => {
   // The start time guards against a reused pid: only the process that was found is signalled.
-  if (read(pid)?.startTime !== startTime) return;
+  if (readEntry(pid)?.startTime !== startTime) return;
   try {
     process.kill(pid, "SIGKILL");
   } catch {

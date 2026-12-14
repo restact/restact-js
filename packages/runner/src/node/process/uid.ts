@@ -723,7 +723,7 @@ export async function endUid(
   return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
 }
 
-// The helper's exit after end of file is one of ADR 0024's 1 s windows.
+// The helper's exit after end of file is held to 1 s (the slice 6c design note's window).
 const HELPER_EXIT_MS = 1000;
 
 /**
@@ -733,9 +733,10 @@ const HELPER_EXIT_MS = 1000;
  * holder left after the wait is proof-end naming its pid. A close that took over HELPER_EXIT_MS from end of file to the
  * helper's exit is helper-start too.
  *
- * With end "abandon" (a proof that found another pool's processes in its range) the slots given are the ones this proof
- * used: they are killed, the helper is abandoned instead of closed (no end of file, so no sweep of the other slots), and
- * only those slots' ids are read back.
+ * With end "abandon" (a proof that found another pool's processes in its range) no kill line is sent: a helper kill
+ * reaches every process of the slot's uid and of the spare, which may be another pool's. The helper is abandoned instead
+ * of closed (no end of file, so no sweep), the host SIGKILLs only its own unreaped groups, and only the ids of the
+ * slots given (the ones this proof used) are read back; a survivor is proof-end.
  */
 export async function reapUid(
   o: Readonly<{
@@ -751,19 +752,21 @@ export async function reapUid(
     io.holders ?? ((base: number, count: number) => holdersOfIds(base, base + count - 1));
   let refusal: Refusal | undefined;
   let thrown: unknown;
+  const abandon = o.end === "abandon";
   try {
-    for (const slot of o.slots) {
-      const r = await o.helper.kill(slot);
-      if ("code" in r) {
-        refusal = r;
-        break;
+    if (!abandon) {
+      for (const slot of o.slots) {
+        const r = await o.helper.kill(slot);
+        if ("code" in r) {
+          refusal = r;
+          break;
+        }
       }
     }
   } catch (e) {
     // A slot the helper cannot be asked for: the close and the group kills below still run.
     thrown = e;
   }
-  const abandon = o.end === "abandon";
   if (abandon) {
     await o.helper.abandon();
   } else {

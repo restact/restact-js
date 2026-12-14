@@ -919,7 +919,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       v.canary === "reap shell"
         ? "the reap shell of step 5 was found in this state: " +
-          String(v.status) +
+          val(v, "status") +
           "; it had to exit 0 and leave an orphan"
         : "the canary " +
           val(v, "canary") +

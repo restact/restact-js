@@ -4,6 +4,7 @@ import { DurableObject, RpcTarget } from "cloudflare:workers";
 import * as core from "@restact/core";
 import { contractChecks } from "@restact/runner/contract";
 import { createWorkerdDriver, defineBudget } from "@restact/runner/workerd";
+import component from "./component.bin";
 import { createFrontApp, type FrontEnv } from "./front-app.ts";
 
 const BudgetBase = defineBudget({ DurableObject });
@@ -24,6 +25,8 @@ export class Budget extends BudgetBase {
 const app = createFrontApp({
   createDriver: (o) => createWorkerdDriver(o as Parameters<typeof createWorkerdDriver>[0]),
   RpcTarget,
+  // build.ts copies the repo's probe component next to this file; M2 and M9 compile it.
+  component: new Uint8Array(component),
   contractChecks,
   core,
   now: () => Date.now(),

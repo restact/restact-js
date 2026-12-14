@@ -1003,8 +1003,8 @@ takes a `reusable` option, `true` by default):
     queued while a held tree's child is refused; with only such jobs queued, nothing is refused.
 12. A capped root queued beside a stall is never the victim and stays queued.
 13. The event: one `compose-stalled` per refusal with `slot` `null`, the child's `correlationId`, classification
-    `every-slot-waiting`, `security: false` and the fix; two refusals inside one second give one event, then one with
-    `dropped` 1 when the window ends; with no `onEvent` the default sink prints one `restact:` line ending in the fix;
+    `every-slot-waiting`, `security: false` and the fix; three refusals inside one second give one event at once,
+    then one with `dropped` 1 when the window ends; with no `onEvent` the default sink prints one `restact:` line ending in the fix;
     no tenant or token appears in it. `events.test.ts`'s table of scheduler kinds and the known kinds in
     `scheduler-fair.test.ts` gain it.
 14. Order: a subscriber that submits from inside `compose-stalled` finds the refused child gone, and its call takes the

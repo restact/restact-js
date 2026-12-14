@@ -1,11 +1,19 @@
-// Shared by the pure tests of the proof under the uid preset (6c.R01, 6c.R02, 6c.R09 to 6c.R14 in
-// process-proof.test.ts) and the K tests of process-uid-proof.test.ts. Nothing here starts a process: the pure driver
+// Shared by the pure tests of the proof under the uid preset (6c.R01, 6c.R02, 6c.R09 to 6c.R14 and the tests after them
+// in process-proof.test.ts) and the K tests of process-uid-proof.test.ts. Nothing here starts a process: the pure driver
 // replaces node:child_process's spawn for its own duration with a stand-in whose child is a few streams and an event
 // emitter, and blocks every signal. The stand-in's pid, 4194305, is above Linux's largest pid_max, so a signal sent to
 // it by mistake finds no process.
+//
+// The pure driver reads no /proc of this machine. ProveIo has two members the proof reads a process through, with the
+// shapes of HelperIo's (uid.ts): status(pid): Status | undefined and startTime(pid): bigint | undefined. A read that fails
+// throws an error with .code: ENOENT and ESRCH mean the process is gone, any other code means it is unreadable;
+// undefined is a text that does not parse. The scan of the range and the canary's identity read through them. While
+// prove runs, fs reads of /proc/<pid>/... are counted and fail the test with their paths, so a read the seam misses
+// shows even where the proof catches the error.
 import assert from "node:assert/strict";
 import cp, { type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { mock } from "node:test";
@@ -53,6 +61,12 @@ export const healthyReadings = (o: Partial<StaticReadings> = {}): StaticReadings
   ...o,
 });
 const MAP = [{ inside: 0, outside: 0, count: 4294967295 }];
+// A process of this id in all eight fields, as /proc/<pid>/status shows a process that holds it.
+export const holding = (pid: number, id: number, o: Partial<Status> = {}): Status =>
+  status(pid, { uid: [id, id, id, id], gid: [id, id, id, id], ...o });
+// The error a failed read of /proc/<pid>/... throws.
+export const errnoError = (code: string): Error =>
+  Object.assign(new Error("restact-test: " + code), { code });
 export const link = (path: string, uid = 0, mode = 0o755) => ({ path, uid, mode });
 export const goodStatics = (
   range: { uidBase: number; slots: number },
@@ -80,34 +94,66 @@ export const helperStart = (status: string, step: string): Refusal => ({
 
 // ---- the stand-ins ---------------------------------------------------------------------------------------------------
 
-export type FakeHelper = Helper & { kills: number[]; closes: () => number };
+export type FakeHelper = Helper & {
+  kills: number[];
+  closes: () => number;
+  // Helper.abandon (a SIGKILL of the helper's own group, no kill line, no end of file) and how often it was called.
+  abandon(): Promise<void>;
+  abandons: () => number;
+  // Ends the helper as if it had exited by itself.
+  exit(code: number): void;
+};
 // A helper that answers every kill and close as the test says and never exits by itself. Its pid is above pid_max.
+// killThrows makes kill reject, as a slot the helper cannot be asked for does.
 export function fakeHelper(
   log: string[],
-  o: { kill?: Refusal; close?: Refusal; pid?: number } = {},
+  o: {
+    kill?: Refusal;
+    close?: Refusal;
+    pid?: number;
+    killThrows?: boolean;
+    // The close answers this late, as a helper whose exit after end of file takes that long does (one timer a close).
+    closeDelayMs?: number;
+  } = {},
 ): FakeHelper {
   const kills: number[] = [];
   let closes = 0;
+  let abandons = 0;
+  let resolveExit: (x: { code: number | null; signal: string | null }) => void = () => {};
+  const exited = new Promise<{ code: number | null; signal: string | null }>((r) => {
+    resolveExit = r;
+  });
   return {
     pid: o.pid ?? 4_194_302,
     startTime: 5n,
     kills,
     closes: () => closes,
+    abandons: () => abandons,
+    exit: (code) => resolveExit({ code, signal: null }),
     kill: async (slot) => {
       kills.push(slot);
       log.push("kill " + String(slot));
+      if (o.killThrows === true) throw new Error("restact-test: the kill was not answered");
       return o.kill ?? { ok: true };
     },
     close: async () => {
       closes++;
       log.push("close");
+      if (o.closeDelayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, o.closeDelayMs));
+        resolveExit({ code: 0, signal: null });
+      }
       return o.close ?? { ok: true };
     },
-    exited: new Promise<never>(() => {}),
+    abandon: async () => {
+      abandons++;
+      log.push("abandon");
+    },
+    exited,
   };
 }
 
-const FAKE_PID = 4_194_305;
+export const FAKE_PID = 4_194_305;
 // The pid a fake canary reports in its hello and the /proc entry the driver gives it.
 export const FAKE_NODE_PID = 4_194_300;
 export type Call = { file: string; args: readonly string[]; options: SpawnOptions };
@@ -138,9 +184,12 @@ export function stubSpawn(o: { hello?: { pin: string; integrity: string }; log: 
       stderr: new PassThrough(),
       stdio: [],
     });
+    // Step 5's shell leaves a sleep and exits 0; every other stand-in exits 1.
+    const reapShell = args.some((a) => a.includes("/bin/sleep 30"));
     const quit = (): void => {
-      f.emit("exit", 1, null);
-      f.emit("close", 1, null);
+      const code = reapShell ? 0 : 1;
+      f.emit("exit", code, null);
+      f.emit("close", code, null);
     };
     if (o.hello === undefined) {
       setImmediate(quit);
@@ -191,8 +240,22 @@ export type Drive = {
   helperKill?: Refusal;
   helperClose?: Refusal;
   helperDelayMs?: number;
-  // The scan's pids for its n-th call (from 1); the default is a range that holds nothing.
-  holders?: (n: number, lo: number, hi: number) => readonly number[];
+  // The pids holding an id from lo to hi (both included), keyed on the span asked, not on the call's place in the log: n
+  // counts the calls with this exact (lo, hi) from 1. The default holds nothing, except that step 5's orphan (the sleep the
+  // reap shell leaves) is held by the slot's id from the shell's spawn until the helper's kill of that slot.
+  holders?: (q: { lo: number; hi: number; n: number }) => readonly number[] | undefined;
+  // What the proof's status(pid) and startTime(pid) read; the default knows the fake canary (FAKE_NODE_PID) as a process
+  // of its slot's id with no capability, and every other pid is gone (ENOENT).
+  status?: (pid: number) => Status | undefined;
+  startTime?: (pid: number) => bigint | undefined;
+  // Kills of the helper reject.
+  helperKillThrows?: boolean;
+  // The helper's close answers ok this many ms after it is asked.
+  helperCloseDelayMs?: number;
+  // The helper exits (code 1) when the first spawn is reported.
+  helperExitsAtFirstSpawn?: boolean;
+  // The onSpawn callback throws this at the first spawn, as a proof's own bug would.
+  onSpawnThrows?: Error;
   // A fake canary says hello, is found in the fake /proc and exits after the first probe.
   canary?: boolean;
   taskLimit?: number;
@@ -207,11 +270,19 @@ export type Driven = {
   calls: Call[];
   startOptions: StartHelperOptions[];
   holdersCalls: { lo: number; hi: number }[];
+  // The fs reads of /proc/<pid>/... that went to the real /proc while prove ran; a test of this driver has none.
+  procReads: string[];
   helper: FakeHelper | undefined;
   spawned: Spawned[];
   launcher: Launcher;
   signals: { pid: number; signal: string | number | undefined }[];
 };
+
+// The pid of the sleep step 5's shell leaves behind, above pid_max like the other stand-ins.
+export const ORPHAN_PID = 4_194_298;
+const gone = (pid: number): Error =>
+  Object.assign(new Error("restact-test: no process " + String(pid)), { code: "ENOENT" });
+const PROC_PATH = /^\/proc\/[0-9]+(\/|$)/;
 
 export async function driveProve(d: Drive = {}): Promise<Driven> {
   const { prove } = await loadProof();
@@ -225,8 +296,20 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const log: string[] = [];
   const startOptions: StartHelperOptions[] = [];
   const holdersCalls: { lo: number; hi: number }[] = [];
+  const spans = new Map<string, number>();
   const spawned: Spawned[] = [];
   let helper: FakeHelper | undefined;
+  let stub: ReturnType<typeof stubSpawn> | undefined;
+  const reapShellSpawned = (): boolean =>
+    stub?.calls.some((c) => c.args.some((a) => a.includes("/bin/sleep 30"))) === true;
+  // The id the latest slot start asked for: the fake canary's status carries it in all eight fields.
+  const lastSlotId = (): number => {
+    for (const c of [...(stub?.calls ?? [])].reverse()) {
+      const a = c.args.find((x) => x.startsWith("--reuid="));
+      if (a !== undefined) return Number(a.slice("--reuid=".length));
+    }
+    return -1;
+  };
   const io = {
     readStatic: () => healthyReadings(d.readings),
     readUidStatics: () => goodStatics(range, d.statics),
@@ -249,13 +332,24 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       helper = fakeHelper(log, {
         ...(d.helperKill === undefined ? {} : { kill: d.helperKill }),
         ...(d.helperClose === undefined ? {} : { close: d.helperClose }),
+        ...(d.helperKillThrows === true ? { killThrows: true } : {}),
+        ...(d.helperCloseDelayMs === undefined ? {} : { closeDelayMs: d.helperCloseDelayMs }),
       });
       return helper;
     },
     holders: (lo: number, hi: number) => {
       holdersCalls.push({ lo, hi });
       log.push("scan");
-      return d.holders?.(holdersCalls.length, lo, hi) ?? [];
+      const key = String(lo) + "-" + String(hi);
+      const n = (spans.get(key) ?? 0) + 1;
+      spans.set(key, n);
+      const given = d.holders?.({ lo, hi, n });
+      if (given !== undefined) return given;
+      // Step 5's orphan: held by the slot's id from the shell's spawn until the helper's kill of that slot.
+      if (lo === hi && reapShellSpawned() && helper?.kills.includes(lo - range.uidBase) !== true) {
+        return [ORPHAN_PID];
+      }
+      return [];
     },
     procEntries: (_hellos: readonly number[]): ProcEntry[] => {
       log.push("procEntries");
@@ -267,11 +361,48 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
         argv: s.argv,
       }));
     },
+    status: (pid: number): Status | undefined => {
+      if (d.status !== undefined) return d.status(pid);
+      if (pid !== FAKE_NODE_PID) throw gone(pid);
+      const id = lastSlotId();
+      return status(pid, {
+        ppid: process.pid,
+        uid: [id, id, id, id],
+        gid: [id, id, id, id],
+        capEff: 0n,
+        noNewPrivs: 1,
+      });
+    },
+    startTime: (pid: number): bigint | undefined => {
+      if (d.startTime !== undefined) return d.startTime(pid);
+      return pid === FAKE_NODE_PID ? 1n : undefined;
+    },
   };
-  const stub = stubSpawn({
+  stub = stubSpawn({
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),
   });
+  // The guard on the real /proc: a read of /proc/<pid>/... is recorded and throws, so a seam the proof missed fails loudly.
+  const procReads: string[] = [];
+  const originals = {
+    readFileSync: fs.readFileSync,
+    readdirSync: fs.readdirSync,
+    openSync: fs.openSync,
+    readlinkSync: fs.readlinkSync,
+  };
+  const guards = (Object.keys(originals) as (keyof typeof originals)[]).map((name) =>
+    mock.method(fs, name, (...a: unknown[]) => {
+      const p = a[0];
+      if (typeof p === "string" && PROC_PATH.test(p)) {
+        procReads.push(name + " " + p);
+        throw Object.assign(new Error("restact-test: the real /proc was read: " + p), {
+          code: "EIO",
+        });
+      }
+      return (originals[name] as (...x: unknown[]) => unknown).apply(fs, a);
+    }),
+  );
+  syncBuiltinESMExports();
   const kills = spyKills(() => false);
   let err: unknown;
   try {
@@ -286,6 +417,8 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       onSpawn: (s: Spawned) => {
         spawned.push(s);
         log.push("onSpawn");
+        if (d.helperExitsAtFirstSpawn === true && spawned.length === 1) helper?.exit(1);
+        if (d.onSpawnThrows !== undefined && spawned.length === 1) throw d.onSpawnThrows;
       },
       io,
     } as never).then(
@@ -295,7 +428,17 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   } finally {
     kills.restore();
     stub.restore();
+    for (const g of guards) g.mock.restore();
+    syncBuiltinESMExports();
   }
+  // The list is cut to its first five: a proof that scans the real /proc reads one entry for every process.
+  assert.deepEqual(
+    procReads.slice(0, 5),
+    [],
+    "prove read this machine's /proc " +
+      String(procReads.length) +
+      " times instead of through the io's status and startTime (first five shown)",
+  );
   assert.ok(
     log.includes("startHelper") || err !== undefined,
     "the io's startHelper was reached, or prove rejected before it",
@@ -306,6 +449,7 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
     calls: stub.calls,
     startOptions,
     holdersCalls,
+    procReads,
     helper,
     spawned,
     launcher,

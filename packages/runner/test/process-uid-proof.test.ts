@@ -1,6 +1,7 @@
 // Task 6c.6: the proof under the uid preset (ADR 0024 sections 4, 6 and 7, slice 6c). Ids 6c.R03 to 6c.R08 and 6c.R15 to 6c.R17
 // name the cases; each test name starts with its id and class. The pure tests of this task (6c.R01, 6c.R02, 6c.R09 to
-// 6c.R14) are in process-proof.test.ts and share this file's fixtures in process-uid-proof-helpers.ts.
+// 6c.R14 and 6c.R18 to 6c.R22) are in process-proof.test.ts and share this file's fixtures in process-uid-proof-helpers.ts.
+// 6c.R23 to 6c.R25 are ungated tests of step 5's own checks (B1), in this file: 2 short processes, as this machine's own user.
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
 // skips unless RESTACT_UID=1, and with it set calls needUid() first, which FAILS where a kill(-1) is not contained. The
@@ -12,7 +13,7 @@
 // static checks reject (uid-capabilities) before the helper starts, so no helper and no canary spawns; the only process
 // is the option probe's setpriv --version, which exits before any id changes. The test fails if onSpawn is called or if
 // any spawn but that one goes out, and skips with a reason when it is uid 0 or when its own CapEff, CapPrm, CapInh or
-// CapAmb holds CAP_SETUID or CAP_SETGID, by the guard of process-uid-host.test.ts (setprivSkip, now in
+// CapAmb holds CAP_SETUID or CAP_SETGID, by the guard of process-uid-host.test.ts (setprivSkip, in
 // process-uid-helpers.ts).
 //
 // K tests, at fixed counts, each with a finally that has the helper kill each slot used, closes it, group-kills every
@@ -62,7 +63,7 @@ import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
 import { MIB } from "../src/process/options.ts";
 import { growerStop } from "../src/process/proof.ts";
-import { ProcessPoolRefusedError } from "../src/process/refusals.ts";
+import { ProcessPoolRefusedError, type Refusal, refusalText } from "../src/process/refusals.ts";
 import { SETPRIV, slotArgv } from "../src/process/uid.ts";
 import { ask, loadLaunchers, loadProof, readyPid, scan, startOf } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
@@ -89,6 +90,7 @@ import {
   uidOptions,
   until,
 } from "./process-uid-helpers.ts";
+import { fakeHelper } from "./process-uid-proof-helpers.ts";
 
 const L = 896 * MIB;
 // K4 needs both gates, as 6b.R15 to 6b.R17 need both of theirs.
@@ -227,19 +229,128 @@ test("6c.R03 B1: prove with the uid launcher as this machine's own user rejects 
   }
 });
 
+// ---- 6c.R23 to 6c.R25: step 5 checks its own shell (B1, ungated) ---------------------------------------------------------
+//
+// Step 5 is reapUidSlot(o: { launcher, helper, slot, onSpawn?, holders? }), where holders is ProveIo.holders (the host's own
+// read of the pids holding an id from lo to hi). It passes only if the shell it starts exits 0 with no signal and the host's
+// own read finds a process holding the slot's id before the helper is asked for the kill. The helper here is a fake that
+// answers ok, and the launcher's slotPrefix is replaced, so the shell is whatever the test puts there. 2 processes in
+// this file, one a test, each started as this machine's own user: /bin/false (6c.R23) and /bin/sh -c 'exit 0' x (6c.R24),
+// each bounded by the step's own 10 s wait and the test's 20 s. 6c.R25 starts none (a path that does not exist).
+//
+// The lines of the refusal are the ones these tests propose for step 5 (the code is proof-canary-lost; the values name the
+// reap shell and what was found of it, and the text says so, where the catalogue's text for a canary speaks of memory).
+const STEP5_CAUSE = (status: string): string =>
+  "Cause: the reap shell of step 5 was found in this state: " +
+  status +
+  "; it had to exit 0 and leave an orphan.";
+const STEP5_FIX =
+  "Fix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.";
+const UNGATED = { skip: LINUX, timeout: 20_000 } as const;
+
+async function stepFive(prefix: readonly string[]) {
+  const { reapUidSlot } = await loadProof();
+  const { launcherFor } = await loadLaunchers();
+  const host = await hostFacts();
+  const real = launcherFor(uidOptions({ uidBase: 65000 }), host, NO_LAYOUT, SLOTS);
+  const p = real.preset;
+  assert.equal(p?.k, "uid");
+  if (p?.k !== "uid") throw new Error("unreachable");
+  const asked: number[] = [];
+  const launcher: Launcher = {
+    ...real,
+    preset: {
+      ...p,
+      slotPrefix: (uid: number) => {
+        asked.push(uid);
+        return prefix;
+      },
+    },
+  };
+  const log: string[] = [];
+  const helper = fakeHelper(log);
+  const reads: [number, number][] = [];
+  const spawned: Spawned[] = [];
+  const refusal = await reapUidSlot({
+    launcher,
+    helper,
+    slot: 0,
+    onSpawn: (s: Spawned) => spawned.push(s),
+    holders: (lo: number, hi: number) => {
+      reads.push([lo, hi]);
+      return [];
+    },
+  });
+  for (const s of spawned) s.killGroup();
+  return { refusal, asked, helper, reads, spawned };
+}
+
+const lines = (r: Refusal | undefined): string[] =>
+  r === undefined ? [] : refusalText(r).split("\n");
+
+test(
+  "6c.R23 B1: a reap shell that exits 1 is proof-canary-lost naming its exit, and the helper is never asked",
+  UNGATED,
+  async () => {
+    const r = await stepFive(["/bin/false"]);
+    // The interception fired: the shell was started as slot 0's id, through the launcher's prefix.
+    assert.deepEqual(r.asked, [65000]);
+    assert.equal(r.spawned.length, 1, "onSpawn saw the shell");
+    assert.equal(r.refusal?.code, "proof-canary-lost", show(r.refusal));
+    assert.deepEqual(r.refusal?.values, { canary: "reap shell", status: "exit 1" });
+    assert.deepEqual(r.helper.kills, [], "no kill is asked after a shell that failed");
+    assert.deepEqual(r.reads, [], "no orphan is looked for after a shell that failed");
+    assert.equal(lines(r.refusal)[1], STEP5_CAUSE("exit 1"));
+    assert.equal(lines(r.refusal)[2], STEP5_FIX);
+  },
+);
+
+test(
+  "6c.R24 B1: a reap shell that exits 0 and leaves no process of the slot's id is proof-canary-lost with 'no orphan', and the helper is never asked",
+  UNGATED,
+  async () => {
+    const r = await stepFive(["/bin/sh", "-c", "exit 0", "x"]);
+    assert.deepEqual(r.asked, [65000]);
+    assert.equal(r.spawned.length, 1, "onSpawn saw the shell");
+    // The host's own read went through the io, once, for the slot's one id.
+    assert.deepEqual(r.reads, [[65000, 65000]]);
+    assert.equal(r.refusal?.code, "proof-canary-lost", show(r.refusal));
+    assert.deepEqual(r.refusal?.values, { canary: "reap shell", status: "no orphan" });
+    assert.deepEqual(r.helper.kills, [], "the kill is asked only once an orphan is there to find");
+    assert.equal(lines(r.refusal)[1], STEP5_CAUSE("no orphan"));
+    assert.equal(lines(r.refusal)[2], STEP5_FIX);
+  },
+);
+
+test(
+  "6c.R25 B1: a reap shell that cannot start is proof-canary-lost with 'not started', in the same words",
+  UNGATED,
+  async () => {
+    const r = await stepFive(["/nonexistent/restact-step5"]);
+    assert.deepEqual(r.asked, [65000], "the prefix was asked for: the interception fired");
+    assert.equal(r.spawned.length, 0, "no shell started");
+    assert.equal(r.refusal?.code, "proof-canary-lost", show(r.refusal));
+    assert.deepEqual(r.refusal?.values, { canary: "reap shell", status: "not started" });
+    assert.deepEqual(r.helper.kills, []);
+    assert.equal(lines(r.refusal)[1], STEP5_CAUSE("not started"));
+    assert.equal(lines(r.refusal)[2], STEP5_FIX);
+    // No sentence of a canary that held memory.
+    assert.ok(!/memory/.test(refusalText(r.refusal as Refusal)), "the text speaks of no memory");
+  },
+);
+
 // ---- 6c.R04: step 5, the sleep a free slot's shell leaves is gone within 1 s (K3) --------------------------------------
 
-const sampleSlot = (id: number, into: Held[][]): (() => Promise<void>) => {
-  let on = true;
-  const loop = (async () => {
-    while (on) {
-      into.push(holdersOfRange(id, 1));
-      await sleep(10);
-    }
-  })();
-  return async () => {
-    on = false;
-    await loop;
+// The host's own reads of the range, as step 5 makes them: each call of the returned function is recorded with the holders
+// (state included) the test's own scan sees at that moment, then answered by the package's holdersOfIds. No timer: the
+// reads are the proof's, so a sleep that is there before the kill is shown by the read that came before it.
+const recordingHolders = async (
+  into: Held[][],
+): Promise<(lo: number, hi: number) => readonly number[]> => {
+  const { holdersOfIds } = await loadUid();
+  return (lo, hi) => {
+    into.push(holdersOfRange(lo, hi - lo + 1));
+    return holdersOfIds(lo, hi);
   };
 };
 
@@ -261,32 +372,42 @@ test(
       asked,
     );
     const spawned: Spawned[] = [];
-    const samples: Held[][] = [];
-    const stop = sampleSlot(id, samples);
+    const reads: Held[][] = [];
+    // The helper's kill notes how many reads of the range came before it.
+    let readsBeforeKill = -1;
+    const noting: Helper = {
+      ...helper,
+      kill: async (s: number) => {
+        readsBeforeKill = reads.length;
+        return helper.kill(s);
+      },
+    };
     let ok = false;
     try {
       const refusal = await reapUidSlot({
         launcher,
-        helper,
+        helper: noting,
         slot,
         onSpawn: (s: Spawned) => spawned.push(s),
+        // The io's holders, as ProveIo.holders: step 5's own reads of the range go through it.
+        holders: await recordingHolders(reads),
       });
-      await stop();
       assert.equal(refusal, undefined, "step 5 passes: " + show(refusal));
-      // The intercepts fired: the shell was started as the slot, once, and it left a sleeping process that the end had to find.
+      // The intercepts fired: the shell was started as the slot, once, and the host's own read, made before it asked the
+      // helper for the kill, found the sleeping process the shell left.
       assert.deepEqual(asked, [id], "one start, as slot " + String(slot));
       assert.equal(spawned.length, 1, "onSpawn saw the shell");
+      assert.ok(readsBeforeKill >= 1, "the helper was asked after at least one read of the range");
       assert.ok(
-        samples.some((s) => s.some((h) => h.state === "S")),
-        "a sleeping process of id " +
+        reads[readsBeforeKill - 1]?.some((h) => h.state === "S") === true,
+        "the last read before the kill found a sleeping process of id " +
           String(id) +
-          " was there before the end: " +
-          show(samples.filter((s) => s.length > 0).slice(0, 3)),
+          ": " +
+          show(reads.slice(0, 3)),
       );
       await until(noneOf(id, 1), 1_000, "the slot's id to clear");
       ok = true;
     } finally {
-      await stop();
       await endRange(base, { helpers: [helper], slots: [slot], spawned, ok });
     }
   },
@@ -316,8 +437,7 @@ test(
     };
     const launcher = launcherFor(uidOptions({ uidBase: base }), host, NO_LAYOUT, SLOTS);
     const spawned: Spawned[] = [];
-    const samples: Held[][] = [];
-    const stop = sampleSlot(id, samples);
+    const reads: Held[][] = [];
     let ok = false;
     try {
       const refusal = await reapUidSlot({
@@ -325,8 +445,8 @@ test(
         helper: lazy,
         slot,
         onSpawn: (s: Spawned) => spawned.push(s),
+        holders: await recordingHolders(reads),
       });
-      await stop();
       assert.equal(asked, 1, "the helper was asked once");
       assert.equal(
         refusal?.code,
@@ -335,7 +455,7 @@ test(
       );
       const v = (refusal?.values ?? {}) as Record<string, unknown>;
       assert.equal(v["check"], "uid");
-      const sleeping = samples
+      const sleeping = reads
         .flat()
         .filter((h) => h.state === "S")
         .map((h) => h.pid);
@@ -345,7 +465,6 @@ test(
       );
       ok = true;
     } finally {
-      await stop();
       await endRange(base, { helpers: [real], slots: [slot], spawned, ok });
     }
   },
@@ -354,10 +473,11 @@ test(
 // ---- 6c.R05: two pools on one range (K2) --------------------------------------------------------------------------------
 
 test(
-  "6c.R05 K2: two proofs on one range at once each reject uid-range-busy naming the other's helper and not their own",
+  "6c.R05 K2: two proofs on one range at once each reject with uid-range-busy alone, naming the other's helper and not their own, and neither kills the other's helper",
   K2,
-  async () => {
-    // Bounds: class K2, 2 helpers, no canary (the slot prefix throws at the first start); 20 s.
+  async (t) => {
+    // Bounds: class K2, 2 helpers, no canary (the slot prefix throws at the first start); 20 s. Pool 1's helper waits at most
+    // 5 s, once, before its first end (kill, close or abandon) for pool 0's proof to settle.
     const base = needUid();
     const { prove } = await loadProof();
     const { launcherFor } = await loadLaunchers();
@@ -370,6 +490,10 @@ test(
       release = r;
     });
     let wrapped = 0;
+    // The start time of pool 1's helper at the moment pool 1's end began, after pool 0's proof had settled (or 5 s had passed).
+    const atEnd: { pid: number; was: bigint; now: bigint | undefined; pool0Settled: boolean }[] =
+      [];
+    let pool0: Promise<unknown> | undefined;
     const pool = (n: number) => {
       const launcher = watched(
         launcherFor(uidOptions({ uidBase: base }), host, NO_LAYOUT, SLOTS),
@@ -387,7 +511,42 @@ test(
             arrived++;
             if (arrived === 2) release();
             await Promise.race([both, sleep(5_000)]);
-            return h;
+            if ("code" in h || n !== 1) return h;
+            // Whatever pool 1's proof asks of its helper first, the read of the helper's start time comes before it and after
+            // pool 0's end: a helper that pool 0's end killed has no start time to read.
+            let noted = false;
+            const first = async (): Promise<void> => {
+              if (noted) return;
+              noted = true;
+              let settled0 = false;
+              await Promise.race([
+                pool0?.then(() => {
+                  settled0 = true;
+                }),
+                sleep(5_000),
+              ]);
+              atEnd.push({
+                pid: h.pid,
+                was: h.startTime,
+                now: startOf(h.pid),
+                pool0Settled: settled0,
+              });
+            };
+            return {
+              ...h,
+              kill: async (s: number) => {
+                await first();
+                return h.kill(s);
+              },
+              close: async () => {
+                await first();
+                return h.close();
+              },
+              abandon: async () => {
+                await first();
+                return h.abandon();
+              },
+            };
           },
         },
       } as never).then(
@@ -397,7 +556,8 @@ test(
     };
     let ok = false;
     try {
-      const [a, b] = await Promise.all([pool(0), pool(1)]);
+      pool0 = pool(0);
+      const [a, b] = await Promise.all([pool0, pool(1)]);
       assert.equal(wrapped, 2, "both proofs started a helper through the io");
       const [pa, pb] = helperPids;
       assert.ok(
@@ -412,14 +572,14 @@ test(
           err instanceof ProcessPoolRefusedError,
           "pool " + String(n) + " rejects with a refusal list: " + String(err),
         );
-        const busy = err.refusals.find((r) => r.code === "uid-range-busy");
-        assert.ok(
-          busy !== undefined,
-          "pool " +
-            String(n) +
-            " says uid-range-busy: " +
-            err.refusals.map((r) => r.code).join(","),
+        // One refusal: a proof that holds uid-range-busy sweeps nothing, so no kill or close refusal can follow it.
+        assert.deepEqual(
+          err.refusals.map((r) => r.code),
+          ["uid-range-busy"],
+          "pool " + String(n) + " rejects with its refusal alone",
         );
+        const busy = err.refusals[0];
+        assert.ok(busy !== undefined, "pool " + String(n) + " has its refusal");
         assert.ok(
           pidIn((busy.values as Record<string, unknown>)["pids"], other),
           "pool " +
@@ -430,7 +590,7 @@ test(
             show(busy.values),
         );
         assert.ok(
-          !pidIn(busy.values["pids"], own),
+          !pidIn((busy.values as Record<string, unknown>)["pids"], own),
           "pool " +
             String(n) +
             " does not name its own helper " +
@@ -439,6 +599,15 @@ test(
             show(busy.values),
         );
       }
+      // The interception fired: pool 1's end began once, and by then pool 0 was done and pool 1's helper was the same process.
+      t.diagnostic("pool 1's helper at its end: " + show(atEnd));
+      assert.equal(atEnd.length, 1, "pool 1's helper was asked to end once: " + show(atEnd));
+      assert.equal(atEnd[0]?.pool0Settled, true, "pool 0's proof had settled by then");
+      assert.equal(
+        atEnd[0]?.now,
+        atEnd[0]?.was,
+        "pool 1's helper still had its start time after pool 0's proof ended: pool 0 killed it",
+      );
       ok = true;
     } finally {
       await endRange(base, { ok });
@@ -449,9 +618,9 @@ test(
 // ---- 6c.R06: a sleep left in the range (K2) -----------------------------------------------------------------------------
 
 test(
-  "6c.R06 K2: a sleep 30 left as uidBase + 1 gives uid-range-busy naming it, with no canary and the helper gone",
+  "6c.R06 K2: a sleep 30 left as uidBase + 1 gives uid-range-busy naming it, with no canary and the helper gone, and the sleep is not killed",
   K2,
-  async () => {
+  async (t) => {
     // Bounds: class K2, 1 shell and its sleep 30 (under 16 MiB), 1 helper, no canary; 20 s.
     const base = needUid();
     const { prove } = await loadProof();
@@ -470,6 +639,9 @@ test(
         5_000,
         "the shell to exit and leave one sleeping process",
       );
+      // A sleep this proof did not start belongs to someone else: the proof must leave that very process alone.
+      const sleeperStart = startOf(sleeper);
+      assert.ok(sleeperStart !== undefined, "the sleep's start time is readable");
       const asked: number[] = [];
       const launcher = watched(
         launcherFor(uidOptions({ uidBase: base }), host, NO_LAYOUT, SLOTS),
@@ -502,6 +674,17 @@ test(
         holdersOfRange(base, SLOTS + 1).map((h) => h.pid),
         [sleeper],
         "only the sleep is left",
+      );
+      t.diagnostic(
+        "the sleep's start time before: " +
+          String(sleeperStart) +
+          ", after: " +
+          String(startOf(sleeper)),
+      );
+      assert.equal(
+        startOf(sleeper),
+        sleeperStart,
+        "the sleep is the same process after prove: the proof's end did not kill it",
       );
       ok = true;
     } finally {
@@ -990,8 +1173,9 @@ test(
         proof.ended.slowestMs <= 1_000,
         "the slowest end took " + String(proof.ended.slowestMs) + " ms",
       );
-      // The interception fired: the control, two growers and three end canaries all went through the spawn; the reap shell may too.
-      assert.ok(spawns.length >= 6 && spawns.length <= 7, "spawns " + String(spawns.length));
+      // The interception fired: the control, two growers, three end canaries and step 5's reap shell all went through onSpawn.
+      // Six would mean step 5 did not run.
+      assert.equal(spawns.length, 7, "spawns " + String(spawns.length));
       assert.ok(
         peak <= slots,
         "at most " + String(slots) + " canaries alive at once, saw " + String(peak),

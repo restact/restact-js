@@ -45,9 +45,11 @@ import {
 } from "../src/process/proof.ts";
 import {
   ProcessPoolRefusedError,
+  REFUSAL_CODES,
   type Refusal,
   type RefusalCode,
   refusalText,
+  refuse,
 } from "../src/process/refusals.ts";
 import { parseFdList } from "../src/process/shell.ts";
 import { spyKills, startOf, until } from "./process-bwrap-helpers.ts";
@@ -1834,30 +1836,43 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
 
 // ============================== task 6c.6: the proof under the uid preset, pure tests ==============================
 //
-// No process starts. 6c.R01 reads planProof; 6c.R02 and 6c.R09 to 6c.R14 drive prove() with a launcher from the real
-// launcherFor under the uid preset and an injected io. The ids 6c.R09 to 6c.R14 are this block's own: the note names
-// 6c.R01 and 6c.R02 and hands the rest of these to the task from its reviews.
+// No process starts. 6c.R01 reads planProof; the rest drive prove() with a launcher from the real launcherFor under the
+// uid preset and an injected io, through driveProve of process-uid-proof-helpers.ts. The ids 6c.R09 to 6c.R14 and the
+// tests after them are this block's own: the note names 6c.R01 and 6c.R02.
 //
-// Seams these tests fix (the implementer follows them; each is new):
-//  - ProofInput gains io?: ProveIo, every member optional and defaulting to the real one:
+// The seams these tests use:
+//  - ProofInput.io?: ProveIo, every member optional and defaulting to the real one:
 //      readStatic(): StaticReadings                    the host readings of 6a's statics (readStatic of readings.ts)
 //      readUidStatics(range): UidStatics               readUidStatics of uid.ts
 //      readSetprivBinary(): Reading<...>               readSetprivBinary of uid.ts
 //      probeSetpriv(argv): Promise<{ ok: true; version: string } | Refusal>    probeSetpriv of uid.ts
 //      startHelper(o: StartHelperOptions): Promise<Helper | Refusal>           startHelper of uid.ts
-//      holders(lo, hi): readonly number[]              the pids holding an id from lo to hi (holdersOfIds of uid.ts)
+//      holders(lo, hi): readonly number[]              the pids holding an id from lo to hi (holdersOfIds of uid.ts);
+//                                                      the range scan, each per-start scan and step 5's reads use it
 //      procEntries(helloPids): ProcEntry[]             the host's /proc scan that finds the canary (readProcEntries)
-//    Under the uid preset prove starts the helper itself, once, after the statics and before any canary, with
-//    range equal to the launcher preset's range; the ProofInput.helper field that exists today is not read by these tests.
+//      status(pid): Status | undefined                 one process's /proc/<pid>/status, as HelperIo.status of uid.ts:
+//                                                      a failed read throws an error with .code (ENOENT and ESRCH: gone,
+//                                                      any other: unreadable), undefined is a text that does not parse
+//      startTime(pid): bigint | undefined              the start time of /proc/<pid>/stat, as HelperIo.startTime
+//    The scan of the range and the canary's identity read a process through status and startTime, so no pure test reads
+//    this machine's /proc: driveProve fails a test that does, with the paths.
+//  - Under the uid preset prove starts the helper itself, once, after the statics and before any canary, with range equal
+//    to the launcher preset's range.
 //  - The scan of the range is holders(uidBase, uidBase + slots), the slots and the spare, after the helper has started; the
-//    helper's own pid is not a holder of the range; any other pid is uid-range-busy, as the only refusal of its rejection.
-//  - The cleanup's refusal (a kill or a close the helper refused) joins the rejection after the primary refusal, and the
-//    range is read again after the helper's close.
+//    helper's own pid may hold the spare and nothing else; any other holder is uid-range-busy, as the only refusal of its
+//    rejection. A proof that holds uid-range-busy kills nothing it did not start and sends the helper no end of file: it
+//    calls Helper.abandon() (a SIGKILL of the helper's own group) instead of kill and close.
+//  - Every other end: each slot used is killed by the helper, the helper is closed, and the range is read again; a refusal
+//    of that end joins the rejection. Refusals are in the catalogue's order, as refuse() gives them.
 //  - The pids.max check under the uid preset needs (maxProcesses + 1) x (taskLimit + 1): the helper counts (ruling 4).
 //  - Not covered here: ContainmentProof.preset under uid ({ name: "uid", version, uidBase, slots }) needs a whole proof,
-//    so 6c.R17 asserts it.
+//    so 6c.R17 asserts it. The rethrow of a reapUid that threw, when the proof itself had no failure, needs a whole proof
+//    as well.
 const loadUidProofHelpers = () => import("./process-uid-proof-helpers.ts");
 const UNGATED_6C = { skip: LINUX, timeout: 20_000 } as const;
+// A refusal's values as a plain record, whatever its code.
+const vals = (r: Refusal | undefined): Record<string, unknown> =>
+  (r?.values ?? {}) as Record<string, unknown>;
 
 describe("6c.R01 planProof under the uid preset adds one idle reap shell and keeps the slots within maxProcesses", () => {
   const plan = (o: { size: number; maxProcesses: number }) =>
@@ -2036,7 +2051,7 @@ describe("6c.R10 no slot process is spawned before startHelper has resolved to a
 
 describe("6c.R11 under uid no bubblewrap step is reached", () => {
   test(
-    "a canary that said hello and was found reaches its state step with no init to read: no bwrap-* refusal, and no wait for a child-pid",
+    "a canary that said hello and was found reaches its state step with no init to read: its reader starts, no bwrap-* refusal, and no wait for a child-pid",
     UNGATED_6C,
     async () => {
       const { driveProve } = await loadUidProofHelpers();
@@ -2049,6 +2064,20 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
       );
       assert.ok(d.err instanceof ProcessPoolRefusedError, "the proof rejects: " + String(d.err));
       const codes = d.err.refusals.map((r) => r.code);
+      // The canary was identified (its status and start time came from the io), so the proof reached the state step, whose
+      // reader is the second process started: the proof was not lost at identify.
+      assert.deepEqual(
+        codes.filter((c) =>
+          ["proof-identity", "proof-canary-lost", "uid-state", "host-file-unreadable"].includes(c),
+        ),
+        [],
+        "the canary passed identify: " + codes.join(","),
+      );
+      assert.ok(
+        d.calls.length >= 2 && d.calls[1]?.args.some((a) => a.includes("fd3=")) === true,
+        "the state step's reader was started as the second process: " +
+          JSON.stringify(d.calls.map((c) => c.args.slice(-2))),
+      );
       assert.deepEqual(
         codes.filter((c) => c.startsWith("bwrap-")),
         [],
@@ -2134,7 +2163,7 @@ describe("6c.R12 the pids.max check counts the helper under the uid preset", () 
       assert.ok((Number(fit) + 1) * 33 <= 120, "fitMaxProcesses " + String(fit));
   });
 
-  test("with no preset, and under a bubblewrap preset's maxProcesses x (taskLimit + 1) = 99, a level of 120 passes", () => {
+  test("with no preset, maxProcesses x (taskLimit + 1) = 99: a level of 120 passes and a level of 98 refuses", () => {
     assert.deepEqual(pids(evaluateStatic(rd(120), base as unknown as StaticInput)), []);
     assert.deepEqual(
       pids(evaluateStatic(rd(98), base as unknown as StaticInput)).map((r) => r.values["needed"]),
@@ -2148,12 +2177,14 @@ describe("6c.R13 a kill or close the helper refused during the proof rejects it 
     "a kill refusal at the end of a failed proof: the close still runs, the range is read after it, and the rejection holds helper-start",
     UNGATED_6C,
     async () => {
-      const { driveProve, helperStart } = await loadUidProofHelpers();
+      const { driveProve, helperStart, RANGE } = await loadUidProofHelpers();
       const d = await driveProve({
         canary: true,
         helperKill: helperStart("exit 1", "kill"),
-        // The scan before the canary finds nothing; the one after the cleanup finds a process the sweep did not reach.
-        holders: (n) => (n >= 2 ? [7777] : []),
+        // The scans before the canary find nothing; the one of the whole range after the cleanup finds a process the sweep
+        // did not reach. The fixture keys on the span asked, so a per-start scan of one id is not a second range read.
+        holders: ({ lo, hi, n }) =>
+          lo === RANGE.uidBase && hi === RANGE.uidBase + RANGE.slots && n >= 2 ? [7777] : [],
       });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
       assert.ok(
@@ -2173,7 +2204,13 @@ describe("6c.R13 a kill or close the helper refused during the proof rejects it 
         d.log.lastIndexOf("scan") > close,
         "the range was read again after the close: " + d.log.join(","),
       );
-      assert.ok(d.holdersCalls.length >= 2, "the scan ran before the canary and after the cleanup");
+      const wholeRange = d.holdersCalls.filter(
+        (c) => c.lo === RANGE.uidBase && c.hi === RANGE.uidBase + RANGE.slots,
+      );
+      assert.ok(
+        wholeRange.length >= 2,
+        "the range was read before the canary and after the cleanup",
+      );
       const steps = d.err.refusals.flatMap((r) =>
         r.code === "helper-start" ? [String(r.values["step"])] : [],
       );
@@ -2182,31 +2219,30 @@ describe("6c.R13 a kill or close the helper refused during the proof rejects it 
         "the refusal of the kill is in the rejection: " +
           d.err.refusals.map((r) => r.code).join(","),
       );
+      assert.equal(d.helper.abandons(), 0, "a proof that holds no uid-range-busy does not abandon");
     },
   );
 
   test(
-    "a close refusal after a refused start of the proof's work: the rejection holds both the primary refusal and helper-start (close)",
+    "a range another pool holds: uid-range-busy alone, the helper abandoned, no kill and no close, so no close refusal can join it",
     UNGATED_6C,
     async () => {
-      const { driveProve, helperStart } = await loadUidProofHelpers();
+      const { driveProve, helperStart, holding, RANGE } = await loadUidProofHelpers();
       const d = await driveProve({
+        // A close that would refuse: the proof must never ask for it.
         helperClose: helperStart("timeout", "close"),
-        // The first scan finds another pool's process, so the proof ends before any canary; the second is the check after the close.
-        holders: (n) => (n === 1 ? [9999] : []),
+        holders: () => [9999],
+        status: (pid) => holding(pid, RANGE.uidBase + 1),
       });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
-      const codes = d.err.refusals.map((r) => r.code);
-      assert.equal(
-        codes[0],
-        "uid-range-busy",
-        "the primary refusal comes first: " + codes.join(","),
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        ["uid-range-busy"],
+        "its refusal alone",
       );
-      assert.ok(
-        d.err.refusals.some((r) => r.code === "helper-start" && r.values["step"] === "close"),
-        "the close's refusal is reported: " + codes.join(","),
-      );
-      assert.ok(d.holdersCalls.length >= 2, "the range was read again after the close");
+      assert.equal(d.helper?.closes(), 0, "no end of file: " + d.log.join(","));
+      assert.deepEqual(d.helper?.kills, [], "no kill line: " + d.log.join(","));
+      assert.equal(d.helper?.abandons(), 1, "the helper was abandoned once: " + d.log.join(","));
       assert.equal(d.calls.length, 0, "no canary was started");
     },
   );
@@ -2214,11 +2250,15 @@ describe("6c.R13 a kill or close the helper refused during the proof rejects it 
 
 describe("6c.R14 the range scan runs after the helper starts, as its own refusal, and does not count the helper itself", () => {
   test(
-    "a pid of another process in the range is uid-range-busy alone, naming it and the ids; the helper is closed and nothing spawns",
+    "a pid of another process in the range is uid-range-busy alone, naming it and the id it holds; the helper is abandoned and nothing spawns",
     UNGATED_6C,
     async () => {
-      const { driveProve, RANGE } = await loadUidProofHelpers();
-      const d = await driveProve({ holders: (n) => (n === 1 ? [9999] : []) });
+      const { driveProve, holding, RANGE } = await loadUidProofHelpers();
+      const held = RANGE.uidBase + 1;
+      const d = await driveProve({
+        holders: ({ n }) => (n === 1 ? [9999] : []),
+        status: (pid) => holding(pid, held),
+      });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
       assert.deepEqual(
         d.err.refusals.map((r) => r.code),
@@ -2230,6 +2270,11 @@ describe("6c.R14 the range scan runs after the helper starts, as its own refusal
         /(^|\D)9999(\D|$)/.test(String(v["pids"])),
         "the pid is named: " + JSON.stringify(v),
       );
+      assert.equal(
+        v["ids"],
+        String(held),
+        "the id the process holds is named: " + JSON.stringify(v),
+      );
       assert.deepEqual(
         d.holdersCalls[0],
         { lo: RANGE.uidBase, hi: RANGE.uidBase + RANGE.slots },
@@ -2239,18 +2284,28 @@ describe("6c.R14 the range scan runs after the helper starts, as its own refusal
         d.log.indexOf("scan") > d.log.indexOf("helper-resolved"),
         "after the helper: " + d.log.join(","),
       );
-      assert.equal(d.helper?.closes(), 1);
+      assert.equal(d.helper?.abandons(), 1, "the helper was abandoned once");
+      assert.equal(d.helper?.closes(), 0, "no end of file was sent");
+      assert.deepEqual(
+        d.helper?.kills,
+        [],
+        "no slot was killed: the range holds another pool's process",
+      );
       assert.equal(d.calls.length, 0);
     },
   );
 
   test(
-    "the helper's own pid in the range is no holder: the proof goes on to its first canary",
+    "the helper's own pid holding the spare is no holder: the proof goes on to its first canary",
     UNGATED_6C,
     async () => {
-      const { driveProve } = await loadUidProofHelpers();
+      const { driveProve, holding, RANGE } = await loadUidProofHelpers();
+      const spare = RANGE.uidBase + RANGE.slots;
       // The fake helper's pid is 4194302; the scan reports it, as the real scan reports the helper holding the spare id.
-      const d = await driveProve({ holders: (n) => (n === 1 ? [4_194_302] : []) });
+      const d = await driveProve({
+        holders: ({ n }) => (n === 1 ? [4_194_302] : []),
+        status: (pid) => holding(pid, spare),
+      });
       assert.ok(
         d.calls.length >= 1,
         "a canary was started, so the scan did not refuse: " + d.log.join(","),
@@ -2259,6 +2314,282 @@ describe("6c.R14 the range scan runs after the helper starts, as its own refusal
         !(d.err instanceof ProcessPoolRefusedError) ||
           !d.err.refusals.some((r) => r.code === "uid-range-busy"),
         "no uid-range-busy for the helper itself",
+      );
+    },
+  );
+
+  test(
+    "the helper's pid holding a slot id is busy: only the spare is the helper's",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, holding, RANGE } = await loadUidProofHelpers();
+      const d = await driveProve({
+        holders: ({ n }) => (n === 1 ? [4_194_302] : []),
+        status: (pid) => holding(pid, RANGE.uidBase),
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        ["uid-range-busy"],
+      );
+      assert.equal(vals(d.err.refusals[0])["pids"], "4194302");
+      assert.equal(vals(d.err.refusals[0])["ids"], String(RANGE.uidBase));
+      assert.equal(d.calls.length, 0, "no canary was started");
+    },
+  );
+});
+
+describe("6c.R18 the scan reads each holder through the io: a gone process is no holder, any other failed read is one", () => {
+  test(
+    "ENOENT and ESRCH are gone and the proof goes on; EACCES, EIO and an unparseable text are busy with the id 'unreadable'",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, errnoError } = await loadUidProofHelpers();
+      // Five proofs, each stopped at its first canary or its scan: no process starts.
+      const cases: [string, (pid: number) => never | undefined, boolean][] = [
+        [
+          "ENOENT",
+          () => {
+            throw errnoError("ENOENT");
+          },
+          false,
+        ],
+        [
+          "ESRCH",
+          () => {
+            throw errnoError("ESRCH");
+          },
+          false,
+        ],
+        [
+          "EACCES",
+          () => {
+            throw errnoError("EACCES");
+          },
+          true,
+        ],
+        [
+          "EIO",
+          () => {
+            throw errnoError("EIO");
+          },
+          true,
+        ],
+        ["unparseable", () => undefined, true],
+      ];
+      for (const [name, status, busy] of cases) {
+        const d = await driveProve({
+          holders: ({ n }) => (n === 1 ? [9999] : []),
+          status: status as never,
+        });
+        const refused =
+          d.err instanceof ProcessPoolRefusedError &&
+          d.err.refusals.some((r) => r.code === "uid-range-busy");
+        assert.equal(refused, busy, name + ": uid-range-busy is " + String(busy));
+        if (busy && d.err instanceof ProcessPoolRefusedError) {
+          const v = vals(d.err.refusals.find((r) => r.code === "uid-range-busy"));
+          assert.equal(v["ids"], "unreadable", name + ": " + JSON.stringify(v));
+          assert.equal(v["pids"], "9999", name);
+        } else {
+          assert.ok(d.calls.length >= 1, name + ": a canary was started, so the scan went on");
+        }
+      }
+    },
+  );
+});
+
+describe("6c.R19 the per-start scan: a slot's id held at its start is uid-range-busy before the spawn", () => {
+  test(
+    "the range scan finds nothing and slot 0's id is held by 4242: uid-range-busy alone with ids and pids, no spawn, one abandon",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, RANGE } = await loadUidProofHelpers();
+      const d = await driveProve({
+        // The keys are the spans asked: the whole range is clear and the one id of slot 0 is held.
+        holders: ({ lo, hi }) => (lo === RANGE.uidBase && hi === RANGE.uidBase ? [4242] : []),
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        ["uid-range-busy"],
+        "its refusal alone",
+      );
+      assert.deepEqual(d.err.refusals[0]?.values, {
+        ids: String(RANGE.uidBase),
+        pids: "4242",
+      });
+      // The interception fired: the per-start scan went through the io, once, for the one id.
+      assert.ok(
+        d.holdersCalls.some((c) => c.lo === RANGE.uidBase && c.hi === RANGE.uidBase),
+        "the io was asked for slot 0's id: " + JSON.stringify(d.holdersCalls),
+      );
+      assert.equal(d.calls.length, 0, "no slot process was started");
+      assert.equal(d.helper?.abandons(), 1, "the helper was abandoned once");
+      assert.equal(d.helper?.closes(), 0);
+      assert.deepEqual(d.helper?.kills, []);
+    },
+  );
+});
+
+describe("6c.R20 paths of the proof's end and identity that the fakes reach", () => {
+  test(
+    "a holder left in the range after the cleanup is proof-end naming its pid",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, RANGE } = await loadUidProofHelpers();
+      const d = await driveProve({
+        canary: true,
+        holders: ({ lo, hi, n }) =>
+          lo === RANGE.uidBase && hi === RANGE.uidBase + RANGE.slots && n >= 2 ? [7777] : [],
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const end = d.err.refusals.find((r) => r.code === "proof-end");
+      assert.ok(
+        end !== undefined,
+        "proof-end is in the rejection: " + d.err.refusals.map((r) => r.code).join(","),
+      );
+      assert.equal(end.values["pid"], 7777);
+      assert.equal(end.values["check"], "uid");
+    },
+  );
+
+  test(
+    "a kill the helper does not answer rejects the proof, and each spawn still unreaped gets its group SIGKILL",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, FAKE_PID } = await loadUidProofHelpers();
+      const stop = new Error("restact-test: stop at the first spawn");
+      const d = await driveProve({ canary: true, helperKillThrows: true, onSpawnThrows: stop });
+      assert.equal(d.err, stop, "the proof's own failure is the rejection: " + String(d.err));
+      assert.ok(
+        d.helper !== undefined && d.helper.kills.length >= 1,
+        "the kill was asked: " + d.log.join(","),
+      );
+      assert.equal(d.helper.closes(), 1, "the close still runs after a kill that threw");
+      assert.ok(
+        d.signals.some((s) => s.pid === -FAKE_PID && s.signal === "SIGKILL"),
+        "the unreaped canary's group got its SIGKILL: " + JSON.stringify(d.signals),
+      );
+    },
+  );
+
+  test(
+    "a kill that throws does not replace the proof's refusal: the rejection is the canary's refusal",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const d = await driveProve({ canary: true, helperKillThrows: true });
+      assert.ok(
+        d.err instanceof ProcessPoolRefusedError,
+        "a refusal list, not the kill's error: " + String(d.err),
+      );
+      assert.ok(d.helper !== undefined && d.helper.kills.length >= 1, "the kill was asked");
+      assert.equal(d.helper.closes(), 1);
+    },
+  );
+
+  test(
+    "a canary whose status shows uid 0 is uid-state with the failing check",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, holding } = await loadUidProofHelpers();
+      const d = await driveProve({
+        canary: true,
+        status: (pid) => holding(pid, 0),
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const bad = d.err.refusals.find((r) => r.code === "uid-state");
+      assert.ok(
+        bad !== undefined,
+        "uid-state is in the rejection: " + d.err.refusals.map((r) => r.code).join(","),
+      );
+      assert.equal(bad.values["process"], "canary");
+      assert.equal(bad.values["check"], "uid-real");
+      assert.equal(bad.values["got"], "0");
+    },
+  );
+
+  test(
+    "a helper that exits when the first canary is reported is helper-start (exit), and no second canary starts",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const d = await driveProve({ canary: true, helperExitsAtFirstSpawn: true });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const exit = d.err.refusals.find(
+        (r) => r.code === "helper-start" && r.values["step"] === "exit",
+      );
+      assert.ok(
+        exit !== undefined,
+        "helper-start (exit) is in the rejection: " + d.err.refusals.map((r) => r.code).join(","),
+      );
+      assert.equal(vals(exit)["status"], "exit 1");
+      assert.equal(
+        d.log.filter((l) => l === "onSpawn").length,
+        1,
+        "one canary was reported: " + d.log.join(","),
+      );
+      assert.equal(d.calls.length, 1, "one spawn");
+    },
+  );
+});
+
+describe("6c.R21 the helper's exit after end of file is one of ADR 0024's 1 s windows", () => {
+  test(
+    "a close that answers ok after 1.2 s rejects the proof with helper-start at step close and the time it took",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const d = await driveProve({ helperCloseDelayMs: 1_200 });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const slow = d.err.refusals.find(
+        (r) => r.code === "helper-start" && r.values["step"] === "close",
+      );
+      assert.ok(
+        slow !== undefined,
+        "helper-start (close) is in the rejection: " + d.err.refusals.map((r) => r.code).join(","),
+      );
+      const m = /^exit after ([0-9]+) ms$/.exec(String(vals(slow)["status"]));
+      assert.ok(m !== null, "the status reads true: " + JSON.stringify(slow.values));
+      assert.ok(
+        Number(m[1]) > 1_000,
+        "it names a time over 1000 ms: " + String(vals(slow)["status"]),
+      );
+    },
+  );
+
+  test("a close that answers ok after 0.2 s adds no refusal", UNGATED_6C, async () => {
+    const { driveProve } = await loadUidProofHelpers();
+    const d = await driveProve({ helperCloseDelayMs: 200 });
+    assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+    assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
+    assert.deepEqual(
+      d.err.refusals.filter((r) => r.code === "helper-start"),
+      [],
+      "no helper-start: " + d.err.refusals.map((r) => r.code).join(","),
+    );
+  });
+});
+
+describe("6c.R22 one order for the rejection's refusals and its message: the catalogue's", () => {
+  test(
+    "refusals are sorted as refuse() sorts them, and the message is refuse()'s text of them",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, helperStart } = await loadUidProofHelpers();
+      // The canary's refusal (primary) and the helper's refused kill (the end's): two refusals to order.
+      const d = await driveProve({ canary: true, helperKill: helperStart("exit 1", "kill") });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const codes = d.err.refusals.map((r) => r.code);
+      assert.ok(codes.length >= 2, "two refusals or more: " + codes.join(","));
+      const catalogue = [...codes].sort(
+        (a, b) => REFUSAL_CODES.indexOf(a) - REFUSAL_CODES.indexOf(b),
+      );
+      assert.deepEqual(codes, catalogue, "the refusals are in the catalogue's order");
+      assert.equal(
+        d.err.message,
+        refuse(d.err.refusals).message,
+        "the message names them in the same order",
       );
     },
   );

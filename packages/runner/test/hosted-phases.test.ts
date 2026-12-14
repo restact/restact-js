@@ -1,0 +1,469 @@
+// Tests for w8.sh, the phase script of the one-time hosted run (#318, part of #314; decisions in
+// .claude/handoffs/w314/w8-decisions.md sections 3 and 5). Written before the script: test/hosted/w8.sh does not exist yet.
+// Every command the script could reach (curl, wrangler, node, npm, npx, pnpm, systemd-run, timeout) is a stub that records its
+// arguments and does nothing else, and PATH holds only those stubs and a short list of coreutils, so no phase can touch the
+// network or run Node. HOME is a temporary directory. The env file of the stubbed run holds canary values, never real ones.
+//
+// CONTRACT the implementer follows (test/hosted/w8.sh, bash, run as "bash w8.sh <phase>"):
+//   Phases: build, dry-run, secrets-gen, deploy, run, burst, teardown. No phase, or another word: usage on stderr that names all
+//   seven, exit 2, nothing run.
+//   Scratch: $W8_SCRATCH is the scratch directory build.ts fills; dry-run, deploy and teardown find wrangler.executor.jsonc,
+//   wrangler.probe.jsonc and wrangler.front.jsonc there and need nothing else from it.
+//   Files (both 0600, under $HOME/.config): restact-w8.env holds W8_GATE, W8_TENANT_ROOT, CLOUDFLARE_API_TOKEN and
+//   CLOUDFLARE_ACCOUNT_ID as KEY=value lines (secrets-gen writes the first two, Nathan adds the others); restact-w8-run.env holds
+//   W8_GATE and W8_FRONT_URL and no other secret (secrets-gen writes the gate, the front URL is added after the deploy).
+//   Wrapping. Every node, npm, npx and wrangler command runs as
+//   "systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=256 timeout <seconds> <command>".
+//   build: node build.ts --out $W8_SCRATCH. dry-run: wrangler deploy --dry-run for each of the three configs, no network.
+//   deploy: first lists the account's Workers through curl (header read from stdin with -H @-) and refuses, non-zero and with no
+//   wrangler call, when any name starts with restact-w8-; then wrangler deploy for the probe, the executor and the front config,
+//   in that order; then "wrangler secret bulk" for the front. The token reaches the commands only through the environment.
+//   teardown: wrangler delete for the front, the executor, then the probe config, then two curl listings (scripts, Durable
+//   Object namespaces). It prints only the names that start with restact-w8-.
+//   run and burst: node run.ts --phase run|burst --out <dir> --env-file $HOME/.config/restact-w8-run.env, and nothing else
+//   from the files: the API token is never in their environment and restact-w8.env is not read.
+//   restact-w8.env is read by deploy and teardown only, in a subshell that runs "set -a" first; the script never turns on xtrace.
+//   scripts/lint-sh.mts lists the script (or the hosted directory), so ShellCheck sees it.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, test } from "node:test";
+
+const ROOT = resolve(import.meta.dirname, "..", "..", "..");
+const SCRIPT = join(import.meta.dirname, "hosted", "w8.sh");
+const FS = "\x1f";
+
+const TOKEN = "cfut_CANARYtoken0123456789abcdefghijkl";
+const ACCOUNT = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+const GATE = "gate-CANARY-" + "ab12cd34".repeat(6);
+const ROOTKEY = "root-CANARY-" + "ef56ab78".repeat(6);
+const FRONT_URL = "https://restact-w8-front.w8test.workers.dev";
+const PHASES = ["build", "dry-run", "secrets-gen", "deploy", "run", "burst", "teardown"];
+
+const dirs: string[] = [];
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "w8-sh-"));
+  dirs.push(d);
+  return d;
+};
+after(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const STUB = [
+  "#!/bin/sh",
+  'name=$(basename "$0")',
+  'tok=0; [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && tok=1',
+  'gate=0; [ -n "${W8_GATE:-}" ] && gate=1',
+  "line=\"$name$(printf '\\037')tok:$tok$(printf '\\037')gate:$gate\"",
+  'for a in "$@"; do line="$line$(printf \'\\037\')$a"; done',
+  'printf \'%s\\n\' "$line" >> "$W8_STUB_LOG"',
+  'case "$name" in',
+  "  curl)",
+  '    case " $* " in *" @- "*) { cat; printf \'\\n\'; } >> "$W8_STUB_LOG.stdin" ;; esac',
+  '    if [ -n "${W8_STUB_CURL_BODY:-}" ]; then printf \'%s\' "$W8_STUB_CURL_BODY"; else printf \'{"success":true,"result":[]}\'; fi ;;',
+  "  systemd-run) printf 'Deployed restact-w8 at %s\\n' \"$W8_STUB_URL\" ;;",
+  "esac",
+  "exit 0",
+  "",
+].join("\n");
+
+// The only real programs a phase may reach: no curl, wrangler, node, npm, npx, pnpm, systemd-run or timeout among them.
+const COREUTILS = [
+  "sh",
+  "bash",
+  "cat",
+  "mkdir",
+  "chmod",
+  "head",
+  "tr",
+  "od",
+  "xxd",
+  "date",
+  "dirname",
+  "basename",
+  "rm",
+  "grep",
+  "sed",
+  "awk",
+  "cut",
+  "sort",
+  "uniq",
+  "mktemp",
+  "id",
+  "env",
+  "ls",
+  "stat",
+  "base64",
+  "sha256sum",
+  "wc",
+  "tee",
+  "true",
+  "false",
+  "test",
+  "printf",
+  "echo",
+  "readlink",
+  "realpath",
+  "touch",
+  "cp",
+  "mv",
+  "tail",
+  "xargs",
+  "openssl",
+  "cmp",
+  "dd",
+  "umask",
+];
+const STUBBED = ["curl", "wrangler", "node", "npm", "npx", "pnpm", "systemd-run", "timeout"];
+
+function rig(o: { curlBody?: string; envFile?: boolean; runFile?: boolean } = {}) {
+  const base = tmp();
+  const bin = join(base, "bin");
+  const home = join(base, "home");
+  const scratch = join(base, "scratch");
+  mkdirSync(bin);
+  mkdirSync(join(home, ".config"), { recursive: true });
+  mkdirSync(scratch);
+  for (const c of COREUTILS) {
+    const r = spawnSync("sh", ["-c", "command -v " + c], { encoding: "utf8" }).stdout.trim();
+    if (r.startsWith("/") && !existsSync(join(bin, c))) symlinkSync(r, join(bin, c));
+  }
+  for (const s of STUBBED) {
+    writeFileSync(join(bin, s), STUB);
+    chmodSync(join(bin, s), 0o755);
+  }
+  for (const n of ["executor", "probe", "front"])
+    writeFileSync(join(scratch, "wrangler." + n + ".jsonc"), "{}");
+  const envPath = join(home, ".config", "restact-w8.env");
+  const runPath = join(home, ".config", "restact-w8-run.env");
+  if (o.envFile !== false) {
+    writeFileSync(
+      envPath,
+      [
+        "CLOUDFLARE_API_TOKEN=" + TOKEN,
+        "CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
+        "W8_GATE=" + GATE,
+        "W8_TENANT_ROOT=" + ROOTKEY,
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+  }
+  if (o.runFile !== false)
+    writeFileSync(runPath, ["W8_GATE=" + GATE, "W8_FRONT_URL=" + FRONT_URL, ""].join("\n"), {
+      mode: 0o600,
+    });
+  const log = join(base, "stub.log");
+  writeFileSync(log, "");
+  const env: Record<string, string> = {
+    PATH: bin,
+    HOME: home,
+    W8_SCRATCH: scratch,
+    W8_STUB_LOG: log,
+    W8_STUB_URL: FRONT_URL,
+    ...(o.curlBody ? { W8_STUB_CURL_BODY: o.curlBody } : {}),
+  };
+  const sh = (...args: string[]) => {
+    const r = spawnSync("bash", [SCRIPT, ...args], { env, encoding: "utf8", timeout: 30_000 });
+    const calls = readFileSync(log, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [name, tok, gate, ...argv] = l.split(FS);
+        return {
+          name: name as string,
+          tok: tok === "tok:1",
+          gate: gate === "gate:1",
+          argv,
+          text: argv.join(" "),
+        };
+      });
+    const stdin = existsSync(log + ".stdin") ? readFileSync(log + ".stdin", "utf8") : "";
+    return {
+      code: r.status,
+      out: (r.stdout ?? "") + (r.stderr ?? ""),
+      stdout: r.stdout ?? "",
+      stderr: r.stderr ?? "",
+      calls,
+      stdin,
+    };
+  };
+  return { sh, home, scratch, envPath, runPath, bin };
+}
+type Run = ReturnType<ReturnType<typeof rig>["sh"]>;
+const SAFETY = /--user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=256 timeout \d+ /;
+const wrapped = (r: Run) => r.calls.filter((c) => c.name === "systemd-run");
+const noSecretIn = (text: string, what: string) => {
+  for (const s of [TOKEN, GATE, ROOTKEY])
+    assert.ok(!text.includes(s), what + " carries " + s.slice(0, 12));
+};
+
+// ---- the script, read ----
+
+test("the script exists, never turns on xtrace, and stops on errors and unset variables", () => {
+  assert.ok(existsSync(SCRIPT), "test/hosted/w8.sh is missing");
+  const t = readFileSync(SCRIPT, "utf8");
+  assert.match(t, /^#!.*\bbash\b/);
+  assert.match(t, /\bset -[a-z]*e/);
+  assert.match(t, /\bset -[a-z]*u|-o nounset/);
+  assert.ok(
+    !/\bset\s+-[a-z]*x|\bset\s+-o\s+xtrace|\bbash\s+-[a-z]*x|\bsh\s+-[a-z]*x/.test(t),
+    "xtrace would print the secrets",
+  );
+});
+
+test("the env file is sourced only inside a subshell that starts with set -a", () => {
+  const t = readFileSync(SCRIPT, "utf8");
+  const sourcing = t
+    .split("\n")
+    .filter(
+      (l) =>
+        /^\s*[^#]*(\bsource\b|(^|[;&(]\s*)\.\s)\s*\S*restact-w8\.env/.test(l) ||
+        (/restact-w8\.env/.test(l) && /\.\s+["']?[$~]/.test(l)),
+    );
+  assert.ok(sourcing.length >= 1, "nothing sources the env file");
+  assert.match(
+    t,
+    /\(\s*set -a\b[^)]*restact-w8\.env|set -a\s*[;\n]\s*(\.|source)\s+\S*restact-w8\.env/,
+  );
+});
+
+test("every curl call reads its auth header from stdin", () => {
+  const curls = readFileSync(SCRIPT, "utf8")
+    .split("\n")
+    .filter((l) => /^\s*[^#]*\bcurl\b/.test(l));
+  assert.ok(curls.length >= 1);
+  for (const l of curls) assert.ok(/-H\s+@-/.test(l), "curl line without -H @-: " + l.trim());
+});
+
+test("scripts/lint-sh.mts lists w8.sh, so ShellCheck sees it", () => {
+  const t = readFileSync(join(ROOT, "scripts", "lint-sh.mts"), "utf8");
+  assert.match(t, /w8\.sh|["']hosted["']/);
+});
+
+// ---- argument parsing ----
+
+test("no phase and an unknown phase are refused with a usage that names the seven phases, and run nothing", () => {
+  const r = rig();
+  for (const args of [[], ["bogus"], ["Deploy"], ["deploy", "extra"]]) {
+    const out = r.sh(...args);
+    assert.equal(out.code, 2, JSON.stringify(args));
+    for (const p of PHASES) assert.ok(out.stderr.includes(p), "usage lacks " + p);
+    assert.deepEqual(out.calls, [], "a command ran for " + JSON.stringify(args));
+  }
+});
+
+// ---- phases that must never see the token ----
+
+test("build wraps node in the systemd-run line and builds into the scratch", () => {
+  const r = rig();
+  const out = r.sh("build");
+  const w = wrapped(out);
+  assert.ok(w.length >= 1, "no systemd-run call: the intercept did not fire");
+  assert.ok(
+    w.some(
+      (c) =>
+        SAFETY.test(c.text) &&
+        /build\.ts/.test(c.text) &&
+        c.text.includes("--out") &&
+        c.text.includes(r.scratch),
+    ),
+    out.calls.map((c) => c.text).join("\n"),
+  );
+  assert.deepEqual(
+    out.calls.filter((c) => c.name !== "systemd-run"),
+    [],
+    "a command ran outside systemd-run",
+  );
+});
+
+test("dry-run deploys each of the three configs with --dry-run, never reads the token and makes no network call", () => {
+  const r = rig();
+  const out = r.sh("dry-run");
+  const w = wrapped(out);
+  assert.ok(w.length >= 3, "expected one wrangler call per config");
+  for (const n of ["executor", "probe", "front"]) {
+    assert.ok(
+      w.some(
+        (c) =>
+          SAFETY.test(c.text) &&
+          c.text.includes("--dry-run") &&
+          c.text.includes("wrangler." + n + ".jsonc"),
+      ),
+      "no dry-run of " + n,
+    );
+  }
+  assert.ok(
+    out.calls.every((c) => c.name === "systemd-run" && !c.tok && !c.gate),
+    "a call saw a secret or ran outside systemd-run",
+  );
+  assert.ok(!out.calls.some((c) => c.name === "curl"));
+});
+
+test("secrets-gen writes two 0600 files, the run file without the token or the tenant root, and prints no secret", () => {
+  const r = rig({ envFile: false, runFile: false });
+  const out = r.sh("secrets-gen");
+  assert.equal(out.code, 0, out.out);
+  const kv = (p: string) =>
+    Object.fromEntries(
+      readFileSync(p, "utf8")
+        .split("\n")
+        .filter((l) => l.includes("="))
+        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+    );
+  for (const p of [r.envPath, r.runPath]) assert.equal(statSync(p).mode & 0o777, 0o600, p);
+  const env = kv(r.envPath);
+  const run = kv(r.runPath);
+  for (const k of ["W8_GATE", "W8_TENANT_ROOT"])
+    assert.match(env[k] ?? "", /^[A-Za-z0-9+/=_-]{43,}$/, k);
+  assert.notEqual(env.W8_GATE, env.W8_TENANT_ROOT);
+  assert.equal(run.W8_GATE, env.W8_GATE);
+  assert.ok(
+    !("W8_TENANT_ROOT" in run) && !("CLOUDFLARE_API_TOKEN" in run),
+    "the run file holds more than the gate",
+  );
+  assert.ok(
+    !out.out.includes(env.W8_GATE as string) && !out.out.includes(env.W8_TENANT_ROOT as string),
+    "a secret was printed",
+  );
+  assert.deepEqual(out.calls, [], "secrets-gen needs no outside command");
+});
+
+for (const phase of ["run", "burst"] as const) {
+  test(
+    phase +
+      " runs run.ts under systemd-run, with no API token, no env-file read and no secret in argv",
+    () => {
+      const r = rig();
+      const out = r.sh(phase);
+      const w = wrapped(out);
+      assert.ok(w.length >= 1, "no systemd-run call: the intercept did not fire");
+      const c = w.find((x) => /run\.ts/.test(x.text)) as (typeof w)[number];
+      assert.ok(c, "run.ts was not started");
+      assert.match(c.text, SAFETY);
+      assert.ok(
+        c.text.includes("--phase " + phase) &&
+          c.text.includes("--env-file") &&
+          c.text.includes(r.runPath),
+      );
+      assert.ok(
+        out.calls.every((x) => !x.tok),
+        "the API token reached " + phase,
+      );
+      noSecretIn(out.calls.map((x) => x.text).join("\n"), "argv");
+      assert.ok(!out.calls.some((x) => x.text.includes(FRONT_URL)), "the front URL is in argv");
+      noSecretIn(out.out, "output");
+    },
+  );
+}
+
+// ---- deploy ----
+
+test("deploy refuses when a restact-w8-* script already exists, before any wrangler call", () => {
+  const r = rig({
+    curlBody: JSON.stringify({
+      success: true,
+      result: [{ id: "restact-w8-front" }, { id: "other" }],
+    }),
+  });
+  const out = r.sh("deploy");
+  assert.notEqual(out.code, 0);
+  assert.ok(
+    out.calls.some((c) => c.name === "curl"),
+    "the preflight list never ran: the intercept did not fire",
+  );
+  assert.deepEqual(
+    out.calls.filter((c) => c.name !== "curl"),
+    [],
+    "something ran after the refusal",
+  );
+  noSecretIn(out.out, "output");
+});
+
+test("deploy lists with the token on stdin, then deploys probe, executor, front, and sets the secrets last", () => {
+  const r = rig();
+  const out = r.sh("deploy");
+  assert.equal(out.code, 0, out.out);
+  const curls = out.calls.filter((c) => c.name === "curl");
+  assert.ok(curls.length >= 1);
+  assert.ok(out.stdin.includes(TOKEN), "the auth header did not arrive on stdin");
+  noSecretIn(curls.map((c) => c.text).join("\n"), "curl argv");
+  const w = wrapped(out);
+  for (const c of w) assert.match(c.text, SAFETY);
+  const at = (re: RegExp) => w.findIndex((c) => re.test(c.text));
+  const probe = at(/wrangler\.probe\.jsonc/);
+  const executor = at(/wrangler\.executor\.jsonc/);
+  const front = at(/wrangler\.front\.jsonc/);
+  const bulk = at(/secret\s+bulk/);
+  assert.ok(
+    probe >= 0 && executor >= 0 && front >= 0 && bulk >= 0,
+    w.map((c) => c.text).join("\n"),
+  );
+  assert.ok(
+    probe < executor && executor < front && front < bulk,
+    "deploy order is " + [probe, executor, front, bulk].join(","),
+  );
+  assert.ok(
+    out.calls.indexOf(curls[0] as never) < out.calls.indexOf(w[probe] as never),
+    "the preflight list must come first",
+  );
+  assert.ok(
+    w.every((c) => c.tok),
+    "wrangler did not get the token through the environment",
+  );
+  noSecretIn(w.map((c) => c.text).join("\n"), "wrangler argv");
+  noSecretIn(out.out, "output");
+});
+
+// ---- teardown ----
+
+test("teardown deletes front, executor, probe, then lists, and prints only restact-w8-* names", () => {
+  const body = JSON.stringify({
+    success: true,
+    result: [
+      { id: "restact-w8-leftover", script: "restact-w8-leftover", name: "restact-w8-ns" },
+      { id: "unrelated-worker", script: "unrelated-worker", name: "unrelated-ns" },
+    ],
+  });
+  const r = rig({ curlBody: body });
+  const out = r.sh("teardown");
+  assert.equal(out.code, 0, out.out);
+  const w = wrapped(out);
+  for (const c of w) assert.match(c.text, SAFETY);
+  const at = (re: RegExp) =>
+    out.calls.findIndex((c) => c.name === "systemd-run" && re.test(c.text));
+  const [front, executor, probe] = [
+    at(/wrangler\.front\.jsonc/),
+    at(/wrangler\.executor\.jsonc/),
+    at(/wrangler\.probe\.jsonc/),
+  ];
+  assert.ok(
+    front >= 0 && front < executor && executor < probe,
+    "delete order is " + [front, executor, probe].join(","),
+  );
+  assert.ok(w.every((c) => /\bdelete\b/.test(c.text)));
+  const lists = out.calls.map((c, i) => [c, i] as const).filter(([c]) => c.name === "curl");
+  assert.ok(lists.length >= 2, "expected two listings");
+  assert.ok(
+    lists.every(([, i]) => i > probe),
+    "a list ran before the last delete",
+  );
+  assert.ok(out.stdin.includes(TOKEN) && lists.every(([c]) => !c.text.includes(TOKEN)));
+  assert.ok(out.out.includes("restact-w8-leftover"), "a leftover name was not shown");
+  for (const s of ["unrelated-worker", "unrelated-ns", ACCOUNT])
+    assert.ok(!out.out.includes(s), "printed " + s);
+  noSecretIn(out.out, "output");
+});

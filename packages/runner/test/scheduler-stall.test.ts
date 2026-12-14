@@ -1,0 +1,873 @@
+// ADR 0023 amendment 2026-12-13 (ruling 34), cases 1 to 16: when every executor waits on a queued child, the scheduler
+// refuses one queued child at once with unavailable, and a lost slot counts as stuck. Fake executor, fake clock; a job is
+// named by its source. The review-focus cases (an aborted child, a stale compose mark, a throwing subscriber, a tree that
+// lets go and takes an executor again) follow case 16.
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import * as sched from "../src/scheduler.ts";
+import type { Outcome } from "./contract.ts";
+import { bytes } from "./invoke-helpers.ts";
+import {
+  code,
+  FakeClock,
+  finish,
+  flush,
+  type JobSpec,
+  kinds,
+  makeSched,
+  type Tree,
+  tracedFactory,
+} from "./scheduler-helpers.ts";
+
+// The wire text, written out here so a wrong constant in the scheduler cannot pass.
+const MESSAGE = "the pool is at capacity: every executor waits on a composed call";
+const FIX = "raise maxWorkers: every executor waits on a composed call";
+
+const A = "a".repeat(16);
+const B = "b".repeat(16);
+const C = "c".repeat(16);
+const D = "d".repeat(16);
+const E = "e".repeat(16);
+const X = "f".repeat(16);
+// A token and a tenant name that must never reach an event.
+const tok = (n: string) => "token-secret-" + n;
+const tree = (tenant: string, token: string, nested?: boolean): Tree =>
+  nested === undefined ? { token, tenant } : { token, tenant, nested };
+// An open host: a token and no tenant, so every such tree is in the one keyless group.
+const open = (token: string, nested?: boolean) =>
+  (nested === undefined ? { token } : { token, nested }) as unknown as Tree;
+
+type W = { done: boolean; value: Outcome<Uint8Array> | undefined };
+
+// One compose (or event) import a test answers by hand: each call waits until release().
+function gate() {
+  const pending: ((v: unknown) => void)[] = [];
+  const wait = (v: unknown) => () => new Promise((r) => pending.push(() => r(v)));
+  return {
+    imports: {
+      compose: { invoke: wait(bytes("v")) },
+      event: { publish: wait(undefined) },
+    } as unknown as JobSpec["imports"],
+    release: () => pending.shift()?.(undefined),
+  };
+}
+
+type SetupOpts = {
+  size: number;
+  maxWorkers: number;
+  maxQueue?: number;
+  maxQueuedBytes?: number;
+  endMode?: "auto" | "manual";
+  onEvent?: ((e: never) => void) | null;
+};
+async function setup(o: SetupOpts) {
+  const clock = new FakeClock();
+  const tf = tracedFactory({ endMode: o.endMode });
+  const t = await makeSched({
+    size: o.size,
+    maxWorkers: o.maxWorkers,
+    maxQueue: o.maxQueue,
+    maxQueuedBytes: o.maxQueuedBytes,
+    factory: tf.f,
+    clock,
+    onEvent: o.onEvent as never,
+  });
+  const jobs: Record<string, W> = {};
+  const gates = new Map<string, ReturnType<typeof gate>>();
+  const ids = new Map<string, number>();
+  const s = {
+    clock,
+    tf,
+    t,
+    jobs,
+    // submit by name; a frame can always compose, so every job carries a gate.
+    go(name: string, tr?: Tree, extra: JobSpec = {}) {
+      const g = gate();
+      gates.set(name, g);
+      const w = t.submit({
+        source: name,
+        correlationId: "c-" + name,
+        tree: tr,
+        deadlineMs: 30_000,
+        imports: g.imports,
+        ...extra,
+      });
+      jobs[name] = w;
+      return w;
+    },
+    root: (name: string, tenant: string, token: string, extra: JobSpec = {}) =>
+      s.go(name, tree(tenant, tok(token)), extra),
+    child: (name: string, tenant: string, token: string, extra: JobSpec = {}) =>
+      s.go(name, tree(tenant, tok(token), true), extra),
+    // The job's frame calls an import and waits for the host.
+    async block(name: string, iface = "compose") {
+      const id = (ids.get(name) ?? 0) + 1;
+      ids.set(name, id);
+      tf.execOf(name).bridge(id, iface);
+      await flush();
+    },
+    // The host answers the oldest import the job waits on.
+    async answer(name: string) {
+      gates.get(name)?.release();
+      await flush();
+    },
+    async end(name: string) {
+      tf.execOf(name).done();
+      await flush();
+    },
+    stalls: () => t.events.filter((e) => e.kind === "compose-stalled"),
+    // Of these names, the ones that were answered (a queued child is answered only by a refusal here).
+    answered: (names: string[]) => names.filter((n) => jobs[n]?.done),
+  };
+  return s;
+}
+type S = Awaited<ReturnType<typeof setup>>;
+
+const stallRefusal = (w: W | undefined, what: string) => {
+  assert.ok(w, what + ": no such job");
+  assert.equal(w.done, true, what + ": not answered at once");
+  const o = w.value as Outcome<Uint8Array>;
+  assert.equal(o.ok, false, what);
+  const e = (o as { error: { code: string; message: string; minted?: boolean } }).error;
+  assert.equal(e.code, "unavailable", what);
+  assert.equal(e.minted, true, what);
+  assert.equal(e.message, MESSAGE, what);
+  assert.equal(e.message, sched.COMPOSE_STALLED_MESSAGE, what + ": the exported message differs");
+  assert.equal("retryAfterMs" in e, false, what + ": a stall refusal carries no retryAfterMs");
+};
+
+// Three roots of keys A, B and C in that order, each blocked in compose; at size 2 the third starts when the first blocks.
+async function threeBlocked(s: S, extra: JobSpec = {}) {
+  s.root("rA", A, "ta", extra);
+  s.root("rB", B, "tb", extra);
+  s.root("rC", C, "tc", extra);
+  await flush();
+  await s.block("rA");
+  await s.block("rB");
+  await s.block("rC");
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC"], "the roots did not all start");
+}
+const parentOf = (child: string) => "r" + child.slice(1);
+const KEY = { cA: [A, "ta"], cB: [B, "tb"], cC: [C, "tc"] } as Record<string, [string, string]>;
+// The refused parent's import is answered and it ends; the queued children run one at a time on the freed executor and
+// end; then their parents end.
+async function unwind(s: S, parent: string, kids: string[]) {
+  await s.answer(parent);
+  await s.end(parent);
+  for (let i = 0; i < kids.length; i++) {
+    const running = s.tf.starts().at(-1) as string;
+    assert.ok(kids.includes(running), "a queued child did not start; started: " + s.tf.starts());
+    assert.equal(s.tf.starts().length, 4 + i);
+    await s.end(running);
+  }
+  for (const k of kids) {
+    await s.answer(parentOf(k));
+    await s.end(parentOf(k));
+  }
+}
+// Case 1's stall: the three children are queued, the last completes it. Returns the child that was refused.
+async function stallOfThree(s: S) {
+  const names = ["cA", "cB", "cC"];
+  s.child("cA", A, "ta");
+  s.child("cB", B, "tb");
+  await flush();
+  assert.deepEqual(s.answered(names), [], "refused before the stall was complete");
+  s.child("cC", C, "tc");
+  await flush();
+  const got = s.answered(names);
+  assert.equal(got.length, 1, "exactly one child must be refused at once; refused: " + got);
+  const name = got[0] as string;
+  stallRefusal(s.jobs[name], name);
+  return name;
+}
+
+test("stall: the message and the fix are the ADR's words", () => {
+  assert.equal(sched.COMPOSE_STALLED_MESSAGE, MESSAGE);
+  assert.equal(sched.COMPOSE_STALLED_FIX, FIX);
+});
+
+// Case 1.
+test("stall 1: roots that each compose once fill the pool: one queued child is refused at once, the others stay queued", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  const refused = await stallOfThree(s);
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "rC"], "the refused child reached an executor");
+  for (const n of ["cA", "cB", "cC"].filter((n) => n !== refused))
+    assert.equal(s.jobs[n]?.done, false, n + " was answered");
+  assert.equal(s.stalls().length, 1);
+  await finish(s.t, s.clock);
+  s.tf.f.check();
+});
+
+// Case 2.
+test("stall 2: when the refused child's parent ends, a queued child starts, and every other tree ends ok", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  const refused = await stallOfThree(s);
+  const kids = ["cA", "cB", "cC"].filter((n) => n !== refused);
+  await unwind(s, parentOf(refused), kids);
+  for (const n of ["rA", "rB", "rC", ...kids]) assert.equal(code(s.jobs[n]?.value), "ok", n);
+  assert.equal(s.stalls().length, 1, "a second refusal was made");
+  await s.clock.advance(60_000);
+  assert.equal(s.stalls().length, 1);
+  await finish(s.t, s.clock);
+});
+
+// Case 3.
+test("stall 3: one refusal per detection; a parent that composes again has its new child refused at once", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  const refused = await stallOfThree(s);
+  const kids = ["cA", "cB", "cC"].filter((n) => n !== refused);
+  await s.clock.advance(29_999);
+  assert.deepEqual(s.answered(kids), [], "a second child was refused for the same stall");
+  assert.equal(s.stalls().length, 1);
+  const parent = parentOf(refused);
+  await s.answer(parent); // the core answers the compose import, and the parent composes again
+  await s.block(parent);
+  s.child(refused + "2", ...(KEY[refused] as [string, string]));
+  await flush();
+  stallRefusal(s.jobs[refused + "2"], "the new child");
+  assert.deepEqual(s.answered(kids), [], "an older child was refused for the second stall");
+  await finish(s.t, s.clock);
+});
+
+// Case 4: one test for each slot that can still progress, every other slot stuck.
+async function oneCanProgress(s: S, other: (s: S) => Promise<void>) {
+  s.root("rX", X, "tx");
+  s.root("rA", A, "ta");
+  s.root("rB", B, "tb");
+  await flush();
+  await other(s);
+  await s.block("rA");
+  await s.block("rB");
+  s.child("cA", A, "ta");
+  s.child("cB", B, "tb");
+  await flush();
+}
+for (const [label, other] of [
+  ["a slot that is running", async (_s: S) => {}],
+  ["a slot blocked on an import other than compose", (s: S) => s.block("rX", "event")],
+] as const) {
+  test(
+    "stall 4: no refusal while " + label + "; the children stay queued and end timeout",
+    async () => {
+      const s = await setup({ size: 3, maxWorkers: 3 });
+      await oneCanProgress(s, other);
+      assert.deepEqual(s.answered(["cA", "cB"]), [], "a child was refused");
+      assert.deepEqual(s.tf.starts(), ["rX", "rA", "rB"]);
+      await s.clock.advance(29_000);
+      assert.deepEqual(s.answered(["cA", "cB"]), [], "a child was refused before its deadline");
+      await s.clock.advance(1_001);
+      assert.equal(code(s.jobs.cA?.value), "timeout");
+      assert.equal(code(s.jobs.cB?.value), "timeout");
+      assert.deepEqual(s.stalls(), []);
+      await finish(s.t, s.clock);
+    },
+  );
+}
+
+test("stall 4: no refusal while a child of a blocked slot's tree holds a reservation and is not submitted", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  await threeBlocked(s);
+  s.child("cA", A, "ta");
+  s.child("cB", B, "tb");
+  // C's child has passed the core's checks and holds its place, but has not reached the queue.
+  const held = s.t.reserve(0, true, tree(C, tok("tc"), true));
+  assert.ok(held, "the reservation was refused");
+  await flush();
+  assert.deepEqual(s.answered(["cA", "cB"]), [], "a child was refused for a stall that is not one");
+  await s.clock.advance(29_999);
+  assert.deepEqual(s.answered(["cA", "cB"]), []);
+  await s.clock.advance(2);
+  assert.equal(code(s.jobs.cA?.value), "timeout");
+  assert.equal(code(s.jobs.cB?.value), "timeout");
+  assert.deepEqual(s.stalls(), []);
+  held.release();
+  await finish(s.t, s.clock);
+});
+
+test("stall 4: no refusal inside an ending slot's second, and a queued child starts when its end is observed", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3, endMode: "manual" });
+  s.root("rX", X, "tx", { deadlineMs: 5_000 });
+  s.root("rA", A, "ta");
+  s.root("rB", B, "tb");
+  await flush();
+  await s.block("rA");
+  await s.block("rB");
+  s.child("cA", A, "ta");
+  s.child("cB", B, "tb");
+  await flush();
+  const rx = s.tf.execOf("rX");
+  await s.clock.advance(5_000); // rX is out of time: its executor is ending
+  assert.equal(rx.endCalls, 1, "the deadline did not end rX's executor");
+  await s.clock.advance(900);
+  assert.deepEqual(s.answered(["cA", "cB"]), [], "a child was refused while the slot was ending");
+  rx.settleEnd();
+  await flush();
+  assert.equal(s.tf.starts().length, 4, "no queued child started when the end was observed");
+  assert.deepEqual(s.answered(["cA", "cB"]), []);
+  assert.deepEqual(s.stalls(), []);
+  await finish(s.t, s.clock);
+});
+
+test("stall 4: a free index or an idle live slot starts the queued child at once", async () => {
+  const free = await setup({ size: 3, maxWorkers: 3 });
+  free.root("rA", A, "ta");
+  free.root("rB", B, "tb");
+  await flush();
+  await free.block("rA");
+  await free.block("rB");
+  free.child("cA", A, "ta");
+  await flush();
+  assert.deepEqual(free.tf.starts(), ["rA", "rB", "cA"], "the child did not take the free index");
+  assert.equal(free.jobs.cA?.done, false);
+  assert.deepEqual(free.stalls(), []);
+  await finish(free.t, free.clock);
+
+  const idle = await setup({ size: 2, maxWorkers: 2 });
+  idle.root("rX", X, "tx");
+  idle.root("rA", A, "ta");
+  await flush();
+  await idle.end("rX"); // its executor stays up, without a job
+  await idle.block("rA");
+  idle.child("cA", A, "ta");
+  await flush();
+  assert.deepEqual(
+    idle.tf.starts(),
+    ["rX", "rA", "cA"],
+    "the child did not take the idle executor",
+  );
+  assert.equal(idle.jobs.cA?.done, false);
+  assert.deepEqual(idle.stalls(), []);
+  await finish(idle.t, idle.clock);
+});
+
+// Case 5.
+test("stall 5: a lost slot counts as stuck: one child is refused at once when slot-lost is emitted, not before", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3, endMode: "manual" });
+  s.root("rX", X, "tx", { deadlineMs: 5_000 });
+  s.root("rA", A, "ta");
+  s.root("rB", B, "tb");
+  await flush();
+  await s.block("rA");
+  await s.block("rB");
+  s.child("cA", A, "ta");
+  s.child("cB", B, "tb");
+  await flush();
+  await s.clock.advance(5_000); // rX's executor is killed; its end is never observed
+  await s.clock.advance(900);
+  assert.deepEqual(s.answered(["cA", "cB"]), [], "a child was refused inside the first second");
+  assert.ok(!kinds(s.t.events).includes("slot-lost"));
+  await s.clock.advance(100);
+  assert.ok(
+    kinds(s.t.events).includes("slot-lost"),
+    "the slot was not lost: the test proved nothing",
+  );
+  const got = s.answered(["cA", "cB"]);
+  assert.equal(
+    got.length,
+    1,
+    "exactly one child must be refused when the slot is lost; got " + got,
+  );
+  stallRefusal(s.jobs[got[0] as string], got[0] as string);
+  await finish(s.t, s.clock);
+});
+
+// Case 6.
+test("stall 6: at maxWorkers 3 one tree's frames 0 to 2 block in compose and frame 3 is refused at once", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  s.root("f0", A, "tt");
+  await flush();
+  await s.block("f0");
+  for (const n of ["f1", "f2"]) {
+    s.child(n, A, "tt");
+    await flush();
+    await s.block(n);
+  }
+  assert.deepEqual(s.tf.starts(), ["f0", "f1", "f2"]);
+  s.child("f3", A, "tt");
+  await flush();
+  stallRefusal(s.jobs.f3, "frame 3");
+  assert.deepEqual(s.tf.starts(), ["f0", "f1", "f2"], "frame 3 reached an executor");
+  await finish(s.t, s.clock);
+});
+
+test("stall 6: at maxWorkers 9 a lone tree with frames 0 to 6 blocked and frame 7 running is never refused", async () => {
+  const s = await setup({ size: 9, maxWorkers: 9 });
+  const names = Array.from({ length: 8 }, (_, i) => "f" + i);
+  s.root("f0", A, "tt");
+  await flush();
+  await s.block("f0");
+  for (const n of names.slice(1)) {
+    s.child(n, A, "tt");
+    await flush();
+    if (n !== "f7") await s.block(n);
+  }
+  assert.deepEqual(s.tf.starts(), names, "a frame did not start");
+  await s.clock.advance(29_000);
+  assert.deepEqual(s.answered(names.slice(1)), [], "a frame was refused");
+  assert.deepEqual(s.stalls(), []);
+  for (const n of [...names].reverse()) {
+    if (n !== "f7") await s.answer(n);
+    await s.end(n);
+  }
+  for (const n of names) assert.equal(code(s.jobs[n]?.value), "ok", n);
+  await finish(s.t, s.clock);
+});
+
+// Cases 7 to 9: the victim.
+test("stall 7: the victim is the key that holds the most executors", async () => {
+  const s = await setup({ size: 4, maxWorkers: 4 });
+  s.root("rA", A, "ta");
+  await flush();
+  await s.block("rA");
+  s.child("cA1", A, "ta");
+  await flush();
+  await s.block("cA1");
+  s.root("rB", B, "tb");
+  s.root("rC", C, "tc");
+  await flush();
+  await s.block("rB");
+  await s.block("rC");
+  assert.deepEqual(s.tf.starts(), ["rA", "cA1", "rB", "rC"]);
+  s.child("gA", A, "ta"); // A's grandchild
+  s.child("cB", B, "tb");
+  await flush();
+  s.child("cC", C, "tc");
+  await flush();
+  assert.deepEqual(s.answered(["gA", "cB", "cC"]), ["gA"], "the victim was not A's grandchild");
+  stallRefusal(s.jobs.gA, "gA");
+  await finish(s.t, s.clock);
+});
+
+// The tie goes to the newest tree whatever order the children queued in, so a victim picked by queue order fails one order.
+for (const order of [
+  ["cC", "cA", "cB"],
+  ["cB", "cC", "cA"],
+  ["cA", "cB", "cC"],
+]) {
+  test(
+    "stall 8: a tie goes to the newest tree: C's child is refused, children queued " + order,
+    async () => {
+      const s = await setup({ size: 3, maxWorkers: 3 });
+      await threeBlocked(s);
+      for (const n of order) {
+        s.child(n, ...(KEY[n] as [string, string]));
+        await flush();
+      }
+      assert.deepEqual(s.answered(order), ["cC"], "the refused child was not C's");
+      stallRefusal(s.jobs.cC, "cC");
+      await finish(s.t, s.clock);
+    },
+  );
+}
+
+test("stall 9: the keyless group is one key: with a tenant's newest tree beside it, the newer keyless tree loses", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  s.go("rK1", open(tok("k1")));
+  s.go("rK2", open(tok("k2")));
+  s.root("rA", A, "ta"); // the tenant's tree started last
+  await flush();
+  for (const n of ["rK1", "rK2", "rA"]) await s.block(n);
+  assert.deepEqual(s.tf.starts(), ["rK1", "rK2", "rA"]);
+  s.go("cK1", open(tok("k1"), true));
+  s.go("cA", tree(A, tok("ta"), true));
+  await flush();
+  s.go("cK2", open(tok("k2"), true));
+  await flush();
+  assert.deepEqual(
+    s.answered(["cK1", "cK2", "cA"]),
+    ["cK2"],
+    "the newer keyless tree's child was not refused",
+  );
+  stallRefusal(s.jobs.cK2, "cK2");
+  await finish(s.t, s.clock);
+});
+
+test("stall 9: with only keyless trees the newest tree's child is refused", async () => {
+  const s = await setup({ size: 2, maxWorkers: 2 });
+  s.go("rK1", open(tok("k1")));
+  s.go("rK2", open(tok("k2")));
+  await flush();
+  await s.block("rK1");
+  await s.block("rK2");
+  s.go("cK1", open(tok("k1"), true));
+  s.go("cK2", open(tok("k2"), true));
+  await flush();
+  assert.deepEqual(s.answered(["cK1", "cK2"]), ["cK2"]);
+  stallRefusal(s.jobs.cK2, "cK2");
+  await finish(s.t, s.clock);
+});
+
+// Case 10.
+test("stall 10: jobs with no tree that fill the pool are never refused and end timeout", async () => {
+  const s = await setup({ size: 2, maxWorkers: 2 });
+  s.go("p1");
+  s.go("p2");
+  await flush();
+  await s.block("p1");
+  await s.block("p2");
+  s.go("q1");
+  s.go("q2");
+  await flush();
+  await s.clock.advance(29_999);
+  assert.deepEqual(s.answered(["q1", "q2"]), [], "a call with no tree was refused");
+  await s.clock.advance(2);
+  assert.equal(code(s.jobs.q1?.value), "timeout");
+  assert.equal(code(s.jobs.q2?.value), "timeout");
+  assert.deepEqual(s.stalls(), []);
+  await finish(s.t, s.clock);
+});
+
+// Case 11.
+test("stall 11: a nested job whose token is not held here stays queued while a held tree's child is refused", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  await threeBlocked(s);
+  s.child("nx", D, "tx"); // its root is on another scheduler
+  await flush();
+  const refused = await stallOfThree(s);
+  assert.ok(["cA", "cB", "cC"].includes(refused));
+  assert.equal(s.jobs.nx?.done, false, "the unheld nested job was refused or started");
+  assert.equal(s.tf.starts().includes("nx"), false);
+  await finish(s.t, s.clock);
+});
+
+test("stall 11: with only such jobs queued nothing is refused", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  await threeBlocked(s);
+  s.child("nx1", D, "tx1");
+  s.child("nx2", E, "tx2");
+  await flush();
+  await s.clock.advance(29_999);
+  assert.deepEqual(s.answered(["nx1", "nx2"]), [], "an unheld nested job was refused");
+  await s.clock.advance(2);
+  assert.equal(code(s.jobs.nx1?.value), "timeout");
+  assert.equal(code(s.jobs.nx2?.value), "timeout");
+  assert.deepEqual(s.stalls(), []);
+  await finish(s.t, s.clock);
+});
+
+// Case 12.
+test("stall 12: a capped root queued beside a stall is never the victim and stays queued", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 }); // each key may run one tree
+  await threeBlocked(s);
+  s.root("rA2", A, "ta2"); // A is at its share: this root waits for it
+  await flush();
+  assert.equal(s.jobs.rA2?.done, false);
+  const refused = await stallOfThree(s);
+  assert.ok(["cA", "cB", "cC"].includes(refused));
+  assert.equal(s.jobs.rA2?.done, false, "the capped root was refused");
+  assert.equal(s.tf.starts().includes("rA2"), false);
+  await finish(s.t, s.clock);
+});
+
+test("stall 12: a capped root queued beside blocked roots with no queued child is not refused", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  s.root("rA2", A, "ta2");
+  await flush();
+  await s.clock.advance(29_999);
+  assert.equal(s.jobs.rA2?.done, false, "the capped root was refused");
+  assert.deepEqual(s.stalls(), []);
+  await finish(s.t, s.clock);
+});
+
+// Case 13.
+const ALLOWED = new Set([
+  "kind",
+  "slot",
+  "correlationId",
+  "classification",
+  "security",
+  "dropped",
+  "fix",
+  "at",
+]);
+test("stall 13: one compose-stalled event per refusal, with the fixed fields and no tenant or token", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  const refused = await stallOfThree(s);
+  assert.equal(s.stalls().length, 1, "no compose-stalled event: the test proved nothing");
+  const e = s.stalls()[0] as (typeof s.t.events)[number];
+  assert.equal(e.slot, null);
+  assert.equal(e.correlationId, "c-" + refused);
+  assert.equal(e.classification, "every-slot-waiting");
+  assert.equal(e.security, false);
+  assert.equal(e.dropped, 0);
+  assert.equal(e.fix, FIX);
+  assert.equal(e.fix, sched.COMPOSE_STALLED_FIX);
+  for (const k of Object.keys(e)) assert.ok(ALLOWED.has(k), "an unexpected field " + k);
+  const text = JSON.stringify(s.t.events);
+  for (const m of [A, B, C, "token-secret"]) assert.ok(!text.includes(m), "an event carries " + m);
+  await finish(s.t, s.clock);
+});
+
+// The parent composes again and its new child is refused, n times at one instant.
+async function refuseAgain(s: S, n: number) {
+  const names: string[] = [];
+  for (let i = 0; i < n; i++) {
+    await s.answer("rC");
+    await s.block("rC");
+    const name = "cC" + (i + 2);
+    s.child(name, C, "tc");
+    await flush();
+    stallRefusal(s.jobs[name], name);
+    names.push(name);
+  }
+  return names;
+}
+test("stall 13: two refusals inside one second give one event now and the second when the window ends", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  await stallOfThree(s);
+  const [second] = await refuseAgain(s, 1);
+  assert.equal(s.stalls().length, 1, "the second event was not held to the window's end");
+  await s.clock.advance(999);
+  assert.equal(s.stalls().length, 1);
+  await s.clock.advance(1);
+  assert.equal(s.stalls().length, 2);
+  assert.equal(s.stalls()[1]?.correlationId, "c-" + second);
+  assert.equal(s.stalls()[1]?.dropped, 0);
+  await finish(s.t, s.clock);
+});
+
+test("stall 13: refusals beyond the first inside one second are coalesced into one event with dropped counting them", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  await threeBlocked(s);
+  await stallOfThree(s);
+  const more = await refuseAgain(s, 2);
+  assert.equal(s.stalls().length, 1);
+  await s.clock.advance(999);
+  assert.equal(s.stalls().length, 1);
+  await s.clock.advance(1);
+  assert.equal(s.stalls().length, 2);
+  assert.equal(s.stalls()[1]?.dropped, 1);
+  assert.equal(s.stalls()[1]?.correlationId, "c-" + more[1], "the newest refusal is the one held");
+  await finish(s.t, s.clock);
+});
+
+test("stall 13: with no onEvent the default sink prints one restact: line that ends in the fix and names no tenant or token", async () => {
+  const lines: string[] = [];
+  const warn = mock.method(console, "warn", (...a: unknown[]) => void lines.push(a.join(" ")));
+  try {
+    const s = await setup({ size: 2, maxWorkers: 3, onEvent: null });
+    await threeBlocked(s);
+    const refused = await stallOfThree(s);
+    const mine = lines.filter((l) => l.startsWith("restact: compose-stalled"));
+    assert.equal(mine.length, 1, "lines: " + lines.join(" | "));
+    assert.equal(
+      mine[0],
+      "restact: compose-stalled slot=- correlation=c-" +
+        refused +
+        " classification=every-slot-waiting: " +
+        FIX,
+    );
+    for (const m of [A, B, C, "token-secret"])
+      assert.ok(!(mine[0] as string).includes(m), "the line carries " + m);
+    await finish(s.t, s.clock);
+  } finally {
+    warn.mock.restore();
+  }
+});
+
+// Case 14.
+test("stall 14: a subscriber that submits from inside compose-stalled finds the refused child gone and takes its place", async () => {
+  let s!: S;
+  let called = 0;
+  let mine: W | undefined;
+  const made = await setup({
+    size: 3,
+    maxWorkers: 3,
+    maxQueue: 3, // the three children fill the queue
+    onEvent: ((e: { kind: string }) => {
+      if (e.kind !== "compose-stalled") return;
+      called++;
+      mine = s.go("d", tree(D, tok("td")));
+    }) as never,
+  });
+  s = made;
+  await threeBlocked(s);
+  const refused = await stallOfThree(s);
+  assert.equal(called, 1, "the subscriber was not called: the test proved nothing");
+  assert.ok(mine);
+  assert.equal(mine.done, false, "the subscriber's call was refused: " + code(mine.value));
+  stallRefusal(s.jobs[refused], refused);
+  await finish(s.t, s.clock);
+});
+
+// Case 15.
+test("stall 15: a call that maxQueue refused while the child was queued is accepted after the refusal", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3, maxQueue: 3 });
+  await threeBlocked(s);
+  await stallOfThree(s);
+  const d = s.go("d", tree(D, tok("td")));
+  await flush();
+  assert.equal(d.done, false, "the place of the refused child was not released: " + code(d.value));
+  await finish(s.t, s.clock);
+});
+
+test("stall 15: a call that maxQueuedBytes refused while the child was queued is accepted after the refusal", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3, maxQueuedBytes: 1000 });
+  await threeBlocked(s);
+  for (const [n, tenant, token] of [
+    ["cA", A, "ta"],
+    ["cB", B, "tb"],
+  ] as const)
+    s.child(n, tenant, token, { bytes: 300 });
+  s.child("cC", C, "tc", { bytes: 300 });
+  await flush();
+  const got = s.answered(["cA", "cB", "cC"]);
+  assert.equal(got.length, 1, "no child was refused: the test proved nothing");
+  const d = s.go("d", tree(D, tok("td")), { bytes: 400 }); // 900 held would make 1300; 600 held makes 1000
+  await flush();
+  assert.equal(d.done, false, "the bytes of the refused child were not released: " + code(d.value));
+  await finish(s.t, s.clock);
+});
+
+// Case 16.
+test("stall 16: a closed scheduler refuses queued jobs with the pool is closed, never the stall message", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  await threeBlocked(s);
+  s.child("cA", A, "ta");
+  s.child("cB", B, "tb");
+  await flush();
+  const closing = s.t.close();
+  await flush();
+  for (const n of ["cA", "cB"]) {
+    assert.equal(s.jobs[n]?.done, true, n);
+    const o = s.jobs[n]?.value as { ok: boolean; error: { code: string; message: string } };
+    assert.equal(o.ok, false);
+    assert.equal(o.error.code, "unavailable");
+    assert.equal(o.error.message, "the pool is closed");
+  }
+  const late = s.child("cC", C, "tc");
+  await flush();
+  assert.equal((late.value as { error: { message: string } }).error.message, "the pool is closed");
+  assert.deepEqual(s.stalls(), []);
+  await s.clock.advance(120_000);
+  await closing;
+});
+
+// Review focus 1.
+test("stall RF1: an aborted queued child in a stall ends as an aborted call (timeout), and no other child is refused for it", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  await threeBlocked(s);
+  const ac = new AbortController();
+  s.child("cA", A, "ta", { signal: ac.signal });
+  s.child("cB", B, "tb");
+  await flush();
+  ac.abort();
+  await flush();
+  // An aborted call is timeout, answered at once (the clock has not moved).
+  assert.equal(s.jobs.cA?.done, true, "the aborted child was not answered at once");
+  assert.equal(code(s.jobs.cA?.value), "timeout");
+  assert.equal(s.jobs.cB?.done, false, "cB was refused for the aborted child");
+  s.child("cC", C, "tc");
+  await flush();
+  assert.deepEqual(s.answered(["cB", "cC"]), [], "a stall without a child of A's tree was refused");
+  s.child("cA2", A, "ta"); // the last child completes the stall
+  await flush();
+  const got = s.answered(["cB", "cC", "cA2"]);
+  assert.equal(got.length, 1, "exactly one other child must be refused; refused: " + got);
+  stallRefusal(s.jobs[got[0] as string], got[0] as string);
+  assert.equal(code(s.jobs.cA?.value), "timeout", "the aborted child's outcome changed");
+  assert.equal(
+    ((s.jobs.cA as W).value as { error: { message: string } }).error.message,
+    "deadline exceeded",
+    "the aborted child was answered with the stall refusal",
+  );
+  assert.equal(s.stalls().length, 1);
+  await finish(s.t, s.clock);
+});
+
+// Review focus 2.
+test("stall RF2: a compose mark does not outlive its job", async () => {
+  const s = await setup({ size: 2, maxWorkers: 2 });
+  s.root("rA", A, "ta", { deadlineMs: 1_000 });
+  s.root("rB", B, "tb");
+  await flush();
+  await s.block("rA"); // its mark is set when the deadline ends the job
+  s.root("p", C, "tp"); // a plain root, queued for the index rA's slot frees
+  await flush();
+  await s.clock.advance(1_001);
+  assert.equal(code(s.jobs.rA?.value), "timeout");
+  assert.deepEqual(s.tf.starts(), ["rA", "rB", "p"], "the plain root did not take the freed index");
+  await s.block("rB");
+  s.child("cB", B, "tb");
+  await flush();
+  assert.deepEqual(s.answered(["cB"]), [], "a child was refused while the plain root ran");
+  // The plain root waits on an event import: a stale compose mark would make its slot look stuck.
+  await s.block("p", "event");
+  s.child("cP", C, "tp");
+  await flush();
+  assert.deepEqual(
+    s.answered(["cB", "cP"]),
+    [],
+    "a slot that waits on an event import was counted as stuck",
+  );
+  await s.answer("p");
+  await s.end("p");
+  assert.equal(code(s.jobs.p?.value), "ok");
+  assert.equal(
+    s.tf.starts().includes("cB"),
+    true,
+    "the child did not start when the plain root ended",
+  );
+  assert.deepEqual(s.stalls(), []);
+  await finish(s.t, s.clock);
+});
+
+// Review focus 3.
+test("stall RF3: an onEvent that throws does not stop the pool", async () => {
+  const s = await setup({
+    size: 2,
+    maxWorkers: 3,
+    onEvent: (() => {
+      throw new Error("x");
+    }) as never,
+  });
+  await threeBlocked(s);
+  const refused = await stallOfThree(s);
+  assert.equal(s.stalls().length, 1, "the subscriber was not called: the test proved nothing");
+  const kids = ["cA", "cB", "cC"].filter((n) => n !== refused);
+  const parent = parentOf(refused);
+  await s.answer(parent);
+  await s.block(parent);
+  s.child(refused + "2", ...(KEY[refused] as [string, string]));
+  await flush();
+  stallRefusal(s.jobs[refused + "2"], "the new child after a subscriber threw");
+  await s.clock.advance(1_000); // the second event was held to the end of the window
+  assert.equal(s.stalls().length, 2, "the second refusal raised no event");
+  // The other trees run to the end.
+  await unwind(s, parent, kids);
+  for (const n of ["rA", "rB", "rC", ...kids]) assert.equal(code(s.jobs[n]?.value), "ok", n);
+  await finish(s.t, s.clock);
+});
+
+// Review focus 4.
+test("stall RF4: a tree that lets go of every executor and takes one again ranks by its new start", async () => {
+  const s = await setup({ size: 3, maxWorkers: 3 });
+  s.child("n1", A, "tt"); // a native root's first uploaded child: nested, on a token no job here holds
+  await flush();
+  await s.end("n1"); // tt holds nothing now
+  s.root("rB", B, "tb");
+  s.root("rC", C, "tc");
+  await flush();
+  s.child("n2", A, "tt"); // tt takes an executor again, after B and C
+  await flush();
+  for (const n of ["rB", "rC", "n2"]) await s.block(n);
+  assert.deepEqual(s.tf.starts(), ["n1", "rB", "rC", "n2"]);
+  s.child("cT", A, "tt");
+  s.child("cB", B, "tb");
+  await flush();
+  s.child("cC", C, "tc");
+  await flush();
+  assert.deepEqual(
+    s.answered(["cT", "cB", "cC"]),
+    ["cT"],
+    "the tree with the newest start was not the victim",
+  );
+  stallRefusal(s.jobs.cT, "cT");
+  await finish(s.t, s.clock);
+});

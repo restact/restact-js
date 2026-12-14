@@ -1,10 +1,7 @@
-// Tests for the hosted probe and the measurement routes of the one-time run (#318, part of #314; decisions in
-// .claude/handoffs/w314/w8-decisions.md sections 1.4, 3, 4 and 7). Written before the code: test/hosted/probe-app.ts and
-// test/hosted/probe-main.ts do not exist, and front-app.ts has no /w8/measure or /w8/probe route, so each test fails on its
-// own missing behaviour until the implementer adds them. Everything runs on fakes: no workerd, no real abortIsolate, no
-// real spin or allocation.
+// Tests for the hosted probe and the measurement routes of the one-time run (#318, part of #314). Everything runs on fakes:
+// no workerd, no real abortIsolate, no real spin or allocation.
 //
-// MODULE API the implementer follows.
+// MODULE API.
 //
 //   test/hosted/probe-app.ts   (no cloudflare: and no node: import; no call to .load(), only .get())
 //     export const PROBE_IDS: readonly string[];
@@ -94,6 +91,7 @@ import {
   type Json,
   type LoaderOpts,
   memStorage,
+  stuckClock,
 } from "./hosted-probe-helpers.ts";
 import { FakeRpcTarget } from "./workerd-front-helpers.ts";
 
@@ -172,9 +170,8 @@ async function loadApp(): Promise<(d: Json) => App> {
 }
 
 // A probe over the fake loader; the fake clock moves only when the probe sleeps or the fake child works.
-async function probeRig(o: LoaderOpts = {}, storage = memStorage()) {
+async function probeRig(o: LoaderOpts = {}, storage = memStorage(), clock: Clock = fakeClock()) {
   const { createProbe } = await loadProbeModule();
-  const clock: Clock = fakeClock();
   const l = fakeLoader(clock, o);
   const probe = createProbe({
     loader: l.loader,
@@ -213,7 +210,7 @@ test("probe-main.ts: W8Probe over createProbe, abortIsolate and waitUntil in the
   assert.match(src, /createProbe/);
   assert.match(src, /abortIsolate/);
   assert.match(src, /waitUntil/);
-  // The executor and the probe have no URL (decisions section 7).
+  // The executor and the probe have no URL: only the front is reachable.
   assert.equal(/export\s+default\b/.test(src), false, "the probe exports a default handler");
   assert.equal(/\bfetch\s*\(/.test(src), false, "the probe calls fetch()");
   assert.equal(/\.load\s*\(/.test(src), false, "the probe calls load()");
@@ -427,6 +424,50 @@ test("G5: an isolate that never ends is a failure after a bounded wait, and a lo
   assert.equal(typeof b.error, "string");
 });
 
+// The shipped retire hook calls the stub and races the call with the mark, so the probe must work whether the platform runs
+// getCode inside get() or at the first call on the stub.
+for (const [label, opts] of [
+  ["inside get()", {}],
+  ["at the first call on the stub", { getCodeAtCall: true }],
+] as const) {
+  test("G5 passes 3 of 3 when the platform runs getCode " + label, async () => {
+    const r = await probeRig(opts);
+    const g = await r.probe.g5();
+    assert.equal(g.ok, true, JSON.stringify(g));
+    for (const run of g.runs as Json[]) {
+      assert.deepEqual(run.pings, [1, 2, 1]);
+      assert.equal(run.marked, true);
+      assert.equal(run.restarted, true);
+    }
+    for (const id of ["w8p:gc:1", "w8p:gc:2", "w8p:gc:3"]) {
+      assert.equal(r.rec.created[id], 2, id + " isolates");
+      assert.equal(r.rec.getCodeCalls[id], 2, id + " getCode calls");
+    }
+  });
+}
+
+test("G5 with getCode at the first call: state that persists is still a failure", async () => {
+  const r = await probeRig({ getCodeAtCall: true, persist: true });
+  const g = await r.probe.g5();
+  assert.equal(g.ok, false);
+  for (const run of g.runs as Json[]) {
+    assert.deepEqual(run.pings, [1, 2, 3]);
+    assert.equal(run.marked, true);
+    assert.equal(run.restarted, false);
+  }
+});
+
+test("G5: the wait for the mark stops after a fixed number of tries when the clock never moves", async () => {
+  const r = await probeRig({ neverEnds: true }, memStorage(), stuckClock());
+  const g = await r.probe.g5();
+  assert.equal(g.error, undefined, "the loop ran until the loader gave up: " + String(g.error));
+  assert.equal(g.ok, false);
+  for (const id of ["w8p:gc:1", "w8p:gc:2", "w8p:gc:3"]) {
+    const gets = r.rec.gets.filter((x) => x === id).length;
+    assert.ok(gets <= 110, id + " was asked for " + gets + " times");
+  }
+});
+
 // ---- M3, M4 and the burst ----
 test("M3: two CPU spins and one memory call are recorded with their end shape and lateness, never gating", async () => {
   const r = await probeRig({ spinTakesMs: 2500 });
@@ -546,13 +587,13 @@ const plainNs = () => ({ idFromName: (n: string) => ({ n }), get: () => ({}) });
 type Opts = {
   invoke?: (src: string, o: Json) => unknown;
   compile?: () => unknown;
-  wasmInvoke?: (a: Json) => unknown;
+  wasmInvoke?: (a: Json, input: Uint8Array) => unknown;
 };
 function recDriver(o: Opts = {}) {
   const rec = {
     invoke: [] as { src: string; opts: Json }[],
     compile: [] as { bytes: Uint8Array; opts: Json }[],
-    wasmInvoke: [] as { artifact: unknown; opts: Json }[],
+    wasmInvoke: [] as { artifact: unknown; opts: Json; input: Uint8Array }[],
     close: 0,
   };
   const ok = { ok: true, value: Uint8Array.of(1) };
@@ -570,9 +611,9 @@ function recDriver(o: Opts = {}) {
         rec.compile.push({ bytes, opts });
         return o.compile ? o.compile() : { ok: true, value: Uint8Array.of(9, 9) };
       },
-      invoke: async (artifact: unknown, _i: Uint8Array, opts: Json) => {
-        rec.wasmInvoke.push({ artifact, opts });
-        return o.wasmInvoke ? o.wasmInvoke(opts) : ok;
+      invoke: async (artifact: unknown, input: Uint8Array, opts: Json) => {
+        rec.wasmInvoke.push({ artifact, opts, input });
+        return o.wasmInvoke ? o.wasmInvoke(opts, input) : ok;
       },
     },
     close: async () => {
@@ -618,7 +659,13 @@ async function frontRig(
     );
     const text = await res.text();
     const hdrs = JSON.stringify([...res.headers.entries()]);
-    return { status: res.status, text, hdrs, json: () => JSON.parse(text) as Json };
+    return {
+      status: res.status,
+      text,
+      hdrs,
+      clock: res.headers.get("x-w8-clock"),
+      json: () => JSON.parse(text) as Json,
+    };
   };
   return { created, waits, stub, send };
 }
@@ -931,6 +978,7 @@ test("m6a leaves a hung root on a one-slot key and answers without closing; m6b 
     clearTimeout(timer);
     assert.equal(ra.status, 200, ra.text);
     assert.equal(ra.json().status, "recorded", ra.text);
+    assert.equal(j(ra.json().data).admitted, false, "nothing admitted the hung root");
     assert.equal(a.rec.invoke.length, 1, "m6a did not start the hung call");
     assert.equal(a.rec.close, 0, "m6a closed its driver, which disposes the sessions it measures");
 
@@ -950,6 +998,46 @@ test("m6a leaves a hung root on a one-slot key and answers without closing; m6b 
       [key, key],
     );
     for (const c of r.created) assert.deepEqual(j(c.slots), { anonymous: 1 });
+  } finally {
+    release({ ok: true, value: new Uint8Array() });
+  }
+});
+
+test("m6a waits for its hung root to be admitted and records that it was", async () => {
+  let release: (v: unknown) => void = () => {};
+  const hung = new Promise((r) => {
+    release = r;
+  });
+  const admits: string[] = [];
+  const r = await frontRig({
+    create: (opts) =>
+      recDriver({
+        invoke: async () => {
+          await new Promise<void>((x) => setTimeout(x, 300));
+          const ns = opts.executor as { idFromName(n: string): unknown; get(i: unknown): Json };
+          const stub = ns.get(ns.idFromName("k")) as { tryAdmit(a: unknown): Promise<unknown> };
+          await stub.tryAdmit({});
+          admits.push("admitted");
+          return hung;
+        },
+      }).driver,
+  });
+  const executor = {
+    idFromName: (n: string) => ({ n }),
+    get: () => ({
+      tryAdmit: async () => ({ status: "admitted", session: {} }),
+      admit: async () => ({ status: "admitted", session: {} }),
+      cancelAdmit: () => {},
+    }),
+  };
+  try {
+    const res = await r.send(
+      "/w8/measure/m6a",
+      guardedEnv({ EXECUTOR: executor, BUDGET: plainNs() }).env,
+    );
+    assert.equal(res.json().status, "recorded", res.text);
+    assert.deepEqual(admits, ["admitted"], "m6a answered before its root was admitted");
+    assert.equal(j(res.json().data).admitted, true);
   } finally {
     release({ ok: true, value: new Uint8Array() });
   }
@@ -1024,10 +1112,13 @@ test("m8: the clock loop runs at global scope and in the handler, and reads no d
 test("m9: one compile, then wasm runs at fuel 1e8 and 3e8; the rate comes from the gap between them", async () => {
   const sleep = (ms: number) => new Promise<void>((x) => setTimeout(x, ms));
   // 1e8 fuel takes 100 ms and 3e8 takes 300 ms: 2e8 fuel over 200 ms is 1e9 a second.
+  // Only the loop byte (1) runs until fuel is spent; the echo byte (0) returns at once, whatever the fuel.
   const d = recDriver({
-    wasmInvoke: async (o) => {
-      await sleep(((o.fuel as number) / 1e9) * 1000);
-      return { ok: true, value: Uint8Array.of(1) };
+    wasmInvoke: async (o, input) => {
+      if (input[0] === 1) await sleep(((o.fuel as number) / 1e9) * 1000);
+      return input[0] === 1
+        ? { ok: false, error: { code: "fuel" } }
+        : { ok: true, value: Uint8Array.of(1) };
     },
   });
   const r = await frontRig({ create: () => d.driver });
@@ -1042,10 +1133,62 @@ test("m9: one compile, then wasm runs at fuel 1e8 and 3e8; the rate comes from t
     d.rec.wasmInvoke.map((c) => c.opts.fuel),
     [1e8, 3e8],
   );
+  assert.deepEqual(
+    d.rec.wasmInvoke.map((c) => c.input[0]),
+    [1, 1],
+    "m9 must send the byte that loops until fuel runs out",
+  );
   const rate = j(res.json().data).fuelPerSecond as number;
   assert.ok(rate > 4e8 && rate < 2.5e9, "fuelPerSecond " + rate);
   assert.equal(r.created[0]?.tenantKey, await keyOf("measure/m9"));
 });
+
+test("m9: two runs that take the same time give no rate", async () => {
+  const d = recDriver({ wasmInvoke: async () => ({ ok: true, value: Uint8Array.of(1) }) });
+  const r = await frontRig({ create: () => d.driver });
+  const res = await r.send(
+    "/w8/measure/m9",
+    guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env,
+  );
+  assert.equal(res.json().status, "recorded", res.text);
+  const rate = j(res.json().data).fuelPerSecond;
+  assert.ok(rate === null || (typeof rate === "number" && rate > 0), "fuelPerSecond " + rate);
+});
+
+// G4 covers every driver a handler builds, so the measurement routes that build one carry the header too.
+const DRIVER_MEASURES = ["m2", "m6a", "m6b", "m7", "m9"];
+const measureEnv = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+for (const name of DRIVER_MEASURES) {
+  test("measure/" + name + " answers x-w8-clock: frozen after building a driver", async () => {
+    const r = await frontRig();
+    const res = await r.send("/w8/measure/" + name, measureEnv());
+    assert.equal(res.status, 200, res.text);
+    assert.ok(r.created.length >= 1, name + " built no driver");
+    assert.equal(res.clock, "frozen");
+  });
+  test(
+    "measure/" + name + " answers x-w8-clock: advanced and fails when a driver sees the clock move",
+    async () => {
+      const moving = recDriver();
+      const r = await frontRig({
+        create: () => ({ ...moving.driver, preempts: false, preemptsReason: "the clock advanced" }),
+      });
+      const res = await r.send("/w8/measure/" + name, measureEnv());
+      assert.equal(res.status, 200, res.text);
+      assert.equal(res.clock, "advanced");
+      assert.equal(res.json().status, "failed");
+      assert.match(String(res.json().message), /clock/);
+    },
+  );
+}
+for (const name of ["m5", "m8"]) {
+  test("measure/" + name + " builds no driver and sets no clock header", async () => {
+    const r = await frontRig();
+    const res = await r.send("/w8/measure/" + name, measureEnv());
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.clock, null);
+  });
+}
 
 // ---- what must not get out ----
 test("no measure or probe response carries the gate secret, the tenant root or the account id", async () => {

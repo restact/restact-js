@@ -1,8 +1,6 @@
-// Tests for the hosted test front of the one-time run (#318, part of #314; decisions in .claude/handoffs/w314/w8-decisions.md
-// sections 1, 3 and 7). Written before the code: test/hosted/front-app.ts and test/hosted/plan.ts do not exist yet, so every
-// test that needs them fails on the missing module until the implementer adds them.
+// Tests for the hosted test front of the one-time run (#318, part of #314).
 //
-// MODULE API the implementer follows. Dependencies are injected; front-app.ts and plan.ts import no cloudflare: and no node:.
+// MODULE API. Dependencies are injected; front-app.ts and plan.ts import no cloudflare: and no node:.
 //
 //   test/hosted/plan.ts
 //     export const COMPOSE_NAMES = ["depth8", "two", "parent-lost", "depth8-busy"] as const;
@@ -347,7 +345,7 @@ const refusals: Refusal[] = [
   { name: "the root", path: "/" },
   { name: "the prefix alone", path: "/w8" },
   { name: "another prefix", path: "/other/check/c1" },
-  { name: "a route this slice does not serve", path: "/w8/measure/m1" },
+  { name: "a measurement route that is not in the plan", path: "/w8/measure/m1" },
   { name: "a path past the expiry", now: Date.parse(UNTIL) + 1 },
   { name: "attempt 0", path: goodPath + "?attempt=0" },
   { name: "attempt 3", path: goodPath + "?attempt=3" },

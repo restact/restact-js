@@ -1,8 +1,6 @@
-// Tests for the local runner of the one-time hosted run (#318, part of #314; decisions in
-// .claude/handoffs/w314/w8-decisions.md sections 1.4, 3, 5 and 11). Written before the code: test/hosted/run.ts does not exist
-// yet, so every test fails on the missing module until the implementer adds it.
+// Tests for the local runner of the one-time hosted run (#318, part of #314).
 //
-// MODULE API the implementer follows (test/hosted/run.ts; it may import node: modules, plan.ts and the contract list):
+// MODULE API (test/hosted/run.ts; it may import node: modules, plan.ts and the contract list):
 //
 //   export function planFor(phase: "run" | "burst", checkIds: readonly string[]): { method: "POST"; path: string }[];
 //     // "run": suiteSteps(checkIds) from plan.ts (checks, compose x4, core), then "/w8/probe/g5", then the measurements in
@@ -47,7 +45,7 @@
 //     // names; the file wins. No flag carries either of them: --url, --secret, --gate, --token and every other unknown flag
 //     // is refused, with no request made and the flag's value not echoed. Returns the exit code.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
@@ -413,6 +411,82 @@ test("G4: a driver-building answer with no clock header cannot be verified and f
   assert.notEqual(g.result.exitCode, 0);
 });
 
+const ordinary = (c: Call) =>
+  /^(measure|probe)\//.test(c.path) && c.path !== "probe/g5"
+    ? reply("recorded", { clock: null })
+    : reply("pass");
+
+// The front sets the header on every answer from a route that built a driver, a failed measurement included.
+for (const [route, status] of [
+  ["measure/m2", "failed"],
+  ["measure/m6a", "failed"],
+  ["measure/m6b", "recorded"],
+  ["measure/m7", "recorded"],
+  ["measure/m9", "failed"],
+] as const) {
+  test(
+    "G4 fails and the exit code is non-zero when " + route + " answers with an advanced clock",
+    async () => {
+      const g = await go((c) =>
+        c.path === route ? reply(status, { clock: "advanced" }) : ordinary(c),
+      );
+      assert.equal(g.result.gate.G4, "fail");
+      assert.notEqual(g.result.exitCode, 0);
+      assert.equal(
+        g.calls.filter((c) => c.path === route).length,
+        1,
+        "a measurement is not retried",
+      );
+    },
+  );
+}
+
+test("G4 holds when the measurement routes that built a driver answer frozen", async () => {
+  const g = await go((c) =>
+    /^measure\/m(2|6a|6b|7|9)$/.test(c.path) ? reply("recorded", { clock: "frozen" }) : ordinary(c),
+  );
+  assert.equal(g.result.gate.G4, "pass");
+  assert.equal(g.result.exitCode, 0);
+});
+
+test("results are on disk after every attempt: a run that never finishes keeps the steps that did", async () => {
+  const { runPlan } = await load();
+  const r = rig((c) =>
+    c.path === "compose/two"
+      ? new Promise<Response>((_res, rej) => {
+          c.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+        })
+      : ordinary(c),
+  );
+  const dir = outDir();
+  const p = runPlan({
+    phase: "run",
+    baseUrl: URL_BASE,
+    secret: SECRET,
+    checkIds: IDS,
+    fetch: r.fetch,
+    outDir: dir,
+    log: () => {},
+  });
+  for (let i = 0; i < 200 && !r.calls.some((c) => c.path === "compose/two"); i++)
+    await new Promise<void>((x) => setImmediate(x));
+  assert.ok(
+    r.calls.some((c) => c.path === "compose/two"),
+    "the run never reached the hanging step",
+  );
+  assert.deepEqual(
+    records(dir).map((x) => x.route),
+    ["check/c-one", "check/c-two", "check/c-three", "compose/depth8"],
+  );
+  assert.ok((files(dir, ["results.md"])[0] ?? "").includes("compose/depth8"));
+  await drive(p);
+  assert.deepEqual(
+    readdirSync(dir).sort(),
+    ["results.json", "results.md"],
+    "a temporary file was left behind",
+  );
+});
+
 test("a failed measurement is recorded, never retried, and never changes the exit code", async () => {
   const g = await go((c) => {
     if (c.path === "measure/m2" || c.path === "probe/m3") return reply("failed", { clock: null });
@@ -481,6 +555,8 @@ test("results.md, results.json and stdout carry neither the secret, the front UR
     HOST;
   const g = await go((c) => {
     if (c.path === "check/c-one") return reply("fail", { message: leak });
+    // A measurement's whole answer is kept, so its text is scrubbed like the rest.
+    if (c.path === "measure/m2") return reply("recorded", { clock: null, message: leak });
     if (c.path === "check/c-two")
       throw new TypeError(
         "fetch failed: connect ECONNREFUSED " + HOST + " " + URL_BASE + " " + SECRET,

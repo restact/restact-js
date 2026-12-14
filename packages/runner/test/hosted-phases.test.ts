@@ -1,10 +1,9 @@
-// Tests for w8.sh, the phase script of the one-time hosted run (#318, part of #314; decisions in
-// .claude/handoffs/w314/w8-decisions.md sections 3 and 5). Written before the script: test/hosted/w8.sh does not exist yet.
+// Tests for w8.sh, the phase script of the one-time hosted run (#318, part of #314).
 // Every command the script could reach (curl, wrangler, node, npm, npx, pnpm, systemd-run, timeout) is a stub that records its
 // arguments and does nothing else, and PATH holds only those stubs and a short list of coreutils, so no phase can touch the
 // network or run Node. HOME is a temporary directory. The env file of the stubbed run holds canary values, never real ones.
 //
-// CONTRACT the implementer follows (test/hosted/w8.sh, bash, run as "bash w8.sh <phase>"):
+// CONTRACT (test/hosted/w8.sh, bash, run as "bash w8.sh <phase>"):
 //   Phases: build, dry-run, secrets-gen, deploy, run, burst, teardown. No phase, or another word: usage on stderr that names all
 //   seven, exit 2, nothing run.
 //   Scratch: $W8_SCRATCH is the scratch directory build.ts fills; dry-run, deploy and teardown find wrangler.executor.jsonc,
@@ -70,6 +69,7 @@ const STUB = [
   "line=\"$name$(printf '\\037')tok:$tok$(printf '\\037')gate:$gate\"",
   'for a in "$@"; do line="$line$(printf \'\\037\')$a"; done',
   'printf \'%s\\n\' "$line" >> "$W8_STUB_LOG"',
+  'if [ -n "${W8_STUB_FAIL:-}" ]; then case " $* " in *"$W8_STUB_FAIL"*) exit 1 ;; esac; fi',
   'case "$name" in',
   "  curl)",
   '    case " $* " in *" @- "*) { cat; printf \'\\n\'; } >> "$W8_STUB_LOG.stdin" ;; esac',
@@ -129,7 +129,16 @@ const COREUTILS = [
 ];
 const STUBBED = ["curl", "wrangler", "node", "npm", "npx", "pnpm", "systemd-run", "timeout"];
 
-function rig(o: { curlBody?: string; envFile?: boolean; runFile?: boolean } = {}) {
+function rig(
+  o: {
+    curlBody?: string;
+    envFile?: boolean;
+    runFile?: boolean;
+    envText?: string;
+    fail?: string;
+    callerEnv?: Record<string, string>;
+  } = {},
+) {
   const base = tmp();
   const bin = join(base, "bin");
   const home = join(base, "home");
@@ -152,13 +161,14 @@ function rig(o: { curlBody?: string; envFile?: boolean; runFile?: boolean } = {}
   if (o.envFile !== false) {
     writeFileSync(
       envPath,
-      [
-        "CLOUDFLARE_API_TOKEN=" + TOKEN,
-        "CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
-        "W8_GATE=" + GATE,
-        "W8_TENANT_ROOT=" + ROOTKEY,
-        "",
-      ].join("\n"),
+      o.envText ??
+        [
+          "CLOUDFLARE_API_TOKEN=" + TOKEN,
+          "CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
+          "W8_GATE=" + GATE,
+          "W8_TENANT_ROOT=" + ROOTKEY,
+          "",
+        ].join("\n"),
       { mode: 0o600 },
     );
   }
@@ -175,6 +185,8 @@ function rig(o: { curlBody?: string; envFile?: boolean; runFile?: boolean } = {}
     W8_STUB_LOG: log,
     W8_STUB_URL: FRONT_URL,
     ...(o.curlBody ? { W8_STUB_CURL_BODY: o.curlBody } : {}),
+    ...(o.fail ? { W8_STUB_FAIL: o.fail } : {}),
+    ...o.callerEnv,
   };
   const sh = (...args: string[]) => {
     const r = spawnSync("bash", [SCRIPT, ...args], { env, encoding: "utf8", timeout: 30_000 });
@@ -466,4 +478,184 @@ test("teardown deletes front, executor, probe, then lists, and prints only resta
   for (const s of ["unrelated-worker", "unrelated-ns", ACCOUNT])
     assert.ok(!out.out.includes(s), "printed " + s);
   noSecretIn(out.out, "output");
+});
+
+// ---- what the phases that never need a credential must not inherit ----
+
+for (const phase of ["run", "burst"] as const) {
+  test(
+    phase +
+      " drops a token and a tenant root the caller has exported, and never reads restact-w8.env",
+    () => {
+      const r = rig({
+        callerEnv: {
+          CLOUDFLARE_API_TOKEN: TOKEN,
+          CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+          W8_TENANT_ROOT: ROOTKEY,
+        },
+      });
+      const out = r.sh(phase);
+      assert.ok(
+        wrapped(out).some((c) => /run\.ts/.test(c.text)),
+        "run.ts was not started",
+      );
+      for (const c of out.calls)
+        assert.ok(
+          !c.tok && !c.gate,
+          c.name + " saw a credential: tok " + c.tok + " gate " + c.gate,
+        );
+    },
+  );
+}
+
+test("the run phases wait out the plan's worst case: every request at its limit and every retry", async () => {
+  const run = await import("./hosted/run.ts");
+  // Each first attempt can be followed by one retry, so at most half the requests wait the retry pause.
+  const worst =
+    (run.MAX_REQUESTS * run.REQUEST_MS + Math.floor(run.MAX_REQUESTS / 2) * run.RETRY_WAIT_MS) /
+    1000;
+  for (const phase of ["run", "burst"]) {
+    const out = rig().sh(phase);
+    const c = wrapped(out).find((x) => /run\.ts/.test(x.text)) as { text: string };
+    const secs = Number(/timeout (\d+) /.exec(c.text)?.[1]);
+    assert.ok(secs >= worst, phase + " is cut off at " + secs + " s, the plan can take " + worst);
+  }
+});
+
+// ---- the env file is checked before it is sourced ----
+
+for (const [what, line] of [
+  ["an unbalanced parenthesis", "CLOUDFLARE_API_TOKEN=" + TOKEN + "("],
+  ["a command substitution", "CLOUDFLARE_API_TOKEN=$(echo " + TOKEN + ")"],
+  ["a quote that never closes", "CLOUDFLARE_API_TOKEN='" + TOKEN],
+  ["a stray space, which bash reads as a command", "CLOUDFLARE_API_TOKEN=x " + TOKEN],
+] as const) {
+  for (const phase of ["deploy", "teardown"]) {
+    test(phase + " refuses an env file with " + what + " and prints none of its values", () => {
+      const r = rig({
+        envText: ["CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT, "W8_GATE=" + GATE, line, ""].join("\n"),
+      });
+      const out = r.sh(phase);
+      assert.notEqual(out.code, 0);
+      assert.deepEqual(out.calls, [], "a command ran after the refusal");
+      noSecretIn(out.out, "output");
+      assert.ok(!out.out.includes(ACCOUNT), "the output carries the account id");
+      assert.match(out.out, /restact-w8\.env/);
+    });
+  }
+}
+
+test("an env file of plain KEY=VALUE lines, comments and blanks is accepted", () => {
+  const r = rig({
+    envText: [
+      "# the run's credentials",
+      "",
+      "CLOUDFLARE_API_TOKEN=" + TOKEN,
+      "CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
+      "W8_GATE=" + GATE,
+      "W8_TENANT_ROOT=" + ROOTKEY,
+      "",
+    ].join("\n"),
+  });
+  assert.equal(r.sh("teardown").code, 0);
+});
+
+// ---- deploy: the run date, the preflight and the run file ----
+
+test("deploy stamps the run date before the preflight: W8_RUN_DATE when set, else today (UTC)", () => {
+  for (const [env, want] of [
+    [{ W8_RUN_DATE: "2026-12-20" }, "2026-12-20"],
+    [{}, new Date().toISOString().slice(0, 10)],
+  ] as const) {
+    const r = rig({ callerEnv: env });
+    const out = r.sh("deploy");
+    assert.equal(out.code, 0, out.out);
+    const at = out.calls.findIndex(
+      (c) => c.name === "systemd-run" && /build\.ts/.test(c.text) && c.text.includes("--stamp"),
+    );
+    assert.ok(at >= 0, "no stamp call: " + out.calls.map((c) => c.text).join("\n"));
+    const call = out.calls[at] as { text: string };
+    assert.match(call.text, SAFETY);
+    assert.ok(call.text.includes("--run-date " + want), call.text);
+    assert.ok(call.text.includes(r.scratch));
+    assert.ok(
+      out.calls.slice(0, at).every((c) => c.name !== "curl"),
+      "the stamp must come before the preflight",
+    );
+    assert.ok(!out.calls[at]?.tok, "the stamp saw the API token");
+  }
+});
+
+for (const name of ["front", "executor", "probe"]) {
+  test(
+    "deploy refuses when restact-w8-" + name + " is the leftover, before any wrangler call",
+    () => {
+      const r = rig({
+        curlBody: JSON.stringify({ success: true, result: [{ id: "restact-w8-" + name }] }),
+      });
+      const out = r.sh("deploy");
+      assert.notEqual(out.code, 0);
+      assert.ok(
+        !wrapped(out).some((c) => /wrangler/.test(c.text) && /deploy --config/.test(c.text)),
+        "a wrangler deploy ran",
+      );
+    },
+  );
+}
+
+test("deploy leaves the run file at mode 0600 with the front URL added and the gate kept", () => {
+  const r = rig();
+  const out = r.sh("deploy");
+  assert.equal(out.code, 0, out.out);
+  assert.equal(statSync(r.runPath).mode & 0o777, 0o600);
+  const text = readFileSync(r.runPath, "utf8");
+  assert.ok(text.includes("W8_FRONT_URL=" + FRONT_URL + "\n"), "the front URL is missing");
+  assert.ok(text.includes("W8_GATE=" + GATE), "the gate was lost");
+  assert.ok(!text.includes(TOKEN) && !text.includes(ROOTKEY));
+});
+
+// ---- teardown keeps going and shows everything ----
+
+test("teardown tries every delete even when the first fails, lists anyway and exits non-zero", () => {
+  const r = rig({ fail: "wrangler.front.jsonc" });
+  const out = r.sh("teardown");
+  assert.notEqual(out.code, 0);
+  const text = wrapped(out).map((c) => c.text);
+  for (const n of ["front", "executor", "probe"])
+    assert.ok(
+      text.some((t) => t.includes("wrangler." + n + ".jsonc")),
+      "no delete of " + n,
+    );
+  assert.ok(out.calls.filter((c) => c.name === "curl").length >= 2, "the listings did not run");
+});
+
+test("teardown still lists the namespaces when the scripts listing fails, and exits non-zero", () => {
+  const r = rig({ fail: "workers/scripts" });
+  const out = r.sh("teardown");
+  assert.notEqual(out.code, 0);
+  assert.ok(
+    out.calls.some((c) => c.name === "curl" && c.text.includes("durable_objects/namespaces")),
+    "the namespace listing never ran",
+  );
+});
+
+test("teardown reads every page of the namespace listing and prints each leftover once", () => {
+  const page = (n: number) =>
+    JSON.stringify({
+      success: true,
+      result: [{ name: "restact-w8-ns" + n }, { name: "other" + n }],
+      result_info: { page: n, per_page: 2, total_pages: 3, count: 2, total_count: 6 },
+    });
+  const r = rig({ curlBody: page(1) });
+  const out = r.sh("teardown");
+  assert.equal(out.code, 0, out.out);
+  const lists = out.calls.filter(
+    (c) => c.name === "curl" && c.text.includes("durable_objects/namespaces"),
+  );
+  assert.deepEqual(
+    lists.map((c) => /page=(\d+)/.exec(c.text)?.[1]),
+    ["1", "2", "3"],
+  );
+  for (const c of lists) assert.match(c.text, /per_page=\d+/);
+  assert.equal(out.out.split("restact-w8-ns1").length - 1, 1, "a name was printed more than once");
 });

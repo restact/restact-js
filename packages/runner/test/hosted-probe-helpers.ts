@@ -19,6 +19,11 @@ export function fakeClock(start = 1_000_000) {
 }
 export type Clock = ReturnType<typeof fakeClock>;
 
+/** A clock whose sleep does not move time: a bound that rests on the clock alone would never end. */
+export function stuckClock(start = 1_000_000): Clock {
+  return { ...fakeClock(start), sleep: async () => {} };
+}
+
 export function memStorage() {
   const m = new Map<string, unknown>();
   return {
@@ -48,9 +53,16 @@ export type LoaderOpts = {
   /** A background loop that goes on counting after the call that started it returned. */
   backgroundKeeps?: boolean;
   throwOnGet?: boolean;
+  /** getCode runs at the isolate's first entrypoint call, not inside get(): the two moments a platform may pick. */
+  getCodeAtCall?: boolean;
 };
 
-type Iso = { counter: number; endIn: number | null; bgStart: number | null };
+type Iso = {
+  counter: number;
+  endIn: number | null;
+  bgStart: number | null;
+  pendingCode: (() => unknown) | null;
+};
 
 export function fakeLoader(clock: Clock, o: LoaderOpts = {}) {
   const isolates = new Map<string, Iso>();
@@ -88,18 +100,33 @@ export function fakeLoader(clock: Clock, o: LoaderOpts = {}) {
         }
       }
       if (!iso) {
-        // The platform runs getCode only when it creates an isolate.
+        // The platform runs getCode only when it creates an isolate: inside get(), or at the first call on the stub.
         rec.created[id] = (rec.created[id] ?? 0) + 1;
-        rec.getCodeCalls[id] = (rec.getCodeCalls[id] ?? 0) + 1;
-        getCode();
-        iso = { counter: o.persist ? (lastCounter.get(id) ?? 0) : 0, endIn: null, bgStart: null };
+        iso = {
+          counter: o.persist ? (lastCounter.get(id) ?? 0) : 0,
+          endIn: null,
+          bgStart: null,
+          pendingCode: o.getCodeAtCall ? getCode : null,
+        };
+        if (!o.getCodeAtCall) {
+          rec.getCodeCalls[id] = (rec.getCodeCalls[id] ?? 0) + 1;
+          getCode();
+        }
         isolates.set(id, iso);
       }
       const here = iso;
       return {
         getEntrypoint(name: string, opts: { limits?: { cpuMs?: unknown } }) {
           rec.entries.push({ id, name, cpuMs: opts?.limits?.cpuMs });
-          const log = (op: string, arg?: unknown) => rec.ops.push({ id, op, arg, at: clock.now() });
+          const log = (op: string, arg?: unknown) => {
+            if (here.pendingCode) {
+              const run = here.pendingCode;
+              here.pendingCode = null;
+              rec.getCodeCalls[id] = (rec.getCodeCalls[id] ?? 0) + 1;
+              run();
+            }
+            rec.ops.push({ id, op, arg, at: clock.now() });
+          };
           return {
             async ping() {
               log("ping");

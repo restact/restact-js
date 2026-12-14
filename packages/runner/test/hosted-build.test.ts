@@ -1,8 +1,7 @@
-// Tests for the build step and the three configs of the one-time hosted run (#318, part of #314; decisions in
-// .claude/handoffs/w314/w8-decisions.md section 2). Written before the code: test/hosted/build.ts, executor-main.ts and the
-// three wrangler.*.jsonc do not exist yet. Nothing here installs or packs anything: both steps are injected.
+// Tests for the build step and the three configs of the one-time hosted run (#318, part of #314). Nothing here installs or
+// packs anything: both steps are injected.
 //
-// MODULE API the implementer follows (test/hosted/build.ts; importing it runs nothing, the CLI part runs only as the entry):
+// MODULE API (test/hosted/build.ts; importing it runs nothing, the CLI part runs only as the entry):
 //
 //   export const WRANGLER_VERSION = "4.172.1";
 //   export const NPM_FLAGS: readonly string[];   // ["--ignore-scripts", "--no-audit", "--no-fund", "--before=2026-12-10T00:00:00Z"]
@@ -27,7 +26,7 @@
 //   The executor's and the probe's mains do not.
 //
 //   test/hosted/executor-main.ts is the README's executor script (README lines 719 to 729) and is the main of
-//   wrangler.executor.jsonc. The configs are test/hosted/wrangler.{executor,probe,front}.jsonc (JSONC, section 2).
+//   wrangler.executor.jsonc. The configs are test/hosted/wrangler.{executor,probe,front}.jsonc (JSONC).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -87,7 +86,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-// ---- the three configs, as section 2 has them ----
+// ---- the three configs ----
 
 test("the README's compatibility_date is readable, so the configs have something to match", () => {
   assert.match(readmeDate ?? "", /^\d{4}-\d{2}-\d{2}$/);
@@ -104,8 +103,8 @@ for (const n of NAMES) {
     assert.equal(c.workers_dev, n === "front");
   });
 
-  // Negative: an account's other resources and any URL stay out of scripts that must hold only what section 7 lists.
-  test(n + " config declares no account id, route, secret or binding beyond section 2", () => {
+  // Negative: an account's other resources and any URL stay out of scripts that must hold only what the plan lists.
+  test(n + " config declares no account id, route, secret or binding beyond the plan", () => {
     const c = cfg(n);
     assert.ok(!readFileSync(cfgPath(n), "utf8").includes("account_id"));
     const allowed =
@@ -199,7 +198,7 @@ test("the executor main is the README's executor script", () => {
   assert.match(src, /404/, "the default fetch must answer 404");
 });
 
-// ---- the migrations fallback, section 2's last sentence ----
+// ---- the migrations fallback ----
 
 for (const n of NAMES) {
   test(
@@ -219,6 +218,48 @@ for (const n of NAMES) {
     },
   );
 }
+
+for (const n of NAMES) {
+  test("withMigrations(" + n + ") applied twice gives what it gives once", async () => {
+    const { withMigrations } = await load();
+    const once = withMigrations(structuredClone(cfg(n)));
+    assert.deepEqual(withMigrations(structuredClone(once)), once);
+    assert.deepEqual(
+      (withMigrations(once) as Json).migrations,
+      [{ tag: "v1", new_sqlite_classes: Object.keys(cfg(n).exports as Json) }],
+      "a second rewrite emptied the class list",
+    );
+  });
+}
+
+test("withMigrations leaves a config that has neither exports nor migrations as it is", async () => {
+  const { withMigrations } = await load();
+  const plain = { name: "x", vars: { A: "b" } };
+  assert.deepEqual(withMigrations(structuredClone(plain)), plain);
+});
+
+// The run date is the day the run starts, not the day the scratch was built: the burst, a day later, must stay inside W8_UNTIL.
+test("stampRun sets W8_RUN and W8_UNTIL in the front config and the build record, and touches nothing else", async () => {
+  const { stampRun, untilFor } = await load();
+  const b = await build();
+  const before = Object.fromEntries(
+    NAMES.map((n) => [n, readFileSync(join(b.out, "wrangler." + n + ".jsonc"), "utf8")]),
+  );
+  const frontBefore = JSON.parse(before.front as string) as Json;
+  const s = stampRun(b.out, "2026-12-20");
+  assert.equal(s.until, untilFor("2026-12-20"));
+  const front = JSON.parse(readFileSync(join(b.out, "wrangler.front.jsonc"), "utf8")) as Json;
+  assert.deepEqual(front.vars, { W8_RUN: "run of 2026-12-20", W8_UNTIL: untilFor("2026-12-20") });
+  const { vars: _v, ...restNow } = front;
+  const { vars: _w, ...restBefore } = frontBefore;
+  assert.deepEqual(restNow, restBefore);
+  for (const n of ["executor", "probe"])
+    assert.equal(readFileSync(join(b.out, "wrangler." + n + ".jsonc"), "utf8"), before[n]);
+  const rec = JSON.parse(readFileSync(join(b.out, "build-record.json"), "utf8")) as Json;
+  assert.equal(rec.runDate, "2026-12-20");
+  assert.equal(rec.until, untilFor("2026-12-20"));
+  assert.throws(() => stampRun(b.out, "tomorrow"));
+});
 
 test("untilFor is 00:00 UTC two days after the run date and refuses a bad date", async () => {
   const { untilFor } = await load();

@@ -1,0 +1,13 @@
+// The executor of the one-time hosted run: the README's script, deployed under a name that teardown can find.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "restact-w8-executor",
+  "main": "executor-main.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "exports": { "Executor": { "type": "durable-object", "storage": "sqlite" } },
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 30000 }
+}

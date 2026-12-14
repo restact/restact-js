@@ -8,9 +8,11 @@
 //   seven, exit 2, nothing run.
 //   Scratch: $W8_SCRATCH is the scratch directory build.ts fills; dry-run, deploy and teardown find wrangler.executor.jsonc,
 //   wrangler.probe.jsonc and wrangler.front.jsonc there and need nothing else from it.
-//   Files (both 0600, under $HOME/.config): restact-w8.env holds W8_GATE, W8_TENANT_ROOT, CLOUDFLARE_API_TOKEN and
-//   CLOUDFLARE_ACCOUNT_ID as KEY=value lines (secrets-gen writes the first two, Nathan adds the others); restact-w8-run.env holds
-//   W8_GATE and W8_FRONT_URL and no other secret (secrets-gen writes the gate, the front URL is added after the deploy).
+//   Files (all 0600, under $HOME/.config): restact-w8.env is the operator's token file, CLOUDFLARE_API_TOKEN and
+//   CLOUDFLARE_ACCOUNT_ID as NAME=VALUE or export NAME=VALUE lines; the kit never writes it. restact-w8-secrets.env holds
+//   W8_GATE and W8_TENANT_ROOT; restact-w8-run.env holds W8_GATE and W8_FRONT_URL and no other secret (secrets-gen writes the
+//   gate to both files and the root to the first, the front URL is added after the deploy). deploy reads the token file and the
+//   secrets file; teardown reads the token file only.
 //   Wrapping. Every node, npm, npx and wrangler command runs as
 //   "systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=256 timeout <seconds> <command>".
 //   build: node build.ts --out $W8_SCRATCH. dry-run: wrangler deploy --dry-run for each of the three configs, no network.
@@ -142,7 +144,9 @@ function rig(
   o: {
     curlBody?: string;
     envFile?: boolean;
+    secretsFile?: boolean;
     runFile?: boolean;
+    secretsText?: string;
     envText?: string;
     fail?: string;
     callerEnv?: Record<string, string>;
@@ -167,17 +171,24 @@ function rig(
     writeFileSync(join(scratch, "wrangler." + n + ".jsonc"), "{}");
   const envPath = join(home, ".config", "restact-w8.env");
   const runPath = join(home, ".config", "restact-w8-run.env");
+  const secretsPath = join(home, ".config", "restact-w8-secrets.env");
+  // The operator's file, as made by hand: two export lines and nothing of the run's own secrets.
   if (o.envFile !== false) {
     writeFileSync(
       envPath,
       o.envText ??
         [
-          "CLOUDFLARE_API_TOKEN=" + TOKEN,
-          "CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
-          "W8_GATE=" + GATE,
-          "W8_TENANT_ROOT=" + ROOTKEY,
+          "export CLOUDFLARE_API_TOKEN=" + TOKEN,
+          "export CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
           "",
         ].join("\n"),
+      { mode: 0o600 },
+    );
+  }
+  if (o.secretsFile !== false) {
+    writeFileSync(
+      secretsPath,
+      o.secretsText ?? ["W8_GATE=" + GATE, "W8_TENANT_ROOT=" + ROOTKEY, ""].join("\n"),
       { mode: 0o600 },
     );
   }
@@ -223,7 +234,7 @@ function rig(
       stdin,
     };
   };
-  return { sh, home, scratch, envPath, runPath, bin };
+  return { sh, home, scratch, envPath, secretsPath, runPath, bin };
 }
 type Run = ReturnType<ReturnType<typeof rig>["sh"]>;
 const SAFETY = /--user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=256 timeout \d+ /;
@@ -247,7 +258,7 @@ test("the script exists, never turns on xtrace, and stops on errors and unset va
   );
 });
 
-test("the env file is sourced only inside a subshell that starts with set -a", () => {
+test("the token file and the secrets file are sourced only inside a subshell that starts with set -a", () => {
   const t = readFileSync(SCRIPT, "utf8");
   const sourcing = t
     .split("\n")
@@ -260,6 +271,10 @@ test("the env file is sourced only inside a subshell that starts with set -a", (
   assert.match(
     t,
     /\(\s*set -a\b[^)]*restact-w8\.env|set -a\s*[;\n]\s*(\.|source)\s+\S*restact-w8\.env/,
+  );
+  assert.match(
+    t,
+    /\(\s*set -a\b[^)]*restact-w8-secrets\.env|set -a\s*[;\n]\s*(\.|source)\s+\S*restact-w8-secrets\.env/,
   );
 });
 
@@ -335,8 +350,9 @@ test("dry-run deploys each of the three configs with --dry-run, never reads the 
   assert.ok(!out.calls.some((c) => c.name === "curl"));
 });
 
-test("secrets-gen writes two 0600 files, the run file without the token or the tenant root, and prints no secret", () => {
-  const r = rig({ envFile: false, runFile: false });
+test("secrets-gen writes the secrets file and the run file at 0600, leaves the token file alone, and prints no secret", () => {
+  const r = rig({ envFile: true, secretsFile: false, runFile: false });
+  const before = readFileSync(r.envPath);
   const out = r.sh("secrets-gen");
   assert.equal(out.code, 0, out.out);
   const kv = (p: string) =>
@@ -346,8 +362,9 @@ test("secrets-gen writes two 0600 files, the run file without the token or the t
         .filter((l) => l.includes("="))
         .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
     );
-  for (const p of [r.envPath, r.runPath]) assert.equal(statSync(p).mode & 0o777, 0o600, p);
-  const env = kv(r.envPath);
+  for (const p of [r.secretsPath, r.runPath]) assert.equal(statSync(p).mode & 0o777, 0o600, p);
+  assert.ok(readFileSync(r.envPath).equals(before), "the token file was written");
+  const env = kv(r.secretsPath);
   const run = kv(r.runPath);
   for (const k of ["W8_GATE", "W8_TENANT_ROOT"])
     assert.match(env[k] ?? "", /^[A-Za-z0-9+/=_-]{43,}$/, k);
@@ -363,6 +380,30 @@ test("secrets-gen writes two 0600 files, the run file without the token or the t
   );
   assert.deepEqual(out.calls, [], "secrets-gen needs no outside command");
 });
+
+test("secrets-gen does not need the token file, and never creates it", () => {
+  const r = rig({ envFile: false, secretsFile: false, runFile: false });
+  assert.equal(r.sh("secrets-gen").code, 0);
+  assert.ok(!existsSync(r.envPath), "secrets-gen created the token file");
+});
+
+for (const [what, opts] of [
+  ["the secrets file", { secretsFile: true, runFile: false }],
+  ["the run file", { secretsFile: false, runFile: true }],
+] as const) {
+  test("secrets-gen refuses when " + what + " exists, and writes nothing", () => {
+    const r = rig(opts);
+    const snap = [r.envPath, r.secretsPath, r.runPath].map((p) =>
+      existsSync(p) ? readFileSync(p, "utf8") : null,
+    );
+    const out = r.sh("secrets-gen");
+    assert.notEqual(out.code, 0, out.out);
+    const after = [r.envPath, r.secretsPath, r.runPath].map((p) =>
+      existsSync(p) ? readFileSync(p, "utf8") : null,
+    );
+    assert.deepEqual(after, snap);
+  });
+}
 
 for (const phase of ["run", "burst"] as const) {
   test(
@@ -569,6 +610,105 @@ test("an env file of plain KEY=VALUE lines, comments and blanks is accepted", ()
     ].join("\n"),
   });
   assert.equal(r.sh("teardown").code, 0);
+});
+
+test("an env file of export lines, as the operator made it, is accepted", () => {
+  const r = rig({
+    envText: [
+      "export CLOUDFLARE_API_TOKEN=" + TOKEN,
+      "export CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT,
+      "",
+    ].join("\n"),
+  });
+  const out = r.sh("teardown");
+  assert.equal(out.code, 0, out.out);
+  assert.ok(
+    wrapped(out).some((c) => c.tok),
+    "the token did not reach wrangler",
+  );
+});
+
+for (const [what, line] of [
+  ["export with no assignment", "export CLOUDFLARE_API_TOKEN"],
+  ["export of a quoted value", 'export CLOUDFLARE_API_TOKEN="' + TOKEN + '"'],
+  ["export with a semicolon", "export CLOUDFLARE_API_TOKEN=" + TOKEN + ";id"],
+  ["export with a backtick", "export CLOUDFLARE_API_TOKEN=`id`"],
+  ["export with a dollar sign", "export CLOUDFLARE_API_TOKEN=$HOME"],
+  ["export with a backslash", "export CLOUDFLARE_API_TOKEN=a\\b"],
+  ["export with a space in the value", "export CLOUDFLARE_API_TOKEN=x y"],
+  ["a second command after export", "export CLOUDFLARE_API_TOKEN=x export A=b"],
+  ["a lower-case name", "cloudflare_api_token=" + TOKEN],
+  ["a declare line", "declare -x CLOUDFLARE_API_TOKEN=" + TOKEN],
+] as const) {
+  for (const phase of ["deploy", "teardown"]) {
+    test(phase + " refuses " + what, () => {
+      const r = rig({ envText: ["export CLOUDFLARE_ACCOUNT_ID=" + ACCOUNT, line, ""].join("\n") });
+      const out = r.sh(phase);
+      assert.notEqual(out.code, 0, out.out);
+      assert.deepEqual(out.calls, [], "a command ran after the refusal");
+      assert.match(out.out, /\b2\b/, "the line number was not named");
+      noSecretIn(out.out, "output");
+    });
+  }
+}
+
+for (const phase of ["deploy", "teardown"]) {
+  test(phase + " refuses a token file that others can read", () => {
+    const r = rig();
+    chmodSync(r.envPath, 0o644);
+    const out = r.sh(phase);
+    assert.notEqual(out.code, 0, out.out);
+    assert.deepEqual(out.calls, [], "a command ran after the refusal");
+  });
+}
+
+test("deploy refuses a secrets file with a bad line, or at a loose mode, before any command", () => {
+  const bad = rig({ secretsText: "W8_GATE=" + GATE + "\nW8_TENANT_ROOT=$(id)\n" });
+  const o1 = bad.sh("deploy");
+  assert.notEqual(o1.code, 0, o1.out);
+  assert.deepEqual(o1.calls, []);
+  const loose = rig();
+  chmodSync(loose.secretsPath, 0o640);
+  const o2 = loose.sh("deploy");
+  assert.notEqual(o2.code, 0, o2.out);
+  assert.deepEqual(o2.calls, []);
+});
+
+test("deploy refuses when the secrets file is missing, before any command", () => {
+  const r = rig({ secretsFile: false });
+  const out = r.sh("deploy");
+  assert.notEqual(out.code, 0, out.out);
+  assert.deepEqual(out.calls, []);
+});
+
+test("deploy sets the gate and the tenant root from the secrets file, not from the token file", () => {
+  const r = rig();
+  const out = r.sh("deploy");
+  assert.equal(out.code, 0, out.out);
+  assert.ok(
+    wrapped(out).some((c) => /secret\s+bulk/.test(c.text) && c.gate),
+    "secret bulk did not see the gate",
+  );
+});
+
+test("teardown reads the token file only: the secrets file may be gone or bad", () => {
+  const gone = rig({ secretsFile: false });
+  assert.equal(gone.sh("teardown").code, 0);
+  const bad = rig({ secretsText: "W8_GATE=$(id)\n" });
+  const out = bad.sh("teardown");
+  assert.equal(out.code, 0, out.out);
+  assert.ok(
+    out.calls.every((c) => !c.gate),
+    "teardown exported the gate",
+  );
+});
+
+test("teardown reminds the operator to remove the secrets file and the run file, never the token file", () => {
+  const out = rig().sh("teardown");
+  assert.equal(out.code, 0, out.out);
+  assert.ok(out.out.includes("restact-w8-secrets.env"), out.out);
+  assert.ok(out.out.includes("restact-w8-run.env"), out.out);
+  assert.ok(!/restact-w8\.env/.test(out.out), "the reminder names the token file");
 });
 
 // ---- deploy: the run date, the preflight and the run file ----

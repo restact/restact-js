@@ -3,7 +3,7 @@
 // The numbers in the test names are the design note's (6a.L09 to 6a.L23).
 //
 // Bounds, by construction:
-//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink in the
+//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
 //    shell, od in the reporter). A test spawns once, or twice in sequence where it says so; no test loops over spawns.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
@@ -1010,6 +1010,121 @@ test(
     const probe = await run(["/bin/sh", "-c", shim]);
     if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
     assertStarted(await run(spawnArgv([], shimmed(shim), shellArgs(skipInput()), CHILD)));
+  },
+);
+
+// ---- /dev/null must be a character device and no symbolic link ----
+// The write open creates and truncates and follows links, so the shell tests the type first, in both modes. The shims
+// make [ and test lie about the type, as 6a.L25 does for -w: [ -c ] false is no character device, [ -L ] true a link.
+function typeShim(what: string): string {
+  const notChar = what !== "a symbolic link to the null device";
+  const link = what !== "a regular file";
+  const rule = (arg: string, rc: number): string => `"${arg} ]") return ${rc} ;;`;
+  const cases = [notChar ? rule("-c /dev/null", 1) : "", link ? rule("-L /dev/null", 0) : ""].join(
+    " ",
+  );
+  const tcases = cases.replace(/ \]"\)/g, '")');
+  return [
+    `[() { case "$*" in ${cases} *) ;; esac; command [ "$@"; }`,
+    `test() { case "$*" in ${tcases} *) ;; esac; command test "$@"; }`,
+  ].join("\n");
+}
+
+async function assertDevNullRefused(script: string, input: ShellInput): Promise<void> {
+  const r = await run(spawnArgv([], script, shellArgs(input), CHILD));
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  const lines = shellLines(r.stderr);
+  assert.equal(lines.length, 2, r.stderr);
+  assert.match(lines[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/);
+  assert.equal(lines[1], "restact-limit/1 end 1");
+}
+
+for (const what of [
+  "a regular file",
+  "a symbolic link to a regular file",
+  "a symbolic link to the null device",
+]) {
+  test(
+    "6b.L13 a /dev/null that is " + what + " in skip mode: dev-null-write refuses",
+    OPTS,
+    async (t) => {
+      const shim = typeShim(what);
+      const probe = await run(["/bin/sh", "-c", shim]);
+      if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
+      await assertDevNullRefused(shimmed(shim), skipInput());
+    },
+  );
+
+  test(
+    "6b.L13 a /dev/null that is " + what + " in reach mode: dev-null-write refuses",
+    REACH,
+    async (t) => {
+      const shim = typeShim(what);
+      const probe = await run(["/bin/sh", "-c", shim]);
+      if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
+      await assertDevNullRefused(shimmed(shim), reachInput(makeTree()));
+    },
+  );
+}
+
+test("6b.L13 the real null device still starts the child in skip mode", OPTS, async () => {
+  assertStarted(await run(spawnArgv([], script(), shellArgs(skipInput()), CHILD)));
+});
+
+// A user and mount namespace lets the test put a real regular file, or an empty tmpfs /dev, where /dev/null is.
+const UNSHARE = ["/usr/bin/unshare", "-Urm", "/bin/sh", "-c"];
+// The probe makes the mount the tests need, so a host that refuses it skips them instead of failing.
+const namespaceProbe = (): boolean =>
+  existsSync("/usr/bin/mount") &&
+  spawnSync(UNSHARE[0] as string, ["-Urm", "/usr/bin/mount", "-t", "tmpfs", "t", "/dev"], {
+    timeout: 5000,
+  }).status === 0;
+
+test(
+  "6b.L13 a real regular file mounted over /dev/null: dev-null-write refuses in skip mode",
+  OPTS,
+  async (t) => {
+    if (!namespaceProbe()) return t.skip("no user and mount namespace here");
+    const fake = join(scratchDir(), "not-null");
+    writeFileSync(fake, "k");
+    const argv = [
+      ...UNSHARE,
+      'f=$1; shift; /usr/bin/mount --bind "$f" /dev/null && exec "$@"',
+      "x",
+      fake,
+      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
+    ];
+    const r = await run(argv);
+    assert.equal(r.timedOut, false, "timed out");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
+    const lines = shellLines(r.stderr);
+    assert.match(lines[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/);
+    assert.equal(lines[1], "restact-limit/1 end 1");
+    assert.equal(r.code, 3, r.stderr);
+    assert.equal(readFileSync(fake, "utf8"), "k", "the fake file was not opened to truncate it");
+  },
+);
+
+test(
+  "6b.L13 an absent /dev/null on a writable /dev: refused, and no file is created",
+  OPTS,
+  async (t) => {
+    if (!namespaceProbe()) return t.skip("no user and mount namespace here");
+    const argv = [
+      ...UNSHARE,
+      '/usr/bin/mount -t tmpfs t /dev || exit 99; "$@"; rc=$?; [ -e /dev/null ] && echo "DEVNULL-CREATED" >&2; exit $rc',
+      "x",
+      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
+    ];
+    const r = await run(argv);
+    assert.equal(r.timedOut, false, "timed out");
+    assert.notEqual(r.code, 99, "the tmpfs mount worked: " + r.stderr);
+    assert.doesNotMatch(r.stderr, /DEVNULL-CREATED/, "the check created /dev/null");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
+    assert.match(shellLines(r.stderr)[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/);
   },
 );
 

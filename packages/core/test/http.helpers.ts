@@ -33,6 +33,7 @@ type O = {
   httpFrames?: boolean; // the runner's report; true unless a test says otherwise
   identityFields?: string[];
   flags?: Flags;
+  accessors?: unknown; // ADR 0039; unknown so a test can pass a malformed one
 };
 // A core with `verb-http-handler` switched on by default, an empty `httpVerbs` being the host's whole opt-in (N5).
 export function httpRig(o: O = {}) {
@@ -41,6 +42,7 @@ export function httpRig(o: O = {}) {
     runner,
     ...(o.httpVerbs === null ? {} : { httpVerbs: o.httpVerbs ?? {} }),
     ...(o.identityFields ? { identityFields: o.identityFields } : {}),
+    ...(o.accessors === undefined ? {} : { accessors: o.accessors }),
   });
   return Object.assign(r, { runner });
 }

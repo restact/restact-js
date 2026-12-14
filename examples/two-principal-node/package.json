@@ -12,6 +12,6 @@
   "dependencies": {
     "@restact/core": "workspace:*",
     "@restact/runner": "workspace:*",
-    "jose": "6.2.18"
+    "jose": "6.2.19"
   }
 }

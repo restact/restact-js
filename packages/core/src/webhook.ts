@@ -1,5 +1,5 @@
 // Webhook verification primitives (ADR 0032): scheme grammar, signed content, key decoding and the MAC compare.
-// Pure and WebCrypto-only so every runtime agrees; the registry is stackumi/restact registries/webhook-schemes.md.
+// Pure and WebCrypto-only so every runtime agrees; the registry is restact/restact registries/webhook-schemes.md.
 
 export type Scheme = "github" | "slack" | "standard-webhooks" | "stripe";
 export const SCHEMES: readonly Scheme[] = ["github", "slack", "standard-webhooks", "stripe"];

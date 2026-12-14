@@ -8,6 +8,10 @@ Code references are to main at a504c99.
 Amended 2026-12-04, for #404: the `asFree` branch runs the size checks and the ancestor guard before this quota, in the
 free path's order, instead of answering after the quota alone.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: an object a frame creates at a free path charges
+the principal the frame runs as, which is the verb's owner for a verb that runs as its owner, and stored bytes follow
+`$owner` (ADR 0038 section 9). The note that restact-js has no `runs-as-owner` holds only with the option off.
+
 ## Context
 
 A caller who may create objects or deploy verbs can create as many as the store holds. `maxObjectBytes` bounds one
@@ -320,7 +324,7 @@ The core README gains an "Owner quota" section after "Size and path limits":
 > The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent
 > writes for one owner can each pass the check, and the owner can end over a cap by up to the number of those writes
 > in flight. Exact caps need a store commit that checks and writes together
-> ([#264](https://github.com/stackumi/restact-js/issues/264)).
+> ([#264](https://github.com/restact/restact-js/issues/264)).
 >
 > Without authentication every caller is anonymous, and all of them share one owner's caps. The caps are not
 > advertised in discovery. Each store needs `usage` for the caps set on it, or `createCore` throws.
@@ -604,4 +608,4 @@ Two choices the ruling of 2026-11-28 left open:
   writer.
 - Secrets-mount values (ADR 0030): not counted, as ruling 11 does for policies. This is the default the change is built
   on, pending Nathan's ruling on #166
-  ([comment](https://github.com/stackumi/restact-js/issues/166#issuecomment-7297453368)).
+  ([comment](https://github.com/restact/restact-js/issues/166#issuecomment-7297453368)).

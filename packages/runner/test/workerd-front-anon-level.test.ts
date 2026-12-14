@@ -12,6 +12,7 @@ import {
   opts,
   SRC,
   TENANT,
+  withTree,
 } from "./workerd-front-helpers.ts";
 
 // The real clock advances during the probe, so this process is the advanced-clock case (local workerd, wrangler dev, Node).
@@ -35,13 +36,14 @@ test("anonymous calls carry L2 to the executor even under freshIsolatePerCall", 
   );
 });
 
-test("identified tenants are unchanged on an advancing clock: L2, or L1 under freshIsolatePerCall", async () => {
+// L1 retires the isolate, which ends a local workerd, so no tenant reaches L1 on an advancing clock (#483, #314).
+test("identified tenants stay at L2 on an advancing clock, with or without freshIsolatePerCall", async () => {
   const a = await levels({}, TENANT);
   assert.deepEqual(a.levels, ["L2"]);
   assert.deepEqual(a.slots, NAMES(TENANT, "L2", 2));
   const b = await levels({ freshIsolatePerCall: true }, TENANT);
-  assert.deepEqual(b.levels, ["L1"]);
-  assert.deepEqual(b.slots, NAMES(TENANT, "L1", 2));
+  assert.deepEqual(b.levels, ["L2"]);
+  assert.deepEqual(b.slots, NAMES(TENANT, "L2", 2));
 });
 
 test("the probe is read once per isolate: a second driver does not move the level", async () => {
@@ -51,12 +53,14 @@ test("the probe is read once per isolate: a second driver does not move the leve
   const d = mock.method(Date, "now", () => 1_700_000_000_000);
   try {
     const fake = fakeNamespace();
-    const driver = create({
-      executor: fake.ns,
-      RpcTarget: FakeRpcTarget,
-      uncontained: true,
-      budget: false,
-    });
+    const driver = withTree(
+      create({
+        executor: fake.ns,
+        RpcTarget: FakeRpcTarget,
+        uncontained: true,
+        budget: false,
+      }),
+    );
     assert.equal((await driver.invoke(SRC, IN, opts())).ok, true);
     const first = fake.ops("tryAdmit")[0];
     assert.ok(first, "no tryAdmit reached the namespace");

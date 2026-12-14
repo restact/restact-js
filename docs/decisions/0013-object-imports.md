@@ -19,7 +19,10 @@ Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
-engine has JSPI. See the amendment before Tests.
+engine has JSPI. See the amendment of 2026-11-29 (#15).
+
+Amended 2026-12-13 (accepted by Nathan): the Runtimes list of the amendment of 2026-11-29, where Bun 1.4 and later
+moves to the engines with JSPI. See the amendment before Tests.
 
 Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectAt` under the `full` grant while the `identity`
 option is configured.
@@ -43,7 +46,7 @@ restact-js does not implement `data-properties` (O l.757-833), so every property
 `final`, and governed by the object's policy alone (O l.823-825). There is no property `acl`, `inherit` or `shared`
 scope.
 
-Line numbers are to the drafts at stackumi/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
+Line numbers are to the drafts at restact/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
 `H l.` for the HTTP Verbs draft. A verb, an object value and a request are untrusted. Host code, the stores among it,
 is trusted.
 
@@ -342,7 +345,7 @@ Nathan, 2026-11-14:
 
 - Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
 - Q2. HTTP verbs read and never write in this increment. Replaced by the amendment of 2026-11-19, and for other paths by that of 2026-11-23.
-- Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
+- Q3. The size disclosure of the threat model is accepted, and the question goes to restact/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
 
@@ -448,6 +451,23 @@ rejection answered as section 5 says, and a store that never settles answered `5
 Where the changes land: `packages/runner` (`createRunner`, per ADR 0003's amendment). No core source changes, since
 `hostGrants` already reads `asyncImports`. The root README's object line and the core README's object import section
 gain the JSPI rows with that pull request.
+
+## Amendment, 2026-12-13
+
+Accepted by Nathan 2026-12-13. It corrects the Runtimes list of the amendment of 2026-11-29 (#15), which placed Bun on
+JavaScriptCore among the engines without JSPI. Bun 1.4 has `WebAssembly.Suspending` and `WebAssembly.promising`, and
+the Bun smoke pins `asyncImports: true` (`packages/runner/test/smoke/expect.ts`). Runtimes, in place of that
+amendment's two in-process lines:
+
+- In process where the engine has JSPI: every supplied function on any store, such as the SQL store on Node and Deno,
+  and D1 and Workers KV on workerd. Expected: Node 24 and later, Deno, Bun 1.4 and later, and workerd (the
+  `jspi-workerd` test of #314 W2 runs the JSPI build there). The smokes pin which runtimes report
+  `asyncImports: true`; this list is not assumed.
+- In process without JSPI, or with `asyncImports: false`: every supplied function on a `sync` store and `path` alone
+  on any other, as before. Expected: Node 22, which lacks `WebAssembly.Suspending` even behind
+  `--experimental-wasm-jspi` (`jspi-run.test.ts`).
+
+Nothing else in that amendment changes, and no code changes with this one.
 
 ## Tests
 

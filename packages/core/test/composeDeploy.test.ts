@@ -119,7 +119,7 @@ describe("calls: declared edges are recorded at deploy", () => {
     ]);
   });
 
-  it("accepts 256 entries and refuses 257 (stackumi/restact#87)", async () => {
+  it("accepts 256 entries and refuses 257 (restact/restact#87)", async () => {
     const mk = (n: number) => calls(...Array.from({ length: n }, (_, i) => `p${i}:v`));
     const ok = composeRig();
     assert.equal((await dep(ok, "r:v", mk(256))).status, 201);

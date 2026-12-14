@@ -9,7 +9,12 @@ section 6 amended by Nathan, 2026-12-04, issue #247. The stack limit and the `pr
 Nathan, 2026-12-04, issue #247 (sections 2 and 6). The bubblewrap preset's status stream (`--json-status-fd`), its
 tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #247 (sections 7 and 8, and the
 Proposals). The `/dev/null` check, first in both modes, found by the first run of the reach tests under bubblewrap
-(2026-12-04, issue #247; sections 2 and 4).
+(2026-12-04, issue #247; sections 2 and 4). The limit shell reads `overflowuid` with `cat`, amended 2026-12-13 for
+issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so
+`read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`). The reach test's
+`unshare` case has its own gate, `RESTACT_UNSHARE=1`, which CI does not set, ruled by Nathan, 2026-12-13, issue #247 (the
+Proposals). The `/dev/null` check also refuses a `/dev/null` that is not a character device or is a link, amended
+2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4).
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -43,8 +48,10 @@ that preset. The examples print it at boot (ruling 20).
 One child runs one job, with no reuse option (ruling 1). `size` warm spares that have never run a guest wait; at most
 `size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
 and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher (dash or bash where the reach test
-runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root, and then opens
-`/dev/null` to write, in every mode, before any other use of it. Where the reach test runs, the shell also requires its
+runs), runs `cd /` first, since after a `chroot` the working directory can lie outside the root, and then requires
+`/dev/null` to be a character device, not a symbolic link, and opens it to write, in every mode, before any other use
+of it. The open creates a regular file where `/dev` is writable and follows a link, and Node reads `/dev/null` as its
+OpenSSL configuration. Where the reach test runs, the shell also requires its
 own write-access test of the path to agree; where the reach test is skipped, the open alone decides, since a
 write-access test there could refuse a host whose container runtime denies the access system call, and it guards
 nothing in that mode. If the check fails, the shell ends at once with the one refusal `dev-null-write`, which no opt-out
@@ -125,8 +132,8 @@ The limit shell makes every attempt, in every child, just before it becomes Node
 namespaces and mounts, and without Node's permission flags, which hide reach. With no wrapper the child's JavaScript got
 `ERR_ACCESS_DENIED` for the host's `environ` and for a package file, and the shell opened both (measured). JavaScript
 reports its own state alone: versions, descriptors, limits, environment. The first attempt is a check, in both modes:
-`/dev/null` has to open to write, and where the reach test runs the shell's write-access test of it has to agree
-(`dev-null-write`, no opt-out). The attempts keep four rules:
+`/dev/null` has to be a character device, not a symbolic link, and has to open to write, and where the reach test runs
+the shell's write-access test of it has to agree (`dev-null-write`, no opt-out). The attempts keep four rules:
 
 1. Controls have to succeed, among them signal 0 to itself and reading `mountinfo` and each package file, so a blocked
    call or a wrong `/proc` or path fails the start.
@@ -160,7 +167,7 @@ read-only mount writable. dash built with `HAVE_FACCESSAT` and bash's `sh_eacces
 Not shown: the network, loopback services included; sibling children; survivors; a cgroup file system the child can
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
 package (measured); the host's other files, processes, sockets and credentials, its `/proc` mounted elsewhere included;
-what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `readlink`, the loader, shared
+what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `cat`, `readlink`, the loader, shared
 libraries and what those read; another name of a tested path under another device number (an overlay's layers, FUSE, a
 network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
 
@@ -363,10 +370,10 @@ name Node and the package inside it, by default the host's real paths, absolute,
 `..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
 
 It passes descriptors 0 to 2 byte for byte, provides `/bin/sh` (dash or bash where the reach test runs), `/usr/bin/env`,
-`readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything inside gone
-within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command inside has
-ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and `end`), and say
-that it needs `trustedLauncher`.
+`cat`, `readlink`, a `/proc` of its own, Node and the host's version of the package, read-only, and has everything
+inside gone within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawned process exits only once the command
+inside has ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and
+`end`), and say that it needs `trustedLauncher`.
 
 ### 8. The end
 
@@ -501,7 +508,7 @@ its limit free. The stack limit's figures are from 2026-12-04, a GitHub-hosted r
 the same machine at 8 MiB: five thread stacks at 16 MiB count 40 MiB more than at 8 MiB (computed from libuv's and
 Node's sources), and 37 to 40 MiB more were measured on Node 24 and 35 to 42 on Node 22.
 
-The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/stackumi/restact-js/issues/506).
+The contained start of slice 6b was run on 2026-12-04 on the development machine: bubblewrap 0.13.1, Node 22.23.4. Tests 6b.C03 to 6b.C08 pass. The status stream reaches the outer as a socket pair. Task limits of 4 and 6 give no hello within the window, and limits of 8 to 11 are ready (https://github.com/restact/restact-js/issues/506).
 
 ## What slice 8 checks
 
@@ -539,7 +546,9 @@ implementation.
    6b the bubblewrap preset; 6c the uid preset and the helper; 6d an operator's launcher, `end` and `trustedLauncher`.
 7. The process driver over slices 2, 5 and 6: one job, versions, end, loss, attribution, the suite; measure the 128 MiB,
    a 2 MiB compile, and time to ready and CPU for each kind of job (JS run, wasm run, compile), the `gen/` hash check
-   included, and choose between spares per kind and lazy module compiles.
+   included, and choose between spares per kind and lazy module compiles. It takes `tree` on its four calls and
+   `maxRunningPerKey` on `createProcessPool` and passes both to the shared scheduler (ADR 0023, Amendment 2026-12-04);
+   a wrong-typed `maxRunningPerKey` is a `TypeError` and an out-of-range one a `RangeError`.
 8. The presets' own tests and the deployment docs (`docs/process-executor.md`, linked from the runner README,
    `SECURITY.md` and the catalogue): the container and uid recipes, a testing section, and where each preset starts,
    each cell "by reading" until CI measures it. Its gating set fails, not skips, without bubblewrap: each preset's
@@ -635,3 +644,5 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | the uid range and the helper's details (ruling 15)           | sections 7, 8    |
 | `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
+| `RESTACT_UNSHARE`: name                                      | slice 6b         |
+| the `/dev/null` type check (issue #509)                      | sections 2, 4    |

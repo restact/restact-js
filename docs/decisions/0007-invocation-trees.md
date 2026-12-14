@@ -3,6 +3,10 @@
 Status: Accepted, 2026-11-10. Amended 2026-11-30, for #315: a tree-wide log budget (Tree log budget, under Decision); the
 amendment is Accepted, approved by Christopher Byrd, 2026-12-02.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, a frame may run as its
+verb's owner. The consequence that a child runs as the tree's principal and that restact-js offers no `runs-as-owner`
+holds only with the option off.
+
 ## Context
 
 The core runs verbs for HTTP callers and for host code, such as a Medusa workflow calling a verb (#6). A verb
@@ -153,7 +157,7 @@ it. A verb gains nothing beyond the caller's authority.
 
 - One tree gives the same result on both drivers; the tests for #32 run each case on both.
 - In process, a tree can overrun its deadline by one native builtin call per running frame (ADR 0003).
-  Composition rule 3 (§composition at stackumi/restact be1b753) allows that per-invocation cap only where the deadline
+  Composition rule 3 (§composition at restact/restact be1b753) allows that per-invocation cap only where the deadline
   terminates a running invocation (Open, above).
 - A server-attested code a verb returns without having been handed it reads as `invalid-input` on restact-js
   and restactd alike; one raised elsewhere in its tree, or handed with another message, keeps its code on

@@ -6,10 +6,10 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/stackumi/restact-js.git",
+    "url": "git+https://github.com/restact/restact-js.git",
     "directory": "packages/express"
   },
-  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/express#readme",
+  "homepage": "https://github.com/restact/restact-js/tree/main/packages/express#readme",
   "keywords": [
     "restact",
     "rest",

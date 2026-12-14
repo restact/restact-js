@@ -1,4 +1,4 @@
-// The hosted test front of the one-time run (#318, decisions sections 1, 3 and 7). Every route is a fixed plan step: no request
+// The hosted test front of the one-time run (#318). Every route is a fixed plan step: no request
 // field becomes source, input, a deadline, a slot or a key. Dependencies are injected so this file imports no platform module.
 import { MEASURE_NAMES, type MeasureCtx, type MeasureName, measures } from "./measure.ts";
 import { COMPOSE_NAMES, CORE_NAMES, PROBE_NAMES } from "./plan.ts";
@@ -76,11 +76,26 @@ async function hmacHex(key: string, msg: string): Promise<string> {
 
 class ClockAdvanced extends Error {}
 
+// A namespace whose admit answers pass through `wrap`; every other call goes straight to the real one.
+function wrapAnswers(ns: unknown, wrap: (answer: unknown) => unknown): unknown {
+  const space = ns as { idFromName: Fn; get: Fn };
+  return {
+    idFromName: (name: string) => space.idFromName(name),
+    get: (id: unknown) => {
+      const stub = space.get(id) as { tryAdmit: Fn; admit: Fn; cancelAdmit: Fn };
+      return {
+        tryAdmit: async (arg: unknown) => wrap(await stub.tryAdmit(arg)),
+        admit: async (arg: unknown) => wrap(await stub.admit(arg)),
+        cancelAdmit: (ticket: unknown) => stub.cancelAdmit(ticket),
+      };
+    },
+  };
+}
+
 // A granted session's run waits for the gate, then goes on; the other calls pass at once. The executor refuses any env but
 // LOADER, so the gate sits here, one hop before the loader.
 function gatedNamespace(ns: unknown, gate: Promise<void>): unknown {
-  const space = ns as { idFromName: Fn; get: Fn };
-  const wrap = (r: unknown) => {
+  return wrapAnswers(ns, (r) => {
     const a = r as { status?: unknown; session?: unknown };
     if (a?.status !== "admitted" || a.session === undefined) return r;
     const s = a.session as { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]?: Fn };
@@ -96,18 +111,15 @@ function gatedNamespace(ns: unknown, gate: Promise<void>): unknown {
         [Symbol.dispose]: () => s[Symbol.dispose]?.(),
       },
     };
-  };
-  return {
-    idFromName: (name: string) => space.idFromName(name),
-    get: (id: unknown) => {
-      const stub = space.get(id) as { tryAdmit: Fn; admit: Fn; cancelAdmit: Fn };
-      return {
-        tryAdmit: async (arg: unknown) => wrap(await stub.tryAdmit(arg)),
-        admit: async (arg: unknown) => wrap(await stub.admit(arg)),
-        cancelAdmit: (ticket: unknown) => stub.cancelAdmit(ticket),
-      };
-    },
-  };
+  });
+}
+
+// Tells the caller when a root call took its slot, so a measurement need not guess how long admission takes.
+function watchedNamespace(ns: unknown, onAdmit: () => void): unknown {
+  return wrapAnswers(ns, (r) => {
+    if ((r as { status?: unknown } | null)?.status === "admitted") onAdmit();
+    return r;
+  });
 }
 
 // The suite and the core see preempts true only because the front checked the clock itself; invoke and the wasm invoke get a
@@ -194,7 +206,6 @@ export function createFrontApp(deps: FrontDeps) {
     const token = () => `w8-${++n}`;
     let advanced: { reason: string | null } | undefined;
     let built = 0;
-    const live: DriverLike[] = [];
     // Built synchronously in the handler, so the probe reads the frozen clock the platform gives a handler without I/O.
     const build = (tenantKey: string, executor: unknown, slots = SLOTS): DriverLike => {
       const d = deps.createDriver({
@@ -217,19 +228,26 @@ export function createFrontApp(deps: FrontDeps) {
         void Promise.resolve(d.close()).catch(() => {});
         throw new ClockAdvanced(ADVANCED_MESSAGE);
       }
-      const w = wrapDriver(d, token);
-      live.push(w);
-      return w;
+      return wrapDriver(d, token);
     };
+    // Set on every answer from a route that built a driver, so a clock that moved during any measurement is seen.
+    const clockHeader = (): string | undefined =>
+      built === 0 ? undefined : advanced === undefined ? "frozen" : "advanced";
 
     const started = performance.now();
     if (kind === "measure" || kind === "probe") {
       const ms = () => Math.round(performance.now() - started);
-      const answer = (status: string, message: string, data: unknown) =>
-        new Response(JSON.stringify({ id: route, status, message, ms: ms(), data }), {
+      const answer = (status: string, message: string, data: unknown) => {
+        const clock = clockHeader();
+        return new Response(JSON.stringify({ id: route, status, message, ms: ms(), data }), {
           status: 200,
-          headers: { "content-type": "application/json", "cache-control": "no-store" },
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            ...(clock === undefined ? {} : { "x-w8-clock": clock }),
+          },
         });
+      };
       // A thrown message can carry a binding's text, so a failure answers a fixed line and no data.
       try {
         if (kind === "probe") {
@@ -245,15 +263,23 @@ export function createFrontApp(deps: FrontDeps) {
           );
         }
         const data = await measures[id as MeasureName]({
-          build: (slots) =>
-            build(key, env.EXECUTOR, slots) as unknown as ReturnType<MeasureCtx["build"]>,
+          build: (slots, onAdmit) =>
+            build(
+              key,
+              onAdmit === undefined ? env.EXECUTOR : watchedNamespace(env.EXECUTOR, onAdmit),
+              slots,
+            ) as unknown as ReturnType<MeasureCtx["build"]>,
           token,
           budget: env.BUDGET,
           component: deps.component,
         });
         return answer("recorded", "recorded", data);
       } catch {
-        return answer(id === "g5" ? "fail" : "failed", "the " + kind + " did not run", null);
+        return answer(
+          id === "g5" ? "fail" : "failed",
+          advanced === undefined ? "the " + kind + " did not run" : ADVANCED_MESSAGE,
+          null,
+        );
       }
     }
     let verdict: { id: string; status: string; message: string; ms: number } | undefined;

@@ -47,12 +47,19 @@ export function untilFor(runDate: string): string {
   return new Date(Date.UTC(y, mo - 1, d + 2)).toISOString().replace(".000Z", "Z");
 }
 
-// The fallback for a wrangler that refuses "exports": the same classes declared by migration.
+// The fallback for a wrangler that refuses "exports": the same classes declared by migration. A config that no longer has
+// exports is left as it is, so a second rewrite cannot empty the class list.
 export function withMigrations(config: Config): Config {
+  if (!("exports" in config)) return config;
   const { exports, ...rest } = config;
   const classes = Object.keys((exports ?? {}) as Json);
   return { ...rest, migrations: [{ tag: "v1", new_sqlite_classes: classes }] };
 }
+
+const frontVars = (runDate: string) => ({
+  W8_RUN: "run of " + runDate,
+  W8_UNTIL: untilFor(runDate),
+});
 
 // JSONC: comments and trailing commas, outside strings.
 function parseJsonc(text: string): Json {
@@ -121,7 +128,7 @@ export async function buildScratch(o: {
   copyFileSync(source, join(out, COMPONENT));
   for (const n of NAMES) {
     const c = parseJsonc(readFileSync(join(KIT, "wrangler." + n + ".jsonc"), "utf8"));
-    if (n === "front") c.vars = { W8_RUN: "run of " + o.runDate, W8_UNTIL: until };
+    if (n === "front") c.vars = frontVars(o.runDate);
     writeFileSync(join(out, "wrangler." + n + ".jsonc"), JSON.stringify(c, null, 2) + "\n");
     writeFileSync(join(out, MAINS[n]), mainFor(n));
   }
@@ -140,6 +147,24 @@ export async function buildScratch(o: {
   };
   writeFileSync(join(out, "build-record.json"), JSON.stringify(record, null, 2) + "\n");
   return record;
+}
+
+// Sets the run date and expiry in an already built scratch. The expiry follows the day the run starts, so the burst a day
+// later is still inside it; a scratch built the day before would otherwise expire first.
+export function stampRun(out: string, runDate: string): { runDate: string; until: string } {
+  const vars = frontVars(runDate);
+  const frontPath = join(out, "wrangler.front.jsonc");
+  const front = parseJsonc(readFileSync(frontPath, "utf8"));
+  writeFileSync(frontPath, JSON.stringify({ ...front, vars }, null, 2) + "\n");
+  const recordPath = join(out, "build-record.json");
+  if (existsSync(recordPath)) {
+    const record = JSON.parse(readFileSync(recordPath, "utf8")) as Json;
+    writeFileSync(
+      recordPath,
+      JSON.stringify({ ...record, runDate, until: vars.W8_UNTIL }, null, 2) + "\n",
+    );
+  }
+  return { runDate, until: vars.W8_UNTIL };
 }
 
 const run = promisify(execFile);
@@ -182,11 +207,14 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     console.error("build: --out <scratch directory> is required");
     process.exit(2);
   }
+  const runDate = flag(argv, "--run-date") ?? new Date().toISOString().slice(0, 10);
   if (argv.includes("--migrations")) {
     toMigrations(out);
     console.log("build: configs rewritten to migrations");
+  } else if (argv.includes("--stamp")) {
+    const s = stampRun(out, runDate);
+    console.log("build: run date " + s.runDate + ", W8_UNTIL " + s.until);
   } else {
-    const runDate = flag(argv, "--run-date") ?? new Date().toISOString().slice(0, 10);
     const record = await buildScratch({
       out,
       runDate,

@@ -557,7 +557,7 @@ test("results.md, results.json and stdout carry neither the secret, the front UR
     if (c.path === "check/c-one") return reply("fail", { message: leak });
     // A measurement's whole answer is kept, so its text is scrubbed like the rest.
     if (c.path === "measure/m2") return reply("recorded", { clock: null, message: leak });
-    if (c.path === "check/c-two")
+    if (c.path === "check/c-two" && c.attempt === "1")
       throw new TypeError(
         "fetch failed: connect ECONNREFUSED " + HOST + " " + URL_BASE + " " + SECRET,
       );

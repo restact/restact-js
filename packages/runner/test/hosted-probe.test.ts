@@ -25,9 +25,10 @@
 //       // in deps.storage is raised before the call, and a call while it is already HEAVY_LIMIT rejects with a message that
 //       // matches /heavy|limit/i, touching no loader.
 //     Probe.g5(): Promise<{ ok: boolean; runs: { id: string; pings: number[]; marked: boolean; restarted: boolean }[]; error?: string }>
-//       // runs 3 times, on w8p:gc:1, :2, :3, each: get, ping, get, ping, retire, then get (with a getCode that sets a mark)
-//       // until the mark is set or 2000 ms of deps.now() pass (sleeping 25 ms between gets), then ping. pings has the 3
-//       // answers (a run that never saw the mark has the first 2 only). restarted: the last ping is 1. ok: all 3 runs are
+//       // runs 3 times, on w8p:gc:1, :2, :3, each: get, ping, get, ping, retire, then get (with a getCode that sets a mark) and
+//       // a light call on the stub raced with the mark, as the retire hook does (the platform may run getCode in get() or at
+//       // the first call), until the mark is set, 2000 ms of deps.now() pass or 100 tries are spent (sleeping 25 ms between
+//       // tries), then ping. pings has the 3 answers (a run that never saw the mark has the first 2 only). restarted: the last ping is 1. ok: all 3 runs are
 //       // marked and restarted. Never rejects: a loader failure is { ok: false, error: <string> }.
 //     Probe.m3(): Promise<{ spins: Item[]; memory: Item; error?: string }>
 //       // spins: spin(3000) on w8p:cpu:1 then w8p:cpu:2; memory: alloc(2 ** 30) on w8p:mem. Item = { id, ended: boolean,
@@ -65,8 +66,8 @@
 //        rejection is expected and ignored), the first lease again, give({ v: 1, day, ms: 1000 }); every lease has figureMs
 //        3_600_000 and v 1. give runs even when abort rejects. data = { leftBefore, leftAfter, survived } with survived
 //        true when leftAfter === leftBefore - 1000.
-//   m6a: driver on slots { anonymous: 1 }; starts one invoke of a fixed hung verb, does not await it, answers, and does not
-//        close the driver. m6b: a new driver on the same key and slots; one invoke with deadlineMs of at most 10000, then
+//   m6a: driver on slots { anonymous: 1 }; starts one invoke of a fixed hung verb, does not await it, waits until the
+//        executor admits that call (or 1500 ms pass), answers data = { started, admitted }, and does not close the driver. m6b: a new driver on the same key and slots; one invoke with deadlineMs of at most 10000, then
 //        close. data = { disposed: boolean, code: string | null }: disposed is true when that invoke came back ok (the
 //        slot was free, so a's session was disposed at its request end) and false otherwise, code being the error code.
 //   m7:  driver; exactly one invoke whose options carry onLog and imports.compose.invoke. data = { order: string[] } where
@@ -74,7 +75,8 @@
 //   m8:  no driver. data = { global: { advanced: boolean; spanMs: number }, handler: { advanced: boolean; spanMs: number } }
 //        from the same loop run at module load and in the handler; it reads Date.now() and performance.now() directly,
 //        not deps.now.
-//   m9:  driver; one compile, then wasm invoke with options.fuel 100000000 and then 300000000. data.fuelPerSecond is
+//   m9:  driver; one compile, then wasm invoke of the looping input (first byte 1) with options.fuel 100000000 and then
+//        300000000. data.fuelPerSecond is
 //        (3e8 - 1e8) divided by the wall seconds between the two invokes' durations (second minus first).
 import assert from "node:assert/strict";
 import { timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";

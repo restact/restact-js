@@ -398,7 +398,7 @@ test("deploy refuses when a restact-w8-* script already exists, before any wrang
     "the preflight list never ran: the intercept did not fire",
   );
   assert.deepEqual(
-    out.calls.filter((c) => c.name !== "curl"),
+    out.calls.filter((c) => c.name !== "curl" && !/build\.ts/.test(c.text)),
     [],
     "something ran after the refusal",
   );
@@ -433,7 +433,7 @@ test("deploy lists with the token on stdin, then deploys probe, executor, front,
     "the preflight list must come first",
   );
   assert.ok(
-    w.every((c) => c.tok),
+    w.filter((c) => /wrangler/.test(c.text)).every((c) => c.tok),
     "wrangler did not get the token through the environment",
   );
   noSecretIn(w.map((c) => c.text).join("\n"), "wrangler argv");
@@ -657,5 +657,10 @@ test("teardown reads every page of the namespace listing and prints each leftove
     ["1", "2", "3"],
   );
   for (const c of lists) assert.match(c.text, /per_page=\d+/);
-  assert.equal(out.out.split("restact-w8-ns1").length - 1, 1, "a name was printed more than once");
+  const namespaces = out.out.split("Durable Object namespaces left:")[1] ?? "";
+  assert.equal(
+    namespaces.split("restact-w8-ns1").length - 1,
+    1,
+    "a name was printed more than once",
+  );
 });

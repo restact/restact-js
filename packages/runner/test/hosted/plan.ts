@@ -1,4 +1,4 @@
-// The fixed request plan of the hosted run (decisions section 3): one request per check, then the composition routes, then the
+// The fixed request plan of the hosted run: one request per check, then the composition routes, then the
 // core route. Nothing here comes from a request. No cloudflare: and no node: import.
 
 export const COMPOSE_NAMES = ["depth8", "two", "parent-lost", "depth8-busy"] as const;

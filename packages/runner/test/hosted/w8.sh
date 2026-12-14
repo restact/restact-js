@@ -50,15 +50,58 @@ w8_names() {
   grep -o 'restact-w8-[A-Za-z0-9_-]*' | sort -u || true
 }
 
+# The env file is sourced, so first refuse anything bash would run or complain about by echoing it: a hand edit can leave a
+# stray parenthesis, quote or space after a token. Only line numbers are shown, never a value.
+check_env_file() {
+  local file=$1 bad
+  [[ -f $file ]] || {
+    echo "w8.sh: $file is missing" >&2
+    return 1
+  }
+  bad=$(awk -v ok='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_+/=.:@-]*$' '$0 !~ /^[[:space:]]*(#.*)?$/ && $0 !~ ok { printf "%s ", NR }' "$file")
+  [[ -z $bad ]] || {
+    echo "w8.sh: $file: line(s) ${bad% } are not plain NAME=VALUE" >&2
+    return 1
+  }
+}
+
+# Every restact-w8-* name in a listing, each once. A paged listing is followed to its last page; a failed call fails the listing.
+list_names() {
+  local path=$1 paged=$2 page=1 pages body names=""
+  while :; do
+    if [[ $paged == paged ]]; then
+      body=$(api "$path?page=$page&per_page=100") || return 1
+    else
+      body=$(api "$path") || return 1
+    fi
+    names+=$(w8_names <<<"$body")$'\n'
+    [[ $paged == paged ]] || break
+    pages=$(grep -o '"total_pages":[0-9]*' <<<"$body" | head -n 1 | cut -d: -f2 || true)
+    # The page count caps the loop even if the API keeps reporting more.
+    ((${pages:-1} > page && page < 50)) || break
+    page=$((page + 1))
+  done
+  sort -u <<<"$names" | sed '/^$/d'
+}
+
 random_key() {
   head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'
 }
 
+# The day the run starts, UTC: W8_RUN_DATE when set. W8_UNTIL follows it.
+run_date() {
+  if [[ -n ${W8_RUN_DATE:-} ]]; then
+    echo "$W8_RUN_DATE"
+  else
+    date -u +%F
+  fi
+}
+
 phase_build() {
   need_scratch
-  local run_date=${W8_RUN_DATE:-}
-  [[ -n $run_date ]] || run_date=$(date -u +%F)
-  clean guard 900 node "$here/build.ts" --out "$scratch" --run-date "$run_date"
+  local day
+  day=$(run_date)
+  clean guard 900 node "$here/build.ts" --out "$scratch" --run-date "$day"
 }
 
 phase_dry_run() {
@@ -91,7 +134,12 @@ phase_secrets_gen() {
 
 phase_deploy() {
   need_scratch
+  check_env_file "$config_dir/restact-w8.env" || exit 1
   export WRANGLER_LOG_PATH=$scratch/wrangler-logs
+  # The expiry follows the day of the deploy, not of the build, so the burst a day later is inside it.
+  local day
+  day=$(run_date)
+  clean guard 120 node "$here/build.ts" --out "$scratch" --stamp --run-date "$day"
   # For a wrangler that refuses "exports": W8_MIGRATIONS=1 rewrites the three configs before anything is deployed.
   if [[ ${W8_MIGRATIONS:-} == 1 ]]; then
     clean guard 120 node "$here/build.ts" --out "$scratch" --migrations
@@ -132,12 +180,15 @@ phase_run() {
   need_scratch
   local out=${W8_OUT:-$scratch/results}
   mkdir -p "$out"
-  clean guard 7200 node "$here/run.ts" --phase "$1" --out "$out" --env-file "$run_file"
+  # 120 requests at 180 s each and a 70 s pause before each of at most 60 retries: 25,800 s. The results are written after every
+  # attempt, so even the cap costs nothing already finished.
+  clean guard 26000 node "$here/run.ts" --phase "$1" --out "$out" --env-file "$run_file"
 }
 
 phase_teardown() {
   need_scratch
   export WRANGLER_LOG_PATH=$scratch/wrangler-logs
+  check_env_file "$config_dir/restact-w8.env" || exit 1
   (
     set -a
     # shellcheck source=/dev/null
@@ -149,9 +200,9 @@ phase_teardown() {
       guard 300 "$scratch/node_modules/.bin/wrangler" delete --config "wrangler.$n.jsonc" --force || failed=1
     done
     echo "scripts left:"
-    api workers/scripts | w8_names
+    list_names workers/scripts plain || failed=1
     echo "Durable Object namespaces left:"
-    api workers/durable_objects/namespaces | w8_names
+    list_names workers/durable_objects/namespaces paged || failed=1
     exit "$failed"
   )
 }

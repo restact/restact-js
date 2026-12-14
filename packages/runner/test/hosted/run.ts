@@ -1,6 +1,6 @@
 // The local runner of the one-time hosted run: it sends the fixed plan to the gated front, one request at a time, and writes
 // what came back. It holds the gate token and the front's URL, so nothing it prints or writes may carry either.
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { contractChecks } from "../../src/contract/index.ts";
@@ -20,9 +20,9 @@ type Rec = {
 };
 type Step = { method: "POST"; path: string };
 
-const MAX_REQUESTS = 120;
-const REQUEST_MS = 180_000;
-const RETRY_WAIT_MS = 70_000;
+export const MAX_REQUESTS = 120;
+export const REQUEST_MS = 180_000;
+export const RETRY_WAIT_MS = 70_000;
 const MEASURES = [
   "measure/m2",
   "probe/m3",
@@ -131,6 +131,7 @@ export async function runPlan(o: {
       transportRow++;
       const message = scrub(a.message).slice(0, 300);
       records.push({ route, attempt, outcome: "transport-error", message });
+      flush();
       say(route + " attempt " + attempt + ": transport error: " + message);
       if (transportRow >= 2) stopped = "two transport errors in a row";
       return "transport";
@@ -140,6 +141,7 @@ export async function runPlan(o: {
       refused = true;
       stopped = "gate refused";
       records.push({ route, attempt, outcome: "refused", message: "the front answered 404" });
+      flush();
       say("gate refused: the front answered 404 to " + route + "; nothing more is sent");
       return "bad";
     }
@@ -163,12 +165,99 @@ export async function runPlan(o: {
     if (ok200) rec.clock = a.clock;
     if (!gated) rec.detail = scrub(a.text).slice(0, 8000);
     records.push(rec);
+    flush();
     say(route + " attempt " + attempt + ": " + rec.outcome + (status ? " (" + status + ")" : ""));
     return rec.outcome === "pass" || rec.outcome === "recorded" ? "ok" : "bad";
   }
 
   const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+  // A gate holds when every one of its items passed on attempt 1; one that never ran leaves it unknown.
+  const first = (route: string) => records.find((r) => r.route === route && r.attempt === 1);
+  const planned = (g: GateName) => plan.map(routeOf).filter((r) => gateOf(r) === g);
+  const judge = (routes: string[], good: (r: Rec) => boolean, bad: (r: Rec) => boolean) => {
+    const seen = routes
+      .map(first)
+      .filter((r): r is Rec => r !== undefined && r.outcome !== "refused");
+    if (seen.some(bad)) return "fail" as const;
+    return seen.length === routes.length && routes.length > 0 && seen.every(good)
+      ? ("pass" as const)
+      : ("unknown" as const);
+  };
+  const passes = (r: Rec) => r.outcome === "pass";
+  // G4 covers every answer that carries the header: the suite, composition and core routes must, and a measurement route
+  // that built a driver does.
+  const g4routes = () => [
+    ...planned("G1"),
+    ...planned("G2"),
+    ...planned("G3"),
+    ...plan
+      .map(routeOf)
+      .filter((r) => gateOf(r) === undefined && typeof first(r)?.clock === "string"),
+  ];
+  const judgeAll = (): Record<GateName, GateState> => {
+    const gate: Record<GateName, GateState> = {
+      G1: judge(planned("G1"), passes, (r) => r.outcome !== "pass"),
+      G2: judge(planned("G2"), passes, (r) => r.outcome !== "pass"),
+      G3: judge(planned("G3"), passes, (r) => r.outcome !== "pass"),
+      // An answer without the frozen header cannot be verified, so it fails the gate.
+      G4: judge(
+        g4routes(),
+        (r) => r.clock === "frozen",
+        (r) => r.clock !== undefined && r.clock !== "frozen",
+      ),
+      G5: judge(planned("G5"), passes, (r) => r.outcome !== "pass"),
+    };
+    if (o.phase === "burst") for (const k of Object.keys(gate) as GateName[]) gate[k] = "unknown";
+    return gate;
+  };
+
+  mkdirSync(o.outDir, { recursive: true });
+  const stem = o.phase === "burst" ? "burst" : "results";
+  // Written after every attempt, through a temporary file and a rename, so an interrupted run keeps what it finished.
+  const put = (name: string, text: string) => {
+    const path = join(o.outDir, name);
+    writeFileSync(path + ".tmp", text);
+    renameSync(path + ".tmp", path);
+  };
+  const flush = () => {
+    const gate = judgeAll();
+    const json =
+      o.phase === "burst"
+        ? { phase: o.phase, requests, records }
+        : { phase: o.phase, requests, gate, records };
+    put(stem + ".json", JSON.stringify(json, null, 2) + "\n");
+    const md = [
+      "# Hosted run: " + o.phase,
+      "",
+      "Requests sent: " + requests,
+      ...(stopped ? ["Stopped: " + stopped] : []),
+      ...(o.phase === "run"
+        ? ["", "## Gate", "", ...Object.entries(gate).map(([k, v]) => "- " + k + ": " + v)]
+        : []),
+      "",
+      "## Records",
+      "",
+      ...records.map(
+        (r) =>
+          "- " +
+          r.route +
+          " attempt " +
+          r.attempt +
+          ": " +
+          r.outcome +
+          (r.message ? " - " + r.message : ""),
+      ),
+      ...records.flatMap((r) =>
+        r.detail
+          ? ["", "### " + r.route + " attempt " + r.attempt, "", "```json", r.detail, "```"]
+          : [],
+      ),
+      "",
+    ].join("\n");
+    put(stem + ".md", scrub(md));
+    return gate;
+  };
   for (const step of plan) {
     if (stopped !== undefined) break;
     if (requests >= MAX_REQUESTS) {
@@ -190,34 +279,7 @@ export async function runPlan(o: {
     }
   }
 
-  // A gate holds when every one of its items passed on attempt 1; one that never ran leaves it unknown.
-  const first = (route: string) => records.find((r) => r.route === route && r.attempt === 1);
-  const planned = (g: GateName) => plan.map(routeOf).filter((r) => gateOf(r) === g);
-  const judge = (routes: string[], good: (r: Rec) => boolean, bad: (r: Rec) => boolean) => {
-    const seen = routes
-      .map(first)
-      .filter((r): r is Rec => r !== undefined && r.outcome !== "refused");
-    if (seen.some(bad)) return "fail" as const;
-    return seen.length === routes.length && routes.length > 0 && seen.every(good)
-      ? ("pass" as const)
-      : ("unknown" as const);
-  };
-  const passes = (r: Rec) => r.outcome === "pass";
-  const g4routes = [...planned("G1"), ...planned("G2"), ...planned("G3")];
-  const gate: Record<GateName, GateState> = {
-    G1: judge(planned("G1"), passes, (r) => r.outcome !== "pass"),
-    G2: judge(planned("G2"), passes, (r) => r.outcome !== "pass"),
-    G3: judge(planned("G3"), passes, (r) => r.outcome !== "pass"),
-    // An answer without the frozen header cannot be verified, so it fails the gate.
-    G4: judge(
-      g4routes,
-      (r) => r.clock === "frozen",
-      (r) => r.clock !== undefined && r.clock !== "frozen",
-    ),
-    G5: judge(planned("G5"), passes, (r) => r.outcome !== "pass"),
-  };
-  if (o.phase === "burst") for (const k of Object.keys(gate) as GateName[]) gate[k] = "unknown";
-
+  const gate = flush();
   const exitCode =
     o.phase === "burst"
       ? records.some((r) => r.clock !== undefined)
@@ -226,43 +288,6 @@ export async function runPlan(o: {
       : stopped === undefined && Object.values(gate).every((v) => v === "pass")
         ? 0
         : 1;
-
-  mkdirSync(o.outDir, { recursive: true });
-  const stem = o.phase === "burst" ? "burst" : "results";
-  const json =
-    o.phase === "burst"
-      ? { phase: o.phase, requests, records }
-      : { phase: o.phase, requests, gate, records };
-  writeFileSync(join(o.outDir, stem + ".json"), JSON.stringify(json, null, 2) + "\n");
-  const md = [
-    "# Hosted run: " + o.phase,
-    "",
-    "Requests sent: " + requests,
-    ...(stopped ? ["Stopped: " + stopped] : []),
-    ...(o.phase === "run"
-      ? ["", "## Gate", "", ...Object.entries(gate).map(([k, v]) => "- " + k + ": " + v)]
-      : []),
-    "",
-    "## Records",
-    "",
-    ...records.map(
-      (r) =>
-        "- " +
-        r.route +
-        " attempt " +
-        r.attempt +
-        ": " +
-        r.outcome +
-        (r.message ? " - " + r.message : ""),
-    ),
-    ...records.flatMap((r) =>
-      r.detail
-        ? ["", "### " + r.route + " attempt " + r.attempt, "", "```json", r.detail, "```"]
-        : [],
-    ),
-    "",
-  ].join("\n");
-  writeFileSync(join(o.outDir, stem + ".md"), scrub(md));
   say(
     "done: " +
       Object.entries(gate)

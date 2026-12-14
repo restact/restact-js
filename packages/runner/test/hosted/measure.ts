@@ -1,4 +1,4 @@
-// The measurements of the hosted run (#318, decisions section 4): M2 and M5 to M9. Each is a fixed sequence of calls; nothing
+// The measurements of the hosted run (#318): M2 and M5 to M9. Each is a fixed sequence of calls; nothing
 // here reads a request. A measurement records what it saw and never gates. No cloudflare: and no node: import.
 import type { Fn } from "./scenarios.ts";
 
@@ -17,8 +17,8 @@ type Driver = {
 };
 
 export type MeasureCtx = {
-  /** A driver on the route's key and the front's executor; slots default to the plan's. */
-  build(slots?: number): Driver;
+  /** A driver on the route's key and the front's executor; slots default to the plan's. onAdmit runs when a root call is admitted. */
+  build(slots?: number, onAdmit?: () => void): Driver;
   token(): string;
   budget: unknown;
   component?: Uint8Array;
@@ -31,6 +31,10 @@ const CALL_MS = 20_000;
 // An identified tenant's id: 16 to 64 lowercase hex characters, named only here.
 const TENANT = "0123456789abcdef0123456789abcdef";
 const ECHO = Uint8Array.of(0, 104, 105);
+// The probe component's first byte 1 loops until fuel runs out, which is what the fuel rate needs.
+const LOOP = Uint8Array.of(1);
+// How long m6a waits for its hung root to take the slot before it records that it did not.
+const ADMIT_WAIT_MS = 1500;
 const MIB = 1 << 20;
 const EMPTY = new Uint8Array();
 const VERB = "function invoke(input) { return 'm'; }";
@@ -156,13 +160,24 @@ async function m5(ctx: MeasureCtx) {
 }
 
 // A hung root holds the key's only slot; the request ends without closing the driver, so nothing here disposes the session.
+// It answers only once the root is admitted, or after a bound, so m6b never reads a slot that was never taken.
 async function m6a(ctx: MeasureCtx) {
-  const d = ctx.build(1);
+  let admit: () => void = () => {};
+  const taken = new Promise<true>((r) => {
+    admit = () => r(true);
+  });
+  const d = ctx.build(1, admit);
   void d.invoke(HUNG, EMPTY, { deadlineMs: 30_000, tree: { token: ctx.token() } }).then(
     () => undefined,
     () => undefined,
   );
-  return { started: true };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((r) => {
+    timer = setTimeout(() => r(false), ADMIT_WAIT_MS);
+  });
+  const admitted = await Promise.race([taken, late]);
+  clearTimeout(timer);
+  return { started: true, admitted };
 }
 
 async function m6b(ctx: MeasureCtx) {
@@ -229,7 +244,7 @@ async function m9(ctx: MeasureCtx) {
     const codes: (string | null)[] = [];
     for (const fuel of [1e8, 3e8]) {
       const [ms, code] = await wall(() =>
-        w.invoke(artifact, ECHO, {
+        w.invoke(artifact, LOOP, {
           deadlineMs: 60_000,
           expectedSha256: sha,
           fuel,

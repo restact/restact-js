@@ -10,7 +10,7 @@ import { createFrontApp, type FrontEnv } from "./front-app.ts";
 const BudgetBase = defineBudget({ DurableObject });
 type BudgetCtx = ConstructorParameters<typeof BudgetBase>[0] & { abort(reason?: string): void };
 
-// The daily child-time counter, plus the teardown hook: abort() ends the object's isolate.
+// The daily child-time counter, plus abort(), which M5 calls to force the object's isolate to restart.
 export class Budget extends BudgetBase {
   readonly #ctx: BudgetCtx;
   constructor(ctx: BudgetCtx, env: unknown) {

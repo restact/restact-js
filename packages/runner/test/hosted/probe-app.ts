@@ -1,5 +1,4 @@
-// The probe of the hosted run (#318, decisions sections 1.4, 4 and 7): a closed list of loader ids, a closed list of ops and a
-// durable cap on the heavy ones. Nothing here takes code, an id or an argument beyond those lists from a caller; the loader,
+// The probe of the hosted run (#318): a closed list of loader ids, a closed list of ops and a durable cap on the heavy ones. Nothing here takes code, an id or an argument beyond those lists from a caller; the loader,
 // storage, clock and sleep are injected, so this file imports no platform module and never calls load().
 
 export const PROBE_IDS: readonly string[] = [
@@ -32,6 +31,8 @@ const MAX_ALLOC = 2 ** 31;
 const KEY = "heavy";
 const MARK_WAIT_MS = 2000;
 const MARK_EVERY_MS = 25;
+// Caps the loop by count too: the time bound rests on a clock that may not move while the probe sleeps.
+const MARK_MAX_TRIES = 100;
 const ERROR_CHARS = 200;
 
 type Child = {
@@ -68,6 +69,7 @@ export type Probe = ReturnType<typeof createProbe>;
 
 // The reservation's allowance in W7: how late past its CPU limit a call may end.
 const ALLOWANCE_MS = 3000;
+const noop = () => undefined;
 const isOp = (x: unknown): x is Op =>
   typeof x === "string" && (OPS as readonly string[]).includes(x);
 const isHeavy = (op: Op) => (HEAVY as readonly Op[]).includes(op);
@@ -171,15 +173,24 @@ export function createProbe(deps: ProbeDeps) {
         pings.push((await call(id, "ping")) as number);
         pings.push((await call(id, "ping")) as number);
         await call(id, "retire");
-        // The platform runs getCode only when it creates an isolate, so the mark shows the old one is gone.
+        // The platform runs getCode only when it creates an isolate, so the mark shows the old one is gone. It may run
+        // inside get() or at the first call on the stub, as in the retire hook, so each try makes a light call and
+        // races it with the mark.
         let marked = false;
+        let setMark: () => void = () => {};
+        const seen = new Promise<void>((r) => {
+          setMark = r;
+        });
         const mark = () => {
           marked = true;
+          setMark();
           return deps.code();
         };
         const start = deps.now();
-        while (!marked && deps.now() - start < MARK_WAIT_MS) {
-          deps.loader.get(id, mark);
+        for (let tries = 0; !marked && tries < MARK_MAX_TRIES; tries++) {
+          if (deps.now() - start >= MARK_WAIT_MS) break;
+          const child = await open(id, "ticks", undefined, mark);
+          await Promise.race([invoke(child, "ticks", undefined).then(noop, noop), seen]);
           if (marked) break;
           await deps.sleep(MARK_EVERY_MS);
         }

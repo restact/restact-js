@@ -142,6 +142,8 @@ export function objectImport(
   until: () => number,
   // Every verb from the root to this frame is owned by the caller (ADR 0028 section 8).
   ownChain: boolean,
+  // The invocation tree's write count (ADR 0040 section 6), kept beside this frame's own.
+  tree?: { n: number },
 ) {
   const refuse = (code: Code, detail?: string) => {
     const [status, message0] = SAY[code];
@@ -545,7 +547,7 @@ export function objectImport(
       // An invalid path, and any path of an unbound verb's own, is no object to write.
       if (at === undefined) throw refuse("unsupported-feature");
     }
-    // A verified delivery runs as the anonymous caller, so it may not write here (#503 tracks runs-as-owner).
+    // A verified delivery of a verb that does not run as its owner is anonymous and may not write here.
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
@@ -674,11 +676,15 @@ export function objectImport(
     signal: Parameters<NonNullable<ObjectStore["putObject"]>>[3],
   ): MaybePromise<string | false> | undefined => {
     writes++;
+    if (tree) tree.n++;
     const r = ctx.store.putObject?.(key, body, version, signal);
     return r === undefined
       ? r
       : after(r, (v) => {
-          if (v === false) writes--;
+          if (v === false) {
+            writes--;
+            if (tree) tree.n--;
+          }
           return v;
         });
   };

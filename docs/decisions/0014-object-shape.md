@@ -30,7 +30,7 @@ function has a result type, so a failure can only end the invocation.
 `ObjectStore.children?(path, cursor)` returns a `Page<string>` (ADR 0005) and has no caller; `memoryStore()` lacks it.
 The interface returns one list, while `query` must clamp its page (O l.587-589).
 
-Line numbers are to the drafts at stackumi/restact 8ad7355: `l.` for the core draft and `O l.` for the Objects draft.
+Line numbers are to the drafts at restact/restact 8ad7355: `l.` for the core draft and `O l.` for the Objects draft.
 A verb, an object value and a request are untrusted. Host code, the stores among it, is trusted.
 
 ## Decision
@@ -181,7 +181,7 @@ call takes longer for a larger object, as `get` does (ADR 0013).
 ## Spec change
 
 The core draft sets no bound on the work of a host call (l.1263-1274), and O l.546-549
-enumerates every child. Proposed text after O l.549, for stackumi/restact:
+enumerates every child. Proposed text after O l.549, for restact/restact:
 
 > A server MAY bound the number of direct children one `shape` or `shape-at` call examines, at a limit it chooses, whatever the principal may
 > read, and list the readable children among those it examined. A verb that must see every child pages them with
@@ -197,7 +197,7 @@ Nathan, 2026-11-15:
 
 - Q1. `children` is bounded: the core examines at most `maxShapeChildren` direct children per call, default 1000,
   configurable per core because the cost of a read check per child depends on the store. The disclosure in the threat
-  model is accepted, and the spec change above goes to stackumi/restact.
+  model is accepted, and the spec change above goes to restact/restact.
 - Q2. The four tokens are advertised only on a writable ObjectStore, as `data-plane` is.
 
 ## Tests

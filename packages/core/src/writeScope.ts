@@ -7,7 +7,9 @@ export const MAX_SCOPE_MEMBERS = 16;
 
 // `paths` are decoded and start with `/`, the storage-key form both enforcement sites compare in. `echo` is the
 // text the response carries: each member as received, or `none`.
-export type WriteScope = { readonly paths: readonly string[]; readonly echo: string };
+export type ParsedScope = { readonly paths: readonly string[]; readonly echo: string };
+// `by` is the scoping caller's subject, null when anonymous; a verb that runs as another principal is refused under it.
+export type WriteScope = ParsedScope & { readonly by: string | null };
 
 // Fixed details name no member, so a refusal says nothing about any stored path.
 export const SCOPE_DETAIL = {
@@ -20,7 +22,7 @@ export const SCOPE_DETAIL = {
   mcpMessage: "only a tools/call of invoke_verb takes Restact-Write-Scope",
 } as const;
 
-export type ScopeRead = { scope: WriteScope } | { detail: string };
+export type ScopeRead = { scope: ParsedScope } | { detail: string };
 
 // A member as received: unreserved and sub-delim characters, `@`, `/`, and `%` only before two hex digits. That
 // refuses a quote, a backslash, a space, a brace, a colon and a stray `%`.
@@ -96,7 +98,7 @@ function memberPath(m: string, maxPathBytes: number): string | undefined {
 }
 
 // Inside means equal to a member or below it; the no-writes scope holds nothing. Undefined is no scope.
-export function inScope(scope: WriteScope | undefined, path: string): boolean {
+export function inScope(scope: ParsedScope | undefined, path: string): boolean {
   if (scope === undefined) return true;
   return scope.paths.some((m) => path === m || path.startsWith(`${m}/`));
 }

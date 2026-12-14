@@ -1,3 +1,4 @@
+import { serveAccessor } from "./accessors.ts";
 import { checkAdmission } from "./admit.ts";
 import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
@@ -16,12 +17,14 @@ import { checkIdentity, identityTokens } from "./identity.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT, tagged, verbTag } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
+import { checkNativeVerbs } from "./native.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { checkSecrets } from "./secrets.ts";
+import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -30,6 +33,7 @@ import { createDeliveryVerifier } from "./webhookDelivery.ts";
 import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
 import {
   applyScope,
+  type ParsedScope,
   readWriteScope,
   SCOPE_DETAIL,
   WRITE_SCOPE_HEADER,
@@ -176,6 +180,28 @@ function validPrincipal(p: unknown): Principal | undefined {
   return out;
 }
 
+// ADR 0039 section 1: `true` or `{ implicitBinding: "allow" }` is on. Under implicit binding with authentication any
+// deployer may bind an accessor above another principal's objects, so that pairing needs the named opt-out.
+function checkAccessors(raw: unknown, binding: BindingConfig, authenticated: boolean): boolean {
+  if (raw === undefined || raw === false) return false;
+  const allow =
+    typeof raw === "object" &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    Object.keys(raw).length === 1 &&
+    Object.hasOwn(raw, "implicitBinding") &&
+    (raw as { implicitBinding?: unknown }).implicitBinding === "allow";
+  if (raw !== true && !allow) {
+    throw new TypeError('createCore: accessors must be a boolean or { implicitBinding: "allow" }');
+  }
+  if (!allow && authenticated && binding.mode === "implicit") {
+    throw new TypeError(
+      'createCore: accessors with authentication and implicit binding lets any deployer bind an accessor above another principal\'s objects; set objectBinding "strict", or set accessors.implicitBinding to "allow"',
+    );
+  }
+  return true;
+}
+
 const hasWrites = (s: object, ...methods: string[]) =>
   methods.some((m) => typeof (s as Record<string, unknown>)[m] === "function");
 
@@ -283,16 +309,31 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (opts.trustedVerbs !== undefined && typeof opts.trustedVerbs !== "boolean") {
     throw new TypeError("createCore: trustedVerbs must be a boolean when present");
   }
+  const fuelClamp = (opts.runner as { fuelClamp?: unknown }).fuelClamp;
+  if (fuelClamp !== undefined && typeof fuelClamp !== "boolean") {
+    throw new TypeError("createCore: runner fuelClamp must be a boolean when present");
+  }
+  // One read, so a getter that flips later cannot lift the clamp, and discovery and the frame agree.
+  const preempts = opts.runner.preempts;
+  const fuelClamped = preempts !== true || fuelClamp === true;
   // A verb can run past the deadline inside a native builtin; only a preempting runner bounds it,
   // so a runner that cannot preempt needs the host to vouch for every verb.
-  if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
+  if (preempts !== true && opts.trustedVerbs !== true) {
+    // The reason is advice for the operator, never authority; printable ASCII keeps it from splitting a log line.
+    const why = (opts.runner as { preemptsReason?: unknown }).preemptsReason;
+    const says =
+      typeof why === "string" && why !== ""
+        ? ` The runner says: ${why.slice(0, 300).replace(/[^\x20-\x7e]/g, "?")}.`
+        : "";
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
-        "@restact/runner/node) for verbs you do not control, or set trustedVerbs: true only when every verb the " +
-        "store can return is your own.",
+        "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
+        "trustedVerbs: true only when every verb the store can return is your own." +
+        says,
     );
   }
   const binding = resolveBinding(opts, provider);
+  const accessors = checkAccessors(opts.accessors, binding, provider.configured);
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -321,8 +362,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
+    throw new TypeError("createCore: runsAsOwner must be a boolean");
+  }
   const idempotency = checkIdempotency(opts.idempotency, requestTimeoutMs, MAX_INPUT);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
@@ -357,10 +402,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     queryExaminedLimit,
     maxPathBytes,
     ...(secrets ? { secrets } : {}),
+    ...(native ? { native } : {}),
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
     binding,
+    publicBase,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
       ...new Map([
@@ -460,7 +507,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable
-      ? ["code-management", "verb-reference-deployment", "source-languages", "verb-owned-by-caller"]
+      ? [
+          "code-management",
+          "verb-reference-deployment",
+          "source-languages",
+          "verb-owned-by-caller",
+          "verb-schemas",
+        ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
@@ -468,12 +521,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     "invocation-write-scope",
     "presentation-verbs",
     ...(idempotency ? ["idempotency-key"] : []),
+    ...(accessors
+      ? ["active-properties", "set-list-accessors", "bare-path-accessor-dispatch"]
+      : []),
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),
     ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
     ...(secrets ? ["secrets-management"] : []),
     ...(webhooks ? ["webhook-verification"] : []),
+    ...(opts.runsAsOwner === true ? [RUNS_AS_TOKEN] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl" | "writeScope"> = {
@@ -481,13 +538,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     executors,
     verbs: opts.verbs,
     verbsWritable,
+    accessors,
     features,
     grants,
     ...(identity ? { identity } : {}),
     ...(idempotency ? { idempotency } : {}),
     ...(admission ? { admission } : {}),
+    ...(provider.configured === true ? { keyed: true } : {}),
+    fuelClamped,
     base,
-    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
@@ -518,6 +577,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     consistency: opts.objects.consistency,
+    ...(accessors ? { accessorDispatch: true } : {}),
     ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable
       ? {
@@ -561,7 +621,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       } catch {}
       if (!p) return { ok: false, status: 500, code: "internal" };
       // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
-      const r = typeof route === "string" ? concreteRoute(route, maxPathBytes) : undefined;
+      const r =
+        typeof route === "string" ? concreteRoute(route, maxPathBytes, accessors) : undefined;
       if (!r) return { ok: false, status: 400, code: "invalid-input" };
       // The caller's own argument is the one reference left, so the call is the input's only owner (#195).
       const give = handOver(input);
@@ -606,7 +667,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const url = URL.parse(request.url);
       if (!url) return problem(400, "invalid-input");
       // Before the target, base path or provider: a rebinding page presents a name we do not own.
-      if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
+      if (hosts && !hosts.has(url.hostname))
+        return problem(
+          403,
+          "forbidden",
+          {},
+          {
+            detail:
+              "the request's host is not in this server's hosts list; add the name clients use to the hosts option of createCore",
+          },
+        );
       // A parsed request.url has lost its dot segments and turned `\` into `/`, so the raw target shows them
       // (§grammar). Without one the core reads request.url, which Deno and workerd hand over as received (ADR 0004).
       if (target !== null && typeof target !== "string") return problem(500, "internal");
@@ -649,7 +719,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // After the grammar and before authentication: the answer depends on the request alone, so it is the same
       // for every credential and the principal provider never sees a request refused here.
       const field = request.headers.get(WRITE_SCOPE_HEADER);
-      let writeScope: WriteScope | undefined;
+      let writeScope: ParsedScope | undefined;
       if (field !== null) {
         const takes =
           (route?.kind === "verb" && route.prop === undefined && !route.extra) ||
@@ -666,10 +736,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const { octx, vctx } = contexts(writeScope);
-
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
       if (auth instanceof Response) return auth;
+      // The scoping caller is the authenticated principal, never the owner a verb switches to.
+      const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
       // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {
@@ -690,7 +760,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         return serveModules(vctx, request, auth);
       }
       if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
-      if (route?.kind === "object") return serveObject(octx, request, auth, route.path);
+      if (route?.kind === "object") {
+        // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
+        if (accessors && !octx.secrets?.isMount(route.path)) {
+          const res = await serveAccessor(octx, vctx, request, auth, route.path);
+          if (res) return res;
+        }
+        return serveObject(octx, request, auth, route.path);
+      }
       return problem(404, "not-found");
     }
   }

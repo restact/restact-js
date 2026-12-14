@@ -9,7 +9,7 @@ import { putRaw } from "./invoke.helpers.ts";
 // The appendix key: the 32 octets 00 to 1f.
 export const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 
-// stackumi/restact, appendix-pairwise. `owner: null` is the anonymous identity; the last owner is U+00E9.
+// restact/restact, appendix-pairwise. `owner: null` is the anonymous identity; the last owner is U+00E9.
 export const VECTORS: { owner: string | null; caller: string; input: string; result: string }[] = [
   {
     owner: "alice",

@@ -56,6 +56,16 @@ describe("root scope: a caller who is not the operator is refused 403 (section 2
           const empty = await enter(kind, r, spelling, "bob");
           const b = await problem(empty, 403, "forbidden");
           assert.match(String(b.detail), /root scope/i);
+          assert.match(
+            String(b.detail),
+            /under an object path/,
+            "names the way out for a deployer",
+          );
+          assert.match(
+            String(b.detail),
+            /operator option of createCore/,
+            "names the host's switch",
+          );
           assert.ok(!JSON.stringify(b).includes("alice"), "the operator's subject is never named");
           assert.deepEqual(await stored(r), []);
 

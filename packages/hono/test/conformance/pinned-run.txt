@@ -79,6 +79,7 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   PASS OPT/REQUIRES-01 core §Verb declaration (deployment profile) [882 ms]
   PASS OPT/VERB-SCHEMAS-01 core §Verb declaration (deployment profile) [0 ms]
   PASS OPT/VERB-SCHEMAS-02 core §Verb declaration (deployment profile) [0 ms]
+  PASS OPT/VERB-SCHEMAS-03 core §Verb declaration (deployment profile) [0 ms]
   PASS OPT/OPTS-01   core §Discovery        [0 ms]
   PASS OPT/OPTS-02   core §Discovery        [0 ms]
   PASS OPT/LIM-03    core §Resource Limits  [3 ms]
@@ -201,4 +202,4 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   PASS IDENT/REQUIRES-REAL core §Caller Identity  [5 ms]
   SKIP IDENT/REQUIRES-REAL-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-133 passed, 0 failed, 1 warned, 65 skipped
+134 passed, 0 failed, 1 warned, 65 skipped

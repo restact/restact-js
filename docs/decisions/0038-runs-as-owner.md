@@ -406,11 +406,11 @@ an object its caller may not. No new dependency.
 ## Consequences
 
 - With the option off nothing changes on the wire: `runs_as` stays a `400` and discovery is unchanged.
-- With it on, against the nightly-20261205 pin, the core pass turns AUTHZ/RUNS-AS-OWNER, AUTHZ/OWNER-GIVER-CODE,
+- With it on, against the nightly-20261214 pin, the core pass turns AUTHZ/RUNS-AS-OWNER, AUTHZ/OWNER-GIVER-CODE,
   OPT/WSCOPE-RUNS-AS-OWN, OPT/WSCOPE-RUNS-AS-OTHER and OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED from SKIP to PASS:
-  `EXPECTED_PASSES` 128 to 133, `EXPECTED_SKIPS` 70 to 65 (with ADR 0041's `verb-schemas`), and `REQUIRED_FEATURES`
-  gains `runs-as-owner`. The accessors pass also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells (10
-  PASS). COMPOSE/PATTERN-RAO stays skipped for `compose-patterns`.
+  `EXPECTED_PASSES` 128 to 133 (134 at nightly-20261214), `EXPECTED_SKIPS` 70 to 65 (with ADR 0041's `verb-schemas`), and `REQUIRED_FEATURES`
+  gains `runs-as-owner`. The accessors pass also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells (12
+  PASS at nightly-20261214). COMPOSE/PATTERN-RAO stays skipped for `compose-patterns`.
 - `frameBody` carries two principals, the request's and the frame's. A test pins each row of section 5's table.
 - The pairwise cache key changes (section 5).
 - An owner's stored objects can grow from callers' runs of its verbs (section 9).

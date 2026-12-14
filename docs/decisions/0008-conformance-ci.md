@@ -207,14 +207,12 @@ Amended 2026-12-06, for #532: a third pass runs the full profile with `RESTACT_C
 `accessors: { implicitBinding: "allow" }` (the `accessors` option of the pass in `main.ts`), since the harness runs
 implicit binding, and the binary gets the first pass's required features plus the three the option adds. The pass has its
 own data in `expected.ts` (`ACCESSOR_EXPECTED`, `ACCESSOR_PASSES`, `ACCESSOR_SKIPS`), judged by the same rules, and all
-three passes always run. It is 6 PASS and 2 FAIL at nightly-20261125, 0 SKIP: `OPT/ACCESSOR-GET` and
-`OPT/ACCESSOR-LIST` fail because the binary sends content on its `GET` (restact/restactd#1976), which ADR 0039
-section 5 refuses. They go green when that issue is fixed and the pin is bumped; the counts move with the list in the
-same PR. The first two passes are unchanged.
+three passes always run. It is 12 PASS, 0 FAIL and 0 SKIP at nightly-20261214 (the eight accessor cells, `OPT/WSCOPE-PATCH`
+and the three `OPT/WSCOPE-RUNS-AS-` cells), and `ACCESSOR_EXPECTED` is empty. The first two passes are unchanged.
 
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
+- The local mode runs the debug binary of a restactd checkout at `dd53cff10a6598cfb7cadea8a0bd24b08f86bca5`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
@@ -324,7 +322,7 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 ### Expected reds as of 2026-11-25
 
 The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures and the
-nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. The third pass's list (2026-12-06) has two entries, `OPT/ACCESSOR-GET` and `OPT/ACCESSOR-LIST`, against restact/restactd#1976. Each entry in `expected.ts` names the issue that clears it. Each
+nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. The third pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
 entry below is FAIL unless it says WARN.
 
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
@@ -564,6 +562,12 @@ SKIP; `EXPECTED_SKIPS` is 72. The four expected reds of the write-scope checks (
 `-SETBYTESAT` and `-SHARED`, restact/restactd#1936 and #1938) are gone from the list: the binary now skips them, for
 `active-properties`, `object-binary-write` and the verb's `/props`, none of which the core advertises or serves. The
 second pass is unchanged at 26 PASS, 0 FAIL and 2 SKIP.
+
+Amendment line, 2026-12-14 (#532): the asset job pins release `nightly-20261214`, asset
+`restact-conformance-v0.0.0-nightly.20261214-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf`. The first pass is 134 PASS, 0 FAIL, 1 WARN and 65
+SKIP (`OPT/VERB-SCHEMAS-03` is new); the third is 12 PASS, 0 FAIL and 0 SKIP, since `OPT/ACCESSOR-GET` and
+`OPT/ACCESSOR-LIST` pass; the second is unchanged at 26 PASS and 2 SKIP.
 
 Amendment line, 2026-12-08: restactd is public, so the `restactd-asset` job reads the release with the job's own
 `github.token` (`contents: read`) and no secret; the job runs only `gh release download`, `sha256sum`, tar and the

@@ -1,6 +1,5 @@
-// The conformance cells OPT/ACCESSOR-GET and -LIST are red against restactd#1976 because the binary sends GET content, so
-// they never reach the function; this covers what they would check: ?input= on a bare-path GET reaches a get or list
-// accessor, by exact name and by {id} pattern, and the answer is 200 with the function's output (P l.794-805).
+// ?input= on a bare-path GET reaches a get or list accessor, by exact name and by {id} pattern, and the answer is 200
+// with the function's output (P l.794-805): the shape the conformance cells OPT/ACCESSOR-GET and -LIST send.
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import { acc, ask, OBJ, routes, world } from "./accessor.helpers.ts";

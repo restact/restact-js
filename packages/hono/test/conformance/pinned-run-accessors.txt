@@ -3,10 +3,10 @@ advertised features: active-properties, ancestor-creation-guard, atomic-conditio
 
   PASS OPT/QINPUT-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [4081 ms]
   PASS OPT/FNCOND-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [4067 ms]
-  FAIL OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) — status 400 (wanted 200); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a GET or HEAD carries no content; send the input as ?input="… [4421 ms]
+  PASS OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) [0 ms]
   PASS OPT/ACCESSOR-CREATE objects §Active Properties (Accessor Verbs) [3253 ms]
   PASS OPT/ACCESSOR-FALLBACK objects §Active Properties (Accessor Verbs) [4855 ms]
-  FAIL OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) — status 400 (wanted 200); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a GET or HEAD carries no content; send the input as ?input="… [4017 ms]
+  PASS OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) [0 ms]
   PASS OPT/ACCESSOR-PATCH-FALLTHROUGH objects §Active Properties (Accessor Verbs) [4910 ms]
   PASS OPT/ACCESSOR-KIND objects §Active Properties (Accessor Verbs) [41 ms]
   PASS OPT/WSCOPE-PATCH core §Invocation write scope [324 ms]
@@ -14,4 +14,4 @@ advertised features: active-properties, ancestor-creation-guard, atomic-conditio
   PASS OPT/WSCOPE-RUNS-AS-OTHER core §Invocation write scope [5613 ms]
   PASS OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED core §Invocation write scope [8773 ms]
 
-10 passed, 2 failed, 0 warned, 0 skipped
+12 passed, 0 failed, 0 warned, 0 skipped

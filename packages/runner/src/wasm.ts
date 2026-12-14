@@ -29,6 +29,7 @@ import {
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
+import { checkTree, type Tree } from "./tree.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
   decodeEnvelope,
@@ -91,7 +92,7 @@ export type WasmVerbs = {
   // cannot interrupt one.
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: Tree },
   ): Promise<Outcome<Envelope>>;
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
@@ -200,8 +201,9 @@ export function createWasmVerbs(
           memoryBytes,
           http,
           signal,
+          tree,
         } = o ?? ({} as WasmCall);
-        const bad = checkCallOptions(input, deadlineMs, sink, signal);
+        const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(tree);
         if (bad) return bad;
         // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
         if (isAborted(signal)) return aborted();
@@ -316,6 +318,8 @@ export function createWasmVerbs(
       if (isClosed()) return closed();
       const signal = o.signal; // read once
       if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
+      const badTree = checkTree(o.tree);
+      if (badTree) return badTree;
       if (isAborted(signal)) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       let frame: Uint8Array;

@@ -18,6 +18,7 @@ import {
 
 const INPUT = "INPUT-MARKER-7f3a";
 const SOURCE = "function invoke() { return 'SOURCE-MARKER-9c1e' }";
+const STALL_FIX = "raise maxWorkers: every executor waits on a composed call";
 const FIX = "every worker this pool ended is still running; restart the host process";
 const ALLOWED = new Set([
   "kind",
@@ -41,8 +42,8 @@ function captureWarn() {
   };
 }
 
-// One run that makes each of the seven scheduler kinds happen once, on a one-slot pool, in this order:
-// start-failed + backoff-entered, backoff-left, executor-lost, slot-lost + all-slots-lost, slot-recovered.
+// One run that makes each of the eight scheduler kinds happen once, on a one-slot pool, in this order:
+// start-failed + backoff-entered, backoff-left, executor-lost, slot-lost + all-slots-lost, slot-recovered, compose-stalled.
 async function allKinds(onEvent: ((e: Ev) => void) | null) {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });
@@ -65,6 +66,21 @@ async function allKinds(onEvent: ((e: Ev) => void) | null) {
   await clock.advance(1000);
   f.execs.find((e) => e.endCalls > 0 && !e.gone)?.settleEnd();
   await flush();
+  // compose-stalled: the one executor waits on a compose import and the child it composed is queued behind it.
+  const tr = { token: "t4", tenant: "a".repeat(16) };
+  t.submit({
+    ...job,
+    correlationId: "c4",
+    tree: tr,
+    imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } } as never,
+  });
+  await flush();
+  const waiting = f.busy();
+  assert.ok(waiting, "the parent never reached an executor");
+  waiting.bridge(1);
+  await flush();
+  t.submit({ ...job, correlationId: "c5", tree: { ...tr, nested: true } });
+  await flush();
   return { t, f, clock, outcomes: [c1.value, c2.value, c3.value] };
 }
 
@@ -81,6 +97,12 @@ const expected: Record<string, Partial<Ev>> = {
     fix: FIX,
   },
   "slot-recovered": { slot: 0, correlationId: null, classification: "end-observed" },
+  "compose-stalled": {
+    slot: null,
+    correlationId: "c5",
+    classification: "every-slot-waiting",
+    fix: STALL_FIX,
+  },
 };
 
 test("events: each kind goes out once per state change with its slot, correlation id, classification, security and dropped", async () => {
@@ -280,6 +302,8 @@ test("events: with no onEvent each event is one console.warn line: kind, slot, c
       "restact: slot-lost slot=0 correlation=c3 classification=end-not-observed",
       "restact: all-slots-lost slot=- correlation=- classification=end-not-observed: " + FIX,
       "restact: slot-recovered slot=0 correlation=- classification=end-observed",
+      "restact: compose-stalled slot=- correlation=c5 classification=every-slot-waiting: " +
+        STALL_FIX,
     ];
     assert.deepEqual([...w.lines()].sort(), [...want].sort());
     assert.ok(

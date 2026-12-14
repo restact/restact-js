@@ -1,0 +1,816 @@
+// Tests for the hosted test front of the one-time run (#318, part of #314).
+//
+// MODULE API. Dependencies are injected; front-app.ts and plan.ts import no cloudflare: and no node:.
+//
+//   test/hosted/plan.ts
+//     export const COMPOSE_NAMES = ["depth8", "two", "parent-lost", "depth8-busy"] as const;
+//     export const CORE_NAMES = ["depth8"] as const;
+//     export function suiteSteps(checkIds: readonly string[]): { method: "POST"; path: string }[];
+//       // one step per id as "/w8/check/<id>" in the given order, then "/w8/compose/<name>" for each COMPOSE_NAMES,
+//       // then "/w8/core/<name>" for each CORE_NAMES. No query: the runner adds ?attempt=1|2.
+//
+//   test/hosted/front-app.ts
+//     export function createFrontApp(deps: {
+//       createDriver(o: Record<string, unknown>): Driver;          // createWorkerdDriver
+//       RpcTarget: new () => object;
+//       contractChecks: readonly { id: string; run(make, opts: { concurrency?: number; makeGated?: (gate: Promise<void>) => ... }): Promise<{ id; status; message; ms }> }[];
+//       core: { createCore(o: Record<string, unknown>): unknown; memoryStore(): unknown };   // @restact/core, for /w8/core/*
+//       now(): number;                                             // epoch ms, compared with W8_UNTIL
+//       timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;   // crypto.subtle.timingSafeEqual on Cloudflare
+//     }): { fetch(req: Request, env: FrontEnv, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> };
+//     FrontEnv = { W8_GATE?, W8_TENANT_ROOT?, W8_RUN?, W8_UNTIL? (ISO 8601): string; EXECUTOR; BUDGET; ...other bindings }
+//
+//   Gate. Every request first needs: POST; the path is one of /w8/check/<id> (id in deps.contractChecks),
+//   /w8/compose/<COMPOSE_NAMES> or /w8/core/<CORE_NAMES>; W8_GATE, W8_TENANT_ROOT, W8_RUN and a parseable W8_UNTIL are
+//   set (a missing one fails closed); deps.now() < Date.parse(W8_UNTIL); "Authorization: Bearer <W8_GATE>", compared as
+//   SHA-256 digests through deps.timingSafeEqual (two 32-byte views, so a token of any length compares); ?attempt= is
+//   absent (meaning 1), "1" or "2". Anything else answers an empty 404 before createDriver is called or any binding in
+//   env is read.
+//   Key. The tenantKey given to createDriver is the lowercase hex of HMAC-SHA-256(utf8(W8_TENANT_ROOT),
+//   utf8("w8/<W8_RUN>/<route>/<attempt>")) with "/gated" appended to the message for the makeGated driver. route is
+//   "check/<id>", "compose/<name>" or "core/<name>".
+//   Driver. createDriver gets externallyContained: true, that tenantKey, slots with anonymous: 2 on check routes,
+//   budget { childSecondsPerDay: 3600, namespace: env.BUDGET }, RpcTarget, an executor namespace and an onEvent. The
+//   object a check receives reports preempts true when the driver does or when its preemptsReason is exactly the closed
+//   gate's text; any other reason answers status "clock-advanced" and nothing runs.
+//   Answer. 200 with JSON { id, status, message, ms, reason, events }: status is the check's, or "clock-advanced"; reason
+//   is the driver's preemptsReason in that case and null otherwise; events is [{ kind, classification }] and nothing else
+//   of an event. No route calls ctx.waitUntil. No body or header carries W8_GATE, W8_TENANT_ROOT or an account id.
+import assert from "node:assert/strict";
+import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { after, mock, test } from "node:test";
+import { createCore, memoryStore } from "../../core/src/index.ts";
+import { contractChecks } from "../src/contract/index.ts";
+import { skipNoJspi } from "./workerd-child-helpers.ts";
+import { executorNamespace, ran } from "./workerd-front-fakes.ts";
+import {
+  type FakeBudget,
+  FakeRpcTarget,
+  fakeBudgetNamespace,
+  loadFront,
+} from "./workerd-front-helpers.ts";
+
+type Json = Record<string, unknown>;
+type Ctx = { waitUntil(p: Promise<unknown>): void };
+type App = { fetch(req: Request, env: unknown, ctx: Ctx): Promise<Response> };
+type CheckLike = { id: string; run(make: () => unknown, opts: Json): Promise<Json> };
+
+const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
+const ADVANCED_TEXT =
+  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop";
+// Two checks need the executor's cpuMs, which an in-process loader lacks (see workerd-front-contract.test.ts).
+const EXCLUDED = new Set(["p1-invoke-builtin", "p1-wasm-invoke-loop"]);
+const COMPOSE = ["depth8", "two", "parent-lost", "depth8-busy"];
+
+const GATE = "w8-gate-" + "0123456789abcdef".repeat(3);
+const ROOT = "w8-root-" + "fedcba9876543210".repeat(3);
+const ACCOUNT = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+const RUN = "run1";
+const UNTIL = "2026-12-16T00:00:00.000Z";
+const NOW = Date.parse(UNTIL) - 3_600_000;
+
+const sha256 = (s: string) => new Uint8Array(createHash("sha256").update(s).digest());
+async function hmacHex(key: string, msg: string): Promise<string> {
+  const k = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(key),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg)));
+  return [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const keyOf = (route: string, attempt: 1 | 2, gated = false) =>
+  hmacHex(ROOT, `w8/${RUN}/${route}/${attempt}${gated ? "/gated" : ""}`);
+
+// ---- loading the modules under test ----
+// Variable specifiers: a missing module fails each test on its own assertion and typecheck does not need the files yet.
+const FRONT_APP = "./hosted/front-app.ts";
+const PLAN = "./hosted/plan.ts";
+async function loadApp(): Promise<(d: Json) => App> {
+  const ns = (await import(FRONT_APP).catch(() => undefined)) as
+    | { createFrontApp?: (d: Json) => App }
+    | undefined;
+  assert.equal(
+    typeof ns?.createFrontApp,
+    "function",
+    "test/hosted/front-app.ts must export createFrontApp",
+  );
+  return (ns as { createFrontApp: (d: Json) => App }).createFrontApp;
+}
+async function loadPlan() {
+  const ns = (await import(PLAN).catch(() => undefined)) as
+    | {
+        COMPOSE_NAMES?: readonly string[];
+        CORE_NAMES?: readonly string[];
+        suiteSteps?: (ids: readonly string[]) => { method: string; path: string }[];
+      }
+    | undefined;
+  assert.equal(typeof ns?.suiteSteps, "function", "test/hosted/plan.ts must export suiteSteps");
+  return ns as Required<NonNullable<typeof ns>>;
+}
+
+// ---- stubs ----
+function stubDriver(o: { preempts?: boolean; preemptsReason?: string } = {}) {
+  const calls = { invoke: [] as unknown[][], validate: 0, compile: 0, wasmInvoke: 0, close: 0 };
+  const driver = {
+    preempts: o.preempts ?? true,
+    preemptsReason: o.preemptsReason,
+    asyncImports: true,
+    validate: async () => {
+      calls.validate++;
+      return { ok: true, value: undefined };
+    },
+    invoke: async (...a: unknown[]) => {
+      calls.invoke.push(a);
+      return { ok: true, value: new Uint8Array() };
+    },
+    wasmVerbs: {
+      maxMemoryBytes: 1 << 20,
+      compile: async () => {
+        calls.compile++;
+        return { ok: false };
+      },
+      invoke: async () => {
+        calls.wasmInvoke++;
+        return { ok: false };
+      },
+    },
+    close: async () => {
+      calls.close++;
+    },
+  };
+  return { driver, calls };
+}
+
+type Body = (make: () => Promise<Json>, o: Json, driverOf: () => Json | undefined) => Promise<Json>;
+function stubCheck(id: string, body?: Body) {
+  const rec = { entered: 0, seen: undefined as Json | undefined };
+  const check: CheckLike = {
+    id,
+    run: async (make, o) => {
+      rec.entered++;
+      const d = (await (make as () => Promise<Json>)()) as Json;
+      rec.seen = d;
+      if (body) return body(make as () => Promise<Json>, o, () => d);
+      return { id, status: "pass", message: "stub ok", ms: 3 };
+    },
+  };
+  return { check, rec };
+}
+
+// A namespace that records what the front touches: a refusal must read nothing from any binding.
+function guarded(touched: string[], name: string) {
+  return new Proxy(
+    {},
+    {
+      get(_t, k) {
+        touched.push(name + "." + String(k));
+        return undefined;
+      },
+      has(_t, k) {
+        touched.push(name + "." + String(k));
+        return false;
+      },
+    },
+  );
+}
+function guardedEnv(over: Json = {}) {
+  const touched: string[] = [];
+  const env: Json = {
+    W8_GATE: GATE,
+    W8_TENANT_ROOT: ROOT,
+    W8_RUN: RUN,
+    W8_UNTIL: UNTIL,
+    CF_ACCOUNT_ID: ACCOUNT,
+    EXECUTOR: guarded(touched, "EXECUTOR"),
+    BUDGET: guarded(touched, "BUDGET"),
+    W8PROBE: guarded(touched, "W8PROBE"),
+    ...over,
+  };
+  for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
+  return { env, touched };
+}
+const plainNs = () => ({ idFromName: (n: string) => ({ n }), get: () => ({}) });
+
+type Rig = Awaited<ReturnType<typeof rig>>;
+async function rig(
+  o: { checks?: CheckLike[]; create?: (opts: Json) => unknown; now?: number } = {},
+) {
+  const make = await loadApp();
+  const created: Json[] = [];
+  const digests: { a: Uint8Array; b: Uint8Array }[] = [];
+  const waits: unknown[] = [];
+  const stub = stubDriver();
+  const deps = {
+    createDriver: (opts: Json) => {
+      created.push(opts);
+      return o.create ? o.create(opts) : stub.driver;
+    },
+    RpcTarget: FakeRpcTarget,
+    contractChecks: o.checks ?? [],
+    core: { createCore, memoryStore },
+    now: () => o.now ?? NOW,
+    timingSafeEqual: (a: ArrayBufferView, b: ArrayBufferView) => {
+      const copy = (v: ArrayBufferView) =>
+        new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
+      digests.push({ a: copy(a), b: copy(b) });
+      return nodeTimingSafeEqual(a as Uint8Array, b as Uint8Array);
+    },
+  };
+  const app = make(deps);
+  const ctx: Ctx = { waitUntil: (p) => void waits.push(p) };
+  const send = async (
+    path: string,
+    env: unknown,
+    init: { method?: string; auth?: string | null; body?: string } = {},
+  ) => {
+    const headers: Record<string, string> = {};
+    const auth = init.auth === undefined ? "Bearer " + GATE : init.auth;
+    if (auth !== null) headers.authorization = auth;
+    const res = await app.fetch(
+      new Request("https://front.test" + path, {
+        method: init.method ?? "POST",
+        headers,
+        ...(init.body === undefined ? {} : { body: init.body }),
+      }),
+      env,
+      ctx,
+    );
+    const text = await res.text();
+    const hdrs = JSON.stringify([...res.headers.entries()]);
+    return { status: res.status, text, hdrs, json: () => JSON.parse(text) as Json };
+  };
+  return { app, created, digests, waits, stub, send };
+}
+
+const after404 = (r: { status: number; text: string }) => {
+  assert.equal(r.status, 404);
+  assert.equal(r.text, "", "a refusal answers an empty body");
+};
+
+// ---- module shape ----
+test("front-app.ts and plan.ts import neither cloudflare: nor node:", () => {
+  for (const f of ["front-app.ts", "plan.ts"]) {
+    const p = new URL("./hosted/" + f, import.meta.url);
+    assert.ok(existsSync(p), "test/hosted/" + f + " does not exist");
+    const src = readFileSync(p, "utf8");
+    assert.equal(
+      /from\s+["'](cloudflare|node):/.test(src),
+      false,
+      f + " imports a platform module",
+    );
+    assert.equal(
+      /import\(\s*["'](cloudflare|node):/.test(src),
+      false,
+      f + " imports a platform module",
+    );
+  }
+});
+
+test("front-main.ts is the thin main: the Budget class, a default fetch, ctx.abort", () => {
+  // It imports cloudflare:workers, so Node cannot load it; its shape is read from the source.
+  const p = new URL("./hosted/front-main.ts", import.meta.url);
+  assert.ok(existsSync(p), "test/hosted/front-main.ts does not exist");
+  const src = readFileSync(p, "utf8");
+  assert.match(src, /from\s+["']cloudflare:workers["']/);
+  assert.match(src, /export\s+class\s+Budget\b/);
+  assert.match(src, /abort\s*\(/);
+  assert.match(src, /ctx\.abort\s*\(/);
+  assert.match(src, /export\s+default\b/);
+  assert.match(src, /createFrontApp/);
+  const d = new URL("./hosted/cloudflare.d.ts", import.meta.url);
+  assert.ok(existsSync(d), "test/hosted/cloudflare.d.ts does not exist");
+  assert.match(readFileSync(d, "utf8"), /declare\s+module\s+["']cloudflare:workers["']/);
+});
+
+test("plan: the suite's steps are the 29 checks, then G2's four routes, then G3's", async () => {
+  const plan = await loadPlan();
+  assert.equal(
+    contractChecks.length,
+    29,
+    "the contract suite changed size; the plan and the gate say 29",
+  );
+  assert.deepEqual([...plan.COMPOSE_NAMES], COMPOSE);
+  assert.deepEqual([...plan.CORE_NAMES], ["depth8"]);
+  const ids = contractChecks.map((c) => c.id);
+  const steps = plan.suiteSteps(ids);
+  assert.deepEqual(
+    steps.map((s) => s.path),
+    [
+      ...ids.map((i) => "/w8/check/" + i),
+      ...COMPOSE.map((n) => "/w8/compose/" + n),
+      "/w8/core/depth8",
+    ],
+  );
+  assert.ok(steps.every((s) => s.method === "POST"));
+  assert.ok(steps.length <= 120, "the run allows at most 120 requests");
+});
+
+// ---- the gate ----
+const goodPath = "/w8/check/c1";
+type Refusal = {
+  name: string;
+  path?: string;
+  env?: Json;
+  init?: { method?: string; auth?: string | null; body?: string };
+  now?: number;
+};
+const refusals: Refusal[] = [
+  { name: "no secret configured", env: { W8_GATE: undefined } },
+  { name: "an empty secret and an empty bearer", env: { W8_GATE: "" }, init: { auth: "Bearer " } },
+  { name: "no tenant root configured", env: { W8_TENANT_ROOT: undefined } },
+  { name: "no run id configured", env: { W8_RUN: undefined } },
+  { name: "no expiry configured", env: { W8_UNTIL: undefined } },
+  { name: "an expiry that is not a date", env: { W8_UNTIL: "tomorrow" } },
+  { name: "a missing bearer", init: { auth: null } },
+  { name: "a wrong bearer", init: { auth: "Bearer " + GATE + "x" } },
+  {
+    name: "a bearer that is a prefix of the secret",
+    init: { auth: "Bearer " + GATE.slice(0, 20) },
+  },
+  { name: "a bearer of another length", init: { auth: "Bearer x" } },
+  { name: "the secret under another scheme", init: { auth: "Basic " + GATE } },
+  { name: "the secret without a scheme", init: { auth: GATE } },
+  { name: "GET with the secret", init: { method: "GET" } },
+  { name: "PUT with the secret", init: { method: "PUT" } },
+  { name: "DELETE with the secret", init: { method: "DELETE" } },
+  { name: "HEAD with the secret", init: { method: "HEAD" } },
+  { name: "an unknown check id", path: "/w8/check/not-a-check" },
+  { name: "an empty check id", path: "/w8/check/" },
+  { name: "an unknown compose name", path: "/w8/compose/nope" },
+  { name: "an unknown core name", path: "/w8/core/other" },
+  { name: "the root", path: "/" },
+  { name: "the prefix alone", path: "/w8" },
+  { name: "another prefix", path: "/other/check/c1" },
+  { name: "a measurement route that is not in the plan", path: "/w8/measure/m1" },
+  { name: "a path past the expiry", now: Date.parse(UNTIL) + 1 },
+  { name: "attempt 0", path: goodPath + "?attempt=0" },
+  { name: "attempt 3", path: goodPath + "?attempt=3" },
+  { name: "attempt -1", path: goodPath + "?attempt=-1" },
+  { name: "attempt 1.5", path: goodPath + "?attempt=1.5" },
+  { name: "attempt not a number", path: goodPath + "?attempt=x" },
+  { name: "an empty attempt", path: goodPath + "?attempt=" },
+];
+for (const c of refusals) {
+  test("gate: " + c.name + " answers an empty 404 and touches nothing", async () => {
+    const { check, rec } = stubCheck("c1");
+    const r = await rig({ checks: [check], ...(c.now === undefined ? {} : { now: c.now }) });
+    const { env, touched } = guardedEnv(c.env);
+    const res = await r.send(c.path ?? goodPath, env, c.init);
+    after404(res);
+    assert.deepEqual(touched, [], "a binding was read");
+    assert.equal(r.created.length, 0, "a driver was built");
+    assert.equal(rec.entered, 0, "a check ran");
+    assert.equal(r.waits.length, 0);
+  });
+}
+
+test("gate: the same request with the fault removed is served, so the refusals above are the gate's", async () => {
+  const { check, rec } = stubCheck("c1");
+  const r = await rig({ checks: [check] });
+  const { env } = guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() });
+  const res = await r.send(goodPath, env);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(rec.entered, 1);
+  assert.equal(r.created.length, 1);
+  // Attempt 2 and no attempt are both served.
+  assert.equal((await r.send(goodPath + "?attempt=2", env)).status, 200);
+  assert.equal(rec.entered, 2);
+});
+
+test("gate: the instant before the expiry serves and the instant after refuses", async () => {
+  const { check } = stubCheck("c1");
+  const env = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+  const before = await rig({ checks: [check], now: Date.parse(UNTIL) - 1 });
+  assert.equal((await before.send(goodPath, env())).status, 200);
+  const past = await rig({ checks: [check], now: Date.parse(UNTIL) + 1 });
+  after404(await past.send(goodPath, env()));
+});
+
+test("gate: the bearer is compared as SHA-256 digests, so a token of any length compares", async () => {
+  const { check } = stubCheck("c1");
+  const r = await rig({ checks: [check] });
+  const env = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+  const wrong = "Bearer " + "q".repeat(7);
+  after404(await r.send(goodPath, env(), { auth: wrong }));
+  // The intercept fired: a front that compared strings itself would never reach the injected comparison.
+  assert.ok(r.digests.length > 0, "timingSafeEqual was never called");
+  for (const d of r.digests) {
+    assert.equal(d.a.length, 32);
+    assert.equal(d.b.length, 32);
+  }
+  const sent = r.digests.map((d) => [d.a, d.b].map((x) => Buffer.from(x).toString("hex")));
+  assert.ok(
+    sent.some((p) => p.includes(Buffer.from(sha256("q".repeat(7))).toString("hex"))),
+    "the presented token's digest was not compared",
+  );
+  assert.ok(
+    sent.some((p) => p.includes(Buffer.from(sha256(GATE)).toString("hex"))),
+    "the secret's digest was not compared",
+  );
+  const n = r.digests.length;
+  assert.equal((await r.send(goodPath, env())).status, 200);
+  assert.ok(r.digests.length > n);
+});
+
+// ---- keys ----
+test("keys: deterministic, distinct per route, attempt and gated, and equal to the HMAC of the plan", async () => {
+  const body: Body = async (_make, o) => {
+    await (o.makeGated as (g: Promise<void>) => Promise<unknown>)(Promise.resolve());
+    return { id: "x", status: "pass", message: "m", ms: 1 };
+  };
+  const a = stubCheck("a", body);
+  const b = stubCheck("b", body);
+  const r = await rig({ checks: [a.check, b.check] });
+  const env = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+  const seen: string[] = [];
+  for (const id of ["a", "b"]) {
+    for (const attempt of [1, 2] as const) {
+      r.created.length = 0;
+      const res = await r.send("/w8/check/" + id + "?attempt=" + attempt, env());
+      assert.equal(res.status, 200, res.text);
+      assert.deepEqual(
+        r.created.map((o) => o.tenantKey),
+        [await keyOf("check/" + id, attempt), await keyOf("check/" + id, attempt, true)],
+      );
+      seen.push(...r.created.map((o) => o.tenantKey as string));
+    }
+  }
+  assert.equal(new Set(seen).size, 8, "two routes, two attempts and gated or not are eight keys");
+  assert.ok(
+    seen.every((k) => typeof k === "string" && k.length >= 32),
+    "a tenantKey is at least 32 bytes",
+  );
+  // Deterministic: the same request again builds the same key.
+  r.created.length = 0;
+  await r.send("/w8/check/a?attempt=1", env());
+  assert.equal(r.created[0]?.tenantKey, await keyOf("check/a", 1));
+  // No attempt means 1.
+  r.created.length = 0;
+  await r.send("/w8/check/a", env());
+  assert.equal(r.created[0]?.tenantKey, await keyOf("check/a", 1));
+  // A different root or run is a different key.
+  r.created.length = 0;
+  await r.send("/w8/check/a", { ...env(), W8_TENANT_ROOT: ROOT + "2" });
+  await r.send("/w8/check/a", { ...env(), W8_RUN: RUN + "2" });
+  // Each request also builds the gated driver (the body asks for it), so the plain keys are every other one.
+  const plain = r.created.filter((_, i) => i % 2 === 0).map((o) => o.tenantKey);
+  assert.equal(new Set([...plain, seen[0]]).size, 3);
+});
+
+// ---- what the route gives createDriver, and what it answers ----
+test("the route builds an externally contained driver with the hosted options", async () => {
+  const { check } = stubCheck("c1");
+  const r = await rig({ checks: [check] });
+  const executor = plainNs();
+  const budget = plainNs();
+  const res = await r.send(goodPath, guardedEnv({ EXECUTOR: executor, BUDGET: budget }).env);
+  assert.equal(res.status, 200, res.text);
+  const o = r.created[0] as Json;
+  assert.ok(o, "no driver was built");
+  assert.equal(o.externallyContained, true);
+  assert.notEqual(o.uncontained, true);
+  assert.equal(o.RpcTarget, FakeRpcTarget);
+  assert.equal(typeof (o.executor as Json).get, "function");
+  assert.equal((o.slots as Json).anonymous, 2);
+  const bud = o.budget as Json;
+  assert.equal(bud.childSecondsPerDay, 3600);
+  assert.equal(bud.namespace, budget);
+  assert.equal(typeof o.onEvent, "function");
+});
+
+test("the answer is { id, status, message, ms, reason, events }, events as kinds and classifications only", async () => {
+  const body: Body = async (_make) => {
+    return { id: "c1", status: "fail", message: "stub says no", ms: 12 };
+  };
+  const { check } = stubCheck("c1", body);
+  const r = await rig({
+    checks: [check],
+    create: (opts) => {
+      // The check's run has not started building yet, so emit from the driver's own construction.
+      (opts.onEvent as (e: unknown) => void)({
+        kind: "slot-lost",
+        slot: 3,
+        correlationId: "CORR-ID-SECRET",
+        classification: "expected",
+        security: false,
+        dropped: 0,
+        fix: "FIX-TEXT",
+        untrustedHead: "UNTRUSTED-HEAD",
+      });
+      return r0.driver;
+    },
+  });
+  const r0 = stubDriver();
+  const res = await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env);
+  assert.equal(res.status, 200, res.text);
+  const j = res.json();
+  assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+  assert.equal(j.id, "c1");
+  assert.equal(j.status, "fail");
+  assert.equal(j.message, "stub says no");
+  assert.equal(typeof j.ms, "number");
+  assert.equal(j.reason, null);
+  assert.deepEqual(j.events, [{ kind: "slot-lost", classification: "expected" }]);
+  for (const leak of ["CORR-ID-SECRET", "FIX-TEXT", "UNTRUSTED-HEAD"])
+    assert.equal(res.text.includes(leak), false, leak + " is in the body");
+  assert.match(res.hdrs, /application\/json/i);
+});
+
+// ---- the preempts wrapper ----
+const wrapperCases: {
+  name: string;
+  driver: { preempts: boolean; preemptsReason?: string };
+  runs: boolean;
+}[] = [
+  { name: "the driver says preempts true", driver: { preempts: true }, runs: true },
+  {
+    name: "the driver says true and gives a reason too",
+    driver: { preempts: true, preemptsReason: "x" },
+    runs: true,
+  },
+  {
+    name: "the reason is exactly the gate text",
+    driver: { preempts: false, preemptsReason: GATE_TEXT },
+    runs: true,
+  },
+  {
+    name: "the reason is the clock-advanced text",
+    driver: { preempts: false, preemptsReason: ADVANCED_TEXT },
+    runs: false,
+  },
+  { name: "there is no reason", driver: { preempts: false }, runs: false },
+  {
+    name: "the reason is the gate text with a suffix",
+    driver: { preempts: false, preemptsReason: GATE_TEXT + "." },
+    runs: false,
+  },
+  {
+    name: "the reason is the gate text in other case",
+    driver: { preempts: false, preemptsReason: GATE_TEXT.toUpperCase() },
+    runs: false,
+  },
+];
+for (const c of wrapperCases) {
+  test("preempts wrapper: " + c.name, async () => {
+    const stub = stubDriver(c.driver);
+    const { check, rec } = stubCheck("c1", async (make) => {
+      const d = (await make()) as Json;
+      await (d.invoke as (...a: unknown[]) => Promise<unknown>)("src", new Uint8Array(), {});
+      await (d.validate as (...a: unknown[]) => Promise<unknown>)("src");
+      return { id: "c1", status: "pass", message: "ran", ms: 1 };
+    });
+    const r = await rig({ checks: [check], create: () => stub.driver });
+    const res = await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env);
+    assert.equal(res.status, 200, res.text);
+    const j = res.json();
+    if (c.runs) {
+      assert.equal(rec.seen?.preempts, true, "the suite sees preempts true");
+      assert.equal(j.status, "pass");
+      assert.equal(j.reason, null);
+      assert.equal(stub.calls.invoke.length, 1);
+    } else {
+      assert.equal(j.status, "clock-advanced");
+      assert.equal(j.reason, c.driver.preemptsReason ?? null);
+      assert.equal(typeof j.message, "string");
+      assert.equal(stub.calls.invoke.length, 0, "a verb ran on a driver whose clock advances");
+      assert.equal(stub.calls.validate, 0);
+      assert.equal(stub.calls.compile + stub.calls.wasmInvoke, 0);
+    }
+  });
+}
+
+// G4: each answer records whether every driver the route built saw a frozen clock, in a header, so the run's report can
+// show the gate item without the body gaining a member.
+for (const c of [
+  { name: "a frozen clock", driver: { preempts: true }, header: "frozen" },
+  {
+    name: "the gate text as the reason",
+    driver: { preempts: false, preemptsReason: GATE_TEXT },
+    header: "frozen",
+  },
+  {
+    name: "an advancing clock",
+    driver: { preempts: false, preemptsReason: ADVANCED_TEXT },
+    header: "advanced",
+  },
+]) {
+  test("G4: the answer's x-w8-clock header is " + c.header + " for " + c.name, async () => {
+    const { check } = stubCheck("c1");
+    const r = await rig({ checks: [check], create: () => stubDriver(c.driver).driver });
+    const env = guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+    const res = await r.app.fetch(
+      new Request("https://front.test" + goodPath, {
+        method: "POST",
+        headers: { authorization: "Bearer " + GATE },
+      }),
+      env,
+      { waitUntil: () => {} },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-w8-clock"), c.header);
+  });
+}
+
+// Clocks are frozen only while a driver is built: the hosted platform freezes them at global scope and in a handler
+// without I/O, and the front's probe reads them once, at construction. The real driver is built under this wrapper.
+function frozenWhileBuilding<T>(build: () => T): T {
+  const perf = mock.method(globalThis.performance, "now", () => 1000);
+  const date = mock.method(Date, "now", () => 1_700_000_000_000);
+  try {
+    return build();
+  } finally {
+    perf.mock.restore();
+    date.mock.restore();
+  }
+}
+test("harness: clocks are frozen while a driver is built and run again afterwards", () => {
+  const during: number[] = [];
+  const d = frozenWhileBuilding(() => {
+    during.push(performance.now());
+    const t = process.hrtime.bigint();
+    while (process.hrtime.bigint() - t < 6_000_000n);
+    during.push(performance.now(), Date.now());
+    return stubDriver().driver;
+  });
+  assert.ok(d);
+  assert.deepEqual(during, [1000, 1000, 1_700_000_000_000]);
+  const a = performance.now();
+  const t = process.hrtime.bigint();
+  while (process.hrtime.bigint() - t < 6_000_000n);
+  assert.ok(performance.now() > a, "the clock stayed frozen after the build");
+  assert.notEqual(Date.now(), 1_700_000_000_000);
+});
+
+// ---- the contract checks through the routes, on the real driver and the in-process executor ----
+const budgets: FakeBudget[] = [];
+const realKeys: string[] = [];
+async function realRig(checks: CheckLike[]) {
+  const create = await loadFront();
+  return rig({
+    checks,
+    create: (opts) => {
+      realKeys.push(opts.tenantKey as string);
+      return frozenWhileBuilding(() => create(opts));
+    },
+  });
+}
+function realEnv() {
+  const bud = fakeBudgetNamespace();
+  budgets.push(bud);
+  return {
+    W8_GATE: GATE,
+    W8_TENANT_ROOT: ROOT,
+    W8_RUN: RUN,
+    W8_UNTIL: UNTIL,
+    CF_ACCOUNT_ID: ACCOUNT,
+    EXECUTOR: executorNamespace(),
+    BUDGET: bud.ns,
+  };
+}
+
+// Anything still spinning in this process after the last test would hold the file open until the harness kills it.
+after(() => {
+  setTimeout(() => process.exit(process.exitCode ?? 0), 2000).unref();
+});
+
+const bodies: string[] = [];
+for (const check of contractChecks) {
+  if (EXCLUDED.has(check.id)) continue;
+  test("check route: " + check.id + " passes through POST /w8/check/<id>", {
+    skip: skipNoJspi,
+    timeout: 180_000,
+  }, async () => {
+    const r = await realRig(contractChecks as unknown as CheckLike[]);
+    const res = await r.send("/w8/check/" + check.id + "?attempt=1", realEnv());
+    bodies.push(res.text);
+    assert.equal(res.status, 200, res.text);
+    const j = res.json();
+    assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+    assert.equal(j.id, check.id);
+    assert.equal(j.status, "pass", String(j.message));
+    assert.ok(Array.isArray(j.events));
+    for (const e of j.events as Json[])
+      assert.deepEqual(Object.keys(e).sort(), ["classification", "kind"]);
+    assert.equal(r.waits.length, 0, "a route called waitUntil");
+  });
+}
+
+test("the cold four ran through a gated driver under keys of their own", {
+  skip: skipNoJspi,
+}, async () => {
+  // The intercept fired: the four cold checks cannot pass without makeGated, and each builds the gated key.
+  const gated = new Set<string>();
+  for (const c of contractChecks) {
+    if (EXCLUDED.has(c.id)) continue;
+    if (realKeys.includes(await keyOf("check/" + c.id, 1, true))) gated.add(c.id);
+  }
+  assert.equal(gated.size, 4, "the checks that built a gated driver: " + [...gated].join(", "));
+  assert.ok(ran.js > 0 && ran.wr > 0 && ran.cc > 0, "a child kind never ran behind the executor");
+  assert.ok(
+    budgets.some((b) => b.leases.length > 0),
+    "no front leased from its BUDGET",
+  );
+});
+
+test("the suite left out in process is exactly the two cpuMs checks", () => {
+  const ids = new Set(contractChecks.map((c) => c.id));
+  for (const id of EXCLUDED) assert.ok(ids.has(id), id + " is not a contract check");
+  assert.equal(EXCLUDED.size, 2);
+});
+
+// ---- G2 and G3 ----
+for (const name of COMPOSE) {
+  test("compose route: " + name, { skip: skipNoJspi, timeout: 180_000 }, async () => {
+    const before = realKeys.length;
+    const r = await realRig([]);
+    const res = await r.send("/w8/compose/" + name + "?attempt=1", realEnv());
+    bodies.push(res.text);
+    assert.equal(res.status, 200, res.text);
+    const j = res.json();
+    assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+    assert.equal(j.status, "pass", String(j.message));
+    assert.equal(realKeys[before], await keyOf("compose/" + name, 1));
+    assert.equal(r.waits.length, 0);
+  });
+}
+
+test("core route: depth 8 answers 200 with the leaf at eight frames and 508 at a ninth", {
+  skip: skipNoJspi,
+  timeout: 180_000,
+}, async () => {
+  const before = realKeys.length;
+  const r = await realRig([]);
+  const res = await r.send("/w8/core/depth8?attempt=1", realEnv());
+  bodies.push(res.text);
+  assert.equal(res.status, 200, res.text);
+  const j = res.json();
+  assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+  assert.equal(j.status, "pass", String(j.message));
+  assert.equal(realKeys[before], await keyOf("core/depth8", 1));
+  assert.equal(r.waits.length, 0);
+});
+
+// ---- what must not get out, and what a caller must not steer ----
+test("no body or header carries the gate secret, the tenant root or the account id", async () => {
+  const { check } = stubCheck("c1");
+  const bad = stubCheck("c2", async () => ({ id: "c2", status: "fail", message: "no", ms: 1 }));
+  const other = stubCheck("c3");
+  const r = await rig({
+    checks: [check, bad.check, other.check],
+    create: () => stubDriver().driver,
+  });
+  const outs: { text: string; hdrs: string }[] = [];
+  const env = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+  for (const p of ["/w8/check/c1", "/w8/check/c2", "/w8/check/c3", "/w8/check/zzz", "/"])
+    outs.push(await r.send(p, env()));
+  outs.push(await r.send("/w8/check/c1", env(), { auth: "Bearer wrong" }));
+  outs.push(await r.send("/w8/check/c1", env(), { method: "GET" }));
+  outs.push(await r.send("/w8/check/c1", env(), { auth: null }));
+  for (const o of outs)
+    for (const secret of [GATE, ROOT, ACCOUNT])
+      assert.equal(
+        (o.text + o.hdrs).includes(secret),
+        false,
+        "a response carries " + secret.slice(0, 8),
+      );
+  for (const text of bodies)
+    for (const secret of [GATE, ROOT, ACCOUNT])
+      assert.equal(text.includes(secret), false, "a real-run body carries " + secret.slice(0, 8));
+  assert.equal(r.waits.length, 0);
+});
+
+test("no request field becomes source, input, a deadline, a slot or a key", async () => {
+  const stub = stubDriver();
+  const { check } = stubCheck("c1", async (make) => {
+    const d = (await make()) as Json;
+    await (d.invoke as (...a: unknown[]) => Promise<unknown>)(
+      "function invoke() { return 1; }",
+      new Uint8Array(),
+      { deadlineMs: 1000 },
+    );
+    return { id: "c1", status: "pass", message: "ok", ms: 1 };
+  });
+  const r = await rig({ checks: [check], create: () => stub.driver });
+  const env = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
+  const plain = await r.send("/w8/check/c1?attempt=1", env());
+  const hostile = await r.send(
+    "/w8/check/c1?attempt=1&source=EVIL&input=EVIL&deadlineMs=1&slot=EVIL&tenantKey=EVIL&runs=99",
+    env(),
+    { body: JSON.stringify({ source: "EVIL", deadlineMs: 1, slot: "EVIL", tenantKey: "EVIL" }) },
+  );
+  assert.equal(plain.status, 200, plain.text);
+  // Serving or refusing a hostile query are both safe; serving it must change nothing.
+  if (hostile.status === 200) {
+    assert.equal(r.created.length, 2);
+    assert.equal(r.created[1]?.tenantKey, r.created[0]?.tenantKey);
+    assert.deepEqual(r.created[1]?.slots, r.created[0]?.slots);
+    assert.deepEqual(stub.calls.invoke[1], stub.calls.invoke[0]);
+  } else after404(hostile);
+  assert.equal(JSON.stringify(r.created).includes("EVIL"), false);
+  assert.equal(JSON.stringify(stub.calls.invoke).includes("EVIL"), false);
+  assert.equal(r.waits.length, 0, "a route called waitUntil");
+});

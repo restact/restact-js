@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { bodyTimeout } from "../src/deadline.ts";
 import {
+  answeredAfter,
   deployed,
   isPending,
   MS,
@@ -56,7 +57,7 @@ describe("a body that never finishes ends the request at the deadline", () => {
     await until(() => body.waiting, "the body read");
     await s.c.advance(MS - 1);
     await body.finish();
-    const res = (await settle(p)) as Response;
+    const res = await answeredAfter(p);
     assert.equal(res.status, 200);
     const sig = optsOf(s.r.stub).signal;
     assert.ok(sig instanceof AbortSignal, "the runner call got the signal");

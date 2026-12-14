@@ -34,43 +34,60 @@ function hasDuplicateName(t: string): boolean {
 const MAX_DEPTH = 64;
 const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
-// Container nesting beyond MAX_DEPTH, counted without recursion so the check itself cannot overflow the stack.
-export function tooDeep(t: string): boolean {
+// Container nesting beyond `limit`, counted without recursion so the check itself cannot overflow the stack.
+export function tooDeep(t: string, limit = MAX_DEPTH): boolean {
   let depth = 0;
   for (let i = 0; i < t.length; i++) {
     const c = t[i];
     if (c === '"') {
       for (i++; i < t.length && t[i] !== '"'; i++) if (t[i] === "\\") i++;
     } else if (c === "{" || c === "[") {
-      if (++depth > MAX_DEPTH) return true;
+      if (++depth > limit) return true;
     } else if (c === "}" || c === "]") depth--;
   }
   return false;
 }
 
+// First `n` UTF-16 units of `s`, without a trailing high surrogate, so the cut never leaves half a pair.
+export function cut(s: string, n: number): string {
+  if (s.length <= n) return s;
+  const last = s.charCodeAt(n - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+}
+
 // §representations: finite numbers, integers within +-(2^53-1), an integral double as an integer, -0 as 0.
-export function norm(v: unknown): Json {
+// `anyInteger` lifts the integer bound only, for I-JSON documents that read a number as its nearest binary64.
+export function norm(v: unknown, anyInteger = false): Json {
   if (typeof v === "number") {
-    if (!Number.isFinite(v) || (Number.isInteger(v) && Math.abs(v) > Number.MAX_SAFE_INTEGER)) {
+    if (
+      !Number.isFinite(v) ||
+      (!anyInteger && Number.isInteger(v) && Math.abs(v) > Number.MAX_SAFE_INTEGER)
+    ) {
       throw new RangeError("number");
     }
     return v === 0 ? 0 : v;
   }
   if (typeof v === "string" && LONE.test(v)) throw new RangeError("surrogate");
-  if (Array.isArray(v)) return v.map(norm);
+  if (Array.isArray(v)) return v.map((x) => norm(x, anyInteger));
   if (v && typeof v === "object") {
     // fromEntries defines own properties, so a `__proto__` member cannot reach the prototype.
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [norm(k) as string, norm(x)]));
+    return Object.fromEntries(
+      Object.entries(v).map(([k, x]) => [norm(k) as string, norm(x, anyInteger)]),
+    );
   }
   return v;
 }
 
 // Any JSON value with numbers checked, or undefined for text that is not one (null is a value here).
-export function parseJson(text: string): Json | undefined {
-  if (tooDeep(text)) return undefined;
+export function parseJson(
+  text: string,
+  limit = MAX_DEPTH,
+  opts: { anyInteger?: boolean } = {},
+): Json | undefined {
+  if (tooDeep(text, limit)) return undefined;
   try {
     const v: unknown = JSON.parse(text);
-    return hasDuplicateName(text) ? undefined : norm(v);
+    return hasDuplicateName(text) ? undefined : norm(v, opts.anyInteger === true);
   } catch {
     return undefined; // syntax error, bad number, or nesting too deep for the stack: all a refusal
   }

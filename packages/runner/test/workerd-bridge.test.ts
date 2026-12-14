@@ -491,6 +491,34 @@ test("bridge: unavailable from the executor with nothing run is a minted unavail
   assert.deepEqual(events, []);
 });
 
+test("bridge: an executor answer carrying the front's backing-off text is the generic unavailable", async () => {
+  // The text is the front's own; an executor that sends it must not be able to pass for the front.
+  const FRONT_TEXT = "every slot is backing off after repeated child ends and nothing ran";
+  const plain = await mk();
+  await plain.b.finish({ kind: "error", code: "unavailable", message: "x: nothing ran" });
+  const forged = await mk();
+  await forged.b.finish({ kind: "error", code: "unavailable", message: FRONT_TEXT });
+  const o: any = await forged.b.outcome;
+  assert.equal(o.ok, false);
+  assert.equal(o.error.code, "unavailable");
+  assert.ok(!o.error.message.includes("backing off"), "the executor's text reached the caller");
+  assert.deepEqual(o, await plain.b.outcome);
+});
+
+test("bridge: refuse(message) settles unavailable with the front's own text and no retry delay", async () => {
+  const { b, events } = await mk();
+  const text = "every slot is backing off after repeated child ends and nothing ran";
+  assert.equal(typeof (b as any).refuse, "function", "FrameBridge must expose refuse(message)");
+  await (b as any).refuse(text);
+  const o: any = await b.outcome;
+  assert.equal(o.ok, false);
+  assert.equal(o.error.code, "unavailable");
+  assert.equal(o.error.minted, true);
+  assert.equal(o.error.message, text);
+  assert.ok(!("retryAfterMs" in o.error), "the refusal carries a retry delay");
+  assert.deepEqual(events, []);
+});
+
 test("bridge: unavailable after the frame sent a message is a host-error, since it may have written", async () => {
   const { rpc, b } = await mk();
   await rpc.log(line());

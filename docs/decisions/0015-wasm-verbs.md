@@ -63,7 +63,7 @@ Wasmtime 50.0.2, and the reference does not change between `3d3c8bea5` and the r
 that reference says the pair with the HTTP handler world has not been re-measured; its generated `pair_sha256` is
 the pinned pair, and this record takes the figures as measured on it.
 
-Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact `ea711356`; `H§` is
+Section references are to `draft-byrd-restact-protocol-00.md` at restact/restact `ea711356`; `H§` is
 `draft-byrd-restact-http-verbs-00.md` at the same commit. At `7459e88` H§http-guest also states the `400` for a code
 replacement that would leave such a component under a record without the `http` declaration, which at `ea711356`
 follows from H§http-deploy. A verb, an object value and a request are untrusted. Host code and the stores are
@@ -527,7 +527,7 @@ does. It is not part of this record.
 ## Consequences
 
 - The 15 wasm entries left the expected-red list (ADR 0008). Eight checks pass. Seven moved to other causes, and the
-  `nightly-20261121` pin (stackumi/restact-js#181) cleared them: four through stackumi/restactd#1446, CORE/RES-05 and
+  `nightly-20261121` pin (restact/restact-js#181) cleared them: four through restact/restactd#1446, CORE/RES-05 and
   OPT/REQUIRES-01 through #1745, and OPT/LIM-03 through #1746.
 - The repository carries 7.9 MB more binary in history per re-pin of the pair.
 - A wasm deploy costs a compile: 0.18 s at 64 KiB to 4.68 s at the 2 MiB cap on Node, 0.16 s to 2.2 s at 1 MiB on
@@ -547,7 +547,7 @@ does. It is not part of this record.
   else `400` naming `http`, H16), at a `POST` and at a `PUT …:verb/code` over a verb without the declaration.
 - A mode `0x03` RUN costs a mode `0x01` RUN plus two linked interfaces and a host crossing per call of them
   (restactd "Calibration"). Nothing here was measured for it.
-- restactd's conformance fixture `http_probe.wasm` deploys on this core at `nightly-20261122` (stackumi/restactd#1759),
+- restactd's conformance fixture `http_probe.wasm` deploys on this core at `nightly-20261122` (restact/restactd#1759),
   so the `OPT/HTTPV-*` checks run against it, and all of them pass except OPT/HTTPV-ABSENT, which skips.
 - A component that declares a method restact-js does not implement (an object byte method, `query`, `set-subject`)
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
@@ -584,13 +584,13 @@ All six as proposed (Nathan, 2026-11-15).
   (4.68 s), and the 512 MiB ceiling kept with its worst case documented.
 - **E. Components that import `request` or `response`.** H§http-guest requires `400` naming `http` for such a
   component deployed without the `http` declaration; the runner refused it `403` first. Ruled: answer `403`,
-  draft a clarification for stackumi/restact that the `400` applies where a server accepts those interfaces in a
+  draft a clarification for restact/restact that the `400` applies where a server accepts those interfaces in a
   component, and ask restactd for a runner build that serves the HTTP frame. Filed as
-  stackumi/restact#153 and stackumi/restactd#1498. Superseded by ruling J.
+  restact/restact#153 and restact/restactd#1498. Superseded by ruling J.
 - **F. `fuel` for a script.** §deployment requires `501` from a server that enforces no compute limit it can set per
   verb. Ruled: accept `fuel` for components and keep `501` for scripts, which keeps the rule's purpose (no
   deployer believes a limit applies that does not), and draft a one-line clarification that the rule applies per
-  language. Filed as stackumi/restact#154.
+  language. Filed as restact/restact#154.
 
 For #190 (Nathan, 2026-11-19 and 2026-11-20):
 
@@ -654,8 +654,9 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
 - Section 5, the fuel bullet: the clamp applies "on one that does not preempt (in process), or one that reports
   `fuelClamp: true` (the Dynamic Workers driver, whose wasm runs read no clock): the smaller of that and 100,000,000 per
   second of the verb's own wall limit". The rate is measured on local workerd; on hosted Cloudflare it is unmeasured
-  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check at `invoke.ts:74` changes in W6
-  of ADR 0026 (#314); today it clamps only when `preempts !== true`.
+  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check changed in W6b
+  of ADR 0026 (#314, 2026-12-13): it clamps when `preempts !== true` or `fuelClamp === true`, read once at
+  construction, and a present non-boolean `fuelClamp` is a `TypeError`.
 - Section 8 and the Runtimes table: the workerd row serves trusted verbs only until the Dynamic Workers driver ships.
   Then hosted Cloudflare serves untrusted wasm verbs under the two-part promise 2 of ADR 0023, a wasm run being ended by
   the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit

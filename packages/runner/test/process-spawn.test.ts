@@ -4,7 +4,7 @@
 // (6a.C04 to 6a.C17). 6a.C11 and 6a.C17 are B1 and B0 and say so.
 //
 // Bounds, by construction:
-//  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink in
+//  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink and cat in
 //    the shell; env and its read loop's subshell in print-env.sh; sleep in hold-pipes.sh). A test spawns exactly once and never in a loop. Tests in a file run one
 //    after another.
 //  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 95 MiB resident under the shell's

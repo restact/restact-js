@@ -1,5 +1,7 @@
 import type { AdmissionOptions } from "./admit.ts";
+import type { DriverTree } from "./callTree.ts";
 import type { ExecutorContext } from "./executors.ts";
+import type { VerbError } from "./native.ts";
 
 export type { ExecutorContext };
 // Seam types from ADRs 0004-0006.
@@ -78,6 +80,10 @@ export type VerbHeader = {
   // The principals that last wrote the code and the declarations. Absent when unrecorded, which reads as not owned.
   codeBy?: string;
   declBy?: string;
+  // True when a principal with ADR 0027's full-authority mark wrote the current code. Rides with codeBy in the same
+  // write; absent for a delegated writer. Typed unknown because a record this core did not write may carry anything;
+  // only true counts, and a missing mark refuses, so a store that drops it fails closed.
+  codeFullAuthority?: unknown;
   version: string;
 };
 // The hash one runner pin's compiler produced for a component (ADR 0015 section 6).
@@ -250,6 +256,70 @@ export type RunnerLogEntry = Omit<VerbLogEntry, "stream" | "dropped"> & {
   stream: "log" | "stderr";
 };
 export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
+// ADR 0040 section 1: a verb whose code is a host function. The core reads the list once and freezes a copy.
+export type NativeVerb = {
+  // Discovery form; `{id}` segments allowed: "users/{id}/timeline:rank", ":search".
+  route: string;
+  kind: "function" | "action";
+  // The subject recorded as the verb's owner.
+  owner: string;
+  policy: { execute: string | readonly string[]; read?: string | readonly string[] };
+  produces?: string;
+  description?: string;
+  // Clamped to 30000.
+  wallMs?: number;
+  calls?: readonly { route: string; kind: "function" | "action" }[];
+  shadow?: "deny" | "allow";
+  // Handlers that have not settled, a late one included; 1 to 4096, default 64.
+  maxConcurrent?: number;
+  handler: (ctx: NativeContext) => Uint8Array | Promise<Uint8Array>;
+};
+// The frame's object import with values as JSON values and a string as text. Every call runs through the frame's
+// queue, one at a time, in the order the handler made them.
+export type NativeObjects = {
+  get(name: string): Promise<Json | undefined>;
+  getAt(at: string, name: string): Promise<Json | undefined>;
+  set(name: string, value: Json): Promise<void>;
+  setAt(at: string, name: string, value: Json): Promise<void>;
+  setAtIf(at: string, name: string, value: Json, expected?: Json | null): Promise<void>;
+  remove(name: string): Promise<void>;
+  removeAt(at: string, name: string): Promise<void>;
+  shape(): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
+  shapeAt(at: string): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
+  // The import's positional call (ADR 0031); the page's values are converted as get converts them.
+  query(
+    prefix: string,
+    orderBy?: string | null,
+    descending?: boolean | null,
+    predicate?: [string, string] | null,
+    limit?: number | null,
+    cursor?: { orderValue: string; path: string } | null,
+  ): Promise<NativeQueryPage>;
+  // Present while identity is configured (ADR 0028).
+  setSubject?(name: string): Promise<void>;
+  setSubjectAt?(at: string, name: string): Promise<void>;
+};
+// The cursor is the import's own and opaque: a handler passes it back unchanged.
+export type NativeQueryPage = {
+  objects: {
+    path: string;
+    properties: [string, Json | undefined][];
+    orderValue: Json | undefined;
+  }[];
+  cursor?: { orderValue: string; path: string };
+};
+export type NativeContext = {
+  readonly principal: Principal;
+  readonly input: Uint8Array;
+  readonly path: readonly string[];
+  readonly ids: readonly string[];
+  readonly signal: AbortSignal;
+  compose(route: string, input?: Uint8Array): Promise<Uint8Array>;
+  readonly objects: NativeObjects;
+  log(line: string, level?: string): void;
+  // The error to throw when a backend the verb needs cannot serve; `retryAfterSeconds` is an integer from 1 to 30.
+  unavailable(retryAfterSeconds?: number): VerbError;
+};
 export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
@@ -266,7 +336,13 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+    opts: {
+      recompile: boolean;
+      signal?: AbortSignal;
+      correlationId?: string;
+      // Who the call is for, so a runner can share its places between callers.
+      tree?: DriverTree;
+    },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -291,6 +367,7 @@ export type WasmVerbDriver = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
+      tree?: DriverTree;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -301,6 +378,13 @@ export type VerbRunner = {
   // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
+  // True when `preempts` holds but the deadline cannot end a wasm loop: the core then holds a frame's fuel to the
+  // verb's own wall, as for a runner that cannot preempt (ADR 0015 section 5).
+  readonly fuelClamp?: boolean;
+  // Why a driver holds back `preempts`; the refusal appends it (ADR 0019).
+  readonly preemptsReason?: string;
+  // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
+  readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
   // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since
@@ -310,7 +394,7 @@ export type VerbRunner = {
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: DriverTree },
   ): Promise<{ ok: true } | { ok: false; error: DriverError }>;
   invoke(
     source: string,
@@ -328,6 +412,7 @@ export type VerbRunner = {
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
+      tree?: DriverTree;
     },
   ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
 };
@@ -385,6 +470,8 @@ export type CoreOptions<H = unknown> = {
   // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
   // runner that cannot preempt is accepted (ADR 0019). Default false.
   trustedVerbs?: boolean;
+  // Host-registered verbs (ADR 0040). They still need a `runner`: uploaded verbs run on it.
+  nativeVerbs?: readonly NativeVerb[];
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];
@@ -430,6 +517,14 @@ export type CoreOptions<H = unknown> = {
   // hours); maxResultBytes from 1 to the input cap (default 1 MiB); caps default to 1024 entries and 16 MiB per owner and
   // 65536 entries and 256 MiB in total.
   idempotency?: IdempotencyOptions;
+  // ADR 0038: true advertises `runs-as-owner` and recognizes the `runs_as` deploy parameter, so any principal that may
+  // deploy may lend its own authority to its code and to every caller that code's `execute` policy admits. Absent or
+  // false, a stored record that carries the opt-in is held (501). Anything other than a boolean throws.
+  runsAsOwner?: boolean;
+  // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
+  // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
+  // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.
+  accessors?: boolean | { implicitBinding: "allow" };
   // ADR 0032: absent, `webhook-verification` is neither advertised nor served and `verify` is an unrecognized deploy
   // parameter. Needs `httpVerbs`, `secrets` and a durable ledger. maxBytes is an integer from 1 to the input cap (the
   // default); deliveriesPerDay a safe integer from 1 (default 65536).

@@ -26,7 +26,7 @@ flag, value inheritance, a default and a per-property `acl` (O l.978-1060), and 
 records that every property is undeclared today: instance scope, never `final`, governed by the object's policy alone
 (O l.1044-1046). Two of #43's cases need a declared property and moved here from #101 (ADR 0013 "Rulings").
 
-Line numbers are to the drafts at stackumi/restact main 7459e88 (2026-11-19): `l.` for the core draft and `O l.` for
+Line numbers are to the drafts at restact/restact main 7459e88 (2026-11-19): `l.` for the core draft and `O l.` for
 the Objects draft. The task named 254f20b; main has moved since. The data-properties section changed in three places:
 `props` now has a defined wire shape (O l.1052-1060), `"$owner": null` is refused by the core draft on every server
 (O l.1101-1105), and a `set` then `remove` buffered at a free path writes nothing (O l.1115-1119). ADR 0013 cites
@@ -412,14 +412,14 @@ on every runtime.
 - The object contract suite and ADR 0016's key-length figures change by one case and 8 bytes.
 - The conformance checks `OPT/DATAPROP-*` and `OPT/PUTNULL-FINAL` declare through `props`, so they cannot run here;
   they are outside `--profile core`. `OPT/PUTNULL-01` to `-05` can. `OPT/DATAPLANE-04` is in the Core document and
-  skips at nightly-20261122 (stackumi/restactd#1767).
+  skips at nightly-20261122 (restact/restactd#1767).
 - Follow-up issues: #185 (object-binding modes and the root-scope gate) and #186 (multi-tenant verb authors and
   `props`), both post-release (Q1); the spec questions below, each filed in
-  stackumi/restact once ruled.
+  restact/restact once ruled.
 
 ## Spec questions
 
-Candidate issues for stackumi/restact. None blocks this record; each choice above is the conservative reading.
+Candidate issues for restact/restact. None blocks this record; each choice above is the conservative reading.
 
 1. What `owner` (and `prop:`) matches in a `shared` property's ACL. The draft calls `shared` state "state of its
    declaration, not of an object" (O l.1036-1037) and gives the ACL a `write: [owner]` default (O l.1028-1029), but
@@ -443,7 +443,7 @@ Candidate issues for stackumi/restact. None blocks this record; each choice abov
 9. `remove-at` of the bound object is `remove` (O l.608-609); `set-at` of the bound object has no such sentence, which
    now decides whether it may write a `shared` name.
 
-For stackumi/restactd, not the draft: its conformance `dp_props` sends `props` as a bare array and expects `204`, while
+For restact/restactd, not the draft: its conformance `dp_props` sends `props` as a bare array and expects `204`, while
 the draft now requires an object with a `dataProperties` member (O l.1054-1056).
 
 ## Rulings

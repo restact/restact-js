@@ -40,7 +40,7 @@ describe("the request deadline caps a frame's wall", () => {
     await slow.reached("verbs.candidates");
     await c.skew(4_000);
     await h.release();
-    assert.equal((await answered(p)).status, 200);
+    assert.equal((await answeredAfter(p)).status, 200);
     const ms = optsOf(r.stub).deadlineMs;
     assert.ok(ms <= 6_000 && ms > 0, `deadlineMs ${ms}`);
   });
@@ -182,6 +182,6 @@ describe("one deadline per request", () => {
     assert.equal(await isPending(pb), true, "B has 6 s left");
     await a.release();
     await b.release();
-    assert.equal((await answered(pb)).status, 200);
+    assert.equal((await answeredAfter(pb)).status, 200);
   });
 });

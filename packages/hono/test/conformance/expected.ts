@@ -1,4 +1,4 @@
-// Data only: the expected reds of restact-conformance from restactd nightly-20261205 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd nightly-20261214 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
 // `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
@@ -13,7 +13,7 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 133;
+export const EXPECTED_PASSES = 134;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
@@ -90,22 +90,11 @@ export const ACCESSOR_ONLY: string[] = [
   "OPT/WSCOPE-RUNS-AS-",
 ];
 
-// Both send the function input as GET content, which the core refuses with 400: the draft makes ?input= the rule and
-// GET content a MAY (P l.794-805). A restactd conformance bug; the cells leave the list when it is fixed and re-pinned.
-// The detail is the core's 400 for GET content, so a regression of the {id} or list path reads as unexpected.
-const GET_CONTENT = '"restact_code":"invalid-input","detail":"a GET or HEAD carries no content';
-export const ACCESSOR_EXPECTED: Expected[] = [
-  { id: "OPT/ACCESSOR-GET", outcome: "FAIL", issue: "restact/restactd#1976", detail: GET_CONTENT },
-  {
-    id: "OPT/ACCESSOR-LIST",
-    outcome: "FAIL",
-    issue: "restact/restactd#1976",
-    detail: GET_CONTENT,
-  },
-];
+// No expected reds: every check of the third pass passes.
+export const ACCESSOR_EXPECTED: Expected[] = [];
 
-// PASS lines of the third pass: six of the eight accessor cells of nightly-20261205 (the other two are listed above), OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
-export const ACCESSOR_PASSES = 10;
+// PASS lines of the third pass: the eight accessor cells, OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
+export const ACCESSOR_PASSES = 12;
 
 // SKIP lines of the third pass: none, since every cell's feature is advertised.
 export const ACCESSOR_SKIPS = 0;

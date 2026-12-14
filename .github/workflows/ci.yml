@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261205
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
+  RESTACT_CONFORMANCE_TAG: nightly-20261214
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261214-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf
   # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
   # mise.toml's pin; a bump changes both here and there in the same PR.
   SHELLCHECK_VERSION: 0.11.0

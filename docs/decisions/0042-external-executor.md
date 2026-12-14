@@ -5,8 +5,9 @@ Status: Proposed 2026-12-13 for [#319](https://github.com/restact/restact-js/iss
 and [ADR 0026](0026-dynamic-workers-executor.md) (Dynamic Workers executor). Written against main 769f74c. Nathan Byrd
 ruled on #319, 2026-12-13: before release the executor runs on the same machine as `workerd` and is reached over a Unix
 socket, with loopback TCP only where a socket cannot be used; a remote executor is investigated after release in
-[#607](https://github.com/restact/restact-js/issues/607); and the design follows approach A (Approaches). "Ruling N"
-alone is one in ADR 0023's list. Proposals are gathered under Proposals.
+[#607](https://github.com/restact/restact-js/issues/607); and the design follows approach A (Approaches). Nathan Byrd
+ruled on this record, 2026-12-14 (R1 to R6, under Rulings); it stays Proposed until the expert board has reviewed it
+(R4). "Ruling N" alone is one in ADR 0023's list; R1 to R6 are this record's. Proposals are gathered under Proposals.
 
 ## Context
 
@@ -22,15 +23,16 @@ process, the executor server, and gives workerd a driver, the external front, th
 binding. No verb runs in workerd's process.
 
 Covered: self-hosted `workerd` on Linux, with the executor server on the same machine under any preset ADR 0024 starts;
-development under miniflare's API with the same binding (section 11). Not covered: hosted Cloudflare, which keeps ADR
-0026 (a hosted Worker cannot reach a local socket); bindings written in `wrangler.toml`, unverified (section 11); a
-server on macOS or Windows, which `createProcessPool` refuses (ruling 4); a remote executor (#607). Node, Deno and Bun
-hosts keep the pool and the process executor.
+development under miniflare's API with the same binding, and under `wrangler dev` through a loopback URL once slice XW
+has measured it (section 11, R2). Not covered: hosted Cloudflare, which keeps ADR 0026 (a hosted Worker cannot reach a
+local socket); a binding in wrangler's config, which has none for an external address (section 11; an upstream request
+is [#612](https://github.com/restact/restact-js/issues/612)); a server on macOS or Windows, which `createProcessPool`
+refuses (ruling 4); a remote executor (#607). Node, Deno and Bun hosts keep the pool and the process executor.
 
 The server wraps `createProcessPool`, which ADR 0024 slice 7 builds. At 769f74c it is not built: `src/process/` and
 `src/node/process/` hold the codec, the limit shell, the presets and the proof (slices 5 and 6). Slices X1 to X3 below
-may be built before slice 7 lands, against the pool interface section 10 defines (orchestrator's call, 2026-12-13); X4
-onward wait for slice 7.
+may be built before slice 7 lands, against the pool interface section 10 defines (orchestrator's call, 2026-12-13); X1
+also waits for the expert board (R4), and X4 onward wait for slice 7.
 
 Evidence labels follow ADR 0026. Measured is the probe of 2026-12-13 listed under Evidence. By reading is source or
 documentation. Unmeasured is neither.
@@ -116,13 +118,13 @@ prototype, no JSON and no V8 deserializer. The same frame reader (`process/reade
 (`process/wire.ts`) serve it. Each half reads the other as hostile: the server reads a client it knows only by the
 socket's permissions, and the front reads a server that an escaped verb may control (Threat model).
 
-The carrier is one WebSocket per driver call, opened through the binding with `GET /v1/call` and `Upgrade: websocket`
-(approach A, ruled). Each WebSocket message is binary and carries the next bytes of the stream. Message boundaries mean
-nothing: a frame may span messages and a message may hold several frames. A sender cuts its messages at 1 MiB; a
-receiver ends the connection on a text message or a message over 1 MiB. The front sets `binaryType = "arraybuffer"`,
-because at compatibility date 2026-10-01 workerd otherwise delivers binary messages as `Blob` (measured). workerd
-refuses an incoming message over 32 MiB with close code 1009 (measured), so without the cut a 64 MiB outcome could not
-reach the front.
+The carrier is one WebSocket per driver call, opened through the binding, or in the URL form through the global `fetch`
+(section 10), with `GET /v1/call` and `Upgrade: websocket` (approach A, ruled). The server's WebSocket is `ws` 8 (R1).
+Each WebSocket message is binary and carries the next bytes of the stream. Message boundaries mean nothing: a frame may
+span messages and a message may hold several frames. A sender cuts its messages at 1 MiB; a receiver ends the connection
+on a text message or a message over 1 MiB. The front sets `binaryType = "arraybuffer"`, because at compatibility date
+2026-10-01 workerd otherwise delivers binary messages as `Blob` (measured). workerd refuses an incoming message over 32
+MiB with close code 1009 (measured), so without the cut a 64 MiB outcome could not reach the front.
 
 | Direction       | Tag  | Frame   | Fields                                                                                                   | Cap         |
 | --------------- | ---- | ------- | -------------------------------------------------------------------------------------------------------- | ----------- |
@@ -154,10 +156,11 @@ the time left on the front's clock when the job is sent; invoke and wasm-invoke 
 `token`, `tenant` and `nested`, read by `parseTree` on both sides); `correlationId` (optional, at most 256 bytes). A
 field that does not belong to the job's `op` is `bad-job`.
 
-The stream rides any ordered, reliable byte transport. The WebSocket over a Unix socket is the release carrier. #607
-adds TLS and authentication at the carrier: the upgrade request's headers, which workerd's `injectRequestHeaders` can
-set from the config without the Worker seeing them (by reading `workerd.capnp`), and the hello's `auth` field. No frame
-changes. At this record the server reads no header but the upgrade's, and `auth` is always `none`.
+The stream rides any ordered, reliable byte transport. The WebSocket over a Unix socket is the release carrier; over
+loopback TCP it serves development only (R3). #607 adds TLS and authentication at the carrier: the upgrade request's
+headers, which workerd's `injectRequestHeaders` can set from the config without the Worker seeing them (by reading
+`workerd.capnp`), and the hello's `auth` field. No frame changes. At this record the server reads no header but the
+upgrade's, and `auth` is always `none`.
 
 ### 3. One call
 
@@ -167,9 +170,10 @@ changes. At this record the server reads no header but the upgrade's, and `auth`
    makes the call's state: a dispatch (`createDispatch`, ADR 0023 section 3), a frame reader, and a settled flag. While
    the front backs off after a failed connect (section 8), the call is `unavailable` with `retryAfterMs` and nothing is
    sent.
-3. It calls `binding.fetch("http://restact-executor/v1/call", { headers: { Upgrade: "websocket" } })`. A rejection, a
-   status other than 101, or a response without `webSocket` is a failed connect: `unavailable`, nothing ran. A missing
-   socket file makes `fetch` reject (measured).
+3. It calls `binding.fetch("http://restact-executor/v1/call", { headers: { Upgrade: "websocket" } })`, or in the URL
+   form the global `fetch` of `<url>/v1/call` with the same header and `redirect: "manual"`. A rejection, a status other
+   than 101, or a response without `webSocket` is a failed connect: `unavailable`, nothing ran. A missing socket file
+   makes `fetch` reject (measured).
 4. It accepts the socket, sets `binaryType`, and reads the hello under the call's own deadline. The hello's pinned facts
    must equal those the front pinned at construction (section 6); if they differ the call is `unavailable` with the
    operator's text and no `Retry-After`, and no job is sent.
@@ -219,10 +223,11 @@ A tree's sockets all belong to the incoming request that started it, and self-ho
 waiting. Measured with workerd 1.20261029.1 and under miniflare 4.20260730.0: one request opened 32 WebSockets through
 the binding, one at a time and all together, held them open and made a round trip on each; no open waited, and 300 more
 opened and closed in turn while 8 stayed open (Evidence). `workerd.capnp` has no setting that limits a request's
-connections or subrequests. Rule 3 allows one outstanding import per frame, so a tree holds at most one socket per
-level, and a depth-8 tree's eighth socket opens while its seven ancestors hold theirs. Hosted Workers queue a request's
-connections past six (Cloudflare's published limit; not run here). A hosted front is outside this record (Context); one
-would need a tree's frames multiplexed over one socket.
+connections or subrequests. Through the URL form's global `fetch` under `wrangler dev` it is unmeasured; slice XW
+measures it. Rule 3 allows one outstanding import per frame, so a tree holds at most one socket per level, and a depth-8
+tree's eighth socket opens while its seven ancestors hold theirs. Hosted Workers queue a request's connections past six
+(Cloudflare's published limit; not run here). A hosted front is outside this record (Context); one would need a tree's
+frames multiplexed over one socket.
 
 Each frame's deadline is at most the tree's (ADR 0022). At the tree deadline every frame of the tree settles `timeout`
 on the front's clock and closes its socket, and the server's pool kills each child.
@@ -262,7 +267,7 @@ ADR 0026's guards and this driver:
 `createExternalDriver` returns a promise. It resolves only after a handshake: one socket, the server's hello read within
 5 s, and these checks. Each failure rejects with a stable `code`, the values read and the fix, and the socket is closed:
 
-1. The binding answers the upgrade with 101 and a `webSocket` (`external-unreachable` for a rejection,
+1. The binding, or the URL, answers the upgrade with 101 and a `webSocket` (`external-unreachable` for a rejection,
    `external-upgrade` for another status, the status named).
 2. The first frame is a hello that decodes within its cap (`external-hello`).
 3. `wire` is 1 and `auth` is `none` (`external-wire`; fix: run the server and the front from one `@restact/runner`
@@ -271,9 +276,12 @@ ADR 0026's guards and this driver:
    (`external-pin`). The core records artifacts under a pin, and must never record one compiler's hash under another's
    (ADR 0015 section 6).
 5. `transport` is `unix`, or the front sets `localUsersTrusted: true` (`external-loopback`).
-6. `memoryLimitBytes` is within ADR 0024's range, `maxOutputBytes` is 67,108,850, and the other caps are within the
+6. `containment.uncontained` is false, or the front sets `uncontained: true` (`external-uncontained`, R5; fix: start the
+   server under a preset, or state `uncontained: true` on the front too). A front whose operator has not said so never
+   runs verbs on an uncontained server.
+7. `memoryLimitBytes` is within ADR 0024's range, `maxOutputBytes` is 67,108,850, and the other caps are within the
    process executor's (`external-hello`).
-7. The call is made inside a request (`external-global-scope`, which names the fix: build the driver in a handler).
+8. The call is made inside a request (`external-global-scope`, which names the fix: build the driver in a handler).
 
 On success the driver reports `preempts: true`, `asyncImports: true`, `heapCap: true` and `httpFrames: true`;
 `memoryLimitBytes`, `maxOutputBytes` and `wasmVerbs`' `pin`, `maxComponentBytes` and `maxMemoryBytes` from the hello;
@@ -290,9 +298,9 @@ classified `server-changed`. A server restarted with the same options and packag
 on.
 
 So the driver fails closed on every error: a missing socket file, nothing listening, a refused upgrade, a late or
-malformed hello, a version, pin or digest that differs, a loopback server without the statement, a call at global scope.
-Before construction each one rejects the promise, and no driver exists to report `preempts`. After construction each one
-ends a call `unavailable` with no job sent.
+malformed hello, a version, pin or digest that differs, a loopback server without the statement, an uncontained server
+without the front's statement, a call at global scope. Before construction each one rejects the promise, and no driver
+exists to report `preempts`. After construction each one ends a call `unavailable` with no job sent.
 
 ### 7. Trust
 
@@ -331,7 +339,8 @@ stdout, which the server decodes as hostile, but an escape that owns the server 
 
 The front connects to whatever listens at its configured address and cannot inspect the path, so whoever can write the
 socket's directory, or with loopback bind the port first, can stand in for the server (Threat model). The directory
-checks keep the first to the server's user and root; loopback needs a named statement on both halves (section 10).
+checks keep the first to the server's user and root; loopback needs a named statement on both halves and serves
+development only (R3), and the URL form takes only a literal loopback address and follows no redirect (section 10).
 
 ### 8. Loss and codes
 
@@ -393,15 +402,15 @@ Nothing is retried (ADR 0023 section 5).
 The server is `startExecutorServer(options)` from `@restact/runner/process/server` (proposed names). It runs on Node on
 Linux and returns a promise.
 
-| Option              | Default          | Rule                                                                                                                                                                  |
-| ------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `socketPath`        | none             | exactly one of `socketPath` and `loopback`; absolute, at most 107 bytes                                                                                               |
-| `loopback`          | none             | `{ host, port }`, `host` `"127.0.0.1"` or `"::1"` and nothing else (remote is #607), `port` 0 to 65,535 (0 picks one, for tests); only with `localUsersTrusted: true` |
-| `localUsersTrusted` | `false`          | the statement that every local user is trusted with the executor; `true` without `loopback` is a `TypeError`                                                          |
-| `pool`              | `{}`             | `createProcessPool`'s options, checked by it; `onLog` here is a `TypeError`, since lines go to the front                                                              |
-| `maxConnections`    | 128              | integer, 1 to 4,096                                                                                                                                                   |
-| `maxBufferedBytes`  | 268,435,456      | integer, 16,777,216 to `Number.MAX_SAFE_INTEGER`                                                                                                                      |
-| `onEvent`           | the default sink | as `createProcessPool`'s; it gets the pool's events and the server's own                                                                                              |
+| Option              | Default          | Rule                                                                                                                                                                                         |
+| ------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `socketPath`        | none             | exactly one of `socketPath` and `loopback`; absolute, at most 107 bytes                                                                                                                      |
+| `loopback`          | none             | `{ host, port }`, `host` `"127.0.0.1"` or `"::1"` and nothing else (remote is #607), `port` 0 to 65,535 (0 picks one, for tests); only with `localUsersTrusted: true`; development only (R3) |
+| `localUsersTrusted` | `false`          | the statement that every local user is trusted with the executor; `true` without `loopback` is a `TypeError`                                                                                 |
+| `pool`              | `{}`             | `createProcessPool`'s options, checked by it; `onLog` here is a `TypeError`, since lines go to the front                                                                                     |
+| `maxConnections`    | 128              | integer, 1 to 4,096                                                                                                                                                                          |
+| `maxBufferedBytes`  | 268,435,456      | integer, 16,777,216 to `Number.MAX_SAFE_INTEGER`                                                                                                                                             |
+| `onEvent`           | the default sink | as `createProcessPool`'s; it gets the pool's events and the server's own                                                                                                                     |
 
 Options are read as `process/options.ts` reads them: own data properties only, each once. A wrong type is a `TypeError`
 and a number out of range a `RangeError`; one error names every bad option, and any type error makes the whole a
@@ -409,8 +418,10 @@ and a number out of range a `RangeError`; one error names every bad option, and 
 refused counts), and `close()`: it stops listening, answers jobs not yet handed to the pool with `refused closed`, lets
 calls in flight run to their deadline as the pool's `close` does, then closes the pool and every socket.
 
-After the options pass, the start refusals reject the promise. Each has a stable `code`, the values read, the fix and a
-docs anchor, in ADR 0024 section 4's catalogue form: `socket-dir`, `socket-ancestor`, `socket-path`, `socket-in-use`,
+After the options pass, the start refusals reject the promise. The server imports `ws` when it starts: `ws` is an
+optional peer dependency of `./process/server`, range `^8.23.0` (R1), and without it the start refuses with
+`ws-missing`, which names the install command. Each has a stable `code`, the values read, the fix and a docs anchor, in
+ADR 0024 section 4's catalogue form: `socket-dir`, `socket-ancestor`, `socket-path`, `socket-in-use`,
 `socket-in-sandbox` and `reach-socket`, then the pool's own refusals unchanged. The pool starts first, and the server
 listens only once it has.
 
@@ -424,7 +435,7 @@ request with a `Reply` (`dispatch.ts`'s type), which the pool hands to the child
 `compose` gets no `remainingMs` appended; and log lines are handed raw, cut just past 4 KiB, after the pool's count and
 its stream and level checks. Raw lines matter because `escapeAndCut` quotes and escapes, so a second pass at the front
 would change the text; ADR 0023 section 3 has the host escape once, and the front is the last host before the sink. ADR
-0024 slice 7 builds this mode as part of the slice, not X4 (orchestrator's call, 2026-12-13).
+0024 slice 7 builds this mode as part of the slice, not X4 (R6).
 
 The pool interface is what the server calls: `invoke`, `validate`, `wasmVerbs.compile` and `wasmVerbs.invoke` with
 section 3's step 6 options, each in forwarding mode with its forwarder and its raw-line sink, each resolving an ADR 0023
@@ -435,24 +446,42 @@ it.
 The front is `createExternalDriver(options)` from `@restact/runner/workerd/external` (proposed names), with no `node:`
 or `cloudflare:` import.
 
-| Option              | Default          | Rule                                                                                                                                                                                                                                                                                                                |
-| ------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `binding`           | none             | required; an object whose `fetch` is a function, called with the URL of section 3 and no other header                                                                                                                                                                                                               |
-| `localUsersTrusted` | `false`          | accept a server whose hello reports `transport: "loopback"`                                                                                                                                                                                                                                                         |
-| `onEvent`           | the default sink | `start-failed` (classified `unreachable`, `upgrade`, `hello`, `wire`, `pin`, `loopback` or `server-changed`), `backoff-entered`, `backoff-left`, `executor-lost`, `protocol-breach` (`security: true`), each with the call's correlation id; the default prints through `console.warn` as ADR 0023 section 5 has it |
+| Option              | Default          | Rule                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `binding`           | none             | exactly one of `binding` and `url`; an object whose `fetch` is a function, called with the URL of section 3 and no other header                                                                                                                                                                                                    |
+| `url`               | none             | `http://127.0.0.1:<port>` or `http://[::1]:<port>`, port 1 to 65,535, no path but `/`, no query, fragment or user info; only with `localUsersTrusted: true`; development only, for `wrangler dev` (R2, R3). The front calls the global `fetch` with `<url>/v1/call`, the upgrade header and `redirect: "manual"`                   |
+| `localUsersTrusted` | `false`          | accept a server whose hello reports `transport: "loopback"`; required with `url`                                                                                                                                                                                                                                                   |
+| `uncontained`       | `false`          | accept a server whose hello reports `uncontained: true` (R5); a boolean, any other value a `TypeError`, as ADR 0019 has it                                                                                                                                                                                                         |
+| `onEvent`           | the default sink | `start-failed` (classified `unreachable`, `upgrade`, `hello`, `wire`, `pin`, `loopback`, `uncontained` or `server-changed`), `backoff-entered`, `backoff-left`, `executor-lost`, `protocol-breach` (`security: true`), each with the call's correlation id; the default prints through `console.warn` as ADR 0023 section 5 has it |
 
-The front takes no `maxTicks`, `wasmMaxMemoryBytes`, `uncontained`, `externallyContained`, `budget`, `tenantKey` or
-`slots`. The guest caps are the server pool's and reach the front in the hello, containment is proven at the server, and
-nothing is billed per child second. Each of these names is a `TypeError` whose text says where it belongs: the server's
-`pool` options, or the Dynamic Workers driver.
+The front takes no `maxTicks`, `wasmMaxMemoryBytes`, `externallyContained`, `budget`, `tenantKey` or `slots`. The guest
+caps are the server pool's and reach the front in the hello, containment is proven at the server, the front states only
+whether it accepts an uncontained one, and nothing is billed per child second. Each of these names is a `TypeError`
+whose text says where it belongs: the server's `pool` options, or the Dynamic Workers driver.
 
 ### 11. `wrangler dev` and miniflare
 
-Verified by reading, miniflare 4.20260730.0, the version in the lockfile with its patch: `serviceBindings` accepts
-`{ external: ExternalServer }` (`dist/src/index.d.ts`, the `ExternalServer` type: an optional `address` and one of
-`http`, `https` or `tcp`), and `getCustomServiceDesignator` and `maybeGetCustomServiceService` (`dist/src/index.js`)
-pass the object into workerd's config, unchanged, as a service of that shape. So a development front under miniflare's
-API binds `EXECUTOR` to `{ external: { address: "unix:/run/restact/executor.sock", http: {} } }`. Measured too: under
+By reading, wrangler 4.173.1's `config-schema.json` (2026-12-14): wrangler's config has no binding to an external
+address. `services` binds one Worker to another and nothing else. `unsafe.bindings` entries go into the Worker's upload
+metadata unchanged, and `unsafe.capnp` carries capnp schemas for upload. One field of an `unsafe.bindings` entry is read
+in local development: `dev.plugin` names a package whose `plugins` export wrangler loads into Miniflare. Whether such a
+plugin can declare an external service was not read (open question 1). wrangler 4.173.1 runs miniflare 5.20261208.1 and
+workerd 1.20261208.1, not the versions in this repository's lockfile.
+
+`wrangler dev` reaches the server through the URL form (R2). The server listens on loopback with
+`localUsersTrusted: true`; the front, built with `{ url: "http://127.0.0.1:<port>", localUsersTrusted: true }`, opens
+each call's socket with the global `fetch` and the WebSocket upgrade. It serves development only (R3). By reading,
+miniflare 4.20260730.0's `internet` service allows `public`, `private` and `240.0.0.0/4`, and `private` includes
+loopback, so its global `fetch` may reach 127.0.0.1; workerd's own default allows `public` only, so a `workerd serve`
+config uses the binding form. Nothing of the URL form is measured under `wrangler dev`: slice XW measures it before
+anything is built on it.
+
+The second development path is a miniflare launcher (R2): a script that runs the front under miniflare's API with
+`EXECUTOR` bound to the Unix socket. By reading miniflare 4.20260730.0, the version in the lockfile with its patch:
+`serviceBindings` accepts `{ external: ExternalServer }` (`dist/src/index.d.ts`, the `ExternalServer` type: an optional
+`address` and one of `http`, `https` or `tcp`), and `getCustomServiceDesignator` and `maybeGetCustomServiceService`
+(`dist/src/index.js`) pass the object into workerd's config, unchanged, as a service of that shape. So the launcher
+binds `EXECUTOR` to `{ external: { address: "unix:/run/restact/executor.sock", http: {} } }`. Measured too: under
 miniflare 4.20260730.0 a Worker bound this way opened WebSockets to a Node server over the socket (Evidence). Slice X6
 runs it.
 
@@ -464,13 +493,11 @@ Measured with the pinned workerd binary and no wrangler: the upgrade through a U
 messages both ways, messages of 8 and 31 MiB intact, the refusal over 32 MiB, and a rejected `fetch` when the socket
 file is missing (Evidence).
 
-Not verified: whether `wrangler.toml` or `wrangler.jsonc` can bind a service to an external address. wrangler is not
-among this repository's dependencies, so its configuration schema was not read. Until a slice reads it, `wrangler dev`
-users have three paths: run the front under miniflare's API with the binding above (a development script in the docs);
-run `workerd serve` with a config like section 1's; or keep the Dynamic Workers driver with `trustedVerbs: true` for
-their own code, as today. Where the front cannot reach a socket the server listens on, for example a server in a Linux
-virtual machine and a front on its macOS host, loopback TCP with `localUsersTrusted: true` on both halves is the
-development path.
+Where the front cannot reach a socket the server listens on, for example a server in a Linux virtual machine and a front
+on its macOS host, the URL form over a forwarded loopback port is the development path. A binding to an external service
+in wrangler's config is an upstream request to Cloudflare, after release:
+[#612](https://github.com/restact/restact-js/issues/612). Production runs `workerd serve` with a config like section
+1's.
 
 ### 12. Contract mapping
 
@@ -488,19 +515,20 @@ development path.
 
 ## Approaches
 
-| Point                             | Chosen, and its cost                                                                                                                                                                                                                                                                                                                                           | Lost                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Path (ruled: A)                   | A Node server wrapping `createProcessPool`, and a workerd driver that opens one socket per call and serves each import with the frame's closures. A second process, a user and a socket directory to deploy; about 5 ms a call and 0.5 ms an import on the hop                                                                                                 | B, an HTTP callback to a route on the front for each import: both directions need authentication, a callback is matched to its call by a token the server holds, which an escaped server can replay against other calls, and each import costs a request. C, workerd as a thin proxy to a Hono or Express host that runs `createProcessPool`: no new code, but the verbs' stores and imports live in the Node host, so the Worker's own bindings (D1, KV, Durable Objects) are out of reach; the docs name it as another deployment |
-| Carrier (ruled: WebSocket)        | A WebSocket through an `http` external service: path versioning, an HTTP status for refusals at the upgrade, and the `injectRequestHeaders` seam for #607. Node has no WebSocket server built in                                                                                                                                                               | A raw stream through a `tcp` external service and `connect()`: measured to work, 2.8 to 3.4 ms a call, and needs no WebSocket server; open question 1                                                                                                                                                                                                                                                                                                                                                                               |
-| WebSocket server                  | `ws` 8 as an optional peer dependency of `./process/server` only: about 196 KB on disk, MIT, no dependencies of its own, two optional native peers, Node only; the workspace already overrides miniflare's exact `ws` pin to 8.23.0 for its advisories (`pnpm-workspace.yaml`), and the peer range starts there; workerd, Deno and Bun bundles never import it | Our own RFC 6455 subset: a new parser of the front's bytes, and a 25-line handshake written for the probe was answered 502 by workerd for a cause not found, where `ws`'s was accepted. A hard dependency of `@restact/runner`, which has none today                                                                                                                                                                                                                                                                                |
-| Framing                           | ADR 0024's codec as one byte stream; message boundaries mean nothing; one reader per socket                                                                                                                                                                                                                                                                    | One frame per message: a 64 MiB outcome passes workerd's 32 MiB message cap (measured). A continuation frame: new codec surface for what the stream reader already does                                                                                                                                                                                                                                                                                                                                                             |
-| Construction                      | An async factory that handshakes, then a hello on every call                                                                                                                                                                                                                                                                                                   | A synchronous driver that reports `preempts: true` and handshakes on its first call: the core reads `memoryLimitBytes` and the caps at construction, before they are known, and `preempts` would stand before any server proved anything. A handshake at construction only: a server restarted with other options would serve calls under the old facts                                                                                                                                                                             |
-| Pinned facts                      | Every hello field but `presetVersion` and `notContained`                                                                                                                                                                                                                                                                                                       | Byte equality of the whole hello: a bubblewrap upgrade on the server would refuse every call until the front restarts. Nothing pinned: a server restarted `uncontained` would serve a front that started against a contained one                                                                                                                                                                                                                                                                                                    |
-| Containment at the front          | No statement: the front takes the report the server proved, and exposes it                                                                                                                                                                                                                                                                                     | `uncontained: true` mirrored on the front: a second statement of a fact the server already states and the front cannot check; open question 3                                                                                                                                                                                                                                                                                                                                                                                       |
-| Log lines                         | Raw through the server, escaped once at the front, by an internal pool option                                                                                                                                                                                                                                                                                  | The pool's escaped line forwarded and its form checked at the front: a new parser of hostile text                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Socket access                     | File-system permissions, which the server checks before it listens                                                                                                                                                                                                                                                                                             | `SO_PEERCRED`: Node exposes it only through a native addon, a dependency with native code. A shared key on the same machine: #607's seam, open question 2 for loopback                                                                                                                                                                                                                                                                                                                                                              |
-| Loss after the job is sent        | `host-error`, as every driver                                                                                                                                                                                                                                                                                                                                  | "Nothing ran" when the front served no import: true of writes, but it would make this driver's "nothing ran" differ from the family's (ADR 0023 section 5)                                                                                                                                                                                                                                                                                                                                                                          |
-| `Retry-After` on a server refusal | 1 s, the front's text                                                                                                                                                                                                                                                                                                                                          | The server's `retryAfterMs` relayed: a delay a forged frame picks, where ruling 31 excludes a claimed code                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Point                                             | Chosen, and its cost                                                                                                                                                                                                                                                                                                                                           | Lost                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Path (ruled: A)                                   | A Node server wrapping `createProcessPool`, and a workerd driver that opens one socket per call and serves each import with the frame's closures. A second process, a user and a socket directory to deploy; about 5 ms a call and 0.5 ms an import on the hop                                                                                                 | B, an HTTP callback to a route on the front for each import: both directions need authentication, a callback is matched to its call by a token the server holds, which an escaped server can replay against other calls, and each import costs a request. C, workerd as a thin proxy to a Hono or Express host that runs `createProcessPool`: no new code, but the verbs' stores and imports live in the Node host, so the Worker's own bindings (D1, KV, Durable Objects) are out of reach; the docs name it as another deployment |
+| Carrier (ruled: WebSocket)                        | A WebSocket through an `http` external service: path versioning, an HTTP status for refusals at the upgrade, and the `injectRequestHeaders` seam for #607. Node has no WebSocket server built in                                                                                                                                                               | A raw stream through a `tcp` external service and `connect()`: measured to work, 2.8 to 3.4 ms a call, and needs no WebSocket server; R1 kept the WebSocket                                                                                                                                                                                                                                                                                                                                                                         |
+| WebSocket server (ruled: `ws`, R1)                | `ws` 8 as an optional peer dependency of `./process/server` only: about 196 KB on disk, MIT, no dependencies of its own, two optional native peers, Node only; the workspace already overrides miniflare's exact `ws` pin to 8.23.0 for its advisories (`pnpm-workspace.yaml`), and the peer range starts there; workerd, Deno and Bun bundles never import it | Our own RFC 6455 subset: a new parser of the front's bytes, and a 25-line handshake written for the probe was answered 502 by workerd for a cause not found, where `ws`'s was accepted. A hard dependency of `@restact/runner`, which has none today                                                                                                                                                                                                                                                                                |
+| Framing                                           | ADR 0024's codec as one byte stream; message boundaries mean nothing; one reader per socket                                                                                                                                                                                                                                                                    | One frame per message: a 64 MiB outcome passes workerd's 32 MiB message cap (measured). A continuation frame: new codec surface for what the stream reader already does                                                                                                                                                                                                                                                                                                                                                             |
+| Construction                                      | An async factory that handshakes, then a hello on every call                                                                                                                                                                                                                                                                                                   | A synchronous driver that reports `preempts: true` and handshakes on its first call: the core reads `memoryLimitBytes` and the caps at construction, before they are known, and `preempts` would stand before any server proved anything. A handshake at construction only: a server restarted with other options would serve calls under the old facts                                                                                                                                                                             |
+| Pinned facts                                      | Every hello field but `presetVersion` and `notContained`                                                                                                                                                                                                                                                                                                       | Byte equality of the whole hello: a bubblewrap upgrade on the server would refuse every call until the front restarts. Nothing pinned: a server restarted `uncontained` would serve a front that started against a contained one                                                                                                                                                                                                                                                                                                    |
+| Containment at the front (ruled: a statement, R5) | `uncontained: true` on the front before it accepts a server whose hello reports `uncontained`, else `external-uncontained`: a second statement of a fact the server already states and the front cannot check, so that the front's operator, and not only the server's, chooses to run verbs without containment                                               | No statement, the front taking the server's proven report: an operator of the server alone could drop containment beneath every front that reaches it                                                                                                                                                                                                                                                                                                                                                                               |
+| Log lines                                         | Raw through the server, escaped once at the front, by an internal pool option                                                                                                                                                                                                                                                                                  | The pool's escaped line forwarded and its form checked at the front: a new parser of hostile text                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Socket access                                     | File-system permissions, which the server checks before it listens                                                                                                                                                                                                                                                                                             | `SO_PEERCRED`: Node exposes it only through a native addon, a dependency with native code. A shared key on the same machine: #607's seam; loopback stays without one, for development only (R3)                                                                                                                                                                                                                                                                                                                                     |
+| `wrangler dev` (ruled: the URL form, R2)          | A URL form over loopback through the global `fetch`, beside the binding, behind `localUsersTrusted: true` on both halves and for development only: any local user can connect to the server or stand in for it; unmeasured until XW                                                                                                                            | A binding in wrangler's config: wrangler 4.173.1 has none for an external address (by reading), so it is an upstream request after release (#612). The miniflare launcher alone: `wrangler dev` users would leave wrangler to develop; it is the second path (R2)                                                                                                                                                                                                                                                                   |
+| Loss after the job is sent                        | `host-error`, as every driver                                                                                                                                                                                                                                                                                                                                  | "Nothing ran" when the front served no import: true of writes, but it would make this driver's "nothing ran" differ from the family's (ADR 0023 section 5)                                                                                                                                                                                                                                                                                                                                                                          |
+| `Retry-After` on a server refusal                 | 1 s, the front's text                                                                                                                                                                                                                                                                                                                                          | The server's `retryAfterMs` relayed: a delay a forged frame picks, where ruling 31 excludes a claimed code                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Threat model
 
@@ -517,7 +545,10 @@ development path.
   read their inputs and sources, and answer them with any value and the codes an executor may mint. That exceeds the
   caller's authority, as an escape does on the thread pool and the uncontained process executor. It reaches the front's
   stores, secrets and bindings only through those open frames, and no call whose socket has closed. With one user for
-  both halves it also owns workerd's process, config and secrets, so the docs run them as two users.
+  both halves it also owns workerd's process, config and secrets, so the docs run them as two users. The front accepts
+  an uncontained server only with its own `uncontained: true` (R5), so running callers' verbs without containment takes
+  a statement from the front's operator as well as the server's. The hello is the server's statement, and a server an
+  escape already owns can lie in it, so the check guards a configuration, not an escape.
 - An object value reaches the child as capped bytes, through the job or a result frame.
 - A caller chooses the root and its input, and spends the pool's places within ruling 33's share and the core's
   admission.
@@ -527,7 +558,9 @@ development path.
 - A process that can stand in for the server, one that can write the socket's directory or, with loopback, any local
   user who binds the port first, receives callers' inputs and verb sources and can call their imports as those callers.
   The directory checks keep the first to the server's user and root, and loopback needs `localUsersTrusted: true` on
-  both halves, a statement that every local user is trusted.
+  both halves, a statement that every local user is trusted. The URL form takes only a literal loopback address and
+  follows no redirect, so neither a wrong URL nor a redirect takes the front's connection off the machine; a stand-in on
+  the port still receives the job, as above.
 - Whatever the server sends is treated as hostile and re-checked in the front.
 
 ## Evidence
@@ -561,7 +594,7 @@ Measured on 2026-12-13 on one Linux x64 machine with workerd 1.20261029.1 (the r
   from the probe's directory, started.
 
 Not measured: anything with a real pool (slice 7 is not built), a 12 MiB job's transit, miniflare beyond the open-socket
-runs, wrangler, arm64 and other kernels.
+runs, wrangler and the URL form (XW), arm64 and other kernels.
 
 ## Slices
 
@@ -570,10 +603,26 @@ safety block: no unbounded fork, memory, descriptor or disk probe; every live te
 `systemd-run --user --scope -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300`; a looping verb only with a
 deadline of at most 2 s, or `maxTicks` of at most 10,000 where no pool kills it; sockets only in a fresh `mkdtemp`
 directory of mode 0700, removed after; no containment probe outside ADR 0024 slice 8's approved set and its throwaway
-VM; no `node:` import outside `src/node/`; no dependency beyond the one open question 1 rules. Nothing is exported
-before X6 passes; X3 and X4 build their entries unexported. Tracked under #319.
+VM; no `node:` import outside `src/node/`; no dependency beyond `ws` as R1 sets it. Nothing is exported before X6
+passes; X3 and X4 build their entries unexported. Tracked under #319.
 
 - X0 (docs-keeper): this record and its README row; the amendments below once it is accepted.
+- Gate before X1 (R4): the expert board reviews this record, convened from a restactd checkout, since this repository
+  has no board seats. X1 freezes the wire (the tags, the hello and job records, `/v1/call`), so it starts only once the
+  board's report is in and the changes it carries are folded into this record. X0 and XW may run before the board meets,
+  and XW's results go to it.
+- XW, the URL form measured under `wrangler dev` (R2), before X3 builds the URL form. It is a measurement, with no
+  production code and no tests first. A probe Worker in a fresh scratch directory outside the repository, run with
+  `pnpm dlx wrangler@4.173.1 dev` under the safety block, against a Node `ws` server on 127.0.0.1 and on ::1, measures:
+  whether the global `fetch`'s upgrade to `http://127.0.0.1:<port>/v1/call` returns 101 and a `webSocket`; binary
+  messages both ways with `binaryType`; messages of 31 and 33 MiB; a 302 left unfollowed under `redirect: "manual"`; 32
+  sockets open at once from one request and 300 more in turn; the error when nothing listens; and the same through the
+  miniflare launcher's global `fetch`. The results go to Evidence. wrangler does not become a devDependency: the probe
+  pins its version in the `dlx` call and runs again for each wrangler version the docs name, and X6 keeps the URL form
+  under test under miniflare. The cost is that a wrangler release that changes its outbound rules shows up at the next
+  XW run, not in CI. As a devDependency wrangler would bring about 9 MB of its own, 14 direct dependencies, miniflare 5
+  and esbuild, and a second workerd binary (1.20261208.1; the pinned one is 142 MB). If the upgrade does not reach the
+  server, the URL form is not built, R2 (a) goes back to Nathan, and the miniflare launcher stands.
 - X1, the wire, pure (`src/external/wire.ts`): the hello, job and refused records with their encoders and decoders on
   `process/wire.ts`; the 1 MiB cutter; a stream reader over `process/reader.ts` that takes messages of any size up to 1
   MiB; the pinned-facts comparison; `integrityDigest` written into `gen/integrity.js` by the generator. Tests first: the
@@ -588,18 +637,19 @@ before X6 passes; X3 and X4 build their entries unexported. Tracked under #319.
   function the frame's imports do not hold as an own property, its pair counted as handed; nothing served, logged or
   read after settle.
 - X3, the front (`src/workerd/external.ts`, entry `./workerd/external`): the options, the handshake and its refusals,
-  pinned facts, the connect backoff with `retryAfterMs`, events, `close()`, the refusal at global scope. Tests first:
-  the matrix's handshake and option rows, each refusal's code, values and fix; backoff timing on a fake clock. A test
-  helper gives `fetch` workerd's upgrade shape (status 101, a `webSocket` with `accept`, `binaryType` and events) over a
-  scripted server.
+  `uncontained` and `external-uncontained`, the URL form once XW has passed (its rules and `redirect: "manual"`), pinned
+  facts, the connect backoff with `retryAfterMs`, events, `close()`, the refusal at global scope. Tests first: the
+  matrix's handshake and option rows, each refusal's code, values and fix; backoff timing on a fake clock; the URL
+  form's rows once XW has passed. A test helper gives `fetch` workerd's upgrade shape (status 101, a `webSocket` with
+  `accept`, `binaryType` and events) over a scripted server.
 - X4, the server (`src/node/external/server.ts`, entry `./process/server`), after ADR 0024 slice 7, which builds the
-  forwarding mode (orchestrator's call, 2026-12-13): the options, the socket checks and refusals, stale and answering
-  sockets, mode 0660, the hello from the pool, the job checks, the pool calls in forwarding mode, abort on close, `done`
-  and `refused`, `maxConnections` at the upgrade, `maxBufferedBytes`, the 5 s wait for a job, `close()`. Tests first,
-  against a fake of section 10's pool interface for unit tests and the real pool under the bubblewrap preset on slice
-  8's CI images: the matrix's trust and caps rows, each socket refusal built in a temporary directory with `chmod` and
-  no root; a client that sends garbage gets a breach event and its connection closed while another connection's call
-  completes.
+  forwarding mode (R6): the options, the `ws` import and `ws-missing`, loopback with `localUsersTrusted`, the socket
+  checks and refusals, stale and answering sockets, mode 0660, the hello from the pool, the job checks, the pool calls
+  in forwarding mode, abort on close, `done` and `refused`, `maxConnections` at the upgrade, `maxBufferedBytes`, the 5 s
+  wait for a job, `close()`. Tests first, against a fake of section 10's pool interface for unit tests and the real pool
+  under the bubblewrap preset on slice 8's CI images: the matrix's trust and caps rows, each socket refusal built in a
+  temporary directory with `chmod` and no root; a client that sends garbage gets a breach event and its connection
+  closed while another connection's call completes.
 - X5, the reach target (amendment to ADR 0024 section 4): the limit shell takes the socket path and refuses
   `reach-socket` when the canary finds it writable or its directory searchable; `socket-in-sandbox` from `bwrapArgv`'s
   binds. Tests in slice 6's style, with recorded attempts and built launchers, under the bubblewrap and uid presets.
@@ -609,15 +659,18 @@ before X6 passes; X3 and X4 build their entries unexported. Tracked under #319.
   within 1 s of its limit and its child is gone; a wasm loop; a hung import; composition at depth 8 with `size` 8, its 8
   sockets open at once from one request; a second tenant; the server killed mid-call gives `500` and leaves no child; a
   restarted server serves the next call; a server restarted `uncontained` under a front that started against a contained
-  one gives `503` with the operator's text. A miniflare leg binds the same socket through `serviceBindings` and runs the
-  depth-8 tree; the runner gains `miniflare` 4.20260730.0 as a devDependency, already in the lockfile with its patch.
-  Gating on slice 8's images where bubblewrap starts; an `uncontained` leg for development machines.
+  one gives `503` with the operator's text; a front without `uncontained: true` refuses an uncontained server with
+  `external-uncontained`. A miniflare leg binds the same socket through `serviceBindings` and runs the depth-8 tree, and
+  runs the URL form against a loopback server once XW has passed; the runner gains `miniflare` 4.20260730.0 as a
+  devDependency, already in the lockfile with its patch. Gating on slice 8's images where bubblewrap starts; an
+  `uncontained` leg for development machines, with `uncontained: true` on both halves.
 - X7 (docs-keeper): `docs/external-executor.md` (the users and the directory recipe, a pair of systemd units, the
-  workerd config, the miniflare development script, the state of wrangler, loopback's cost, approach C as another
-  deployment); the runner README's Runtime matrix row and option tables; the core's refusal text naming each preempting
-  driver with its import path (ADR 0023 section 2) gains `@restact/runner/workerd/external` for workerd; ADR 0023's
-  Runtimes table row; `SECURITY.md`; CHANGELOG; the tarball smoke imports `./workerd/external` with no `node:` import,
-  and `./process/server` on Node.
+  workerd config, the miniflare launcher as the second development path and the `wrangler dev` path with the URL form
+  once XW has passed (R2), wrangler's missing binding and #612, loopback's cost, approach C as another deployment); the
+  runner README's Runtime matrix row and option tables; the core's refusal text naming each preempting driver with its
+  import path (ADR 0023 section 2) gains `@restact/runner/workerd/external` for workerd; ADR 0023's Runtimes table row;
+  `SECURITY.md`; CHANGELOG; the tarball smoke imports `./workerd/external` with no `node:` import, and
+  `./process/server` on Node with `ws` installed, and without it refuses `ws-missing`.
 
 ## Test matrix
 
@@ -629,7 +682,9 @@ Beyond ADR 0023's and ADR 0024's:
 - Handshake: no socket file; a stale file; a server that accepts and never sends; a 404 for another path; a 503; a hello
   of another `wire`, `pin` or `integrityDigest`; `transport: "loopback"` with and without `localUsersTrusted`; a call at
   global scope; the same server restarted, which passes, and restarted with another preset or `uncontained`, which ends
-  calls with the operator's text.
+  calls with the operator's text. A hello with `uncontained: true` against a front with and without `uncontained: true`;
+  a contained server under a front with `uncontained: true`, which passes. In the URL form, a 302 to another host, which
+  is not followed and refuses `external-upgrade`.
 - Calls: a frame split across messages, and several frames in one message; a call frame while a result is pending; a log
   line while a call is outstanding; a 65th line; a `done` while a call is outstanding; `refused` after a call frame;
   `done` with `unavailable`, with a forged `trap` text past 4 KiB, with a pair the front never handed; an import result
@@ -644,20 +699,22 @@ Beyond ADR 0023's and ADR 0024's:
   once from one incoming request, in workerd and under miniflare (X6), so a workerd version that caps a request's
   connections fails there.
 - Options: every row of section 10's two tables, each wrong type and each out-of-range value, and the names the front
-  refuses with the place they belong.
+  refuses with the place they belong. `binding` and `url` together, and neither; `url` with `localhost`, a non-loopback
+  address, `https:`, a path, a query, user info or port 0; `url` without `localUsersTrusted`; `uncontained` that is not
+  a boolean. The server started without `ws`, which refuses `ws-missing`.
 
 ## Amendments
 
-Each takes effect with the slice named.
+Each takes effect with the slice named, once this record is accepted.
 
 - ADR 0023 (X7): the Runtimes table gains a row, "External executor, self-hosted workerd": runtimes workerd with the
   server on Node on Linux; stops runaway code yes, the server's pool kills the child; limits process memory yes, each
   process; contains an engine escape as the server's preset does (ADR 0024's rows), and an escape that owns the server
   reaches the calls whose sockets are open (ADR 0042 Threat model). The row "Dynamic Workers, self-hosted or
   `wrangler dev`" points to it. Ruling 29's line notes that this record answers it.
-- ADR 0024: section 4's reach test gains the socket target (X5); slice 7 builds the internal forwarding mode as part of
-  the slice (orchestrator's call, 2026-12-13); `gen/integrity.js` gains `integrityDigest`, which the child's hello
-  carries too (X1).
+- ADR 0024, accepted by R6 and in effect once this record is accepted: section 4's reach test gains the socket target
+  (X5); slice 7 builds the internal forwarding mode as part of the slice; `gen/integrity.js` gains `integrityDigest`,
+  which the child's hello carries too (X1).
 - ADR 0026 (X7): section 11's "Self-hosted" paragraph and the Consequences line on #319 point here.
 - ADR 0019 (X7): its Consequences say that on self-hosted workerd the external driver preempts.
 - ADR 0002 (X1): the new export of `gen/integrity.js`.
@@ -676,32 +733,51 @@ Each takes effect with the slice named.
   queues connections fails there before it ships.
 - Verb authors see the process executor's behaviour: the 64 MiB caps, the wasm memory clamp to `wasmMaxMemoryBytes`, and
   `memoryLimitBytes`.
-- `@restact/runner` gains its first runtime dependency in some form, on the server entry only, unless open question 1
-  chooses the raw stream.
-- Loopback TCP is for development at release.
+- `@restact/runner` gains `ws` 8 as an optional peer dependency, needed only by `./process/server` (R1). A host that
+  starts the server installs it; the front, Deno and Bun bundles never import it. Its supply chain is one package with
+  no dependencies of its own.
+- Loopback TCP, and with it the URL form under `wrangler dev`, serves development only: there any local user can use the
+  server or stand in for it (R3). Authentication waits for #607.
+- A development setup with an uncontained server sets `uncontained: true` on both halves (R5).
+- `wrangler dev` users depend on the URL form, which XW has yet to measure, or on the miniflare launcher. A binding in
+  wrangler's config waits on Cloudflare (#612).
 - The front's carrier is the only workerd-specific part of the front. A Deno or Bun front over the same wire would give
   those runtimes a contained path on Linux; it is not designed here.
 - The release of this path depends on ADR 0024 slices 7 to 9.
 
+## Rulings
+
+Nathan Byrd's rulings on this record, numbered as the text cites them. R1, R3, R5 and R6 answer the four open questions
+of the record as proposed on 2026-12-13, cited here as Q1 to Q4. Each line is a summary.
+
+- R1, the carrier: `ws` 8 as an optional peer dependency of `./process/server` (Q1, option a) (2026-12-14).
+- R2, `wrangler dev`: wrangler's config has no binding to an external address, verified by reading wrangler 4.173.1's
+  `config-schema.json`, where `services` binds Worker to Worker only and `unsafe.bindings` is upload metadata (see open
+  question 1). (a) At release the front under `wrangler dev` reaches the server over loopback through the plain global
+  `fetch` to `http://127.0.0.1:<port>` with the WebSocket upgrade, for development only, behind
+  `localUsersTrusted: true` on both halves; the driver gains a URL form beside the binding form, and a slice (XW)
+  measures it under `wrangler dev` before anything is built on it. (b) The miniflare launcher that binds the Unix socket
+  is documented as the second development path. (c) An upstream request to Cloudflare for external-service bindings in
+  wrangler's config is post-release, [#612](https://github.com/restact/restact-js/issues/612) (2026-12-14).
+- R3, loopback: loopback TCP is for development only, behind `localUsersTrusted: true` on both halves; authentication
+  stays in #607 (Q2) (2026-12-14).
+- R4, review: the expert board, convened from a restactd checkout, reviews this record before X1 freezes the wire, and
+  the record stays Proposed until then (2026-12-14).
+- R5, containment at the front: the front requires its own `uncontained: true` before it accepts a server whose hello
+  says `uncontained`, and otherwise refuses at the handshake with `external-uncontained`, failing closed (Q3)
+  (2026-12-14).
+- R6, ADR 0024: its three amendments are accepted, the socket as a reach target, the pool's forwarding mode built in
+  slice 7, and `integrityDigest` in `gen/integrity.js`; they take effect when this record is accepted (Q4) (2026-12-14).
+
 ## Open questions
 
-1. The carrier inside approach A. Ruled: a WebSocket, which needs a WebSocket server on Node. Options: (a) `ws` 8 as an
-   optional peer dependency of `./process/server`, recommended under the ruling, at the costs in Approaches; (b) our own
-   RFC 6455 subset, a new parser; (c) a raw byte stream through an ExternalServer with `tcp = ()` and the binding's
-   `connect()`, measured to work with the pinned workerd at 2.8 to 3.4 ms a call, with no dependency and no WebSocket
-   parser, at the cost of HTTP status refusals at the upgrade, path versioning (the hello keeps its own) and the
-   `injectRequestHeaders` seam, which applies to `http` services only, so #607's authentication would run inside the
-   stream. (c) changes the ruled carrier, so it needs Nathan. The wire of section 2 is the same under all three.
-2. Loopback TCP. Recommended: ship it behind `localUsersTrusted: true` on both halves and document it for development.
-   The alternative brings a shared key forward from #607 so that loopback is fit beyond development, which designs part
-   of #607's authentication now.
-3. The front's containment statement. Recommended: none; the front takes the server's proven report. The alternative
-   requires `uncontained: true` on the front before it accepts a server whose report says `uncontained`, for deployments
-   where the server's operator is not the front's.
-4. This record amends accepted ADR 0024: the reach target, the pool's forwarding mode, which slice 7 builds, and
-`integrityDigest`. Recommended: accept them with this record. Without the reach target a uid-preset child could reach
-the socket wherever the directory's permissions are wrong, and without the forwarding mode each log line would be
-escaped twice.
+1. A Miniflare plugin under `wrangler dev`. In wrangler 4.173.1 an `unsafe.bindings` entry may carry `dev.plugin`, a
+   package whose `plugins` export wrangler loads into Miniflare in local development (section 11), so that field is not
+   upload metadata alone. If such a plugin can declare an external service, `wrangler dev` could bind the Unix socket as
+   `workerd serve` does, with no loopback and no `localUsersTrusted`. Recommended: XW also reads miniflare 5's plugin
+   interface and, if it allows one, measures a plugin that declares the external service beside the URL form. R2 (a)
+   stands either way; a working plugin would be a third development path, at the cost of building on an interface
+   wrangler calls unsafe, which may change without notice. The alternative leaves it to #612.
 
 No change to the draft spec, a registry, restactd's `wit/` or ADR 0023's contract is needed. The wire is private to this
 package, the driver keeps promises 1 to 5 as written, and the draft's MUSTs are discharged as on the process executor
@@ -711,16 +787,19 @@ package, the driver keeps promises 1 to 5 as written, and the draft's MUSTs are 
 
 Proposed in this record and not ruled.
 
-| Proposal                                                                                       | Where             |
-| ---------------------------------------------------------------------------------------------- | ----------------- |
-| `createExternalDriver`, `./workerd/external`, `startExecutorServer`, `./process/server`: names | sections 1, 10    |
-| `localUsersTrusted`: name and both halves                                                      | sections 7, 10    |
-| `maxConnections` (128, 1 to 4,096), `maxBufferedBytes` (256 MiB, floor 16 MiB)                 | sections 9, 10    |
-| tags 0x41, 0x42, 0x83 and the range 0x40 to 0x4f; `/v1/call`; the hello and job records        | section 2         |
-| 1 MiB messages; the 5 s handshake and the 5 s wait for a job                                   | sections 2, 6, 9  |
-| the pinned fields                                                                              | section 6         |
-| refusal codes: `external-*` and `socket-*`, `reach-socket`                                     | sections 6, 7, 10 |
-| event classifications                                                                          | section 10        |
-| `integrityDigest`; the pool's forwarding mode and its interface                                | sections 2, 10    |
-| `correlationId` at most 256 bytes                                                              | section 2         |
-
+| Proposal                                                                                                 | Where             |
+| -------------------------------------------------------------------------------------------------------- | ----------------- |
+| `createExternalDriver`, `./workerd/external`, `startExecutorServer`, `./process/server`: names           | sections 1, 10    |
+| `localUsersTrusted`: the name (both halves ruled, R3)                                                    | sections 7, 10    |
+| the front's `url` option, its rules and `redirect: "manual"`                                             | sections 3, 10    |
+| the front's `uncontained`: the name (the statement ruled, R5)                                            | sections 6, 10    |
+| the `ws` peer range `^8.23.0`                                                                            | section 10        |
+| `maxConnections` (128, 1 to 4,096), `maxBufferedBytes` (256 MiB, floor 16 MiB)                           | sections 9, 10    |
+| tags 0x41, 0x42, 0x83 and the range 0x40 to 0x4f; `/v1/call`; the hello and job records                  | section 2         |
+| 1 MiB messages; the 5 s handshake and the 5 s wait for a job                                             | sections 2, 6, 9  |
+| the pinned fields                                                                                        | section 6         |
+| refusal codes: `external-*`, `external-uncontained` among them, `socket-*`, `reach-socket`, `ws-missing` | sections 6, 7, 10 |
+| event classifications                                                                                    | section 10        |
+| the pool interface                                                                                       | section 10        |
+| `correlationId` at most 256 bytes                                                                        | section 2         |
+| XW's probe list, and wrangler kept out of the devDependencies                                            | Slices            |

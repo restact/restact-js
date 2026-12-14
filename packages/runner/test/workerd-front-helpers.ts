@@ -52,7 +52,7 @@ export type Driver = {
   readonly memoryLimitBytes?: unknown;
   validate(
     source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string },
+    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
   ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome>;
   readonly wasmVerbs: {
@@ -61,7 +61,7 @@ export type Driver = {
     readonly maxMemoryBytes: number;
     compile(
       component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
     ): Promise<Outcome<unknown>>;
     invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCallOpts): Promise<Outcome>;
   };
@@ -223,6 +223,35 @@ export function fakeNamespace(b: Behaviour = {}) {
 }
 export type Fake = ReturnType<typeof fakeNamespace>;
 
+// 32 ASCII bytes: the shortest tenantKey the front takes. A hosted test host sets one with externallyContained.
+export const TENANT_KEY = "k0".repeat(16);
+
+/** The slot prefix the front derives for tenant t under key: the first 32 hex characters of
+ * HMAC-SHA-256(key, "restact-js/workerd-slot/v1" + 0x00 + t). Computed here with Web Crypto, not taken from the front. */
+export async function slotPrefix(key: string | Uint8Array, t: string): Promise<string> {
+  const raw = typeof key === "string" ? new TextEncoder().encode(key) : new Uint8Array(key);
+  const k = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+  const msg = new TextEncoder().encode("restact-js/workerd-slot/v1\0" + t);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, msg));
+  return [...mac]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 32);
+}
+
+/** Every slot name the front put on the wire: namespace calls and admit arguments. */
+export function slotsSeen(fake: { log: Op[] }): string[] {
+  const out = new Set<string>();
+  for (const o of fake.log) {
+    out.add(o.slot);
+    const s = (o.arg as { slot?: unknown } | undefined)?.slot;
+    if (typeof s === "string") out.add(s);
+  }
+  return [...out].sort();
+}
+
 export const SRC = "function invoke(input) { return input; }";
 export const IN = Uint8Array.of(1, 2, 3);
 export const TENANT = "ab12".repeat(4); // 16 lowercase hex
@@ -258,21 +287,54 @@ export async function isSettled(p: Promise<unknown>, ms = 30): Promise<boolean> 
   return (await Promise.race([p, sleep(ms).then(() => none)])) !== none;
 }
 
+// The front refuses an invoke with no tree, so a test that is not about trees reaches the front through this wrapper:
+// it adds a fresh root token to an invoke whose options name no `tree` member. A test that sets `tree` (even to
+// undefined) is passed through as it is. validate and compile keep their optional tree and are not touched.
+export function withTree(d: Driver): Driver {
+  const add = (o: unknown) =>
+    typeof o === "object" && o !== null && !("tree" in o)
+      ? { ...o, tree: { token: crypto.randomUUID() } }
+      : o;
+  const bound = <T extends object>(t: T, k: string | symbol) => {
+    const v = Reflect.get(t, k);
+    return typeof v === "function" ? v.bind(t) : v;
+  };
+  const wasm = new Proxy(d.wasmVerbs, {
+    get: (t, k) =>
+      k === "invoke"
+        ? (a: Uint8Array, i: Uint8Array, o: never) => t.invoke(a, i, add(o) as never)
+        : bound(t, k),
+  });
+  return new Proxy(d, {
+    get: (t, k) =>
+      k === "invoke"
+        ? (s: string, i: Uint8Array, o: never) => t.invoke(s, i, add(o) as never)
+        : k === "wasmVerbs"
+          ? wasm
+          : bound(t, k),
+  });
+}
+
 export type Rig = Awaited<ReturnType<typeof mk>>;
 // A driver over a fake namespace, with the options a trusted test host sets. `extra` may override any of them.
+// `driver` adds a tree to each invoke (see withTree); `raw` is the front as it is.
 export async function mk(b: Behaviour = {}, extra: Record<string, unknown> = {}) {
   const create = await loadFront();
   const fake = fakeNamespace(b);
   const events: Ev[] = [];
-  const driver = create({
+  const raw = create({
     executor: fake.ns,
     RpcTarget: FakeRpcTarget,
     uncontained: true,
     budget: false,
     onEvent: (e: Ev) => events.push(e),
+    // externallyContained needs a tenantKey; a test that checks the refusal passes tenantKey: undefined itself.
+    ...(extra.externallyContained === true && !("tenantKey" in extra)
+      ? { tenantKey: TENANT_KEY }
+      : {}),
     ...extra,
   });
-  return { driver, fake, events, create };
+  return { driver: withTree(raw), raw, fake, events, create };
 }
 
 export const isErr = (o: Outcome<unknown>, code: string): boolean =>
@@ -315,3 +377,64 @@ export async function levels(extra: Record<string, unknown>, tenant?: string) {
     levels: [...new Set(admits.map((t) => (t.arg as AdmitArg).level))],
   };
 }
+
+// ---- the BUDGET namespace stand-in (ADR 0026 section 10, #317) ----
+// The front's budget calls: namespace.idFromName("restact-budget"), namespace.get(id), stub.lease(req), stub.give(req).
+// Like the executor fake, every value crosses structuredClone, as RPC does. A behaviour answers a lease with any value
+// (sent back as it is), a promise, or a throw; the default answers what a healthy object does and grants what was asked.
+export type LeaseReq = { v: unknown; needMs: number; wantMs: number; figureMs: number };
+export type GiveReq = { v: unknown; day: string; ms: number };
+export type BudgetOp = { op: "idFromName" | "get" | "lease" | "give"; arg?: unknown };
+export type BudgetBehaviour = {
+  lease?(req: LeaseReq, n: number): unknown;
+  give?(req: GiveReq): unknown;
+};
+
+export const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+// What a healthy object answers: the whole ask, for the UTC day that holds the front's wall clock now.
+export const grantAsked = (req: LeaseReq) => ({
+  status: "granted",
+  grantedMs: req.wantMs,
+  day: isoDay(Date.now()),
+  endsAt: Date.now() + 6 * 3_600_000,
+});
+
+export function fakeBudgetNamespace(b: BudgetBehaviour = {}) {
+  const log: BudgetOp[] = [];
+  const leases: LeaseReq[] = [];
+  const gives: GiveReq[] = [];
+  const ids = new WeakSet<object>();
+  const stub = {
+    async lease(req: unknown) {
+      const r = structuredClone(req) as LeaseReq;
+      const n = leases.length;
+      leases.push(r);
+      log.push({ op: "lease", arg: r });
+      return structuredClone(b.lease ? await b.lease(r, n) : grantAsked(r));
+    },
+    async give(req: unknown) {
+      const r = structuredClone(req) as GiveReq;
+      gives.push(r);
+      log.push({ op: "give", arg: r });
+      return structuredClone(b.give ? await b.give(r) : {});
+    },
+  };
+  const ns = {
+    idFromName(name: string) {
+      log.push({ op: "idFromName", arg: name });
+      const id = { name };
+      ids.add(id);
+      return id;
+    },
+    get(id: { name: string }) {
+      assert.ok(
+        ids.has(id),
+        "the budget namespace's get was given an id that idFromName did not make",
+      );
+      log.push({ op: "get", arg: id.name });
+      return stub;
+    },
+  };
+  return { ns, log, leases, gives };
+}
+export type FakeBudget = ReturnType<typeof fakeBudgetNamespace>;

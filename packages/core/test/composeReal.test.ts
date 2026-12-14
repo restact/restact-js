@@ -118,7 +118,7 @@ describe("timing: a chain of 8 frames on the Node pool", () => {
 });
 
 describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
-  it("with maxWorkers 2, a 3-frame chain ends 504 at the tree deadline", async () => {
+  it("with maxWorkers 2, a 3-frame chain's grandchild is refused at once and the root answers 503 (ADR 0023 ruling 34)", async () => {
     const pool = await makePool({ size: 2, maxWorkers: 2 });
     try {
       const r = pr(pool);
@@ -126,12 +126,12 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
       await put(r, "k1:v", { src: verb("return compose('k2:v', '')"), query: edges("k2:v") });
       await put(r, "k0:v", {
         src: verb("return compose('k1:v', '')"),
-        query: `${edges("k1:v")}&wall_ms=1000`,
+        query: `${edges("k1:v")}&wall_ms=20000`,
       });
       const t0 = performance.now();
-      await verbProblem(await post(r, "k0:v"), 504, "timeout");
-      // the two workers are blocked, so the grandchild can never start: the margin is for a slow host only
-      assert.ok(performance.now() - t0 < 10_000, "ended near the deadline");
+      await verbProblem(await post(r, "k0:v"), 503, "unavailable");
+      // both workers wait on a composed call, so the grandchild is refused well before the 20 s deadline
+      assert.ok(performance.now() - t0 < 10_000, "refused before the deadline");
     } finally {
       await pool.close();
     }

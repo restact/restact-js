@@ -34,7 +34,12 @@ const provider: PrincipalProvider = {
   identityFields: ["authorization"],
   challenge: 'Bearer realm="restact"',
   authenticate: (req: Request) =>
-    Promise.resolve({ principal: person(req.headers.get("x-sub") ?? "alice") }),
+    Promise.resolve({
+      // "-" is the anonymous caller, which has no subject.
+      principal: person(
+        req.headers.get("x-sub") === "-" ? null : (req.headers.get("x-sub") ?? "alice"),
+      ),
+    }),
 };
 
 // Counts runner invocations (the verb ran) and can hold them on a latch, so the 409 case needs no wall-clock race.
@@ -100,6 +105,7 @@ async function rig(
     mcp?: boolean;
     readOnlyStore?: boolean;
     varyOrigin?: boolean;
+    runsAsOwner?: boolean;
   } = {},
 ) {
   const driver = o.driver ?? "runner";
@@ -126,6 +132,7 @@ async function rig(
     httpVerbs: {},
     ...(o.readOnlyStore ? { objectBinding: "implicit" } : {}),
     ...(o.mcp ? { mcp: true } : {}),
+    ...(o.runsAsOwner ? { runsAsOwner: true } : {}),
     ...(o.ledger === undefined
       ? {}
       : {
@@ -504,6 +511,130 @@ export function writeScopeSuite(a: Adapter) {
       assert.match(await state(r, "ws/1"), /"n":\s*2/);
     });
   });
+
+  for (const driver of ["runner", "pool"] as const) {
+    describe(`write scope over ${a.name}: a verb that runs as its owner (ADR 0038 section 7), ${driver === "pool" ? "Node worker pool" : "in process"}`, () => {
+      const OWN = `${Q}&runs_as=owner&exec=public`;
+      let r: Rig;
+      // Deploys as `sub` (the rig's own deploy is alice's), creating the anchor under that subject.
+      const deployAs = async (sub: string, route: string, query: string, src: string) => {
+        const send = (path: string, init?: RequestInit) =>
+          r.send(path, { ...init, headers: { ...(init?.headers as object), "x-sub": sub } });
+        await ensureAnchor(send, route);
+        const res = await send(`/v1/modules?verb=${encodeURIComponent(route)}&${query}`, {
+          method: "POST",
+          headers: { "content-type": "text/javascript" },
+          body: src,
+        });
+        assert.equal(res.status, 201, `deploying ${route}: ${await res.clone().text()}`);
+      };
+      before(async () => {
+        r = await rig(a, { driver, runsAsOwner: true });
+        await deployAs(
+          "alice",
+          "ws/1:oset",
+          OWN,
+          'function invoke(i) { obj.set("n", 2); return "ok"; }',
+        );
+        await deployAs(
+          "alice",
+          "a:oout",
+          OWN,
+          'function invoke(i) { obj.setAt("ws/2", "n", 2); return "ok"; }',
+        );
+        await deployAs("bob", "b:child", OWN, 'function invoke(i) { return "child-ran"; }');
+        // Composition is advertised on the Node pool only, so a declared call edge deploys there.
+        if (driver === "pool") {
+          await deployAs(
+            "alice",
+            "a:oroot",
+            `${Q}&exec=public&calls=${encodeURIComponent("b:child")}`,
+            "function invoke(i) { try { return compose('b:child', ''); } catch (e) { return 'ERR:' + e.message; } }",
+          );
+          await deployAs(
+            "alice",
+            "a:oraw",
+            `${Q}&exec=public&calls=${encodeURIComponent("b:child")}`,
+            "function invoke(i) { return compose('b:child', ''); }",
+          );
+        }
+      });
+      after(() => r.close());
+
+      it("bob's scoped call is 403 with the fixed detail and the echo, and the verb never reached the runner", async () => {
+        await reset(r);
+        const before = await state(r, "ws/1");
+        const runs = r.st.runs;
+        const res = await call(r, "POST", "/v1/ws/1:oset", { scope: scopeOf("ws/1"), sub: "bob" });
+        assert.equal(res.status, 403, res.text);
+        assert.equal(problem(res).restact_code, "forbidden");
+        assert.equal(
+          problem(res).detail,
+          "this verb runs as another principal, outside the request's write scope",
+        );
+        assert.equal(res.headers.get(HDR), scopeOf("ws/1"));
+        assert.equal(r.st.runs, runs, "nothing ran");
+        assert.equal(await state(r, "ws/1"), before);
+      });
+      it("an anonymous scoped call is refused the same way", async () => {
+        await reset(r);
+        const runs = r.st.runs;
+        const res = await call(r, "POST", "/v1/ws/1:oset", { scope: scopeOf("ws/1"), sub: "-" });
+        assert.equal(res.status, 403, res.text);
+        assert.equal(
+          problem(res).detail,
+          "this verb runs as another principal, outside the request's write scope",
+        );
+        assert.equal(r.st.runs, runs, "nothing ran");
+      });
+      it("control: bob's unscoped call runs and writes what only alice may write", async () => {
+        await reset(r);
+        const runs = r.st.runs;
+        const res = await call(r, "POST", "/v1/ws/1:oset", { sub: "bob" });
+        assert.equal(res.status, 200, res.text);
+        assert.ok(r.st.runs > runs, "the verb ran (the intercept fired)");
+        assert.match(await state(r, "ws/1"), /"n":\s*2/);
+      });
+      it("alice's scoped call of her own verb writes inside the scope and is forbidden outside it", async () => {
+        await reset(r);
+        const inside = await call(r, "POST", "/v1/ws/1:oset", { scope: scopeOf("ws/1") });
+        assert.equal(inside.status, 200, inside.text);
+        assert.match(await state(r, "ws/1"), /"n":\s*2/);
+        const before = await state(r, "ws/2");
+        const outside = await call(r, "POST", "/v1/a:oout", { scope: scopeOf("ws/1") });
+        assert.ok(r.st.runs > 0);
+        await assertScopeRefused(
+          new Response(outside.text, { status: outside.status, headers: outside.headers }),
+          scopeOf("ws/1"),
+        );
+        assert.equal(await state(r, "ws/2"), before);
+      });
+      if (driver === "pool") {
+        it("a composed child of another owner under a scope is the parent's forbidden error, and the parent catches it", async () => {
+          const runs = r.st.runs;
+          const res = await call(r, "POST", "/v1/a:oroot", { scope: scopeOf("ws/1") });
+          assert.equal(r.st.runs, runs + 1, "only the parent reached the runner");
+          assert.equal(res.status, 200, res.text);
+          assert.match(res.text, /^ERR:.*forbidden|^ERR:.*write scope/s);
+          assert.ok(!res.text.includes("child-ran"));
+        });
+        it("uncaught, it is the root's 403 with the fixed detail and the echo", async () => {
+          const res = await call(r, "POST", "/v1/a:oraw", { scope: scopeOf("ws/1") });
+          assert.equal(res.status, 403, res.text);
+          assert.equal(
+            problem(res).detail,
+            "this verb runs as another principal, outside the request's write scope",
+          );
+          assert.equal(res.headers.get(HDR), scopeOf("ws/1"));
+        });
+        it("control: without the scope the child runs", async () => {
+          const res = await call(r, "POST", "/v1/a:oraw");
+          assert.equal(res.status, 200, res.text);
+          assert.equal(res.text, "child-ran");
+        });
+      }
+    });
+  }
 
   if (a.varyOrigin) {
     describe(`write scope over ${a.name}: host middleware that sets Vary (P l.1843-1844)`, () => {

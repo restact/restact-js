@@ -7,7 +7,14 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { inspect } from "node:util";
-import { type Create, FakeRpcTarget, fakeNamespace, loadFront } from "./workerd-front-helpers.ts";
+import {
+  type Create,
+  FakeRpcTarget,
+  fakeBudgetNamespace,
+  fakeNamespace,
+  loadFront,
+  TENANT_KEY,
+} from "./workerd-front-helpers.ts";
 
 const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const NEITHER =
@@ -15,7 +22,7 @@ const NEITHER =
 const BOTH =
   "createWorkerdDriver: set externallyContained or uncontained, not both: on Cloudflare's hosted platform drop uncontained; for trusted code drop externallyContained.";
 const NO_BUDGET =
-  "createWorkerdDriver: set budget: { childSecondsPerDay } to cap a day's child time, or budget: false to run without the breaker.";
+  "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
 
 const base = () => ({
   executor: fakeNamespace().ns,
@@ -23,6 +30,8 @@ const base = () => ({
   uncontained: true,
   budget: false,
 });
+// The budget namespace a valid option set carries: the BUDGET binding, a Durable Object namespace.
+const BUDGET_NS = fakeBudgetNamespace().ns;
 const without = (k: string) => {
   const o: Record<string, unknown> = base();
   delete o[k];
@@ -41,7 +50,12 @@ test("the probe reads a frozen clock once per isolate and reports the closed gat
   });
   try {
     const create = await loadFront();
-    const d1 = create({ ...base(), uncontained: false, externallyContained: true });
+    const d1 = create({
+      ...base(),
+      uncontained: false,
+      externallyContained: true,
+      tenantKey: TENANT_KEY,
+    });
     assert.equal(d1.preempts, false, "the gate is closed until the hosted job passes (ruling 25)");
     assert.equal(d1.preemptsReason, GATE_CLOSED);
     // The intercept fired: a probe that never read the clock would leave both mocks unused.
@@ -120,6 +134,26 @@ const BAD: [string, Record<string, unknown>][] = [
   ["budget", { budget: { childSecondsPerDay: Number.POSITIVE_INFINITY } }],
   ["budget", { budget: { childSecondsPerDay: Number.NaN } }],
   ["budget", { budget: { childSecondsPerDay: "3600" } }],
+  // ADR 0026 section 10 (#317): the figure needs the namespace that counts it, and a whole number of seconds.
+  ["budget.namespace", { budget: { childSecondsPerDay: 3600 } }],
+  ["budget.namespace", { budget: { childSecondsPerDay: 3600, namespace: undefined } }],
+  ["budget.namespace", { budget: { childSecondsPerDay: 3600, namespace: null } }],
+  ["budget.namespace", { budget: { childSecondsPerDay: 3600, namespace: "BUDGET" } }],
+  ["budget.namespace", { budget: { childSecondsPerDay: 3600, namespace: {} } }],
+  [
+    "budget.namespace",
+    { budget: { childSecondsPerDay: 3600, namespace: { idFromName: BUDGET_NS.idFromName } } },
+  ],
+  ["budget.namespace", { budget: { childSecondsPerDay: 3600, namespace: { get: BUDGET_NS.get } } }],
+  ["childSecondsPerDay", { budget: { childSecondsPerDay: 1.5, namespace: BUDGET_NS } }],
+  ["childSecondsPerDay", { budget: { childSecondsPerDay: 0, namespace: BUDGET_NS } }],
+  ["childSecondsPerDay", { budget: { childSecondsPerDay: -1, namespace: BUDGET_NS } }],
+  ["childSecondsPerDay", { budget: { childSecondsPerDay: 2 ** 31, namespace: BUDGET_NS } }],
+  [
+    "childSecondsPerDay",
+    { budget: { childSecondsPerDay: Number.MAX_SAFE_INTEGER, namespace: BUDGET_NS } },
+  ],
+  ["childSecondsPerDay", { budget: { childSecondsPerDay: Number.NaN, namespace: BUDGET_NS } }],
   ["slots", { slots: 4 }],
   ["slots", { slots: { identified: 0 } }],
   ["slots", { slots: { identified: 17 } }],
@@ -136,19 +170,24 @@ const BAD: [string, Record<string, unknown>][] = [
 for (const [name, patch] of BAD) {
   test(`a bad ${name} refuses at construction: ${inspect(patch)}`, async () => {
     const create = await loadFront();
+    // The two numeric limits refuse with a RangeError; every other option is a TypeError.
+    const expected = name === "maxTicks" || name === "wasmMaxMemoryBytes" ? RangeError : TypeError;
     assert.throws(
       () => create({ ...base(), ...patch }),
-      (e: unknown) => e instanceof Error && e.message.includes(name),
+      (e: unknown) => e instanceof expected && e.message.includes(name),
     );
   });
 }
 
 test("valid option sets construct synchronously and touch the namespace not at all", async () => {
   const create: Create = await loadFront();
+  const bud = fakeBudgetNamespace();
   const sets: Record<string, unknown>[] = [
     {},
-    { uncontained: false, externallyContained: true },
-    { budget: { childSecondsPerDay: 3600 } },
+    { uncontained: false, externallyContained: true, tenantKey: TENANT_KEY },
+    { budget: { childSecondsPerDay: 3600, namespace: bud.ns } },
+    { budget: { childSecondsPerDay: 1, namespace: bud.ns } },
+    { budget: { childSecondsPerDay: 2 ** 31 - 1, namespace: bud.ns } },
     { slots: { identified: 1, anonymous: 16 } },
     { slots: { identified: 16, anonymous: 1 } },
     { slots: { identified: 3 } },
@@ -160,6 +199,11 @@ test("valid option sets construct synchronously and touch the namespace not at a
     const d = create({ ...base(), executor: fake.ns, ...s });
     assert.ok(!(d instanceof Promise), JSON.stringify(s));
     assert.deepEqual(fake.log, [], `construction reached the namespace: ${JSON.stringify(s)}`);
+    assert.deepEqual(
+      bud.log,
+      [],
+      `construction reached the budget namespace: ${JSON.stringify(s)}`,
+    );
   }
 });
 

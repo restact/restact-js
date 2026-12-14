@@ -3,7 +3,19 @@
 Status: Accepted by Nathan, 2026-11-28, for #262, with [ADR 0024](0024-process-executor.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd, 2026-11-29 (rulings 25 to 29), with the
-new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29.
+new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
+agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04. Rulings 34 and 35 by Nathan Byrd, 2026-12-13, on
+#586: see Amendment, 2026-12-13.
+
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
+`unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
+`Retry-After`, at the root and when a parent passes it up, while no write has started in the tree; its detail ends
+with `NOTHING_WRITTEN`. Ruling 31's `retryAfterMs` is no longer the only source of the seconds. A native action's
+`503` carries none. Ruling 33's token changes (Nathan Byrd approved it on 2026-12-13): the core mints a token once per
+driver tree, not once per root call. A driver root opens one, and so does an uploaded frame whose ancestors are all
+native verbs, with its own call id as token and the root's tenant. One request can open several in turn, and no token
+opens two. A native root that can compose derives the tenant and mints no token. The `nested` flag changes with it: a
+driver call is `nested` only below an uploaded frame of its tree (ADR 0040 section 7).
 
 ## Context
 
@@ -231,14 +243,16 @@ that comment.
 
 ### 7. Deno and Bun
 
-The pool is the driver, exported and tested as it is: `createPool` runs unchanged on Deno 2.9.7 and Bun 1.4.4. It
-needs no opt-out there or on Node, being the only planned driver on Deno and Bun (ruling 6). It reports `preempts`
-there already; the docs list those runtimes, and composition on them, once slice 12 passes. If load shows a
-`terminate()` that does not stop the thread, the fallback is a Web Worker driver on the same scheduler.
+The pool is the driver: `createPool` is the same call on Deno 2.9.7 and Bun 1.4.4 as on Node. It is the only planned
+driver on Deno and Bun (ruling 6). A Web Worker driver is no fallback, since its `terminate()` does not stop a looping
+wasm module either (below), so there a slot is a child process of the host's own runtime, not a thread (the amendment of
+2026-12-09 below). The pool reports `preempts: true` there, `createCore` takes it without `trustedVerbs`, and, with
+`asyncImports` also `true`, it could compose (`grants.ts`), but it reports `composes: false`, so the core advertises no
+composition there (the amendment below).
 
-On Deno and Bun each case below ends with the outcome the contract suite expects, but `terminate()` does not always
-reclaim the worker (#487). Measured through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the
-kill); the slice 12 smokes hold each leak as an expected failure:
+Before that amendment the pool ran worker threads on Deno and Bun and reported `preempts: false`. Each case below ended
+with the outcome the contract suite expects, but `terminate()` did not always reclaim the worker (#487). Measured
+through `createPool` on 2026-12-04 (clean: no thread, CPU or memory left after the kill):
 
 | Case                                                         | Deno 2.9.7                                                                          | Bun 1.4.4                                                               | Node 22 |
 | ------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------- |
@@ -249,7 +263,8 @@ kill); the slice 12 smokes hold each leak as an expected failure:
 
 On Deno, `terminate()` stops no code that does not yield; on Bun it does not stop a wasm loop
 ([oven-sh/bun#44886](https://github.com/oven-sh/bun/issues/44886)), and the JS runner is itself wasm. Outside the pool,
-a Web Worker's `terminate()` does not stop a looping wasm module on either runtime. The options are on #263.
+a Web Worker's `terminate()` does not stop a looping wasm module on either runtime. The child-process slot of #263 ends
+every case in the table.
 
 Deno's `terminate()` also does not end a worker blocked in `Atomics.wait`, which is where a hung import parks it. So
 the thread executor stores a stop value in the shared flag and wakes the worker before it terminates it, and the worker
@@ -286,6 +301,10 @@ exits without reading the port (#494).
   for the root principal, S per tenant (2, and 4 for the anonymous bucket), one tree per slot, and a Durable Object name
   is a global singleton, so the bound holds across isolates and locations. #301 gains a Workers half (#316).
 - Admission, the core half of #248 with #301, is [ADR 0036](0036-admission.md), accepted 2026-12-04.
+- Amendment, 2026-12-04 (ruling 33): the runner's ceiling is no longer blind to the caller. A call that carries the
+  core's `tree` counts against its key's share of the running places, `size` - 1 by default, and a free place goes to
+  the key whose last start is oldest. On the pool and the process executor this replaces the clause above that the
+  runner's ceiling stays blind to tenants; Amendment, 2026-12-04 has the design.
 
 ### 9. Approaches
 
@@ -295,10 +314,11 @@ exits without reading the port (#494).
 | workerd imports     | JSPI                                                                | replay until each import is known: quadratic. None: no object access                                                                                                |
 | Self-hosted workerd | a statement by the host, which cannot be checked                    | document only, as for the pool, whose level is one on every host: here it changes with the deployment and nothing refuses. Detecting Cloudflare: no signal is known |
 
-One scheduler serves the pool and the process executor, so a fault in it affects both. It drives an internal executor
-seam: start, send one job, messages, and an end that is proven or lost, reusable for a thread and one-shot for a child.
-The scheduler and the dispatch module live outside `src/node/`, without `node:` imports, so section 7's Web Worker
-fallback reuses them; the seam is not exported.
+One scheduler serves the pool and the process executor, so a fault in it affects both. Ruling 33's per-key share lives
+in it too, so both keep it once each forwards a call's `tree`. It drives an internal executor seam: start, send one job,
+messages, and an end that is proven or lost, reusable for a thread and one-shot for a child. The scheduler and the
+dispatch module live outside `src/node/`, without `node:` imports, so a driver for another runtime can reuse them; the
+seam is not exported.
 
 ## Threat model
 
@@ -310,7 +330,8 @@ fallback reuses them; the seam is not exported.
   Cloudflare the platform claims the machine and other customers, not the executor script's other callers' frames
   (section 6, ADR 0026); the executor holds only the loader, so the front's bindings stay out of reach.
 - An escaped compile can forge an artifact for its own component only, which runs where the deployer's verb runs. A
-  caller or an object value reaches the executor as capped bytes, and a caller spends starts, at most `size` at once. An
+  caller or an object value reaches the executor as capped bytes, and a caller spends starts, at most `size` at once;
+  under ruling 33 one caller key's trees run in at most `maxRunningPerKey` of those places, `size` - 1 by default. An
   escaped executor can answer its own call with a code the server attests (section 3).
 
 ## Runtimes
@@ -318,7 +339,7 @@ fallback reuses them; the seam is not exported.
 | Driver                                                   | Runtimes              | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
 | -------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | In process                                               | all                   | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
-| Pool                                                     | Node, Deno, Bun       | yes                                                                                                                      | no                                                                                                | no                                                                                                                                                                  |
+| Pool                                                     | Node, Deno, Bun       | yes: a thread on Node, a killed child process on Deno and Bun (Deno needs `--allow-run=<the Deno binary>`)               | no                                                                                                | no                                                                                                                                                                  |
 | Process executor, bubblewrap preset                      | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
 | Process executor, uid preset                             | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
 | Process executor, an operator's argv (`trustedLauncher`) | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
@@ -329,8 +350,8 @@ fallback reuses them; the seam is not exported.
 The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
 contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
 `networkAccess: "none"` is the grant to a verb in its engine; the last column is what an escape reaches. All but the
-first compose, workerd on hosted Cloudflare under ruling 25. The in-process driver stays as it is, for trusted verbs and for runtimes without
-worker threads. Browsers are not a shipped host (#155).
+first compose, except the pool on Deno and Bun; workerd on hosted Cloudflare composes under ruling 25. The in-process
+driver stays as it is, for trusted verbs and for runtimes without worker threads. Browsers are not a shipped host (#155).
 
 ## Evidence
 
@@ -342,7 +363,7 @@ sustained load on the Deno and Bun pools, macOS, other Linux hosts, and all of w
 Each takes effect with the slice named, the one that makes it true.
 
 - 0001 (slice 8): CI runners: the job of ADR 0024 slice 8 needs a VM with user namespaces, sudo and a container engine,
-  so the arc-light move keeps it on a VM.
+  which the hosted runner is.
 - 0002: the second `gen/` build's entry (slice 11) and the child's own hash check (slice 7).
 - 0003 (slices 2, 3, 5, 9 and 12): Drivers (table, order of worker replacement), Composition and deadlines (`maxQueue`,
   "only on the pool"), Failure and shutdown (failed start, replacement, `close()`), Node entry, Minted codes,
@@ -364,11 +385,16 @@ Each takes effect with the slice named, the one that makes it true.
 - "Pool only" wording (slices 9 and 12): `SECURITY.md` (wasm verb path), `docs/getting-started.md` (lines 206 to 226,
   235 and 252, which have Deno and Bun hosts set `trustedVerbs`, and Calling each one), and the root, core, runner, hono
   and store-sql READMEs.
+- 0036 (slice 13, ruling 33): ADR 0036's Alternatives, where a tenant-aware runner ceiling lost, and its Consequences
+  sizing rule, which sized `size` at `calls` per key plus 1 for isolation; with the share `size` is sized for
+  throughput. 0024 (slice 7, which forwards `tree`): its last Consequences bullet: with admission off the share still
+  keeps one key's plain calls from holding the process pool, and only a composing tree's executors remain (Amendment,
+  2026-12-04, Residual risk).
 
 ## Amendment, 2026-11-29
 
 Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
-[#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7260582675)), and the design is the new
+[#16](https://github.com/restact/restact-js/issues/16#issuecomment-7260582675)), and the design is the new
 [ADR 0026](0026-dynamic-workers-executor.md). This record changed as follows, in place:
 
 - Section 1, promise 2: the two-part form for a driver whose platform cannot end a running guest at an instant.
@@ -386,7 +412,7 @@ Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
 ## Amendment, 2026-11-29: slices 1 to 4 and rulings 30 to 32
 
 Nathan Byrd ruled the four points the build of slices 1 to 4 raised (rulings 30 to 32, posted on
-[#262](https://github.com/stackumi/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
+[#262](https://github.com/restact/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
 this section says what holds now and where the code is.
 
 - Section 3, "Any other claim becomes `false`" (ruling 30): a `minted` claim of `unavailable` that the host did not hand
@@ -402,7 +428,7 @@ this section says what holds now and where the code is.
   not a usable number. The all-slots-lost case and any code an executor claimed never carry it. Every other sentence of
   section 5 about "nothing ran" and "may have written" holds as written.
 - Section 5, `Retry-After` over `/mcp` and `core.invoke` (ruling 31): there is no `Retry-After` member on either; the
-  problem `detail` is the signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208).
+  problem `detail` is the signal until [restact/restact#208](https://github.com/restact/restact/issues/208).
 - Section 5, `correlationId` and `executorContext` (ruling 32): the core passes `correlationId` in the options of
   `invoke`, `validate`, `compile` and the component driver's `invoke`, and `core.executorContext(id)` maps it to
   `{ route, depth, owner, caller }` for live calls and the last 256 settled ones. The pool takes the option on its four
@@ -422,7 +448,7 @@ this section says what holds now and where the code is.
   to a prefix of at most 4,096 UTF-8 bytes on a code point boundary and is not escaped, so a shorter message passes
   unchanged. `given` and `minted` are decided on the whole message first. In
   process a verb's own message is passed whole. The cut is `cutMessage` in `packages/runner/src/dispatch.ts`.
-- Sections 3 and 5, a breach before ready ([#352](https://github.com/stackumi/restact-js/issues/352)): section 3 ends an
+- Sections 3 and 5, a breach before ready ([#352](https://github.com/restact/restact-js/issues/352)): section 3 ends an
   executor that breaks the protocol and fails its call `host-error`, and the section 5 table says the same. An executor
   that breaks the protocol before it has reported ready is a failed start instead. `onMessage` in
   `packages/runner/src/scheduler.ts` sends a breach verdict on a slot whose ready has not resolved to `breachAtStart`:
@@ -434,6 +460,610 @@ this section says what holds now and where the code is.
   ready is as section 3 says.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
   `queue`, `cold` and `run`.
+
+## Amendment, 2026-12-04: fair queueing per caller key
+
+Chris Byrd ruled [#301](https://github.com/restact/restact-js/issues/301) (ruling 33), and Nathan Byrd agreed on
+2026-12-09 (his answers on #301): the tree option, the process pool's part, the cost below, that a composed child waits in
+line like any other call, and the key format. The text above is kept as decided; this section says what holds once slice
+13 lands. The names it introduces are under Proposals.
+
+The ruling: the scheduler (`packages/runner/src/scheduler.ts`) runs at most `size` - 1 plain calls per caller key at
+once. The key is admission's (`callerKey` in `packages/core/src/admission.ts`, ADR 0036), and the anonymous bucket is
+one key. No one key holds every running place, and at `size` 2 a second caller always gets a place.
+
+### How the key reaches the scheduler
+
+- The call option is ADR 0026's `tree`, `{ token, tenant }`, with one optional boolean, `nested`. The four driver
+  calls that take `correlationId` take it (ruling 32): the runner's `invoke` and `validate`, and the component driver's
+  `compile` and `invoke`. The pool hands it to the scheduler with the job. No executor receives it, so no worker or
+  child sees a tenant.
+- The core mints `token` once per root call (ruling 32's id rule) and derives `tenant` from the key admission charges:
+  `anon` for the anonymous bucket, else the first 32 lowercase hex characters of SHA-256 over the key framed with the
+  domain string `restact-js/tree-tenant/v1` (the core's `framed`, 4-byte length prefixes, empty body), so the tenant is
+  never the bare hash of the key (ADR 0026). It never reads either from
+  request input, a verb's output or compose arguments. A composed frame passes its root's tree with `nested: true`. The
+  key is the one admission charges: a call's root caller, the deployer for a deploy's `validate` and `compile`, the call
+  that leads a cold build (the flight takes the leader's token and tenant and is always `nested`, so a build is counted
+  under the leader's key but never waits on its cap), and the principal the run executes as for a webhook run: once
+  the signature verifies that is the anonymous principal, so the run and every composed frame of it carry the `anon`
+  tenant. Admission still charges the verb owner's webhook account.
+- With no principal provider configured, `callerKey` is `null` (ADR 0036 R2) and the core passes a tree with the
+  root's token and no tenant on every driver call, nested frames included. The scheduler reads a tree with no tenant as
+  keyless, so an open host keeps first-in, first-out order and no per-key share. (The workerd front reads an absent
+  tenant as `anon` for its own isolation; that is separate.) `admission: false` does not change what the core passes:
+  the key follows the provider, not admission.
+- A malformed `tree` (a token that breaks the id rule, a tenant that is neither `anon` nor 16 to 64 lowercase hex
+  characters, a `nested` that is not a boolean) resolves `host-error` before anything runs, on every driver. One parser,
+  re-exported by `tree.ts` from `workerd/slots.ts`, which the workerd front already holds, serves them all, and `tree.ts`
+  stays out of the front's closure.
+- A call with no tree, or a tree with no tenant, joins one keyless group with no cap. A pool that is never given a
+  tenant, by an embedder or by the core on an open host, keeps first-in, first-out order exactly.
+
+### What counts against the cap
+
+- A tree is held while any job that carries its token is assigned to an executor, running or blocked in the bridge. A
+  key's count is its held trees, plus its roots that reserved a place without waiting and have not yet reached submit.
+- A job waits on its key's cap only when it has a tree with a tenant, is not `nested`, its token is not held, and its key's count is
+  at `maxRunningPerKey`. Every other job is eligible at once: a keyless job, a later frame of a tree held here, and a
+  nested frame whose root runs on another driver.
+- A frame has at most one child at a time, so a held tree has at most one running frame, and one key's running frames
+  number at most its cap. A child never waits on its own key's cap, so it cannot deadlock behind its blocked parent.
+  `nested` keeps that true when the parent runs on another scheduler (two pools behind one core), where "token held
+  here" cannot see the parent.
+- `maxRunningPerKey` is a pool option: an integer from 1 to `size`, default the larger of 1 and `size` - 1; a value
+  that is not of type number throws a `TypeError` from `createPool` and any other value a `RangeError`. At `size` the
+  cap is off and only the pick below remains. At `size` 1 the cap equals `size`, so no place is guaranteed, but the
+  pick still gives the next free place to a key that has waited longest.
+
+### The pick
+
+- When a running place and an executor are both free, the scheduler starts an eligible job of the key whose last start
+  is oldest, and the oldest eligible job within a key. A key whose record went idle keeps its last start in a bounded
+  memory (`maxQueue` + `maxWorkers` entries when finite, else 1024; only the hashed tenant and a counter). When the
+  memory is full its oldest entry is evicted and a watermark rises to that entry's last start; the watermark never
+  falls. A key with neither a record nor an entry ranks at the watermark, so once the watermark passes a held tree's last
+  start, that key beats every newcomer. Without the watermark, rotating newcomers would starve a held tree's child. Ties go to the
+  older job. A job of a key at its cap is skipped, so it blocks nothing behind it. The keyless group is one key in this
+  order.
+- A key's record (its last start and its held trees) lives while it has a queued, in-transit or assigned job, so there
+  are at most `maxQueue` + `maxWorkers` + the calls in transit. A pick scans the queue, at most `maxQueue` jobs.
+- Ruling 35 (Amendment, 2026-12-13) gives the last free executor to a queued child of a held tree ahead of every other
+  eligible job, in this order among children.
+
+### What does not change
+
+- A skipped job keeps its own deadline timer and abort, and leaves the queue as `timeout` at its deadline like any
+  queued job. `maxQueue`, `maxQueuedBytes`, `maxWorkers`, `close()`, the eight event kinds and the counts are unchanged,
+  and no event names a tenant.
+- `wouldWait` and `reserve` take the call's tree. A non-empty queue no longer means a new call waits, since the queue
+  may hold only capped jobs while a place is free: a call waits when its key is at its cap, or when no place is free
+  beyond the calls in transit. The re-check at submit stays, so a wrong guess costs a copy, never a bound.
+
+### Drivers
+
+- The Node pool, and the Deno and Bun hosts that run it: everything above, in `scheduler.ts` and `node/pool.ts`.
+- The process executor (ADR 0024) shares the scheduler. `createProcessPool`, when it lands, takes `tree` on its four
+  calls and `maxRunningPerKey` as an option and passes both to the shared scheduler as `node/pool.ts` does. It throws
+  a `TypeError` for a `maxRunningPerKey` of the wrong type and a `RangeError` for one out of range, matching ADR 0024,
+  and a malformed `tree` resolves `host-error` before anything runs.
+- In process there is no queue: the runner validates `tree` and otherwise ignores it. It reports `preempts: false`, so
+  it has no untrusted path to protect.
+- workerd (ADR 0026) is unchanged. It holds the bound with S slots per tenant (2, and 4 for `anon`), one tree per slot,
+  and validates `nested` without using it, since every frame of a tree reaches the same front. The core's tree serves
+  this record and ADR 0026 W6 (#316); whichever lands first carries it.
+
+### Admission
+
+Admission (ADR 0036) bounds the calls and bytes one key holds, queued time included, and refuses past them at once. This
+bounds how many of one key's admitted trees run at once, and orders them. Both charge a composed call to its root, so
+with admission on one key holds at most `calls` frames, 8 by default, fewer than `maxWorkers`, 9: one key's deepest
+admissible tree leaves an executor for another key.
+
+### Threat model
+
+- The tree comes from the authenticated principal, so a verb, an object value or a request cannot choose it, raise its
+  key's share or mark a job `nested`; only a frame below a held root, or that root's own cold build, is nested, and
+  that tree is already counted. The option changes when a call starts, never what it may do, so no capability changes.
+- One key gains at most `maxRunningPerKey` running places. A key that waits takes the next free place before any key
+  that started more recently, so at `size` 2 a second key gets a place at once beside one busy key, and waits at most
+  one run, the wall limit (up to 30 s), behind two.
+
+### Residual risk
+
+- Newcomers can go ahead of a held tree's key until the watermark passes its last start: at most about `maxQueue` +
+  `maxWorkers` newcomer starts, plus up to `maxQueue` jobs queued before the eviction. The delay is bounded, not zero.
+- Per key, not per attacker, as for admission: an attacker with several identities, or anonymous callers beside one
+  identity, holds a place per key. Two keys fill `size` 2, and a third waits one run.
+- A cold build runs nested, outside the cap, so one key's concurrent first calls to cold components can hold every
+  place for one compile; admission still bounds how many builds a caller leads (`calls`, and the artifact bytes).
+- Not work-conserving: one key alone gets `size` - 1 places. At the default, all anonymous traffic on a host with a
+  provider, or a host that serves one caller, runs one call at a time. `size` buys the throughput back;
+  `maxRunningPerKey: size` does too on a single-tenant host, and reopens #301 there.
+- With `admission: false`, one key's composing tree holds up to depth + 1 executors, all 9 of `maxWorkers` at depth 8,
+  and other keys find a running place but no executor until it ends. The ruling covers plain calls; admission on, or
+  `maxWorkers` above 9, closes this.
+- A nested frame of a tree rooted on another scheduler never waits on the cap here, so a key's running frames here can
+  pass its cap by the trees it roots elsewhere, bounded by that scheduler's cap.
+- Capped roots stay queued longer. With `admission: false` one key can fill `maxQueue` with them and other keys' calls
+  that must wait are refused `unavailable`, as under first-in, first-out; with admission on, a key holds at most `calls`
+  queue places.
+- A cold build counts against its leader's key until it ends, past the leader's own deadline when that comes first,
+  since the build runs under the driver's limit (ADR 0022 ruling 7).
+  It is always `nested`: a same-caller child that leads a build would otherwise wait on its own parent's cap until a
+  504, and a leader's build would hold back the callers who join it.
+
+### Alternatives considered
+
+- A plain caller-key string option: puts subjects in the runner, and cannot tell a child from a root, so children wait
+  behind their own key. Lost.
+- A running cap in the core, in front of the driver: the core cannot see `size`, blocked parents or free executors, and
+  would keep a second copy of the scheduler's state on every driver. Lost.
+- Executors partitioned per key: idle places, and the set of keys is not known. Lost.
+- Counting running frames only, so a blocked parent frees its key's place: a key starts a new root whenever its parents
+  block, so its trees multiply up to `maxWorkers`, and its children wait behind its own new roots. Lost.
+- Counting every frame, blocked ones included: a child waits behind its own blocked parent until the deadline. Lost.
+- Exempting a child only by its token being held here: two schedulers behind one core can each hold a key's cap while
+  that key's children wait on the other. Lost; `nested` closes it.
+- Oldest eligible job first: keys that queued early keep every freed place from a newcomer, the #301 shape with two
+  keys. Lost.
+- A ring of keys with newcomers at the tail: a newcomer waits one run per active key, about 60 s at `size` 2 behind two
+  spinning keys, past the 45 s request deadline. Lost.
+- Shares weighted by run time: a run's length is known only after it ends, and the cap already bounds a key's share of
+  the running places. Lost.
+- Borrowing, where a lone key may take every place and a waiting key gets the next one to free: a newcomer then waits up
+  to the wall limit beside a single busy key, against the ruling's "always gets a place". Lost.
+
+### Tests
+
+Written first, slice 13. In `packages/runner/test`: the skip, first-in, first-out within a key, the pick against a
+newcomer, a nested child and a held-token child at the cap at `size` 1 and 2 (no deadlock), keyless first-in, first-out,
+a capped job's deadline, `maxQueue` with capped jobs (a free place still takes a new call, a full queue still refuses
+one that must wait), `wouldWait` per tree, `maxRunningPerKey`, and a malformed tree. In `packages/core/test`: the
+default-pool todo test in `admissionReal.test.ts` becomes a real test, with a two-key variant, and the tree on each of
+the four calls.
+
+## Amendment, 2026-12-05
+
+On Deno and Bun the pool reports `preempts: false` until a preempting driver lands (#263), because `terminate()` leaves
+the spins of #487 running. `createCore` then accepts it there only with ADR 0019's `trustedVerbs: true`, and it does
+not compose. For those runtimes this amends ruling 6's "the thread pool stays accepted with no opt-out", and slice
+12's "`createCore` without `trustedVerbs`" and its composition there. Pending the maintainers' approval (#524). The
+amendment of 2026-12-09 below ends it for the pool.
+
+## Amendment, 2026-12-09
+
+On Deno and Bun the pool's slots are child processes (#263, option B). The thread pool and its contract suite are the
+template, and the change claims only the pool's row in the Runtimes table.
+
+- **Slot.** One reusable child process of the host's own runtime (`process.execPath`), serving one job at a time. The
+  scheduler's deadline timer ends it with `SIGKILL` and starts a replacement, so a wasm loop, a JS verb that escapes
+  QuickJS's interrupt and a hung import all end as `timeout` with nothing left running, and `terminate()`'s leaks (#487)
+  do not arise. The pool reports `preempts: true`; `createCore` takes it without `trustedVerbs`.
+- **Composition.** Chris's 2026-11-10 ruling names the Node pool for composition, so the pool reports `composes: false`
+  on Deno and Bun and the core advertises none there (`VerbRunner.composes`, which only `false` acts on). The driver
+  itself composes: the contract suite's composition checks pass in each smoke, and ADR 0008's conformance run, with the
+  harness started under Deno 2.9.7 and under Bun 1.4.4 over the child-process pool, passes the same cells as under Node
+  (the composition cells of the core, HTTP verbs and accessor passes). That run is not in CI. Advertising composition on
+  these pools waits on a maintainer ruling, tracked as [#614](https://github.com/restact/restact-js/issues/614). When
+  concurrent composing calls fill the pool with parents, the scheduler refuses one queued child at once, here as on Node
+  (Amendment, 2026-12-13).
+- **Wire.** One JSON object per line on the child's stdin and stdout, bytes as base64, so a diagnostic cannot split a frame
+  and the child writes only frames to stdout. The scheduler's dispatch module re-checks every decoded message as it does
+  a thread's, and a line that does not decode, or exceeds 128 MiB, is a protocol breach. The child's imports are JSPI
+  promises that the bridge answers. Compiled modules do not cross processes, so each child compiles its own, and the first
+  wasm call on a new slot costs 50 to 90 ms more.
+- **Parent death.** A host killed outright leaves its child running, so the child runs a watchdog thread that polls its
+  parent's pid every 100 ms and ends the whole process with `SIGKILL` (a Worker's own exit would end only the thread).
+  The child also exits when its stdin closes. A death signal from the kernel (`setpriv --pdeathsig`) is not used: it
+  needs another binary, which the least Deno permissions do not allow.
+- **Deno permissions.** The host needs `--allow-run=<the Deno binary>`, and with the permission denied `createPool` throws
+  an error naming that flag. That grant lets the host's own code run `deno run -A`, so the host's Deno sandbox no longer
+  confines it. The child runs with `--no-prompt`, `--no-config`, `--no-lock`, `--no-remote`, read access to the runner
+  package only, `--allow-env=JCO_DEBUG` and an empty environment; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
+  `node:child_process` reads `NODE_V8_COVERAGE` on every spawn. Bun has no flags.
+- **Default size.** `maxWorkers` is 9 on Deno and Bun, as on Node (never below `size`), so depth 8 fits. A slot is 54 to
+  70 MB idle and 140 to 380 MB used, and a process starts only for a call that needs one. A composition tree `n` frames
+  deep holds `n + 1` slots. A tree deeper than `maxWorkers - 1`, or concurrent composing calls that fill the pool with
+  parents (nine calls that compose once, at the default), leave no slot that can free; the scheduler then refuses one
+  queued child `unavailable` at once, on Node too (Amendment, 2026-12-13,
+  [#586](https://github.com/restact/restact-js/issues/586)).
+- **JSPI.** Each child needs JSPI (`WebAssembly.Suspending` and `WebAssembly.promising`), so `createPool` throws at
+  construction when the host engine lacks it (#599, 2026-12-13). A V8 flag on the host does not reach the child, so a host
+  with JSPI only from a flag passes the check and its slots fail to start; callers get `unavailable`.
+- **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
+  `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
+- **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary
+  frame. The smokes run on Linux only. A custom `wasm` source on the pool does not reach the child, which loads the
+  package's own `gen/` files.
+
+This amends ruling 6's table row for the pool, section 7 and the 2026-12-05 amendment above, and meets slice 12's
+`createCore` without `trustedVerbs` and its least Deno permissions.
+
+## Amendment, 2026-12-13
+
+Nathan Byrd ruled [#586](https://github.com/restact/restact-js/issues/586) on 2026-12-13 (ruling 34): when no executor
+can free until a queued child starts, the scheduler refuses one queued child at once with `unavailable`, in place of
+letting every tree wait out its deadline, and a lost slot counts as stuck. He ruled the same day that when every slot
+index is held, a freed or idle executor goes to a queued child of a held tree ahead of roots (ruling 35). The text above
+is kept as decided; this section amends it, and slice 14 builds it. The names it introduces are under Proposals.
+
+It needs no spec change. Nothing in §composition (P l.1427-1501) gives a composed call a right to wait for capacity. A
+composed call that the server refuses raises its refusal's code in the tree (§errors, P l.2134-2136), and
+`unavailable` is `503` for a server-wide capacity that is full, where a later retry may succeed (P l.2109).
+
+This amends section 3's "the default of 9 fits one deepest tree" for a deeper tree and for concurrent trees, section 5's
+event list, the 2026-12-04 amendment's eight event kinds and, for the pool's last free executor only, its pick and its
+"a composed child waits in line like any other call", and ADR 0010 section 4's full pool.
+
+### The stall
+
+The test reads the scheduler's own state in `scheduler.ts`, and nothing the core holds.
+
+- A slot is held while its index is occupied: live (starting, idle, running, or blocked in the bridge) or ending
+  (killed, its end not yet observed). An ending slot frees within `END_MS`, 1 s, or becomes lost.
+- A queued job is a child of a held tree when it carries a tree and its tenant record's `held` map has the tree's token,
+  that is, another job of that driver tree holds an executor here. The token decides it, not `nested`: the core marks a
+  call nested whenever an uploaded frame of its tree sits above it (ADR 0040 section 7), and that frame may be on
+  another scheduler.
+- A slot is stuck when it is lost, or when it is live, its job is blocked in the bridge on a `compose` request, and a
+  child of that job's tree is queued. The scheduler keeps, beside `blocked`, whether the request a slot is blocked on
+  is `compose`, from the request's checked `iface`, and clears it wherever it clears `blocked`.
+- The pool is stalled when the queue is not empty, all `maxWorkers` slot indexes are held, and every held slot is
+  stuck. No slot then frees until a queued job starts, and no queued job starts until a slot frees, so only a deadline
+  or an abort would end it.
+
+What the test leaves out, and why:
+
+- A slot blocked on any other import (an object read, `llm`, `event`) is not stuck: the host import settles and the
+  frame runs on. Nor is a slot blocked on `compose` whose tree has no queued job. Its child is in the core's checks,
+  between `reserve` and `submit`, on the cold load, waiting on a build that another tree leads, in a native frame (ADR
+  0040), or on another driver. Each of those settles, or reaches this queue and makes the slot stuck then.
+- A running, starting or idle slot, and an ending slot that is not lost, each free or take a job without a queued job
+  starting first. Any one of them means no stall.
+- A lost slot counts as stuck (ruling 34), since its end may never be observed. With every slot lost no job holds an
+  executor, so there is no child of a held tree and section 5's operator refusal stands.
+- A free index means `step()` starts an executor for the picked job, or refuses it at once during a failed-start
+  backoff. The backoff and warm-up act only on free indexes, so they neither make nor hide a stall.
+- Reservations in transit (`transitRuns`, `waitPlaces`) and calls on the cold load hold no slot and are not queued.
+  They neither free a slot nor make one stuck.
+- The `size` bound plays no part: in a stall every live slot is blocked, and a blocked slot does not count against
+  `size`.
+- A job with no tree is never a child of a held tree. A pool whose calls carry no tree cannot tell a child from a root,
+  and its calls wait until their deadlines. The core passes a tree on every driver call (Amendment, 2026-12-04).
+- A nested job whose token is not held here waits like any other job and is never refused by this rule. Its parent is
+  not on this scheduler, so this scheduler cannot tell whether that parent waits on it.
+
+### When it is checked
+
+At the end of every `step()` that leaves the queue not empty with every slot index held. Every change that can complete
+a stall already pumps: a job queued (`submit`), a slot blocked in the bridge (`onMessage`), a job that ends (`done`, a
+breach, an exit, `expire`), an end observed (`ended`), and the end of a backoff. The one that does not is a slot that
+becomes lost when its end timer fires; that timer pumps after it marks the slot lost.
+
+The check is one pass over the queue, which collects the trees that have a queued child, and one over the slots:
+O(`maxWorkers` + the queue's length), at most 9 slots and 64 jobs at the defaults. `pick()` already scans the queue
+on every step, so a step's cost keeps its order.
+
+### The victim
+
+One job per detection. Among the queued children of held trees it is the one whose tenant record holds the most
+executors (`active`), and among equals the one whose tree took its first executor here most recently. The `held` map
+keeps, beside each token's job count, the start count (`starts`) at which the tree first took an executor; a tree that
+lets go of every executor and takes one again counts from the new start. Two queued jobs of one tree, which only the
+late grandchild of [#593](https://github.com/restact/restact-js/issues/593) can produce, go newest first.
+
+The keyless group is one tenant record, as it is one key in the pick, so on an open host the newest tree's child is
+refused. A job with no tree, a nested job whose token is not held here, and a capped root are never the victim.
+
+The key that holds the most executors is the one whose trees press hardest on the pool, and with admission on it holds
+at most `calls` of them. The newest tree has spent the least of its deadline and its work, and a caller that keeps
+starting trees takes the refusal before callers whose trees were already running.
+
+One refusal per detection, and the check runs again after each refusal: a tree with a second queued job (two nested
+jobs with one held token, as the late grandchild of #593 produces) loses it too while the stall holds, and a tree left
+with no queued job has no stuck slot, so the pool is not stalled again until something changes. The refused child's
+parent resumes once the core answers its compose import,
+and then it ends, which frees an executor that goes to another stalled tree's queued child before any root (The pick in
+a full pool, below); or it composes again, which may stall the pool again and costs another refusal; or it runs on, and
+a running slot is progress. Each refusal counts against its parent's 16 composed calls (ADR 0010 section 3), since the
+child passed the core's checks before it reached the runner, as ADR 0036 R8 has for a child refused at admission. A
+frame draws at most 16, and its deadline bounds the rest.
+
+### The answer
+
+`unavailable`, `minted`, with the message `the pool is at capacity: every executor waits on a composed call` and no
+`retryAfterMs`. The pool already mints `unavailable` for a full queue, and the draft's meaning fits, so no code is
+added. The message begins as the queue's does, so whatever matches "the pool is at capacity" matches both, and it does
+not begin with `operator: `, so the core shows its fixed text. Nothing of the refused child ran; its parent did.
+
+Through the core, with no change to `invoke.ts`, `settle.ts` or `texts.ts`:
+
+- The child's frame settles the outcome to `503` `unavailable` with the detail "the verb runner is unavailable"
+  (`settle`'s minted row, `UNAVAILABLE`). A frame below the root gets no "nothing ran" clause and no `Retry-After`,
+  since `settledAnswer` builds a client answer only at the root.
+- The parent's compose import records that answer and raises `{ code: "unavailable", message: "the verb runner is
+  unavailable" }` to the guest (ADR 0010 section 5). A native parent's `ctx.compose` rejects with the same refusal
+  (ADR 0040 section 7).
+- A parent that catches it and returns output answers `200`. A parent that returns it unchanged is answered from its
+  record: at the root, `503` `unavailable` with "the verb runner is unavailable; the verb may have written, so check
+  state before retrying" and no `Retry-After`, over HTTP, `core.invoke` and `/mcp` alike (section 5, ADR 0036 section
+  10); below the root, the same `503` to its own parent. A parent that returns `unavailable` with any other message
+  is `422` `invalid-input`, as for every code only the server attests (P l.2125-2145).
+
+A composed child that finds `maxQueue` full takes the same path (ADR 0010 section 4).
+
+### The event
+
+A ninth event kind, `compose-stalled`, one for each refusal: `slot` `null`, the refused child's `correlationId`,
+classification `every-slot-waiting`, `security: false`, and `fix` "raise maxWorkers: every executor waits on a
+composed call". It is a per-call kind like `start-failed`, `executor-lost` and `protocol-breach`, coalesced to at most
+one a second with `dropped` counting the rest, since a caller can cause it. Without `onEvent` it is one `restact:`
+line, as every event is. It is not a security event, since honest load reaches it too. It names no tenant and no token;
+the core finds the child's route, owner and caller through `executorContext` (ruling 32). The counts are unchanged. The
+refusal settles before the event goes out, so a subscriber that submits from inside it meets a queue without the refused
+child.
+
+### The pick in a full pool
+
+Ruling 35: when every slot index is held, a freed or idle executor goes to a queued child of a held tree ahead of roots,
+so it drains a stalled tree instead of letting a new root compose into the full pool and stall it again. While the pool
+has a free index, the pick of the 2026-12-04 amendment is unchanged.
+
+A pick is a full-pool pick exactly when giving its executor to a root could re-form a stall: when that executor is the
+last one free, so the idle live slots and the free slot indexes (`maxWorkers` less the occupied ones) number 1 before
+the hand-out. That is the count `wouldWait` already takes as `free`. `step()` chooses the slot apart from the job, an
+idle live slot first and else a free index, so it reads the count before it picks. This reads the ruling's "every slot
+index is held" as "held once this executor is handed out":
+
+- A stall needs every index held and no slot idle, so a root completes one without another pick only after a pick that
+  leaves no executor free. After any other pick an executor is still free, a free executor is never stuck, and the pick
+  that hands it out meets the same test. The warm-up fills free indexes only with idle executors.
+- An executor whose job ends can free its index before the pick sees it. One that is not reusable ends after each job
+  (the process executor runs one job per child, ruling 1), and one killed at a deadline or a breach frees its index once
+  its end is observed. Each reaches the pick as the last free index, where a test of "no index free" would hand it to
+  the fair pick.
+- A full pool with two idle slots, which a frame that unblocks above the `size` bound can leave, keeps the fair pick
+  until the last of them.
+
+A full-pool pick takes an eligible queued child of a held tree, as the stall defines it (its tenant record's `held` map
+has its tree's token), and among several it keeps the fair pick's order: the key whose last start is oldest, then the
+oldest job. With no such child queued it makes the fair pick over every eligible job, so a pool that serves no
+composition sees no change.
+
+What it reads and what it leaves:
+
+- `maxRunningPerKey`: a child of a held tree is never capped, since its token is held, so a full-pool pick never prefers
+  a capped job. A capped root stays skipped at every pick. A child opens no tree, so no key's count changes when
+  children go first.
+- A nested job whose token is not held here is not a child of a held tree, and it is ranked with the roots in the fair
+  order: its parent holds no executor here, and this scheduler cannot tell whether that parent waits on it. A job with
+  no tree is never a child of a held tree. A keyless tree's child is one, as in the stall.
+- A cold build is `nested` and carries its leader's token (Amendment, 2026-12-04). A build that a composed child leads,
+  below a frame that holds an executor here, is a child of a held tree and goes first, which drains that tree. A build
+  led by a root, or by a call whose tree holds no executor here, keeps the fair order.
+- The `size` bound is checked before the pick, as it is now: the order decides which job takes an executor, never
+  whether one starts.
+- A failed-start backoff is unchanged: a picked job that needs a new executor is refused for the backoff, child or root.
+- `wouldWait` and `reserve` do not change. A root that reserved without waiting and finds a queued child of a held tree
+  ahead of it at submit waits in the queue, as the re-check at submit allows: a wrong guess costs a copy, never a bound
+  (Amendment, 2026-12-04).
+- The stall test and the victim do not change. A stalled pool has no executor free, so the order starts nothing in it.
+  After a refusal, the executor that the refused child's parent frees goes to another stalled tree's child.
+
+The cost: in a full pool one key's composing trees can keep the last free executor for their own children ahead of other
+keys' new roots, a root that would not compose included, up to each tree's deadline. The share bounds the trees one key
+holds here at `maxRunningPerKey`, and admission's per-key `calls`, 8 by default, bounds how many trees and frames one
+key has in flight. Several keys can do it together; the bound is per key, not per attacker, as for the share.
+
+### The share, the pick, admission and depth
+
+- `maxRunningPerKey` is unchanged. A capped job is a root whose token is not held, so it is never the victim and never
+  makes a slot stuck. The share bounds how many trees one key runs, and so how many executors it holds; the victim comes
+  from the key that holds the most.
+- The pick: while more than one executor is free it is the 2026-12-04 amendment's, and the last free executor goes to a
+  child of a held tree first (The pick in a full pool, above). The executor a refused child's parent frees therefore
+  goes to another stalled tree's queued child before any root, and a root takes the pool's last executor only when no
+  held tree has a child queued. If that root composes into the full pool the stall forms again and the same rule ends
+  it.
+- Admission (ADR 0036) refuses before the driver call, `429` `quota` for a caller at its limit (section 10). A stall
+  refusal comes after admission took the child, and the child gives its admission slot back when it settles. With
+  admission on, one key holds at most `calls`, 8, executors, fewer than `maxWorkers`, 9, so one key cannot stall a
+  default pool alone; two keys can, and the refused child is one of the key that holds more. With `admission: false`
+  one key's trees can fill the pool, and the newest of them loses its child.
+- Depth: a tree deeper than `maxWorkers` - 1 frames stalls on its own ancestors. Its frames 0 to `maxWorkers` - 1 hold
+  every executor, the frame below them is queued, and every slot is stuck, so that frame is refused at once and its
+  parent catches the refusal or passes it up. At the default 9 one tree's 8 frames fit, so a lone tree meets this only
+  when `maxWorkers` is set below 9. The depth limit stays 8, answered `508` (ADR 0010 section 3); this refusal is a
+  capacity answer, and the same tree meets it on every retry until `maxWorkers` is raised.
+- A refused child held no executor, so nothing is killed and no replacement starts; its deadline timer and abort
+  listener are cleared as for any settled job.
+
+### Drivers
+
+- The Node thread pool, and the pool's child-process slots on Deno and Bun, both run `scheduler.ts` and take the rule
+  and the full-pool pick with no driver code. The pool on Deno and Bun still reports `composes: false`. Listing
+  composition there is a ruling for either maintainer, tracked as
+  [#614](https://github.com/restact/restact-js/issues/614), and is outside this amendment; the rule is tested there
+  through the `__childSlots` seam and the Deno and Bun smokes.
+- The process executor (ADR 0024) takes the rule and the full-pool pick when `createProcessPool` lands on the shared
+  scheduler (its slice 7), with `maxProcesses` in place of `maxWorkers`. Its children run one job each (ruling 1), so
+  every executor a job frees reaches the pick as a free index, which the full-pool pick counts.
+- In process no runtime advertises composition (ADR 0010, amendment of 2026-11-29), so no child waits on a parent there.
+- The workerd front (ADR 0026) has no such stall and does not change, whether or not it advertises composition. A tree
+  takes one slot at its root's admission, and every child runs on that slot's session with an id lease of its own (ADR
+  0026 section 3), so a child never waits for a slot. It can wait for an id: a slot has 10, a depth-8 tree holds at most
+  8, and the rest are held by the same tree's stale children, which end at their overrun, so the wait ends under the
+  child's deadline.
+
+### Threat model
+
+- An attacker who controls a verb, an object value or a request gains no authority. The rule only refuses: it ends a
+  queued job that has not run, with a code its parent receives as from any refused composed call. It reads the
+  scheduler's counts and the tree the core derives from the authenticated principal, which no verb, value or request
+  sets (Amendment, 2026-12-04), so an attacker cannot pick the key that loses a child or exempt its own.
+- An attacker who can invoke a composing verb can fill the pool with parents. The change that completes the stall
+  refuses one child at once, the attacker's own whenever its key holds the most executors, and each refusal frees an
+  executor once its parent ends. Without the rule the same stall holds every tree in the pool to its deadline.
+- A verb makes its slot stuck only by composing over a declared edge the core has checked (ADR 0010 section 2), within
+  its frame's fan-out of 16, so the refusals one frame can draw are bounded.
+- The full-pool pick reads the `held` map and the tree the core derives. A verb puts a job ahead of roots only by
+  composing over a declared edge, and that job is a frame of the verb's own tree, which already holds an executor; a
+  request, a value or a verb cannot make a root, or another tree's job, a child of a held tree. The pick changes when a
+  job starts, never what it may do.
+
+### Residual risk
+
+- An attacker can make other callers' composed calls fail fast. Another key's child is refused only when that key holds
+  at least as many executors as every other key with a queued child and, on a tie, its tree is the newest. At the
+  defaults, to have a key's one-executor tree refused the attacker holds the other 8 executors with keys that hold one
+  each, about 8 keys, and the victim's tree starts last. The bound is per key, not per attacker, as for the share and
+  admission. On an open host there are no keys: the newest tree's child is refused whoever sent it, and any caller can
+  fill an open host's pool.
+- The refused call's parent has run. A root that passes the refusal up answers `503` "may have written" with no
+  `Retry-After`, after its earlier frames' writes, as ADR 0036 section 10 accepts for a child refused at admission.
+- A refusal frees an executor only when the refused child's parent ends. A parent that catches the refusal and runs on
+  holds its executor until it ends or meets its deadline, as any running call does, and the other stalled trees wait
+  for it.
+- A root takes the pool's last free executor only when no held tree has a child queued (ruling 35), and a root that then
+  composes into the full pool can complete a stall, which costs one refusal. While more than one executor is free, roots
+  go by the 2026-12-04 pick, ahead of a held tree's child for as long as its watermark lets them.
+- In a full pool one key's composing trees can keep the last free executor for their own children ahead of other keys'
+  new roots, up to each tree's deadline (The pick in a full pool). The share and admission's `calls` bound how many
+  trees.
+- Stalls the rule does not see, which still end at their deadlines: a parent whose child waits on a cold build that a
+  tree of another token leads, since the build carries the leader's token; parents on two schedulers behind one core
+  whose children queue on the other; and a pool driven without trees.
+- A lost slot counts as stuck; if its end is observed after all, a refusal it took part in was not needed.
+- A cold build led by a composed child carries that child's root token, so it can be the victim. A refused build fails
+  every call that joined its flight, as any failed build does, and nothing is cached, so the next call builds again.
+
+### Alternatives considered
+
+- Running a child in its caller's executor, which does nothing while the caller waits. It changes the dispatch
+  protocol, since an executor serves one job at a time and a blocked one waits in `Atomics.wait` or `readSync` for its
+  reply (section 3); a child's timeout kills its executor and would kill its parent with it; and frames of different
+  owners would share one executor, against the per-owner sandbox work of
+  [#247](https://github.com/restact/restact-js/issues/247). Lost (ruling 34).
+- Reserving executors for children. Proving that no tree waits on its own ancestors needs about 7 executors held back,
+  depth 8 less the root's own, so the default 9 runs 2 composing roots at once. Holding them back only for verbs that
+  declare `calls` needs the call graph in the scheduler, which never sees one. Lost (ruling 34).
+- Refusing every stuck child at once: ends every tree's composed call where one refusal frees the pool. Lost.
+- Ending a parent or the root in place of a queued child: kills work that ran, with its writes, where a refused child
+  leaves the parent to decide. Lost.
+- The oldest tree, or the child that queued first, as the victim: a caller that keeps starting trees would push the
+  refusals onto the trees already running. Lost.
+- A grace period before the refusal: a stall does not end by itself, so the wait is lost time, and it needs a timer per
+  stall. Lost.
+- A new code: `unavailable` already names a full server-wide capacity in the draft and reaches a client by the same
+  path, and a new code would be one of the server's own that the draft does not register and the core must map. Lost.
+- Any `nested` job as a child of a held tree: the scheduler cannot tell whether such a job's parent waits on this
+  pool, so it would refuse frames whose parents progress elsewhere. Lost.
+- `blocked` alone as stuck, without a queued child of the same tree: refuses while a parent's child is still in the
+  core, in transit or on another driver, about to free the slot. Lost.
+- Children of held trees first on every pick, whatever is free: while more than one executor is free no stall can form,
+  so it buys nothing there and costs the [#301](https://github.com/restact/restact-js/issues/301) fairness in a pool
+  with free places, where a key's composing trees would take every place that frees ahead of other keys' roots. Lost
+  (ruling 35).
+- The 2026-12-04 pick unchanged: the executor a refused child's parent frees can go to a new root, which composes into
+  the full pool and re-forms the stall, so a caller that keeps sending composing roots turns each refusal into another
+  stall while the stalled trees' children wait. Lost (ruling 35).
+- A full pool read as "no index free at the pick": an executor that is not reusable, or one killed at a deadline or a
+  breach, frees its index before the pick, so on the process executor and after every kill the freed executor would go
+  by the fair pick; and with every index held and two slots idle it would put children first where no stall can form.
+  Lost.
+
+### Tests
+
+Written first, slice 14. Unless a case says otherwise, each tree has its own token, a root is not `nested`, a child is
+`nested` with its root's token, a deadline is 30 s, and "at once" means after `flush()` with the clock not advanced.
+In `packages/runner/test`, a new `scheduler-stall.test.ts` on the fake executor and clock (`scheduler-helpers.ts`, whose
+`FakeExec.bridge` takes an interface name so a slot can block on an import other than `compose`, and whose `FakeExec`
+takes a `reusable` option, `true` by default):
+
+1. Single-compose roots fill the pool: at `size` 2 and `maxWorkers` 3, three roots of three keys each block in
+   `compose`, then their children are submitted. Exactly one child resolves at once, `{ code: "unavailable", minted:
+   true }` with the message above and no `retryAfterMs`, and never reaches an executor; the other two stay queued.
+2. Progress: when the refused child's parent is answered and ends, a queued child starts on the freed executor, and
+   every other tree ends `ok` with no further refusal and no deadline reached.
+3. One refusal per detection: after case 1, advancing the clock to 1 ms short of the deadline refuses nothing more. When
+   the refused parent composes again, its new child is refused at once. A tree with two queued children loses both at
+   once, one refusal per detection, the check running again after the first, and no third refusal follows.
+4. No refusal while any slot can progress, one case each with every other slot stuck. With a slot running, a slot
+   blocked on an import other than `compose`, or a slot blocked on `compose` whose child holds a `reserve(bytes, true,
+   tree)` reservation and is not submitted, held so until the deadline, the children stay queued and end `timeout`.
+   With an ending slot, nothing is refused inside its 1 s, and a queued child starts when its end is observed. With a
+   free index or a live slot that has no job, a queued child starts at once.
+5. A lost slot counts: with `endMode: "manual"`, one slot killed and not ended and two slots stuck, nothing is refused
+   inside the first second, and one child is refused at once when `slot-lost` is emitted.
+6. Depth: at `maxWorkers` 3 one tree's frames 0, 1 and 2 each block in `compose`, and frame 3 is refused at once. At
+   `maxWorkers` 9 a lone tree whose frames 0 to 6 are blocked and frame 7 runs is never refused.
+7. Victim by key: at `maxWorkers` 4 key A holds two executors (a root and its blocked child, with a grandchild queued)
+   and keys B and C one each, their trees started after A's: A's grandchild is refused.
+8. Tie by newest tree: at `maxWorkers` 3 keys A, B and C each hold one blocked root, started in that order, with
+   children queued in the order C, A, B: C's child is refused.
+9. The keyless group is one key: two keyless trees holding one executor each, beside a tenant's tree holding one that
+   started last, lose the newer keyless tree's child. With only keyless trees, the newest tree's child is refused.
+10. No tree, no rule: roots and children with no `tree` that fill the pool are never refused and end `timeout`.
+11. A nested job whose token is not held here is never the victim: queued first beside a stall of held trees, it stays
+    queued while a held tree's child is refused; with only such jobs queued, nothing is refused.
+12. A capped root queued beside a stall is never the victim and stays queued.
+13. The event: one `compose-stalled` per refusal with `slot` `null`, the child's `correlationId`, classification
+    `every-slot-waiting`, `security: false` and the fix; three refusals inside one second give one event at once,
+    then one with `dropped` 1 when the window ends; with no `onEvent` the default sink prints one `restact:` line ending in the fix;
+    no tenant or token appears in it. `events.test.ts`'s table of scheduler kinds and the known kinds in
+    `scheduler-fair.test.ts` gain it.
+14. Order: a subscriber that submits from inside `compose-stalled` finds the refused child gone, and its call takes the
+    queue place the child held.
+15. Release: a call that `maxQueue`, or `maxQueuedBytes`, refuses while the child is queued is accepted after the
+    refusal.
+16. A closed scheduler refuses queued jobs with "the pool is closed", never with the stall message.
+17. A freed executor in a full pool goes to a held tree's child: at `size` 2 and `maxWorkers` 3, key A's root runs, key
+    B's root blocks in `compose` and key C's root runs, filling the pool. A root of key D, new to the scheduler and so
+    first in the fair order, queues, then B's child. When C's root ends, B's child starts on its executor at once and
+    D's root stays queued; D's root starts when A's root ends.
+18. With an executor to spare the fair pick holds: case 17 at `maxWorkers` 4. When C's root ends, its idle executor and
+    the free index make two free, and D's root starts first; B's child starts when A's root ends.
+19. The last free index: case 17 with executors that are not reusable. C's executor ends after its root and frees its
+    index, the pool's last, and B's child starts on a new executor there ahead of D's root. The same holds with reusable
+    executors when C's root, with a 1 s deadline, ends `timeout` and its executor's end is observed.
+20. Two idle executors in a full pool keep the fair pick until the last: at `size` 2 and `maxWorkers` 4, key B's root
+    blocks in `compose`, key P's root blocks on an `event` import, the roots of keys X and Y start, and P's import is
+    answered, so three roots run beside B's and the pool is full. D's root, new to the scheduler, queues, then B's
+    child. X's root ends and its executor stays idle under `size`; when Y's root ends, D's root starts on one of the two
+    idle executors, and B's child starts when P's root ends.
+21. Children follow the fair order among themselves: at `size` 2 and `maxWorkers` 4, key A's root runs, the roots of
+    keys B and C start in that order and block in `compose`, and key E's root runs, filling the pool. A root of key D,
+    new to the scheduler, queues, then C's child, then B's child. When E's root ends, B's child starts, since B's last start is older; C's child starts when A's root
+    ends.
+22. A nested job whose token is not held here does not jump: in case 17's full pool, before B's child is submitted, D's
+    root queues, then a `nested` job of key B whose token no job here holds. When C's root ends, D's root starts and the
+    nested job stays queued. A `nested` job that carries B's held token instead, as a cold build that B's child leads
+    does, starts first.
+
+On the real pool, a new `packages/runner/test/pool-stall.test.ts`, where each call's `compose` import calls the same
+pool's `invoke` for a nested child as the core does, with a 20 s deadline and every assertion made by 10 s, so a loaded
+machine does not fail it:
+
+23. The issue's measurement, on the thread pool at `size` 4 and `maxWorkers` 4: four concurrent calls of four trees
+    that each compose once all settle by 10 s; three end `ok`, and one parent's compose import receives the refusal. A
+    parent that catches it ends `ok`, so then all four do.
+24. Case 23 on child-process slots (`__childSlots: true`), skipped where JSPI is absent or the host is not Linux, as
+    `child-pool.test.ts` is ([#599](https://github.com/restact/restact-js/issues/599)). The Deno and Bun smokes
+    (`test/smoke/pool.ts`) run it on their own runtimes.
+25. Depth: at `maxWorkers` 3, a chain of four frames has its fourth frame refused by 10 s.
+
+In `packages/core/test`, over the real Node pool:
+
+26. Four concurrent HTTP requests from four callers at `size` 4 and `maxWorkers` 4 to a verb that composes once, with
+    `wall_ms` 20000:
+    three answer `200` and one `503` `unavailable` with "the verb runner is unavailable; the verb may have written,
+    so check state before retrying" and no `Retry-After`, all by 10 s. `core.invoke` gives the same status, code and
+    detail.
+27. Case 26 with a parent that catches the refusal and returns output: all four answer `200`.
+28. Victim by key, admission on, at `maxWorkers` 9: one caller's chain whose frames 0 to 6 block in `compose` and two
+    other callers' roots that each block in `compose` fill the pool. The first caller's frame 7 is refused, its root
+    answers `503` "may have written" when the chain passes the refusal up, and the two other trees answer `200`.
 
 ## Slices
 
@@ -466,18 +1096,29 @@ Slices 5 to 9 are in ADR 0024.
     subpaths), with no module-level `cloudflare:` import, since the smoke imports every entry on Node. CHANGELOG.
 12. Deno and Bun: the suite in each smoke, composition included, the least Deno permissions, `createCore` without
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
-    server) before the docs list composition there, or this record says that composition is advertised there without a
-    conformance run, and why. CHANGELOG.
+    server) before the docs list composition there. Composition is not listed there (the amendment of 2026-12-09), so
+    the conformance job waits for the ruling that would list it
+    ([#614](https://github.com/restact/restact-js/issues/614)). CHANGELOG.
+13. Fair queueing per caller key (ruling 33, #301): the shared tree parser, `tree` and `maxRunningPerKey` on
+    `createPool` and the scheduler's share and pick, then the core's tree on its four calls. `createProcessPool`'s two
+    options are slice 7 (ADR 0024). It needs #248's wiring (ADR 0036) for `callerKey` and is independent of slices 5 to
+    12. CHANGELOG.
+14. The stall refusal and the full-pool pick (rulings 34 and 35,
+    [#586](https://github.com/restact/restact-js/issues/586)): in `scheduler.ts` the `compose` mark beside `blocked`,
+    the first start of each held tree, the check at the end of `step()`, the victim, the refusal, a pump when a slot
+    becomes lost, and the pick's first tier for the last free executor; in `events.ts` the `compose-stalled` kind,
+    coalesced per call. The core does not change. It comes after slice 13, whose trees it reads. Amendment, 2026-12-13
+    has the tests. CHANGELOG.
 
 ### As built, slices 1 to 4
 
-- Slice 1: [#328](https://github.com/stackumi/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
-- Slices 2 and 4: [#350](https://github.com/stackumi/restact-js/pull/350). One scheduler and one dispatch module outside
+- Slice 1: [#328](https://github.com/restact/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
+- Slices 2 and 4: [#350](https://github.com/restact/restact-js/pull/350). One scheduler and one dispatch module outside
   `src/node/`, a thread executor behind the internal seam, `onEvent` and `pool.executors`, section 3's re-checks with
   `protocol-breach`, `compile` that never rejects, the core's client texts, `Retry-After`, `correlationId` and
   `core.executorContext`. The suite has 29 checks: slice 1's 14, the 14 signal
   checks and `p1-compile-never-rejects`; the four cold checks need `makeGated`.
-- Slice 3: [#362](https://github.com/stackumi/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
+- Slice 3: [#362](https://github.com/restact/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
   counts queued calls and calls waiting on the cold load, and `maxQueuedBytes` counts their bytes. Both are reserved
   before any copy, calls sent in one turn included, as section 8 says. One case is narrower: a call whose executor is
   taken between its reservation and its submit waits in the queue, or, when the queue is full, is refused after its
@@ -487,22 +1128,22 @@ What stays for later slices. Promise 5 (a slot is free once the executor's end i
 black-box check until slice 7. An abort during the run of `validate` or `compile` has no check, since neither takes an
 import to park in. The suite's four cold checks need `makeGated`, and without it the suite is not ok.
 
-Follow-ups, each a GitHub issue: [#330](https://github.com/stackumi/restact-js/issues/330) (promise 4 at
-`concurrency: 1`), [#331](https://github.com/stackumi/restact-js/issues/331) (a driver whose `validate` or `close`
-getter throws), [#351](https://github.com/stackumi/restact-js/issues/351) (cap an executor's error message),
-[#352](https://github.com/stackumi/restact-js/issues/352) (a breach before the first ready),
-[#353](https://github.com/stackumi/restact-js/issues/353) (one `unsupported-feature` wording),
-[#354](https://github.com/stackumi/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
-[#355](https://github.com/stackumi/restact-js/issues/355) (vary the abort delay),
-[#356](https://github.com/stackumi/restact-js/issues/356) (`artifactOf`'s root argument),
-[#357](https://github.com/stackumi/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
-[#358](https://github.com/stackumi/restact-js/issues/358) (four tests fail on a loaded machine),
-[#361](https://github.com/stackumi/restact-js/issues/361) (an artifact's size before the reservation),
-[#365](https://github.com/stackumi/restact-js/issues/365) (the operator refusal before the ceilings),
-[#366](https://github.com/stackumi/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
-[#367](https://github.com/stackumi/restact-js/issues/367) (the `ci` job's time),
-[#376](https://github.com/stackumi/restact-js/issues/376) (refuse before the copy during a backoff),
-[#377](https://github.com/stackumi/restact-js/issues/377) (no refill to `size` after a crash).
+Follow-ups, each a GitHub issue: [#330](https://github.com/restact/restact-js/issues/330) (promise 4 at
+`concurrency: 1`), [#331](https://github.com/restact/restact-js/issues/331) (a driver whose `validate` or `close`
+getter throws), [#351](https://github.com/restact/restact-js/issues/351) (cap an executor's error message),
+[#352](https://github.com/restact/restact-js/issues/352) (a breach before the first ready),
+[#353](https://github.com/restact/restact-js/issues/353) (one `unsupported-feature` wording),
+[#354](https://github.com/restact/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
+[#355](https://github.com/restact/restact-js/issues/355) (vary the abort delay),
+[#356](https://github.com/restact/restact-js/issues/356) (`artifactOf`'s root argument),
+[#357](https://github.com/restact/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
+[#358](https://github.com/restact/restact-js/issues/358) (four tests fail on a loaded machine),
+[#361](https://github.com/restact/restact-js/issues/361) (an artifact's size before the reservation),
+[#365](https://github.com/restact/restact-js/issues/365) (the operator refusal before the ceilings),
+[#366](https://github.com/restact/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
+[#367](https://github.com/restact/restact-js/issues/367) (the `ci` job's time),
+[#376](https://github.com/restact/restact-js/issues/376) (refuse before the copy during a backoff),
+[#377](https://github.com/restact/restact-js/issues/377) (no refill to `size` after a crash).
 
 ## Test matrix
 
@@ -522,6 +1163,14 @@ ADR 0024 adds the checks that only a process has.
 | An abort at entry, in the queue, on a cold load and during the run of each of the four calls ends `timeout` within promise 1's second                                                                                                 | yes                              | yes               | per ADR 0026    |
 | Composition to depth 8, a full driver, two composes in a row, a parent lost while its child runs                                                                                                                                      | yes                              | yes               | if it composes  |
 | Byte and load ceilings under a cold start; `close` with a hung call and a queue                                                                                                                                                       | yes                              | yes               | yes             |
+| Fair queueing per caller key: the skip, first-in, first-out within a key and with no tree, the pick, a nested child at the cap, `maxQueue` with capped jobs                                                                           | yes                              | yes, with `tree`  | per ADR 0026    |
+
+Child-process slots (Deno and Bun) run the Threads column's checks with `SIGKILL` as the end, in the Deno and Bun smokes
+(`pnpm smoke:deno`, `pnpm smoke:bun`): the contract suite, a runaway killed with its pid gone and the next call served,
+`close` and a killed host leaving no child, the default and explicit `maxWorkers`, and a 12 MiB input inside a one-second
+deadline. The framing checks (a line over the cap, a line that is not JSON, a frame split across chunks, a first message
+that is not a ready, a frame after `end()`, a large frame) run in the Node suite against a fake process, and the same
+driver runs there through the pool's internal seam. Deno's missing `--allow-run` is Deno-only.
 
 ## Consequences
 
@@ -600,8 +1249,8 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     never on the development machine; the exact commands are still shown to Nathan when slice 8 is written (2026-11-28).
 25. Question 1: on hosted Cloudflare the Dynamic Workers driver reports `preempts: true` under promise 2's two-part form
     (section 1, section 6, ADR 0026), and so may advertise composition under ruling 8 once its hosted contract run
-    passes, provided stackumi/restact accepts the reading of composition rule 3 asked in S2
-    ([stackumi/restact#221](https://github.com/stackumi/restact/issues/221)). If it does not, a driver fact
+    passes, provided restact/restact accepts the reading of composition rule 3 asked in S2
+    ([restact/restact#221](https://github.com/restact/restact/issues/221)). If it does not, a driver fact
     `boundsGuest` (a proposed name) is added to ADR 0019 by its own amendment, the driver reports it in place of
     `preempts`, and it does not compose. Answers ruling 2 and replaces ruling 19. Nathan Byrd, 2026-11-29.
 26. Isolates are reused only within one tenant's slots; the anonymous bucket gets a fresh isolate per call where that is
@@ -612,7 +1261,7 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
 28. The driver reports `preempts: true` only when the host has stated containment and its clock stood still at
     construction (Nathan Byrd, 2026-11-29).
 29. Self-hosted workerd has no untrusted path at this ruling; an external executor is designed under
-    [#319](https://github.com/stackumi/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
+    [#319](https://github.com/restact/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
 30. An executor's own `unavailable` claim after it reported ready is a minted `host-error` (500, "may have
     written"). A setup failure before ready is a failed start, `unavailable` with nothing run. Amends section 3's
     "Any other claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
@@ -620,14 +1269,30 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     it on a call it refuses during a failed-start backoff; the core sends the remaining whole seconds, and 1 where the
     field is absent; it is never set on the operator case or on a code an executor claimed.
     Amends section 5's "with no new driver field", for `Retry-After` only. Over `/mcp` and `core.invoke` the problem
-    `detail` is the only signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208) (Nathan
+    `detail` is the only signal until [restact/restact#208](https://github.com/restact/restact/issues/208) (Nathan
     Byrd, 2026-11-29).
 32. `correlationId`, a call option on the four driver calls that the core mints, and `Core.executorContext(id)` are
     accepted as the way an event reaches its route, owner and caller (section 5); the names are proposals (Nathan Byrd,
     2026-11-29).
+33. The scheduler runs at most `size` - 1 plain calls per caller key at once, the key being admission's (`callerKey`,
+    the anonymous bucket one key), so no one key holds every running place and at `size` 2 a second caller always gets a
+    place. Amends section 8's "the runner's ceiling stays blind to tenants" and the Threat model's "at most `size` at
+    once" (Chris Byrd, 2026-12-04; agreed by Nathan Byrd, 2026-12-09, on
+    [#301](https://github.com/restact/restact-js/issues/301)).
+34. When no executor can free until a queued child starts, the scheduler refuses one queued child at once with
+    `unavailable`: a child of the key that holds the most executors, the newest tree on a tie. A lost slot counts as
+    stuck. The parent receives it as any refused composed call and may catch it (ADR 0036 section 10's pattern). Running
+    a child in its caller's executor and reserving executors for children lost. Amends section 3's "the default of 9
+    fits one deepest tree" for deeper and concurrent trees, section 5's event list, and ADR 0010 section 4's full pool
+    (Nathan Byrd, 2026-12-13, on [#586](https://github.com/restact/restact-js/issues/586)).
+35. When every slot index is held, a freed or idle executor goes to a queued child of a tree held here ahead of roots,
+    in the fair pick's order among children; while the pool has a free index, the pick of ruling 33 is unchanged. Amends
+    the 2026-12-04 amendment's "a composed child waits in line like any other call" for a full pool only; Amendment,
+    2026-12-13 says which picks count as full-pool picks (Nathan Byrd, 2026-12-13, on
+    [#586](https://github.com/restact/restact-js/issues/586)).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
-#247](https://github.com/stackumi/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
+#247](https://github.com/restact/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
 option B. A separate process with memory and time limits and a launcher hook; the child gets an empty environment, and
 the operator can wrap it in bubblewrap, a container or another uid. Containment is documented and tested with one
 reference wrapper, but not required. A missing memory limit is refused at startup.
@@ -640,7 +1305,9 @@ interim under ruling 2, and ruling 20 is under ruling 6. Ruling 21 amends accept
 settles three names. Ruling 25 answers ruling 2 and replaces ruling 19; ruling 26 amends section 6; ruling 27 amends
 section 8; rulings 28 and 29 are under ruling 25. Their text is in the amendment below and in ADR 0026. Ruling 30 amends
 section 3, ruling 31 amends section 5 (`Retry-After` only), and ruling 32 adds to section 5 and the Proposals
-table; the second amendment below has their text.
+table; the second amendment below has their text. Ruling 33 amends section 8 and the Threat model; Amendment,
+2026-12-04 has its design. Ruling 34 amends sections 3 and 5 and ADR 0010 section 4, and ruling 35 amends the 2026-12-04
+amendment's pick for the last free executor; Amendment, 2026-12-13 has their design.
 
 ## Open questions
 
@@ -671,3 +1338,8 @@ Proposed in this record and not ruled.
 | the eight event kinds                                    | section 5; slice 2            | proposed                     |
 | `executors`: `live`, `spare`, `lost`, `backingOff`       | section 5; slice 2            | proposed                     |
 | `maxQueuedBytes`: default 268,435,456, floor 16,777,216  | section 8; slice 3            | a choice                     |
+| `tree.nested`: name and member                           | Amendment, 2026-12-04         | proposed                     |
+| `maxRunningPerKey`: name, default `size` - 1             | Amendment, 2026-12-04         | proposed                     |
+| the pick: the key whose last start is oldest goes first  | Amendment, 2026-12-04         | proposed                     |
+| `compose-stalled`, `every-slot-waiting`: names           | Amendment, 2026-12-13         | proposed                     |
+| the stall refusal's message                              | Amendment, 2026-12-13         | proposed                     |

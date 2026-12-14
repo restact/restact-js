@@ -1,7 +1,9 @@
-// Data only: the expected reds of restact-conformance from restactd nightly-20261205 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd nightly-20261214 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
+// `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
+// failure of the same check is unexpected.
+export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string; detail?: string };
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -11,12 +13,12 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 126;
+export const EXPECTED_PASSES = 134;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 72;
+export const EXPECTED_SKIPS = 65;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -45,11 +47,13 @@ export const REQUIRED_FEATURES: string[] = [
   "property-inheritance",
   "put-null-removes",
   "query-input",
+  "runs-as-owner",
   "source-languages",
   "typed-values",
   "verb-object-query",
   "verb-owned-by-caller",
   "verb-reference-deployment",
+  "verb-schemas",
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
@@ -72,4 +76,33 @@ export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "verb-http-handler",
   "webhook-verification",
+];
+
+// The third pass (ADR 0039): the full profile narrowed to the accessor checks, against a core with
+// `accessors: { implicitBinding: "allow" }`. The harness runs implicit binding, which accessors refuse unless allowed.
+// A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const ACCESSOR_ONLY: string[] = [
+  "OPT/ACCESSOR-",
+  "OPT/QINPUT-ACCESSOR-01",
+  "OPT/FNCOND-ACCESSOR-01",
+  // ADR 0039 with ADR 0038: the write-scope cells that need accessors, and the runs-as cells with accessors on.
+  "OPT/WSCOPE-PATCH",
+  "OPT/WSCOPE-RUNS-AS-",
+];
+
+// No expected reds: every check of the third pass passes.
+export const ACCESSOR_EXPECTED: Expected[] = [];
+
+// PASS lines of the third pass: the eight accessor cells, OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
+export const ACCESSOR_PASSES = 12;
+
+// SKIP lines of the third pass: none, since every cell's feature is advertised.
+export const ACCESSOR_SKIPS = 0;
+
+// The first pass's features and the three the accessor option adds, so a core that loses one fails instead of skipping.
+export const ACCESSOR_REQUIRED_FEATURES: string[] = [
+  ...REQUIRED_FEATURES,
+  "active-properties",
+  "bare-path-accessor-dispatch",
+  "set-list-accessors",
 ];

@@ -103,9 +103,9 @@ test("executor-script.ts exports defineExecutor and nothing else as a value", as
   assert.deepEqual(Object.keys(ns).sort(), ["defineExecutor"]);
 });
 
-test("index.ts exports createWorkerdDriver and nothing else as a value", async () => {
+test("index.ts exports createWorkerdDriver and defineBudget and nothing else as a value", async () => {
   const ns = (await import("../src/workerd/index.ts")) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(ns).sort(), ["createWorkerdDriver"]);
+  assert.deepEqual(Object.keys(ns).sort(), ["createWorkerdDriver", "defineBudget"]);
 });
 
 for (const kind of KINDS) {

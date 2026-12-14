@@ -3,6 +3,9 @@
 Status: Accepted, 2026-11-23, for #241. Approved by Nathan, 2026-11-23. It reverses an alternative that
 [ADR 0005](0005-stores.md) rejected on 2026-11-17, and amends ADRs 0005, 0009, 0014 and 0016.
 
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: resolution reads a second source, the registry of
+native verbs, beside the VerbStore's `candidates` answer. A stored header at a native key is dropped.
+
 ## Context
 
 An invocation resolved its route with `list(name)`: the core read every page of the headers that share the verb name,

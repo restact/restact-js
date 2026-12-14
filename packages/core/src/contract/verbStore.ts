@@ -168,6 +168,7 @@ const PATHS = [
 ];
 
 const WRITERS = { codeBy: "bob", declBy: "carol" } satisfies Pick<VerbHeader, "codeBy" | "declBy">;
+const fullOf = (h: VerbHeader | undefined) => h?.codeFullAuthority;
 const writersOf = (h: VerbHeader | undefined) => ({ codeBy: h?.codeBy, declBy: h?.declBy });
 
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
@@ -261,6 +262,30 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.deepEqual(writersOf((await flat(s))[0]), WRITERS, "list");
     });
 
+    // ADR 0038 section 6: codeFullAuthority rides beside codeBy and is compared strictly, as the run-time check does.
+    t.it("round-trips codeFullAuthority through get and list", async () => {
+      const s = await make();
+      await s.put?.(rec({ ...WRITERS, codeFullAuthority: true }), null);
+      assert.equal(fullOf(await s.get("/animals/dogs", "noise")), true, "get");
+      assert.equal(fullOf((await flat(s))[0]), true, "list");
+    });
+
+    t.it("candidates: carries codeFullAuthority", async () => {
+      const s = await make();
+      await s.put?.(rec({ ...WRITERS, codeFullAuthority: true, pattern: "animals/dogs" }), null);
+      const got = await ask(s, "animals/dogs/fido", "noise");
+      assert.equal(got.length, 1, "the record is a candidate for its own path");
+      assert.equal(fullOf(got[0]), true);
+    });
+
+    t.it("a put without the mark over a marked record reads none back", async () => {
+      const s = await make();
+      const v1 = (await s.put?.(rec({ ...WRITERS, codeFullAuthority: true }), null)) as string;
+      assert.equal(typeof (await s.put?.(rec(WRITERS), v1)), "string", "the replacing put wins");
+      assert.equal(fullOf(await s.get("/animals/dogs", "noise")), undefined, "get");
+      assert.equal(fullOf((await flat(s))[0]), undefined, "list");
+    });
+
     // Named for candidates so the suite's own sabotage checks attribute a store that drops it to a candidates case.
     t.it("candidates: carries codeBy and declBy", async () => {
       const s = await make();
@@ -345,6 +370,45 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.deepEqual((await s.get("/animals/dogs", "noise"))?.declarations.imports, imports);
       assert.deepEqual((await flat(s))[0]?.declarations.imports, imports);
     });
+
+    // ADR 0041 section 6: a schema is nested JSON in the declarations, with member names a naive store mangles. A store
+    // that rebuilds it through a plain object, sorts or flattens it, or aliases the returned value fails here.
+    t.it(
+      "round-trips nested JSON declarations, __proto__ and constructor members included, in get, list and candidates",
+      async () => {
+        const s = await make();
+        let chain: unknown = { type: "string" };
+        for (let i = 0; i < 60; i++) chain = { not: chain };
+        const text =
+          '{"maximum":9007199254740993,"minimum":-1e300,' +
+          '"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"10":{},"2":{}},' +
+          '"description":"é 😀 \\u0000 end","$defs":{"chain":' +
+          JSON.stringify(chain) +
+          "}}";
+        // The expectation is a separate parse of the same text, so a store that keeps the caller's object cannot
+        // pass by sharing it with the comparison.
+        const x = JSON.parse(text);
+        const want = { kind: "function", inputSchema: JSON.parse(text), outputSchema: true };
+        await s.put?.(
+          rec({ declarations: { kind: "function", inputSchema: x, outputSchema: true } }),
+          null,
+        );
+        const check = (got: Record<string, unknown> | undefined, where: string) => {
+          assert.deepEqual(got, want, where);
+          const props = ((got ?? {}).inputSchema as { properties: object }).properties;
+          assert.ok(Object.hasOwn(props, "__proto__"), `${where}: __proto__ is an own member`);
+          assert.equal(Object.getPrototypeOf(props), Object.prototype, where);
+        };
+        const got = await s.get("/animals/dogs", "noise");
+        check(got?.declarations, "get");
+        check((await flat(s))[0]?.declarations, "list");
+        check((await ask(s, "/animals/dogs", "noise"))[0]?.declarations, "candidates");
+        // a value a caller mutates must not reach the next read
+        (got?.declarations.inputSchema as { description?: string }).description = "changed";
+        (x as { description?: string }).description = "caller changed it after put";
+        check((await s.get("/animals/dogs", "noise"))?.declarations, "get after a mutation");
+      },
+    );
 
     t.it("lists headers without the code, and filters by verb name", async () => {
       const s = await make();

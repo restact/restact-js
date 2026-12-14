@@ -1065,8 +1065,8 @@ async function reapAll(lives: readonly Live[]): Promise<void> {
   await waitGone(lives);
 }
 
-// The end of a proof under the uid preset: the helper kills each slot used, in order, and is closed; each spawned process
-// still unreaped gets its group SIGKILL (the only signal by pid, and only to a process this host spawned and has not
+// The end of a proof under the uid preset: the helper kills each slot used, in order, and is closed; after uid-range-busy
+// the helper sends no kill and is abandoned instead. Each spawned process still unreaped gets its group SIGKILL (the only signal by pid, and only to a process this host spawned and has not
 // reaped); the range is read for at most END_WAIT_MS. No process is signalled by a pid read from /proc. The result is
 // reapUid's: a refusal or a holder left means the proof rejects and the range is not reused.
 async function reapUidAll(

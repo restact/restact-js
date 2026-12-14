@@ -1866,8 +1866,7 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
 //    of that end joins the rejection. Refusals are in the catalogue's order, as refuse() gives them.
 //  - The pids.max check under the uid preset needs (maxProcesses + 1) x (taskLimit + 1): the helper counts (ruling 4).
 //  - Not covered here: ContainmentProof.preset under uid ({ name: "uid", version, uidBase, slots }) needs a whole proof,
-//    so 6c.R17 asserts it. The rethrow of a reapUid that threw, when the proof itself had no failure, needs a whole proof
-//    as well.
+//    so 6c.R17 asserts it. The rethrow of a reapUid that threw, when the proof itself had no failure, is 6c.R17 K4 (R2-S3).
 const loadUidProofHelpers = () => import("./process-uid-proof-helpers.ts");
 const UNGATED_6C = { skip: LINUX, timeout: 20_000 } as const;
 // A refusal's values as a plain record, whatever its code.

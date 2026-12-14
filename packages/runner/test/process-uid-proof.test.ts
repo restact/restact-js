@@ -232,8 +232,8 @@ test("6c.R03 B1: prove with the uid launcher as this machine's own user rejects 
 // ---- 6c.R23 to 6c.R25: step 5 checks its own shell (B1, ungated) ---------------------------------------------------------
 //
 // Step 5 is reapUidSlot(o: { launcher, helper, slot, onSpawn?, holders?, readStat? }), where holders is ProveIo.holders (the
-// host's own read of the pids holding an id from lo to hi) and readStat is ProveIo.readStat. It passes only if the shell it starts exits 0 with no signal and the host's
-// own read finds a process holding the slot's id before the helper is asked for the kill. The helper here is a fake that
+// host's own read of the pids holding an id from lo to hi) and readStat is ProveIo.readStat. It passes only if the shell
+// it starts exits 0 with no signal and the host's own read finds a process holding the slot's id before the helper is asked for the kill. The helper here is a fake that
 // answers ok, and the launcher's slotPrefix is replaced, so the shell is whatever the test puts there. 2 processes in
 // this file, one a test, each started as this machine's own user: /bin/false (6c.R23) and /bin/sh -c 'exit 0' x (6c.R24),
 // each bounded by the step's own 10 s wait and the test's 20 s. 6c.R25 starts none (a path that does not exist).
@@ -456,13 +456,13 @@ test(
       );
       const v = (refusal?.values ?? {}) as Record<string, unknown>;
       assert.equal(v["check"], "uid");
-      const sleeping = reads
+      const live = reads
         .flat()
         .filter((h) => h.state !== "Z")
         .map((h) => h.pid);
       assert.ok(
-        sleeping.includes(Number(v["pid"])),
-        "the refusal names a live process of the id " + show(sleeping) + ": " + show(v),
+        live.includes(Number(v["pid"])),
+        "the refusal names a live process of the id " + show(live) + ": " + show(v),
       );
       ok = true;
     } finally {

@@ -1,7 +1,7 @@
 // ADR 0023 amendment 2026-12-13 (ruling 34), cases 1 to 16: when every executor waits on a queued child, the scheduler
 // refuses one queued child at once with unavailable, and a lost slot counts as stuck. Fake executor, fake clock; a job is
-// named by its source. The review-focus cases (an aborted child, a stale compose mark, a throwing subscriber, a tree that
-// lets go and takes an executor again) follow case 16.
+// named by its source. Cases after 16 cover an aborted child, a stale compose mark, a throwing subscriber, a tree that lets
+// go and takes an executor again, and the re-check after a refusal.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import * as sched from "../src/scheduler.ts";
@@ -749,8 +749,7 @@ test("stall 16: a closed scheduler refuses queued jobs with the pool is closed, 
   await closing;
 });
 
-// Review focus 1.
-test("stall RF1: an aborted queued child in a stall ends as an aborted call (timeout), and no other child is refused for it", async () => {
+test("stall: an aborted queued child in a stall ends as an aborted call (timeout), and no other child is refused for it", async () => {
   const s = await setup({ size: 3, maxWorkers: 3 });
   await threeBlocked(s);
   const ac = new AbortController();
@@ -781,8 +780,7 @@ test("stall RF1: an aborted queued child in a stall ends as an aborted call (tim
   await finish(s.t, s.clock);
 });
 
-// Review focus 2.
-test("stall RF2: a compose mark does not outlive its job", async () => {
+test("stall: a compose mark does not outlive its job", async () => {
   const s = await setup({ size: 2, maxWorkers: 2 });
   s.root("rA", A, "ta", { deadlineMs: 1_000 });
   s.root("rB", B, "tb");
@@ -818,8 +816,7 @@ test("stall RF2: a compose mark does not outlive its job", async () => {
   await finish(s.t, s.clock);
 });
 
-// Review focus 3.
-test("stall RF3: an onEvent that throws does not stop the pool", async () => {
+test("stall: an onEvent that throws does not stop the pool", async () => {
   const s = await setup({
     size: 2,
     maxWorkers: 3,
@@ -845,9 +842,11 @@ test("stall RF3: an onEvent that throws does not stop the pool", async () => {
   await finish(s.t, s.clock);
 });
 
-// Review focus 4.
-test("stall RF4: a tree that lets go of every executor and takes one again ranks by its new start", async () => {
+test("stall: a tree that lets go of every executor and takes one again ranks by its new start", async () => {
   const s = await setup({ size: 3, maxWorkers: 3 });
+  // A root of key A in transit keeps A's record alive across n1's end, so a first start kept on the record would show.
+  const transit = s.t.reserve(0, false, tree(A, tok("troot")));
+  assert.ok(transit, "the reservation was refused");
   s.child("n1", A, "tt"); // a native root's first uploaded child: nested, on a token no job here holds
   await flush();
   await s.end("n1"); // tt holds nothing now
@@ -869,5 +868,38 @@ test("stall RF4: a tree that lets go of every executor and takes one again ranks
     "the tree with the newest start was not the victim",
   );
   stallRefusal(s.jobs.cT, "cT");
+  transit.release();
+  await finish(s.t, s.clock);
+});
+
+// Two queued jobs of one tree (the late grandchild of #593 makes them): the refusal of the newest leaves the tree's
+// slot stuck, so the pool is still stalled unless the scheduler checks again after each refusal.
+test("stall: the pool is checked again after a refusal, so a tree with two queued children does not stay stalled", async () => {
+  const s = await setup({ size: 2, maxWorkers: 3 });
+  // A starts last, so its tree is the newest and the victim.
+  s.root("rB", B, "tb");
+  s.root("rC", C, "tc");
+  s.root("rA", A, "ta");
+  await flush();
+  for (const n of ["rB", "rC", "rA"]) await s.block(n);
+  assert.deepEqual(s.tf.starts(), ["rB", "rC", "rA"]);
+  s.child("cA", A, "ta");
+  s.child("cA2", A, "ta");
+  s.child("cB", B, "tb");
+  await flush();
+  assert.deepEqual(s.answered(["cA", "cA2", "cB"]), [], "refused before the stall was complete");
+  s.child("cC", C, "tc"); // completes the stall
+  await flush();
+  stallRefusal(s.jobs.cA2, "the newest job of the newest tree");
+  // One refusal does not end this stall: A's other child is still queued and A's slot is still stuck.
+  const refused = s.answered(["cA", "cA2", "cB", "cC"]);
+  assert.equal(
+    refused.length,
+    2,
+    "the pool stayed stalled after the first refusal; refused at once: " + refused,
+  );
+  for (const n of refused) stallRefusal(s.jobs[n], n);
+  await s.clock.advance(29_999);
+  assert.equal(s.answered(["cA", "cA2", "cB", "cC"]).length, 2, "a third child was refused");
   await finish(s.t, s.clock);
 });

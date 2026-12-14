@@ -104,20 +104,24 @@ describe("a stalled pool through the core", () => {
     }
   });
 
-  it("28: victim by key with admission on, at maxWorkers 9: the caller whose chain holds 7 executors loses frame 7; two other callers' trees answer 200", async () => {
+  it("28: victim by key with admission on, at maxWorkers 9: the caller whose chain holds 7 executors loses frame 7, though two other callers' trees started after it; they answer 200", async () => {
     const pool = await makePool({ maxWorkers: 9 });
-    // The children of two other callers wait at this gate, so their roots block in compose with nothing queued yet; the
-    // chain then queues its frame 7, and opening the gate completes the stall.
+    // The chain starts first and its frame 7 waits at this gate, so frames 0 to 6 block in compose with nothing queued.
+    // Two other callers' trees then start after it (the newer trees) and queue their children; opening the gate queues
+    // frame 7 and completes the stall. Only the rule "the key with the most executors" picks frame 7: by tree age the
+    // victim would be one of the other two.
     let open!: () => void;
     const gate = new Promise<void>((res) => {
       open = res;
     });
-    const held: string[] = [];
-    const gated: Pool = Object.create(pool, {
+    const gated: string[] = [];
+    const seen: string[] = [];
+    const wrapped: Pool = Object.create(pool, {
       invoke: {
         value: async (...a: Parameters<Pool["invoke"]>) => {
-          if (a[0].includes("held-child")) {
-            held.push(a[0]);
+          seen.push(a[0]);
+          if (a[0].includes("chain-leaf")) {
+            gated.push(a[0]);
             await gate;
           }
           return pool.invoke(...a);
@@ -125,7 +129,7 @@ describe("a stalled pool through the core", () => {
       },
     });
     try {
-      const r = rig({ runner: gated as never, requestTimeoutMs: 60_000 });
+      const r = rig({ runner: wrapped as never, requestTimeoutMs: 60_000 });
       for (const n of ["b", "c"]) {
         await put(r, "h" + n + ":v", { src: verb("return 'held-child-" + n + "'"), query: WALL });
         await put(r, "r" + n + ":v", {
@@ -136,11 +140,10 @@ describe("a stalled pool through the core", () => {
       for (let i = 0; i < 8; i++) {
         const last = i === 7;
         await put(r, "k" + i + ":v", {
-          src: verb(last ? "return 'leaf'" : "return compose('k" + (i + 1) + ":v', '')"),
+          src: verb(last ? "return 'chain-leaf'" : "return compose('k" + (i + 1) + ":v', '')"),
           query: [last ? "" : calls("k" + (i + 1) + ":v"), WALL].filter(Boolean).join("&"),
         });
       }
-      const others = [post(r, "rb:v", caller("u2")), post(r, "rc:v", caller("u3"))];
       const until = async (what: string, f: () => boolean) => {
         const end = Date.now() + ASSERT_BY_MS;
         while (!f()) {
@@ -148,11 +151,13 @@ describe("a stalled pool through the core", () => {
           await new Promise((res) => setTimeout(res, 20));
         }
       };
-      await until("both other roots composing", () => held.length === 2);
       const chain = post(r, "k0:v", caller("u1"));
-      // Roots b and c, and chain frames 0 to 6: nine executors, with frame 7 queued behind them.
-      await until("nine executors", () => pool.executors.live >= 9);
-      await new Promise((res) => setTimeout(res, 300)); // frame 7 reaches the queue
+      await until("frame 7 held at the gate", () => gated.length === 1);
+      assert.ok(pool.executors.live >= 7, "frames 0 to 6 hold seven executors");
+      const others = [post(r, "rb:v", caller("u2")), post(r, "rc:v", caller("u3"))];
+      await until("both other trees' children submitted", () =>
+        ["held-child-b", "held-child-c"].every((m) => seen.some((s) => s.includes(m))),
+      );
       open();
 
       const [a, b, c] = await within(

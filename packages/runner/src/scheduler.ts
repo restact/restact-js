@@ -1,5 +1,6 @@
 // The executor scheduler (ADR 0023 sections 1, 5 and 9): the queue, the slots, `size` and `maxWorkers`, the per-job timer and
-// abort, the failed-start backoff, lost slots, the counts and the operator events. It talks to an executor through the
+// abort, the failed-start backoff, lost slots, the refusal of a queued child when every executor waits on a composed
+// call, the counts and the operator events. It talks to an executor through the
 // seam below and owns no thread, so it has no node: import and runs on a fake executor and a fake clock in tests.
 
 import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
@@ -134,6 +135,9 @@ const BACKOFF_FIRST_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
 const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 export const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart the host process";
+export const COMPOSE_STALLED_MESSAGE =
+  "the pool is at capacity: every executor waits on a composed call";
+export const COMPOSE_STALLED_FIX = "raise maxWorkers: every executor waits on a composed call";
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
 const START_FAILED = "the pool could not start a worker";
 
@@ -145,7 +149,9 @@ type Tenant = {
   queued: number;
   active: number; // jobs that hold an executor, keyless ones too
   transit: number; // reservations of a root that will not wait: each takes an executor
-  held: Map<string, number>; // tokens of the trees that hold an executor (running or blocked), with their job counts
+  // Tokens of the trees that hold an executor (running or blocked): the job count, and the start count at which the tree
+  // first took an executor here (a tree that let go of every one and took one again counts from the new start).
+  held: Map<string, { jobs: number; first: number }>;
 };
 
 type Job = SchedulerJob & {
@@ -167,6 +173,7 @@ type Slot = {
   served: boolean; // it made a bridge request, which may have written
   job?: Job;
   blocked: boolean; // in the bridge: its child may need an executor, so it does not count against size
+  compose: boolean; // the request it is blocked on is a composed call; set and cleared with `blocked`
   d: Dispatch; // what the executor may send (ADR 0023 section 3); ids count up for its whole life
   readyTimer?: unknown;
   endTimer?: unknown;
@@ -291,6 +298,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         allLostSignalled = true;
         emit("all-slots-lost", null, null, "end-not-observed", { fix: ALL_LOST_FIX });
       }
+      pump(); // a lost slot counts as stuck, which can complete a stall
     }, END_MS);
     if (callEnd) {
       try {
@@ -363,6 +371,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       ready: false,
       served: false,
       blocked: false,
+      compose: false,
       d: createDispatch(),
       lost: false,
       correlationId: null,
@@ -461,8 +470,59 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     job.tenant.last = ++starts;
     job.tenant.active++;
     job.holds = true;
-    if (job.tree)
-      job.tenant.held.set(job.tree.token, (job.tenant.held.get(job.tree.token) ?? 0) + 1);
+    if (job.tree) {
+      const h = job.tenant.held.get(job.tree.token);
+      if (h) h.jobs++;
+      else job.tenant.held.set(job.tree.token, { jobs: 1, first: starts });
+    }
+  };
+
+  // A queued job whose tree already holds an executor here. The token decides, never `nested`: the core marks a call
+  // nested whenever an uploaded frame of its tree sits above it, and that frame may be on another scheduler.
+  const isHeldChild = (job: Job) => job.tree !== undefined && job.tenant.held.has(job.tree.token);
+
+  // Every executor waits on a composed call and no queued job can start until one frees: refuse one queued child so
+  // its parent resumes. Only a tree that holds an executor here can be refused; any other job waits for its deadline.
+  const refuseStalled = () => {
+    if (queue.length === 0 || occupied().length < maxWorkers) return;
+    const waiting = new Set<string>();
+    for (const j of queue) if (isHeldChild(j)) waiting.add((j.tree as Tree).token);
+    if (waiting.size === 0) return;
+    for (const s of slots) {
+      if (!s) continue;
+      const lost = s.state === "ending" && s.lost;
+      const stuck =
+        s.state === "live" &&
+        s.blocked &&
+        s.compose &&
+        s.job?.tree !== undefined &&
+        waiting.has(s.job.tree.token);
+      if (!lost && !stuck) return;
+    }
+    let victim: Job | undefined;
+    let vActive = 0;
+    let vFirst = 0;
+    for (const j of queue) {
+      if (!isHeldChild(j)) continue;
+      const first = j.tenant.held.get((j.tree as Tree).token)?.first ?? 0;
+      // The tenant holding the most executors, then the newest tree, then the newest job (>= takes the later one).
+      if (
+        victim === undefined ||
+        j.tenant.active > vActive ||
+        (j.tenant.active === vActive && first >= vFirst)
+      ) {
+        victim = j;
+        vActive = j.tenant.active;
+        vFirst = first;
+      }
+    }
+    if (!victim) return;
+    leaveQueue(victim);
+    victim.settle(failed("unavailable", COMPOSE_STALLED_MESSAGE));
+    // After the refusal settles, so a subscriber that submits from inside the event meets a queue without the child.
+    emit("compose-stalled", null, victim.correlationId ?? null, "every-slot-waiting", {
+      fix: COMPOSE_STALLED_FIX,
+    });
   };
 
   const assign = (slot: Slot, job: Job) => {
@@ -529,6 +589,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       }
       if (closed || live().length >= size) wantWarm = false;
     }
+    refuseStalled();
   };
   const pump = () => {
     if (pumping) {
@@ -566,6 +627,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const breachAtStart = (slot: Slot, job: Job | undefined, why: string) => {
     slot.job = undefined;
     slot.blocked = false;
+    slot.compose = false;
     if (job) job.slot = undefined;
     const correlationId = job?.correlationId ?? null;
     wantWarm = false;
@@ -591,6 +653,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (v.k === "breach") {
       slot.job = undefined;
       slot.blocked = false;
+      slot.compose = false;
       if (job) job.slot = undefined;
       breach(slot, v.why, job?.correlationId ?? null);
       job?.settle(failed("host-error", WORKER_FAILED));
@@ -608,6 +671,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     } else if (v.k === "done") {
       slot.job = undefined;
       slot.blocked = false;
+      slot.compose = false;
       const correlationId = job?.correlationId ?? null;
       if (job) job.slot = undefined;
       job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : v.outcome);
@@ -620,10 +684,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     } else if (job) {
       slot.served = true;
       slot.blocked = true;
+      slot.compose = v.iface === "compose";
       pump(); // the child this import starts may need an executor
       bridge(slot, job, v).catch(() => {
         if (!current(slot, job)) return;
         slot.blocked = false;
+        slot.compose = false;
         reply(slot, v.id, { k: "host" }, v.iface, v.fn);
       });
     }
@@ -667,6 +733,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // The call ended (deadline) while the import ran: the executor is gone, there is no one to reply to.
     if (!current(slot, job)) return;
     slot.blocked = false;
+    slot.compose = false;
     reply(slot, m.id, r, m.iface, m.fn);
   };
 
@@ -768,9 +835,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
           job.holds = false;
           job.tenant.active--;
           if (job.tree) {
-            const n = (job.tenant.held.get(job.tree.token) ?? 1) - 1;
-            if (n > 0) job.tenant.held.set(job.tree.token, n);
-            else job.tenant.held.delete(job.tree.token);
+            const h = job.tenant.held.get(job.tree.token);
+            if (h && --h.jobs <= 0) job.tenant.held.delete(job.tree.token);
           }
           prune(job.tenant);
         }

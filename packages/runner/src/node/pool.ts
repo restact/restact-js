@@ -173,8 +173,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     checkDenoRun();
   }
   const size = Math.max(1, opts.size ?? 2);
-  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A deeper tree than maxWorkers - 1
-  // stalls until its deadline, as every call does that waits for a slot its own ancestors hold.
+  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
+  // is refused at once: its frames hold every executor and the next one is queued behind them.
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);

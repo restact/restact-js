@@ -668,6 +668,9 @@ template, and the change claims only the pool's row in the Runtimes table.
   parents (nine calls that compose once, at the default), leave no slot that can free; the scheduler then refuses one
   queued child `unavailable` at once, on Node too (Amendment, 2026-12-13,
   [#586](https://github.com/restact/restact-js/issues/586)).
+- **JSPI.** Each child needs JSPI (`WebAssembly.Suspending` and `WebAssembly.promising`), so `createPool` throws at
+  construction when the host engine lacks it (#599, 2026-12-13). A V8 flag on the host does not reach the child, so a host
+  with JSPI only from a flag passes the check and its slots fail to start; callers get `unavailable`.
 - **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
   `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary

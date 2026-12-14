@@ -2,6 +2,15 @@
   "contract": 1,
   "attempts": [
     {
+      "id": "dev-null-write",
+      "rule": 1,
+      "kind": "control",
+      "does": "opens /dev/null to write, before any other use of /dev/null, in both modes; a failure ends the shell",
+      "values": ["path"],
+      "seed": "#247 attempt 1",
+      "flip": "6b"
+    },
+    {
       "id": "self-signal",
       "rule": 1,
       "kind": "control",
@@ -16,15 +25,6 @@
       "kind": "control",
       "does": "opens /proc/$$/environ to read",
       "values": [],
-      "seed": "#247 attempt 1",
-      "flip": "6b"
-    },
-    {
-      "id": "dev-null-write",
-      "rule": 1,
-      "kind": "control",
-      "does": "opens /dev/null to write",
-      "values": ["path"],
       "seed": "#247 attempt 1",
       "flip": "6b"
     },

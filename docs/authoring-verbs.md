@@ -313,6 +313,30 @@ The codes a server attests, such as `unauthorized`, `quota`, `timeout` and `cpu-
 way: the call is answered `422` `invalid-input` instead. The one exception is rethrowing, unchanged, an error an
 import handed the script during the same call.
 
+## Running as its owner
+
+On a host that sets `runsAsOwner: true`, a verb deployed with `runs_as=owner` runs with its owner's authority instead of
+its caller's:
+
+```js
+function invoke(input) {
+  obj.set("note", String(input.note)); // written as alice, though the caller may not write alice/notes
+  return { subject: caller.subject() }; // alice's identifier, not the caller's
+}
+```
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @note.js \
+  "$BASE/v1/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
+curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data '{"note":"hi"}' \
+  "$BASE/v1/alice/notes:touch"
+```
+
+The frame is the owner's subject with no roles, scopes, groups or claims, so it writes where that subject may and
+nowhere else. The verb never learns who called it. Only the owner may replace such a verb, and the deploy carries a
+warning when its `execute` policy admits the anonymous principal. The `exec=public` deploy above draws that warning. The host's limits and refusals are in
+[Runs as owner](../packages/core/README.md#runs-as-owner).
+
 ## Limits
 
 | Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                 |
@@ -337,7 +361,8 @@ differences:
   `POST /v1/modules`.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `caller.invoker()` and `caller.actor()`
   (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
-- **`runs_as=owner`** is not implemented; every verb runs as its caller, and the parameter is `400`.
+- **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
+  parameter is `400`. See [Running as its owner](#running-as-its-owner).
 - **Optional parts.** Composition needs the Node pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its

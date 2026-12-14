@@ -7,7 +7,7 @@ import { grammarRefusal, splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
 import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
-import { readWriteScope, SCOPE_DETAIL, type WriteScope } from "./writeScope.ts";
+import { type ParsedScope, readWriteScope, SCOPE_DETAIL } from "./writeScope.ts";
 
 export type McpCtx = {
   verbs: VerbsCtx;
@@ -97,14 +97,14 @@ async function callTool(
   args: Record<string, Json>,
   version: string,
   p: Principal,
-  scope: WriteScope | undefined,
+  scope: ParsedScope | undefined,
   slot: Slot | undefined,
 ): Promise<CallToolResult | undefined> {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return undefined;
   if (!schemaOk(tool.inputSchema, args)) return refused(problem(400, "invalid-input"), version);
   // One scope for this call, as one HTTP request has one; the shared context is not mutated.
-  const v = { ...ctx.verbs, writeScope: scope };
+  const v = { ...ctx.verbs, writeScope: scope && { ...scope, by: p.sub } };
   const raw = (args.route ?? args.path) as string | undefined;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
   // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
@@ -270,7 +270,7 @@ async function answerMessage(
         return fail(id, -32602, "Invalid params");
       }
       // Decided after authentication, which came before the body was read, and before the schema check.
-      let scope: WriteScope | undefined;
+      let scope: ParsedScope | undefined;
       if (ctx.scopeField !== null) {
         const detail = params.name === "invoke_verb" ? undefined : SCOPE_DETAIL.mcpTool;
         const read =

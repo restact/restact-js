@@ -3,7 +3,7 @@
 // The numbers in the test names are the design note's (6a.L09 to 6a.L23).
 //
 // Bounds, by construction:
-//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink in the
+//  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
 //    shell, od in the reporter). A test spawns once, or twice in sequence where it says so; no test loops over spawns.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
@@ -995,6 +995,21 @@ test(
     const probe = await run(["/bin/sh", "-c", shim]);
     if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
     await assertControlFails("dev-null-write", shim);
+  },
+);
+
+// Skip mode has no reach controls: a false -w on /dev/null must not stop the child from starting.
+test(
+  "6b.L12 a [ -w /dev/null that is false in skip mode: the child still starts",
+  OPTS,
+  async (t) => {
+    const shim = [
+      '[() { case "$*" in "-w /dev/null ]") return 1 ;; *) ;; esac; command [ "$@"; }',
+      'test() { case "$*" in "-w /dev/null") return 1 ;; *) ;; esac; command test "$@"; }',
+    ].join("\n");
+    const probe = await run(["/bin/sh", "-c", shim]);
+    if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
+    assertStarted(await run(spawnArgv([], shimmed(shim), shellArgs(skipInput()), CHILD)));
   },
 );
 

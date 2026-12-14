@@ -14,6 +14,9 @@ Amended by ADR 0029 (2026-12-03): section 6 honors `Idempotency-Key` when the `i
 Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `identity-subject-kind`, `caller-groups`
 and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
+advertised and `POST /v1/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
+
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 2's single invocation path gains a branch
 at the driver call. A path that resolves to a native verb calls the host's handler there. The steps before it run as for
 an uploaded verb, a native verb's `maxConcurrent` `503` is checked just before the call, and the answer after it follows

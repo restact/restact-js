@@ -64,11 +64,14 @@ const imports = Object.fromEntries(
   ]),
 ) as Imports;
 
+// asyncImports: true makes a child whose engine lacks JSPI throw before ready, so the scheduler sees a failed start, never the
+// synchronous build that cannot await a bridged import.
 // poolCap is a symbol key, so it is outside createRunner's public option type; rawLog makes the stubs send each log line as
 // raw text, and the host escapes it.
 const runner = createRunner({
   wasm: nodeSource,
   maxTicks: cfg.maxTicks,
+  asyncImports: true,
   [poolCap]: { rawLog: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => send({ t: "log", e });
@@ -80,6 +83,7 @@ const wasmRunner = (cap: number): Runner => {
   if (!r) {
     r = createRunner({
       wasm: nodeSource,
+      asyncImports: true,
       [poolCap]: { component: cap, memory: cfg.memoryCeiling, rawLog: true },
     } as never);
     wasmRunners.set(cap, r);

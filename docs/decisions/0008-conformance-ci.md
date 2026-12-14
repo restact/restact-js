@@ -14,6 +14,10 @@ Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: the required
 while the VerbStore is writable. `OPT/VERB-SCHEMAS-01` and `-02` turn from SKIP to PASS, so `EXPECTED_PASSES` is 128 and
 `EXPECTED_SKIPS` is 70.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: the harness turns `runsAsOwner` on in every
+pass and the required features gain `runs-as-owner`. Five core cells move from SKIP to PASS, and the accessors pass
+also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
+
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
 Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.
@@ -210,7 +214,7 @@ same PR. The first two passes are unchanged.
 
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
+- The local mode runs the debug binary of a restactd checkout at `dd53cff10a6598cfb7cadea8a0bd24b08f86bca5`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
@@ -568,3 +572,9 @@ upload action.
 Amendment line, 2026-12-09 (#114): the read token and its threat model are retired. Neither the Actions nor the
 Dependabot secret `RESTACTD_READ_TOKEN` exists, and no fine-grained token for it remains. The text above that names
 the token describes the retired cargo job (`restactd-source`), not the asset job.
+
+Amendment line, 2026-12-14 (#532): the asset job pins release `nightly-20261214`, asset
+`restact-conformance-v0.0.0-nightly.20261214-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf`. The first pass is 134 PASS, 0 FAIL, 1 WARN and 65
+SKIP (`OPT/VERB-SCHEMAS-03` is new); the third is 12 PASS, 0 FAIL and 0 SKIP, since `OPT/ACCESSOR-GET` and
+`OPT/ACCESSOR-LIST` pass; the second is unchanged at 26 PASS and 2 SKIP.

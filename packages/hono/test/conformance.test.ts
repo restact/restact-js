@@ -51,7 +51,7 @@ import { problemCode } from "./harness.ts";
 const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
-// The third pass's table as the binary printed it against the core: six PASS and the two listed FAILs (restactd#1976).
+// The third pass's table as the binary printed it against the core: twelve PASS.
 const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
 // The exit of a run with no FAIL line, as both pinned runs are.
@@ -83,6 +83,7 @@ const FEATURES = [
   "property-inheritance",
   "put-null-removes",
   "query-input",
+  "runs-as-owner",
   "source-languages",
   "typed-values",
   "verb-object-query",
@@ -133,8 +134,8 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 199);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 199);
+    assert.equal(p.results.length, 200);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 200);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
@@ -163,7 +164,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 128, failed: 0, warned: 1, skipped: 70 });
+    assert.deepEqual(p.summary, { passed: 134, failed: 0, warned: 1, skipped: 65 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -230,7 +231,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /127 checks passed, expected 128/,
+      /133 checks passed, expected 134/,
     );
   });
 
@@ -250,7 +251,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /69 checks skipped, expected 70/,
+      /64 checks skipped, expected 65/,
     );
   });
 
@@ -371,7 +372,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     );
   });
 
-  test("8: the required features are the 30 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the 31 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
@@ -459,7 +460,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
 });
 
 describe("the third pass: accessor checks (ADR 0039)", () => {
-  test("the pinned third run parses to the eight accessor cells, the two listed ones failing", () => {
+  test("the pinned third run parses to the twelve accessor cells, all passing", () => {
     const p = parseOutput(pinnedAccessors);
     assert.equal(p.results.length, ACCESSOR_EXPECTED.length + ACCESSOR_PASSES + ACCESSOR_SKIPS);
     assert.deepEqual(p.results.map((r) => r.id).sort(), [
@@ -471,42 +472,53 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       "OPT/ACCESSOR-PATCH-FALLTHROUGH",
       "OPT/FNCOND-ACCESSOR-01",
       "OPT/QINPUT-ACCESSOR-01",
+      "OPT/WSCOPE-PATCH",
+      "OPT/WSCOPE-RUNS-AS-OTHER",
+      "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED",
+      "OPT/WSCOPE-RUNS-AS-OWN",
     ]);
     const failing = p.results
       .filter((r) => r.outcome === "FAIL")
       .map((r) => r.id)
       .sort();
-    assert.deepEqual(failing, ["OPT/ACCESSOR-GET", "OPT/ACCESSOR-LIST"]);
-    assert.deepEqual(failing, ACCESSOR_EXPECTED.map((e) => e.id).sort());
-    assert.ok(
-      ACCESSOR_EXPECTED.every((e) => e.outcome === "FAIL" && e.issue === "restact/restactd#1976"),
-    );
-    assert.equal(ACCESSOR_PASSES, 6);
+    assert.deepEqual(failing, []);
+    assert.deepEqual(ACCESSOR_EXPECTED, []);
+    assert.equal(ACCESSOR_PASSES, 12);
     assert.equal(ACCESSOR_SKIPS, 0);
   });
 
-  // Negative: any FAIL of a cell that has a listed cause must not pass as expected when the cause differs.
-  test("a listed accessor cell failing for another reason is a problem", () => {
-    const other = pinnedAccessors.replace(
-      'status 400 (wanted 200); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a GET or HEAD carries no content',
-      'status 500 (wanted 200); body={"restact_code":"internal","detail":"boom',
-    );
+  // Negative: with no expected reds, any FAIL of an accessor cell is a problem.
+  test("an accessor cell that fails is a problem", () => {
+    const other = pinnedAccessors
+      .replace(/PASS (OPT\/ACCESSOR-GET) (.*) \[\d+ ms\]/, "FAIL $1 $2 — status 500 (wanted 200)")
+      .replace("12 passed, 0 failed", "11 passed, 1 failed");
     assert.notEqual(other, pinnedAccessors, "the pinned line has the shape this test rewrites");
     const out = judge(parseOutput(other), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS);
-    assert.match(
-      out.join("\n"),
-      /OPT\/ACCESSOR-(GET|LIST) is FAIL and not on the expected list as that/,
-    );
+    assert.match(out.join("\n"), /OPT\/ACCESSOR-GET is FAIL/);
   });
 
-  test("the listed accessor cells name the core's GET-content 400 as their cause", () => {
-    for (const e of ACCESSOR_EXPECTED)
-      assert.match(e.detail ?? "", /invalid-input.*a GET or HEAD carries no content/, e.id);
+  // Negative: a listed FAIL carries the cause it is listed for; the same check failing for another cause is new.
+  test("a listed cell failing for another reason is a problem", () => {
+    const listed = [{ ...exp("A/1"), detail: "known cause" }];
+    const exit = { code: 1, signal: null };
+    const sameCause = table(
+      [line("FAIL", "A/1", "core §X — known cause")],
+      "0 passed, 1 failed, 0 warned, 0 skipped",
+    );
+    assert.deepEqual(run(sameCause, exit, listed), []);
+    const other = table(
+      [line("FAIL", "A/1", "core §X — boom")],
+      "0 passed, 1 failed, 0 warned, 0 skipped",
+    );
+    assert.match(
+      run(other, exit, listed).join("\n"),
+      /A\/1 is FAIL and not on the expected list as that/,
+    );
   });
 
   test("the third list judges the pinned third run clean and the others' runs not", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedAccessors), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),
+      judge(parseOutput(pinnedAccessors), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),
       [],
     );
     assert.ok(
@@ -520,8 +532,8 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
     const skipped = pinnedAccessors
       .replace("PASS OPT/ACCESSOR-CREATE", "SKIP OPT/ACCESSOR-CREATE")
       .replace(
-        "6 passed, 2 failed, 0 warned, 0 skipped",
-        "5 passed, 2 failed, 0 warned, 1 skipped",
+        "12 passed, 0 failed, 0 warned, 0 skipped",
+        "11 passed, 0 failed, 0 warned, 1 skipped",
       );
     const out = judge(
       parseOutput(skipped),
@@ -530,15 +542,17 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       ACCESSOR_PASSES,
       ACCESSOR_SKIPS,
     ).join("\n");
-    assert.match(out, /5 checks passed, expected 6/);
+    assert.match(out, /11 checks passed, expected 12/);
     assert.match(out, /1 checks skipped, expected 0/);
   });
 
-  test("the selection names the three prefixes, and the features add the three accessor tokens", () => {
+  test("the selection names the accessor prefixes and the write-scope cells, and the features add the three accessor tokens", () => {
     assert.deepEqual(ACCESSOR_ONLY, [
       "OPT/ACCESSOR-",
       "OPT/QINPUT-ACCESSOR-01",
       "OPT/FNCOND-ACCESSOR-01",
+      "OPT/WSCOPE-PATCH",
+      "OPT/WSCOPE-RUNS-AS-",
     ]);
     assert.deepEqual(
       [...ACCESSOR_REQUIRED_FEATURES].sort(),
@@ -1035,7 +1049,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     );
     assert.match(
       runs[2] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/ACCESSOR-,OPT\/QINPUT-ACCESSOR-01,OPT\/FNCOND-ACCESSOR-01\] HTTP=\[/,
+      /^ARGS=\[\] ONLY=\[OPT\/ACCESSOR-,OPT\/QINPUT-ACCESSOR-01,OPT\/FNCOND-ACCESSOR-01,OPT\/WSCOPE-PATCH,OPT\/WSCOPE-RUNS-AS-\] HTTP=\[/,
     );
   });
 

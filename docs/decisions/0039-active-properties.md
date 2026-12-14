@@ -288,7 +288,7 @@ gain one dispatched `GET`. No new dependency.
 - With it on, the three tokens and `accessorDispatch` are advertised. The conformance harness gains a third pass: the
   full profile narrowed to `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`, all present at the
   pinned nightly-20261125, against a core with `accessors: { implicitBinding: "allow" }`, since the harness runs
-  implicit binding until #312. Eight PASS and no SKIP were expected (amended below, 2026-12-06: six PASS and two FAIL): OPT/ACCESSOR-GET, -CREATE, -FALLBACK, -LIST,
+  implicit binding until #312. Eight PASS and no SKIP were expected (amended below, 2026-12-06: six PASS and two FAIL; the 2026-12-14 amendment below has the current counts): OPT/ACCESSOR-GET, -CREATE, -FALLBACK, -LIST,
   -PATCH-FALLTHROUGH and -KIND, OPT/QINPUT-ACCESSOR-01 and OPT/FNCOND-ACCESSOR-01. The core pass and the HTTP-verbs pass
   are unchanged. OPT/WSCOPE-PATCH arrives with #463.
 - A bare-path request reads the verb index up to six times (a `PATCH` that ends in `405` on a read-only store) before it is
@@ -296,6 +296,8 @@ gain one dispatched `GET`. No new dependency.
 - Amended 2026-12-06, for #532: OPT/ACCESSOR-GET and OPT/ACCESSOR-LIST are known reds in the third pass, so the pass
   expects six PASS and two FAIL, not eight PASS. The conformance binary sends content on its `GET` (restact/restactd#1976),
   which section 5 of this record, as amended, refuses. They go green when that issue is fixed and the pin is bumped.
+- Amended 2026-12-14, for #532: at nightly-20261214 the binary sends the input as `?input=`, so OPT/ACCESSOR-GET and
+  OPT/ACCESSOR-LIST pass and the third pass is 12 PASS with no expected reds.
 - Amendment lines, added when this record is accepted: ADR 0011 section 9 (line 350) and its accessor notes (lines 140
   and 152), ADR 0029 section 2 (a dispatched request is a bare-path request), ADR 0035 section 4 (`PATCH` and `POST`),
   and ADR 0040 section 1 when both are accepted.

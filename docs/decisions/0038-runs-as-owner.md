@@ -5,8 +5,20 @@ say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byr
 choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.
 restact-js builds to that text; the spec changes are restact/restact#263 (S1) and restact/restact#264 (S2).
 Amended 2026-12-06, for #503: section 3, the run-time check also requires `codeBy` to be the owner (Nathan Byrd).
+Amended 2026-12-07, for #503: section 2, a delegated credential is refused on every write that would leave code or
+policy running as the owner (Nathan Byrd).
+Amended 2026-12-12, for #503: section 6, below a switch a composed verb runs only code its own owner wrote with full
+authority (Nathan Byrd).
+Amended 2026-12-13, for #503: section 6, the record marks code written with full authority (`codeFullAuthority`), and
+a missing mark refuses (Nathan Byrd).
+Amended 2026-12-13, for #503: section 7, a verify-gated root's delivery preflight comes before the write-scope refusal
+(Nathan Byrd).
+Amended 2026-12-13, for #503: sections 8 and 9, spec escalation S1 is ruled, so stored bytes follow `$owner` and the
+delivery-write cells are pinned (Nathan Byrd, ruling of 2026-12-05).
+Amended 2026-12-13, for #503: section 6, a native verb is exempt from the lent-authority writer check, and an upload
+that shadows one is checked.
 
-References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs, proposed),
+References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
 (`set-subject` under runs-as-owner), restact/restactd#1940 (the conformance cells send `runs_as=owner` only where the
 token is advertised), restact/restactd#417 (which account pays), restactd's ADR-0044 (a reference only), ADR 0010
@@ -112,6 +124,28 @@ Order: the value `400` sits with the other parameter parses, before any store re
 full-authority `403` follow, still before any store read. The owner `403` and the `verify=none` `400` need the
 stored record, so they come after VALIDATE with the other replacement checks.
 
+Amended 2026-12-07, for #503: a delegated credential, one whose principal lacks ADR 0027's full-authority mark because
+its credential carried an `act` claim, is refused `403` `delegation-bound` (D l.598) on each of these writes:
+
+- a deployment that sets `runs_as=owner` (the full-authority `403` above, which now carries this code);
+- `PUT …:verb/code` on a verb whose stored record runs as its owner, after the owner check, so the owner's own
+  delegated credential is refused too;
+- `PUT …:verb/policy` on a verb whose stored record runs as its owner.
+
+The detail names the write: "a delegated credential may not replace the code of a verb that runs as its owner" or "a
+delegated credential may not change the policy of a verb that runs as its owner". A replacement through
+`POST /v1/modules` that omits `runs_as` stays allowed: it re-declares the verb as running as its caller, which lends
+nothing.
+
+restactd lets these writes through and stamps the verb with the delegation grant, then refuses the switch to the owner
+once that grant is revoked, expires or turns read-only (its ADR-0109, D6 c). restact-js keeps no grants, so a stamp
+would have nothing to check, and code an agent installed would run as the owner for as long as it stays deployed. The
+refusal follows D l.533, which refuses delegation on surfaces where its bounds cannot be shown to hold. The draft
+requires the owner for these writes (P l.1222-1224) and does not oblige a server to accept every credential that acts
+for the owner, so no spec change is needed. In restact-js a policy write is the owner's alone already
+(`verbs.ts:1518`), so this refusal reaches only the owner's own delegated credential. Whether a policy write
+that opens an owner-run verb to anyone should warn is #540.
+
 ### 3. The record
 
 The opt-in is two members of the record's `declarations`, written in the same store write as the rest of the record:
@@ -125,8 +159,8 @@ changed, so that its owner is not the principal that opted in, never runs as tha
 
 - no `runsAs`: the verb runs as its caller;
 - `runsAs: "owner"` with `runsAsBy` and `codeBy` both equal to a non-null `owner`: it runs as its owner;
-- `runsAs: "owner"` with `runsAsBy` or `codeBy` absent or different, or a null `owner`: `503` `unavailable` with the detail "this
-  verb cannot run as its owner now", and nothing runs (choice 5);
+- `runsAs: "owner"` with `runsAsBy` or `codeBy` absent or different, or a null `owner`: `503` `unavailable` with the
+  detail "this verb cannot run as its owner now", and nothing runs (choice 5);
 - `runsAs` with any other value: `500` `internal`, a record this core did not write (ADR 0025 section 7).
 
 Amended 2026-12-06, for #503: the check reads ADR 0034's `codeBy` as well as `runsAsBy`, so the opt-in covers the
@@ -199,14 +233,43 @@ principal" reads "the calling frame's principal".
 The tree's admission cell, fan-out, depth, deadline and log budget stay the root's (ADR 0036 section 2, ADR 0010
 section 3). A switch changes no limit.
 
-Native verbs (ADR 0040, proposed). A native handler composed below a switch receives the frame's principal, the
+Native verbs (ADR 0040). A native handler composed below a switch receives the frame's principal, the
 attenuated owner, never the request's; ADR 0040 section 2 calls it the tree's principal, which this record makes the
 calling frame's. A native registration takes no `runs_as`, so a native frame never switches. A native frame breaks the
 own chain (ADR 0040 section 12), and a frame below it that runs as its owner is off the chain by section 5's rule. ADR
-0040 gains a line saying so when both are accepted.
+0040 carries an amendment line saying so.
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as
 its owner.
+
+Amended 2026-12-12, for #503 (Nathan Byrd): below a switch, a composed verb runs only code its own owner wrote with
+full authority. A frame runs with lent authority when it switched to its owner or any ancestor did. A composed child
+in such a frame that does not run as its owner itself is checked before it runs, after its `execute`:
+
+- its record's `codeBy` absent or not its `owner`: `503` `unavailable` with the detail "a composed verb's code was
+  not written by its owner, so it cannot run with lent authority now";
+- its record's `codeFullAuthority` anything other than `true`: `403` `delegation-bound` with the detail "a composed
+  verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving
+  it again ends this".
+
+Nothing of the child runs and the parent sees the refusal as the call's error, which it can catch. Every code write
+sets `codeFullAuthority: true` beside `codeBy` (ADR 0034), in the same store write, when its principal carries ADR
+0027's full-authority mark, and removes it when the principal is delegated. A policy write and an artifact repin keep
+it. A child owned by another principal, such as a shared library verb, runs as before when its owner wrote its code.
+Section 3's check covers the switched verb itself; this one covers what it composes.
+A native verb (ADR 0040) is exempt: its handler is host code in a registry built once and frozen, so no write can
+replace it, and a stored record at its key is never resolved (ADR 0040 section 3). An upload that shadows a native
+verb at a more specific pattern is a stored record and is checked.
+
+The mark records full authority, so a missing one refuses: a store that drops the member, or a record written before
+it existed, fails closed, as a missing `codeBy` does. A custom `VerbStore` must keep `codeFullAuthority` as it keeps
+`codeBy` (amended 2026-12-13, Nathan Byrd; the first text recorded a delegation mark, which a store that dropped it
+would have read as full authority).
+
+Why: section 2 lets a `write` grantee replace a verb that runs as its caller, and the 2026-12-07 amendment lets a
+delegated credential do so. Without this check either could replace a child that an owner-run verb composes and have
+that code run with the owner's authority whenever anyone calls the parent. restactd marks only writes that leave the
+written verb running as its owner, so the same path is open there (restact/restactd#2137).
 
 ### 7. Write scope
 
@@ -226,6 +289,13 @@ from the authenticated principal; `core.invoke` sets no scope. The refusal (P l.
 - An anonymous scoping caller owns no opted-in verb (section 2), so under a scope every opted-in frame is refused to it.
   That covers a verified delivery whose sender adds the field.
 
+Amended 2026-12-13, for #503 (Nathan Byrd): for a verify-gated root, ADR 0032 section 5's delivery preflight (step 2's
+route `403`, the declared-length `413` and the admitted body read) comes before this refusal. Nothing else does: no
+signature check, no ledger claim, no webhook-account charge and no identity HMAC. Moving the refusal ahead of the
+preflight would put it before the `execute` check, so a caller `execute` refuses would learn that the verb runs as its
+owner, and it would reverse ADR 0032 section 5's order. The refusal also covers a delivery whose signature has not been
+checked yet.
+
 ### 8. Webhook deliveries
 
 ADR 0032 step 9 sets the anonymous principal (`invoke.ts:694`). For a verb that runs as its owner it sets the owner
@@ -239,6 +309,9 @@ that runs as its owner carries section 2's warning.
 Where the bytes such a delivery stores are counted is escalation S1. The cells that pin a delivery's writes wait for
 its ruling.
 
+Amended 2026-12-13, for #503: S1 was approved on 2026-12-05, and the delivery-write cells are in
+`packages/core/test/runsAsQuota.test.ts` and `runsAsWebhook.test.ts`.
+
 ### 9. Quota accounting
 
 - Compute: admission charges the root's real caller (ADR 0036 section 2), and a verified delivery the owner's webhook
@@ -247,6 +320,8 @@ its ruling.
   which in a switched frame is the verb's owner. A caller that runs such a verb can therefore grow its owner's object
   count and bytes through the owner's code. Whether P l.1759's "compute cost" includes stored bytes is escalation S1;
   this record proposes that storage follows `$owner`, as the object count does under H l.1067-1068.
+  Amended 2026-12-13, for #503: escalation S1 was approved on 2026-12-05, and the core charges stored bytes to `$owner`
+  (`runsAsQuota.test.ts`).
 - Verb quota: a frame deploys nothing.
 
 ### 10. Idempotency, admission and the executor context
@@ -331,16 +406,15 @@ an object its caller may not. No new dependency.
 ## Consequences
 
 - With the option off nothing changes on the wire: `runs_as` stays a `400` and discovery is unchanged.
-- With it on, the core pass of the conformance harness turns AUTHZ/RUNS-AS-OWNER and AUTHZ/OWNER-GIVER-CODE from SKIP
-  to PASS (`pinned-run.txt` lines 147-148): `EXPECTED_PASSES` 101 to 103, `EXPECTED_SKIPS` 60 to 58, and
-  `REQUIRED_FEATURES` gains `runs-as-owner`. COMPOSE/PATTERN-RAO stays skipped for `compose-patterns`.
-  OPT/WSCOPE-RUNS-AS-OWN, OPT/WSCOPE-RUNS-AS-OTHER and OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED arrive with #463's pin bump.
+- With it on, against the nightly-20261214 pin, the core pass turns AUTHZ/RUNS-AS-OWNER, AUTHZ/OWNER-GIVER-CODE,
+  OPT/WSCOPE-RUNS-AS-OWN, OPT/WSCOPE-RUNS-AS-OTHER and OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED from SKIP to PASS:
+  `EXPECTED_PASSES` 128 to 133 (134 at nightly-20261214), `EXPECTED_SKIPS` 70 to 65 (with ADR 0041's `verb-schemas`), and `REQUIRED_FEATURES`
+  gains `runs-as-owner`. The accessors pass also runs OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells (12
+  PASS at nightly-20261214). COMPOSE/PATTERN-RAO stays skipped for `compose-patterns`.
 - `frameBody` carries two principals, the request's and the frame's. A test pins each row of section 5's table.
 - The pairwise cache key changes (section 5).
 - An owner's stored objects can grow from callers' runs of its verbs (section 9).
-- Amendment lines, added when this record is accepted: ADR 0007 line 46; ADR 0009 lines 216 and 446; ADR 0010 sections 2
-  and 7; ADR 0011 line 410; ADR 0028 lines 60 and 169-170 and section 8; ADR 0032 lines 184 and 230; ADR 0033 line 261;
-  ADR 0035 lines 46 and 90 and section 3.
+- ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 each carry an amendment line naming this record.
 - The core README documents the option and what it lends, `runs_as`, the warning, the write-scope refusal, the
   storage note and that a verb never learns its invoker.
 
@@ -362,7 +436,7 @@ Ruled 2026-12-05 by Nathan Byrd: the recommended option for each of 1 to 5.
 
 ## Spec escalations
 
-Both approved by Nathan Byrd on 2026-12-05 with the proposed text below. S1 no longer blocks R3b.
+Both approved by Nathan Byrd on 2026-12-05 with the proposed text below. restact-js builds to that text.
 
 S1. Stored bytes of writes made with the owner's authority. H l.1066-1068 counts "the bytes of content they store" in
 a delivery's cost, and H l.1071-1073 forbids attributing that cost to the account the owner's own requests draw on,
@@ -370,7 +444,7 @@ while an object's count follows its `$owner` (H l.1067-1068). ADR 0033, and rest
 stored bytes against the object's `$owner`, which here is the verb's owner and its own `ownerQuota.objectBytes`. For an
 ordinary call, P l.1759-1760 keeps "compute cost" with the real caller without saying whether stored bytes are part of
 it. Proposed text, in H's cost paragraph and beside P l.1759: "A count of objects or of their bytes that a server keeps
-per owner is not part of this cost; both count for the object's `$owner`." Blocks the delivery-write cells of R3.
+per owner is not part of this cost; both count for the object's `$owner`."
 
 S2. The `runs_as` vocabulary. P names only `runs_as=owner` (P l.1223, P l.1751). H l.865 speaks of a deployment that
 "states `runs_as`" without naming another value, and neither says what an omitted `runs_as` means on a replacement.

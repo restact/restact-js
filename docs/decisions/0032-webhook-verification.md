@@ -33,6 +33,10 @@ draft-byrd-restact-connectors-00.md, all at restact/restact a417865, with `regis
 `registries/feature-tokens.md` at the same commit. Code references are to main at 7be66fa; those in text the rulings of
 2026-12-04 changed are to main at 85bec1c, and restactd's to its main at d1cbe64.
 
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: step 9 runs a verb that runs as its owner as that
+owner's attenuated principal, and for a verify-gated root the delivery preflight comes before the write-scope refusal
+(ADR 0038 sections 7 and 8). The notes that restact-js has no `runs-as-owner` hold only with the option off.
+
 ## Context
 
 The draft (H l.805-1132): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the

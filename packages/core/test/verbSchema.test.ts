@@ -656,6 +656,20 @@ describe("readVerbSchema reads dependentRequired member names as property names"
   it("keeps the rule for every other member that is not a keyword", () => {
     refusedJ({ "x-foo": { $id: "x" }, dependentRequired: { $id: ["a"] } }, "/x-foo/$id");
   });
+
+  it("skips only the keyword's own names, not any member called dependentRequired", () => {
+    refusedJ({ "x-meta": { dependentRequired: { $id: ["a"] } } }, "/x-meta/dependentRequired/$id");
+    refusedJ(
+      { "x-meta": [{ dependentRequired: { $anchor: ["a"] } }] },
+      "/x-meta/0/dependentRequired/$anchor",
+    );
+    refusedJ(
+      { properties: { dependentRequired: { $id: "x" } } },
+      "/properties/dependentRequired/$id",
+    );
+    ok({ properties: { dependentRequired: { properties: { $id: {} } } } });
+    ok({ const: { dependentRequired: { $id: 1 } } });
+  });
 });
 
 describe("readVerbSchema refuses a keyword value of the wrong shape", () => {

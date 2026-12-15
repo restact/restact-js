@@ -2,11 +2,14 @@
 // verb starts, as a cold isolate does on Cloudflare. Real timers: the scenario reads performance.now and setTimeout.
 //
 // CONTRACT (test/hosted/scenarios.ts, composeScenarios["parent-lost"](runner, token) -> Promise<Verdict>)
-//   The parent's deadlineMs covers two cold starts plus at least 500 ms of child run; the child's deadlineMs is longer than
-//   the parent's; the parent ends as code "timeout" at its own deadline, with no abort signal. The elapsed-time bounds
-//   follow the parent's deadline constant. A child that started under 500 ms before the parent's deadline, or never started,
-//   is a fail whose message says the child started late or never started and gives the measured milliseconds ("<n> ms").
-//   The module imports nothing from cloudflare: or node:.
+//   The parent's deadlineMs is 3500 and covers two cold starts plus at least 500 ms of child run; the child's deadlineMs
+//   (8000) is longer than the parent's; the parent ends as code "timeout" at its own deadline, with no abort signal. The
+//   elapsed-time bounds follow the parent's deadline constant. The child pays its own cold start (about 1 s) after the
+//   scenario calls it, so the guard counts from the call: a child called under 1500 ms (one cold start plus 500 ms) before
+//   the parent's deadline, or never called, is a fail whose message says the child started late or never started and gives
+//   the measured milliseconds ("<n> ms"). The scenario always awaits the child before it returns, on the late path too, and
+//   the late message says "the child ended <n> ms after the root" and whether that is within 1 s ("within 1 s" or
+//   "not within 1 s"). The module imports nothing from cloudflare: or node:.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -106,21 +109,17 @@ async function run(cfg: Cfg) {
   return { verdict: verdict as Verdict, seen: f.seen, wallMs: performance.now() - t0 };
 }
 
-// The three runs go side by side so the file costs one scenario's wall time, not three.
-let runs:
-  | Promise<
-      [
-        Awaited<ReturnType<typeof run>>,
-        Awaited<ReturnType<typeof run>>,
-        Awaited<ReturnType<typeof run>>,
-      ]
-    >
-  | undefined;
+// The runs go side by side so the file costs one scenario's wall time. "tight" reaches the compose import 1000 ms before the
+// parent's 3500 ms deadline and "enough" 1700 ms before it: either side of the 1500 ms guard.
+type Run = Awaited<ReturnType<typeof run>>;
+let runs: Promise<[Run, Run, Run, Run, Run]> | undefined;
 const all = () =>
   (runs ??= Promise.all([
     run({ parent: COLD_MS, child: COLD_MS }),
     run({ parent: "late", child: 0 }),
     run({ parent: 120_000, child: COLD_MS }),
+    run({ parent: 2_500, child: 0 }),
+    run({ parent: 1_800, child: 0 }),
   ]));
 
 test("parent-lost passes when every invoke takes 1 s to start the verb", async () => {
@@ -149,12 +148,37 @@ test("parent-lost ends the parent by its own deadline, with no abort signal, and
   assert.equal(cold.seen.filter((s) => s.role === "other").length, 1, "the next call was not made");
 });
 
-test("parent-lost fails with the measured milliseconds when the child starts under 500 ms before the parent's deadline", async () => {
+test("parent-lost fails with the measured milliseconds when the child is called under 1500 ms before the parent's deadline", async () => {
   const [, late] = await all();
   assert.equal(late.verdict.status, "fail", late.verdict.message);
   assert.match(late.verdict.message, /child/i);
   assert.match(late.verdict.message, /late|started/i);
   assert.match(late.verdict.message, /\d+ ms/, "no measured milliseconds: " + late.verdict.message);
+});
+
+// 1000 ms is over the old 500 ms floor but under one cold start plus 500 ms, so the child would spin for under 500 ms.
+test("parent-lost fails a child called 1000 ms before the parent's deadline, which one cold start leaves too little", async () => {
+  const [, , , tight] = await all();
+  assert.equal(tight.verdict.status, "fail", tight.verdict.message);
+  assert.match(tight.verdict.message, /late|started/i);
+  assert.match(tight.verdict.message, /\d+ ms/);
+});
+
+test("parent-lost passes a child called 1700 ms before the parent's deadline", async () => {
+  const [, , , , enough] = await all();
+  assert.equal(enough.verdict.status, "pass", enough.verdict.message);
+});
+
+// The scenario returns only after the child ended, so a child still running does not outlive the verdict.
+test("parent-lost awaits the child before it returns on the late path and says when the child ended", async () => {
+  const [, late, , tight] = await all();
+  for (const r of [late, tight]) {
+    const child = r.seen.find((s) => s.role === "child");
+    assert.ok(child, "no child ran");
+    assert.notEqual(child.end, "", "the verdict came back while the child still ran");
+    assert.match(r.verdict.message, /child ended \d+ ms after the root/i);
+    assert.match(r.verdict.message, /within 1 s/i);
+  }
 });
 
 test("parent-lost fails and says so when the parent never starts its child", async () => {

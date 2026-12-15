@@ -17,6 +17,10 @@
 //     // <out>/package.json, install in out, then write the three configs. It returns, and writes as <out>/build-record.json,
 //     // { wrangler, tarballs: { runner: { sha256, distFiles }, core: { sha256, distFiles } }, lockfileSha256, component: { source, sha256 } }.
 //     // distFiles is the number of regular files under package/dist/ in that tarball (gzip and tar read with node:zlib).
+//     // distFiles(tgz) is exported. It reads the three name forms pnpm 12.15.0's pack writes or may write: the ustar prefix
+//     // field (prefix + "/" + name), a GNU "././@LongLink" entry of type "L" whose NUL-terminated body is the full name of the
+//     // next entry (it replaces that entry's own name field), and a pax "x" header's path. A size field that does not parse
+//     // to a number of 0 or more ends the scan: it returns the count so far, and it always terminates on a corrupt tarball.
 //     // A missing package-lock.json after install is an error, and so is a tarball with no file under package/dist/: the
 //     // Error message names the package (runner or core) and is thrown before install runs.
 //   packages/core/package.json has a prepack script that builds dist, as the runner's does, so pnpm pack never ships a
@@ -32,7 +36,7 @@
 //   test/hosted/executor-main.ts is the README's executor script (README lines 719 to 729) and is the main of
 //   wrangler.executor.jsonc. The configs are test/hosted/wrangler.{executor,probe,front}.jsonc (JSONC).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -527,6 +531,116 @@ test("a tarball holding only a dist directory entry counts as no dist", async ()
   ]);
   await assert.rejects(build({ coreTgz: empty }), /core/);
 });
+
+// A raw header writer for the name forms makeTgz does not produce: a ustar prefix, a GNU LongLink entry, a bad size field.
+type RawEntry = {
+  name: string;
+  prefix?: string;
+  type?: string;
+  body?: string;
+  sizeField?: string;
+};
+function rawTgz(entries: RawEntry[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const e of entries) {
+    const body = Buffer.from(e.body ?? "");
+    const h = Buffer.alloc(512);
+    h.write(e.name, 0, "utf8");
+    h.write("0000644\0", 100);
+    h.write(e.sizeField ?? body.length.toString(8).padStart(11, "0") + "\0", 124);
+    h.write(e.type ?? "0", 156);
+    h.write("ustar\0" + "00", 257);
+    if (e.prefix !== undefined) h.write(e.prefix, 345, "utf8");
+    blocks.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+// pnpm writes the full name as a body of the entry before it, with the next header holding the first 100 bytes.
+const longLink = (full: string, next: Partial<RawEntry> = {}): RawEntry[] => [
+  { name: "././@LongLink", type: "L", body: full + "\0" },
+  { name: full.slice(0, 100), body: "x", ...next },
+];
+const LONG = "a".repeat(40) + "/" + "b".repeat(40) + "/" + "c".repeat(40) + ".js";
+const distFiles = async (tgz: Buffer) => (await load()).distFiles(tgz);
+
+test("distFiles counts a dist file whose directory part sits in the ustar prefix field", async () => {
+  const tgz = rawTgz([
+    { name: "package.json", prefix: "package", body: "{}" },
+    { name: "a.js", prefix: "package/dist/deep/er", body: "x" },
+    { name: "dist/b.js", prefix: "package/src", body: "x" },
+  ]);
+  assert.equal(await distFiles(tgz), 1);
+});
+
+test("distFiles takes the name of a GNU LongLink entry for a long dist path and does not count the LongLink entry", async () => {
+  const dist = "package/dist/" + LONG;
+  assert.ok(dist.length > 100);
+  const tgz = rawTgz([
+    { name: "package/package.json", body: "{}" },
+    ...longLink(dist),
+    ...longLink("package/dist/second/" + LONG),
+  ]);
+  assert.equal(await distFiles(tgz), 2);
+});
+
+test("distFiles counts a long path under package/src/ as no dist file", async () => {
+  const tgz = rawTgz([...longLink("package/src/dist/" + LONG)]);
+  assert.equal(await distFiles(tgz), 0);
+});
+
+// The next header's own name is a decoy, so only a reader that applies the LongLink body gets both right.
+test("distFiles uses the LongLink body over the next entry's own name field, both ways", async () => {
+  assert.equal(
+    await distFiles(rawTgz(longLink("package/dist/" + LONG, { name: "package/src/cut" }))),
+    1,
+    "the LongLink body names a dist file",
+  );
+  assert.equal(
+    await distFiles(rawTgz(longLink("package/src/" + LONG, { name: "package/dist/cut" }))),
+    0,
+    "the LongLink body names a src file",
+  );
+});
+
+test("distFiles applies a LongLink name to the next entry only", async () => {
+  const tgz = rawTgz([
+    ...longLink("package/src/" + LONG),
+    { name: "package/dist/after.js", body: "x" },
+  ]);
+  assert.equal(await distFiles(tgz), 1);
+});
+
+// A size the header cannot carry must end the scan. A negative size moves the cursor backwards, so a reader that trusts it
+// loops forever; the scan runs in a child process, since a synchronous loop cannot be interrupted from inside the test.
+for (const [label, sizeField] of [
+  ["a negative octal size", "-0000002000\0"],
+  ["a size that is not octal", "zzzzzzzzzzz\0"],
+] as const) {
+  test("distFiles returns the count so far on " + label, { timeout: 10_000 }, async () => {
+    const tgz = rawTgz([
+      { name: "package/dist/ok.js", body: "x" },
+      { name: "package/src/bad.js", sizeField },
+      { name: "package/dist/after.js", body: "x" },
+    ]);
+    const dir = tmp();
+    const file = join(dir, "bad.tgz");
+    writeFileSync(file, tgz);
+    const script = [
+      'import { readFileSync } from "node:fs";',
+      `const { distFiles } = await import(${JSON.stringify(new URL("./hosted/build.ts", import.meta.url).href)});`,
+      `console.log("COUNT=" + distFiles(readFileSync(${JSON.stringify(file)})));`,
+    ].join("\n");
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      timeout: 3_000,
+      killSignal: "SIGKILL",
+      encoding: "utf8",
+    });
+    assert.equal(r.error, undefined, "distFiles did not return within 3 s on " + label);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /COUNT=1\n/, "the scan went past the corrupt entry: " + r.stdout);
+  });
+}
 
 test("packages/core has a prepack script that builds dist, as the runner does", () => {
   const scripts = (p: string) =>

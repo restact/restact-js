@@ -92,8 +92,9 @@ async function two(d: Runner, token: () => string): Promise<Verdict> {
 // leaves the child time to run before it; the child's is longer, so only the root's end stops it.
 const PARENT_MS = 3_500;
 const CHILD_MS = 8_000;
-// The child must have been called at least this long before the parent's deadline, or the run says nothing about a spinning child.
-const MIN_CHILD_RUN_MS = 500;
+// The least time from the child's call to the parent's deadline: one cold start for the child plus 500 ms of run time.
+// Less than that says nothing about a spinning child.
+const MIN_CHILD_RUN_MS = 1_500;
 
 async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
   const root = token();
@@ -134,12 +135,12 @@ async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
   if (child === undefined)
     return fail(`the parent never started its child; it ended after ${ms} ms`);
   const ranMs = Math.round(t0 + PARENT_MS - childCalledAt);
-  if (ranMs < MIN_CHILD_RUN_MS)
-    return fail(
-      `the child started late: ${Math.round(childCalledAt - t0)} ms after the parent began, ${ranMs} ms before its deadline of ${PARENT_MS} ms`,
-    );
   const c = await child;
   const after = Math.round(childEnded - settled);
+  if (ranMs < MIN_CHILD_RUN_MS)
+    return fail(
+      `the child started late: ${Math.round(childCalledAt - t0)} ms after the parent began, ${ranMs} ms before its deadline of ${PARENT_MS} ms; child ended ${after} ms after the root, ${after <= 1_000 ? "within 1 s" : "not within 1 s"}`,
+    );
   if (c.ok || after > 1_000)
     return fail(`the child: ${c.ok ? "ok" : c.error.code}, ${after} ms after the root`);
   const next = await d.invoke(verb("return 'up'"), enc.encode(""), {

@@ -143,8 +143,8 @@ async function m5(ctx: MeasureCtx) {
   // Needs one ms more than the figure, so it never fits and only reads what is left.
   const read = { v: 1, needMs: FIGURE_MS + 1, wantMs: FIGURE_MS + 1, figureMs: FIGURE_MS };
   const left = (r: unknown, step: MeasureStep) => {
-    const a = r as { status?: unknown; leftMs?: unknown; day?: unknown };
-    if (a.status !== "spent" || typeof a.leftMs !== "number" || typeof a.day !== "string")
+    const a = r as { status?: unknown; leftMs?: unknown; day?: unknown } | null | undefined;
+    if (a?.status !== "spent" || typeof a.leftMs !== "number" || typeof a.day !== "string")
       throw new MeasureError(step);
     return { leftMs: a.leftMs, day: a.day };
   };
@@ -158,31 +158,41 @@ async function m5(ctx: MeasureCtx) {
   const before = left(await at("read-before", () => stub.lease(read)), "read-before");
   let granted = false;
   let result: { leftBefore: number; leftAfter: number; survived: boolean } | undefined;
-  let failure: MeasureError | undefined;
+  let failure: Error | undefined;
   try {
     const g = (await at("grant", () =>
       stub.lease({ v: 1, needMs: 1000, wantMs: 1000, figureMs: FIGURE_MS }),
-    )) as { status?: unknown };
-    if (g.status !== "granted") throw new MeasureError("grant");
+    )) as { status?: unknown } | null | undefined;
+    if (g?.status !== "granted") throw new MeasureError("grant");
     granted = true;
     // A real abort rejects the call that triggered it; what matters is what the object holds afterwards.
-    await Promise.resolve(stub.abort()).catch(() => {});
-    // The aborted object's stub rejects every later call, so the read and the give-back use a new one.
-    const fresh = ns.get(id) as Stub;
-    const after = left(await at("read-after", () => fresh.lease(read)), "read-after");
+    await Promise.resolve()
+      .then(() => stub.abort())
+      .catch(() => {});
+    // The aborted object's stub rejects every later call, so the read and the give-back use a new one. The object may
+    // still be restarting, so a rejected read is tried once more on another stub; a failed measurement is never rerun.
+    let answer: unknown;
+    try {
+      answer = await (ns.get(id) as Stub).lease(read);
+    } catch {
+      answer = await at("read-after", () => (ns.get(id) as Stub).lease(read));
+    }
+    const after = left(answer, "read-after");
     result = {
       leftBefore: before.leftMs,
       leftAfter: after.leftMs,
       survived: after.leftMs === before.leftMs - 1000,
     };
   } catch (e) {
-    failure = e instanceof MeasureError ? e : new MeasureError("read-after");
+    // An error that carries no step stays unnamed, so the front answers its fixed line.
+    failure = e instanceof Error ? e : new Error("the measure did not run");
   }
   if (granted) {
     try {
       await ((ns.get(id) as Stub).give({ v: 1, day: before.day, ms: 1000 }) as Promise<unknown>);
     } catch {
-      failure = new MeasureError("give-back");
+      // The first cause is the one reported.
+      failure ??= new MeasureError("give-back");
     }
   }
   if (failure !== undefined) throw failure;

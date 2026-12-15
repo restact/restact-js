@@ -92,7 +92,9 @@ function mainFor(name: (typeof NAMES)[number]): string {
 }
 
 // The number of regular files under package/dist/ in a packed tarball. A tarball without them installs, then fails at the
-// first import, so the build refuses it. Reads ustar headers and the path of a pax extended header; no dependency.
+// first import, so the build refuses it. Reads ustar headers (name plus prefix field), GNU "././@LongLink" entries, which
+// carry the full name of the next entry, and the path of a pax extended header; no dependency. A size field that is not a
+// non-negative octal number ends the scan with the count so far.
 export function distFiles(tgz: Uint8Array): number {
   const tar = gunzipSync(tgz);
   const text = (from: number, len: number) => {
@@ -103,21 +105,27 @@ export function distFiles(tgz: Uint8Array): number {
   };
   let count = 0;
   let paxPath: string | undefined;
+  let longName: string | undefined;
   for (let at = 0; at + 512 <= tar.length; ) {
     if (tar[at] === 0) break;
-    const size = parseInt(text(at + 124, 12).trim() || "0", 8);
+    const sizeText = text(at + 124, 12).trim();
+    if (!/^[0-7]+$/.test(sizeText)) break;
+    const size = parseInt(sizeText, 8);
     const type = String.fromCharCode(tar[at + 156] as number);
     const prefix = text(at + 345, 155);
     const own = text(at, 100);
-    const name = paxPath ?? (prefix === "" ? own : prefix + "/" + own);
+    const name = longName ?? paxPath ?? (prefix === "" ? own : prefix + "/" + own);
     const body = at + 512;
     if (type === "x") {
       const m = /\d+ path=([^\n]*)\n/.exec(
         Buffer.from(tar.subarray(body, body + size)).toString("utf8"),
       );
       paxPath = m?.[1];
+    } else if (type === "L") {
+      longName = text(body, size);
     } else {
       paxPath = undefined;
+      longName = undefined;
       if ((type === "0" || type === "\0") && name.startsWith("package/dist/")) count++;
     }
     at = body + Math.ceil(size / 512) * 512;

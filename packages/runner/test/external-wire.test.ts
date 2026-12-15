@@ -35,6 +35,7 @@ import {
   FROM_CHILD,
   FROM_HOST,
 } from "../src/process/frames.ts";
+import type { RawFrame } from "../src/process/reader.ts";
 import { cutRaw } from "../src/stubs.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
 import {
@@ -419,7 +420,7 @@ test("X1a.09 a job the server must refuse as bad-job, by checkJob and on the wir
 test("X1a.10 each half takes only its own tags", () => {
   const iface = Object.keys(WIT_ARG_TYPES)[0] as string;
   const fn = Object.keys(WIT_ARG_TYPES[iface] as object)[0] as string;
-  for (const t of [0x01, 0x02, 0x81, 0x82, 0xc1, 0x20, 0xa0, 0x43])
+  for (const t of [0x01, 0x02, 0x81, 0x82, 0xc1, 0x20, 0xa0, 0x43, 0x7f])
     assert.deepEqual(
       plain(selectFromServer(raw(t, 0, ""))),
       { k: "breach", why: "bad-frame-type" },
@@ -427,7 +428,7 @@ test("X1a.10 each half takes only its own tags", () => {
     );
   const expects = [{ k: "job" } as const, { k: "result", id: 1, iface, fn } as const];
   for (const expect of expects)
-    for (const t of [0x81, 0xa0, 0xa1, 0xa2, 0xa3, 0x03, 0x41])
+    for (const t of [0x81, 0xa0, 0xa1, 0xa2, 0xa3, 0x03, 0x41, 0x7f])
       assert.deepEqual(
         plain(selectFromFront(raw(t, 1, ""), expect)),
         { k: "breach", why: "bad-frame-type" },
@@ -491,6 +492,7 @@ test("X1a.12 the pinned facts name exactly the fields that differ", () => {
 
 test("X1a.13 printableAscii replaces each code point outside 0x20 to 0x7e", () => {
   assert.equal(printableAscii("a\u{0}b\u{1F600}c ~"), "a?b?c ~");
+  assert.equal(printableAscii("a\x7fb\x1fc"), "a?b?c"); // DEL and the control range end at the bounds
 });
 
 // Hand-written so the digest's input is reviewable here: sorted object keys at every level, arrays in order.
@@ -509,15 +511,102 @@ function canonicalJson(v: unknown): string {
 }
 // Pinned by the implementer from the first run (plan Task 2 Step 3). A change to the wire changes WIRE_SHAPE or the WIT
 // tables, fails this test, and needs a new WIRE number with a new row here.
-const GOLDEN: Record<number, string> = {
-  1: "60869dc80a6744df0869dd5864d7dc5f155193d39ebbe2b2059833ed19e90e81",
-};
+// Empty again: WIRE_SHAPE gains the record-check constants, so the implementer re-pins it from the printed digest.
+const GOLDEN: Record<number, string> = { 1: "" };
 
 test("X1a.14 the wire's shape digest is the golden for its version", () => {
   const digest = createHash("sha256")
     .update(canonicalJson([WIRE_SHAPE, WIT_ARG_TYPES, WIT_RESULT_TYPES, WIT_TYPES]))
     .digest("hex");
+  assert.notEqual(GOLDEN[WIRE], "", `GOLDEN[${WIRE}] is empty; pin this digest: ${digest}`);
   assert.equal(digest, GOLDEN[WIRE]);
+});
+
+test("X1a.16 decoded records have a null prototype", () => {
+  const job = selectFromFront(
+    jobFrame({ tree: opth(strh("t") + opth() + opth()), op: invokeOp() }),
+    { k: "job" },
+  );
+  assert.equal(job.k, "job");
+  if (job.k !== "job") return;
+  assert.equal(Object.getPrototypeOf(job.job), null, "job");
+  assert.equal(Object.getPrototypeOf(job.job.op), null, "job.op");
+  assert.equal(Object.getPrototypeOf(job.job.tree), null, "job.tree");
+  const hello = selectFromServer(raw(0x41, 0, helloBody()));
+  assert.equal(hello.k, "hello");
+  if (hello.k !== "hello") return;
+  assert.equal(Object.getPrototypeOf(hello.hello), null, "hello");
+  assert.equal(Object.getPrototypeOf(hello.hello.containment), null, "hello.containment");
+  const refused = selectFromServer(raw(0x42, 0, "00"));
+  assert.equal(refused.k, "refused");
+  assert.equal(Object.getPrototypeOf(refused), null, "refused");
+});
+
+test("X1a.17 a polluted Object.prototype does not give a decoded job a tree", () => {
+  const proto = Object.prototype as Record<string, unknown>;
+  for (const [key, value] of [
+    ["tree", { token: "evil" }],
+    ["heapBytes", 1],
+    ["correlationId", "evil"],
+  ] as const) {
+    proto[key] = value;
+    try {
+      const got = selectFromFront(jobFrame({ op: invokeOp() }), { k: "job" });
+      assert.equal(got.k, "job", key);
+      if (got.k !== "job") return;
+      assert.equal(got.job[key], undefined, key);
+      assert.equal(checkJob(got.job), true, key);
+    } finally {
+      delete proto[key];
+    }
+  }
+});
+
+test("X1a.18 a refused with an unknown reason or trailing bytes is a breach", () => {
+  assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "06"))), { k: "breach", why: "bad-frame" });
+  assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "ff"))), { k: "breach", why: "bad-frame" });
+  assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "0000"))), {
+    k: "breach",
+    why: "bad-frame",
+  });
+  assert.deepEqual(plain(selectFromServer(raw(0x42, 0, ""))), { k: "breach", why: "bad-frame" });
+});
+
+test("X1a.19 selector rejections: a nonzero id, the wrong expectation, a frame over its cap", () => {
+  const iface = Object.keys(WIT_ARG_TYPES)[0] as string;
+  const fn = Object.keys(WIT_ARG_TYPES[iface] as object)[0] as string;
+  assert.deepEqual(plain(selectFromServer(raw(0x41, 5, helloBody()))), {
+    k: "breach",
+    why: "bad-frame",
+  });
+  assert.deepEqual(plain(selectFromServer(raw(0x42, 5, "00"))), { k: "breach", why: "bad-frame" });
+  assert.deepEqual(
+    plain(selectFromFront(raw(0xc1, 5, jobBody({ op: invokeOp() })), { k: "job" })),
+    { k: "breach", why: "bad-frame" },
+  );
+  // A job where a result is expected is out of place; a result where a job is expected is too (X1a.10).
+  assert.deepEqual(
+    plain(selectFromFront(jobFrame({ op: invokeOp() }), { k: "result", id: 1, iface, fn })),
+    { k: "breach", why: "bad-frame-type" },
+  );
+  // The cap counts the whole frame: header (9 bytes) plus body.
+  const sized = (type: number, cap: number, over: number): RawFrame => ({
+    type,
+    id: 0,
+    body: new Uint8Array(cap - 9 + over),
+  });
+  for (const [name, frame, pick] of [
+    ["refused", sized(0x42, CAP.refused, 1), selectFromServer],
+    ["hello", sized(0x41, CAP.hello, 1), selectFromServer],
+    ["log", sized(0x04, CAP.log, 1), selectFromServer],
+    ["job", sized(0xc1, CAP.job, 1), (x: RawFrame) => selectFromFront(x, { k: "job" })],
+  ] as const)
+    assert.deepEqual(plain(pick(frame)), { k: "breach", why: "over-cap" }, name);
+});
+
+test("X1a.20 the pinned facts also compare auth", () => {
+  const other = { ...HELLO, auth: "token" } as unknown as ExecutorHello;
+  assert.deepEqual([...differingFields(pinnedOf(HELLO), other)], ["auth"]);
 });
 
 test("X1a.15 a fake pool satisfies the section 10 interface", () => {

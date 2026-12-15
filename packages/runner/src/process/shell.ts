@@ -6,9 +6,9 @@ import type { Refusal } from "./refusals.ts";
 export const SHELL_NAME = "restact-limit";
 export const SHELL_CONTRACT = 1;
 
-// The kernel's invalid id is 2^32 - 1, so the last id a slot or the helper may hold is one below it. Here, not in uid.ts,
-// because the child loads this file and must not load that one.
-export const MAX_SLOT_ID = 4294967294;
+// The last id a slot may hold (2^32 - 2: 2^32 - 1 is no id). It must equal MAX_SLOT_ID in uid.ts, which this file cannot
+// import: the child loads this file and must not load that one.
+const MAX_SLOT_ID = 4294967294;
 
 const PREFIX = SHELL_NAME + "/" + String(SHELL_CONTRACT) + " ";
 

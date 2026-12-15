@@ -5,7 +5,6 @@
 // reads --reuid as an account name before a number).
 import type { IdRange, Mount, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
-import { MAX_SLOT_ID } from "./shell.ts";
 
 export const SETPRIV = "/usr/bin/setpriv";
 // CAP_KILL (5), CAP_SETGID (6), CAP_SETUID (7) and CAP_SETPCAP (8): 0x20 + 0x40 + 0x80 + 0x100.
@@ -14,6 +13,9 @@ export const UID_CAPS = 0x1e0n;
 export const HELPER_CAPS = 0x80n;
 
 const MAX_ID = 4294967295;
+// The kernel's invalid id is 2^32 - 1, so the last id a slot or the helper may hold is one below it. The helper loads
+// this file alone under --permission, so it imports nothing; shell.ts keeps its own copy, which must equal this one.
+const MAX_SLOT_ID = MAX_ID - 1;
 
 const restactError = (msg: string): TypeError => new TypeError("restact: " + msg);
 

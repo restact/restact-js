@@ -227,9 +227,10 @@ jobs:
       - name: Run the uid preset's K tests as root
         timeout-minutes: 18
         run: |
-          # The ids the tests use must be nobody's: fail here with the reason, not inside a test.
+          # Checks that ids 200000 to 200016 are in no subordinate span (/etc/subuid, /etc/subgid; a missing file is
+          # fine): fail here with the reason, not inside a test.
           /usr/bin/setpriv --version || { echo "::error::/usr/bin/setpriv is absent on this image"; exit 1; }
-          cat /etc/subuid /etc/subgid
+          cat /etc/subuid /etc/subgid 2>/dev/null || true
           for f in /etc/subuid /etc/subgid; do
             if [ -r "$f" ] && awk -F: '$2 + 0 <= 200016 && $2 + $3 - 1 >= 200000 { found = 1 } END { exit !found }' "$f"; then
               echo "::error::ids 200000 to 200016 fall in a subordinate span of $f"

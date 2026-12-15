@@ -544,6 +544,7 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
     "src/process/shell.ts",
     "src/process/wire.ts",
     "src/wit.ts",
+    "src/workerd/digest.ts",
   ]);
 });
 

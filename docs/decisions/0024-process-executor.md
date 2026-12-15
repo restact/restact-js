@@ -833,4 +833,3 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
 | `RESTACT_UNSHARE`: name                                      | slice 6b         |
 | the `/dev/null` type check (issue #509)                      | sections 2, 4    |
-

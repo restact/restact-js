@@ -1,5 +1,7 @@
 # 0008. Conformance in CI
 
+[Decision records](README.md) · [Conformance tests](../../packages/hono/README.md#conformance-run)
+
 Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the

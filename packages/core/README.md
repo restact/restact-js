@@ -1,41 +1,65 @@
 # @restact/core
 
-The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
-`node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
-the core. CI runs `core.fetch` behind Deno.serve, Bun.serve and workerd (`test/smoke`, #95). Private and
-pre-release.
-Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
-[ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
-[ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
-[ADR 0009](../../docs/decisions/0009-invocation.md) (invocation) and
-[ADR 0010](../../docs/decisions/0010-composition.md) (composition).
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
-The core applies the request checks below, serves the object data plane, deploy and the discovery document at
-`<base>/.well-known/restact`.
+This is the part of REST:ACT that answers HTTP requests. Give it a way to identify the
+caller, a place to keep objects and verbs, and a runner for uploaded code. Your app can
+call `core.fetch` directly or use the [Hono](../hono/README.md) or [Express](../express/README.md)
+adapter. The core has no Node imports and also runs on Deno, Bun and workerd.
+
+New here? [Try the shelf example](../../README.md#try-it) or [build a core for your app](../../docs/mounting.md#build-the-core).
+This page is the reference for the pre-release API.
+
+| Task                   | Where to look                                                                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [Authentication](#authentication-outcomes)                                               |
+| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                |
+| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)              |
+| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                  |
+| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Webhooks](#webhook-verification) · [Secrets](#secrets-mount)               |
+| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key) |
 
 ## Discovery document
 
-The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
-version of the companion extension the document targets), `features` (`query-input` always; `conditional-requests`,
-`data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes` and
-`property-inheritance` while the ObjectStore is writable; `object-data-read` and `object-self-path` wherever reads
-bind, and `object-data-access`, `object-cas` and `object-remove` under the full tier (see
-[Grant ceiling](#grant-ceiling));
-`verb-object-query` wherever reads bind and the ObjectStore has `scan` (see [Query](#query)); `composition` where it is
-granted; `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller` and `verb-schemas` while the
-VerbStore is writable; `object-binding` under strict [object binding](#object-binding), and `ancestor-creation-guard`
-with it when a provider is configured; `verb-http-handler` with the `httpVerbs` option; `mcp-facet` with the `mcp`
-option; `invocation-write-scope` always (see [Write scope](#write-scope)); `presentation-verbs` always (see
-[Presentation verbs](#presentation-verbs)); `caller-identity`, `identity-subject-kind`
-and `caller-groups` with the [`identity`](#caller-identity) option, `identity-real` with `discloseRealIdentity`, and
-`object-set-subject` with the `identity` option under the full tier; `secrets-management` with the `secrets` option;
-nothing the core refuses),
-`acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
-declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
-`maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
-caller may read or execute, or owns. The discovery document, the anonymous one included, is
-`Cache-Control: private`. It and any refusal that depends on the caller's credential vary on `Authorization` and
-the provider's identity fields.
+Start a client with `GET <base>/.well-known/restact`. The response has two parts.
+
+- `service` describes this server. Check `service.features` before relying on an optional feature.
+- `verbs` lists verbs the caller owns or may read or execute. A listing alone doesn’t grant
+  permission to run one. The [agent walkthrough](../../docs/agents.md) uses this same list over MCP.
+
+The server marks discovery responses `Cache-Control: private`, even for anonymous callers.
+Discovery and credential-dependent refusals vary on `Authorization` and the identity fields
+the provider uses.
+
+### Service fields
+
+`version` is `"0.1.0"`, the companion extension version. `consistency` comes from the object
+store. With a writable verb store, `acceptedSourceLanguages` includes `text/javascript`
+and lists `application/wasm` first when both the runner and artifact store support components.
+
+`defaultCapabilities` reports `networkAccess: "none"`, `maxDurationSeconds: 2`,
+`maxMemoryBytes: 25165824` and `maxInputBytes: 12582912`. It declares no compute limit.
+The runner also applies its own [limits](../runner/README.md#limits-and-memory).
+
+### Feature tokens
+
+| When the server advertises them           | Tokens in `service.features`                                                                                                                                     |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Always                                    | `query-input`, `invocation-write-scope`, `presentation-verbs`                                                                                                    |
+| Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`       |
+| Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                           |
+| Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                              |
+| Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                              |
+| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-schemas`                                                       |
+| Composition granted                       | `composition`                                                                                                                                                    |
+| Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                             |
+| `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access |
+| `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                         |
+| `httpVerbs`, `webhooks` or `mcp`          | Respectively `verb-http-handler`, `webhook-verification` or `mcp-facet`                                                                                          |
+| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                          |
+
+See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
+which interfaces a verb gets.
 
 ### ownedByCaller
 
@@ -61,15 +85,21 @@ With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry
 
 ## Creating a core
 
+This Node example calls discovery directly. For a listening server and local credentials,
+see the [mounting guide](../../docs/mounting.md). Replace the example issuer details before
+verifying real tokens. A custom runner must implement `invoke`.
+
 ```ts
 import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
+import { createPool } from "@restact/runner/node";
 
+const runner = createPool({ size: 2 });
 const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({
   basePath: "/restact",
-  runner, // createPool() from @restact/runner/node; createCore throws unless it has an invoke function
+  runner,
   objects,
   verbs,
   artifacts,
@@ -88,10 +118,14 @@ const res = await core.fetch(
   "/restact/.well-known/restact",
 );
 console.log(res.status); // 200, as the anonymous principal
+await runner.close(); // when the host shuts down
 ```
 
 The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
-to the principal provider and reads nothing from it.
+to the principal provider and reads nothing from it. The third argument is the raw request
+target, or `null` if the runtime exposes only a Fetch request. See [dot segments](#dot-segments).
+
+### Request deadline
 
 `requestTimeoutMs` bounds one request. It is an integer number of milliseconds from 1 to 2147483647, and the default is
 45000. Any other value throws a `TypeError` at construction. No value turns the deadline off: a host that wants no
@@ -221,15 +255,19 @@ MiB of its own, so size it as 4 x ceiling + 64 MiB of runner linear memory per c
 and frame buffers come on top); the [runner README](../runner/README.md#the-memory-ceiling-option) has a worked example
 and ADR 0015 section 5 the reasoning.
 
-The pool (`createPool` from `@restact/runner/node`) preempts on Node, Deno and Bun and needs no option; use it for verbs you
-do not control. On Deno and Bun its slots are child processes that are killed at the deadline. Deno needs
-`--allow-run` for it. On both Deno and Bun the pool needs JSPI, and `createPool` throws at construction without it
-([the pool on Deno and Bun](../runner/README.md#the-pool-on-deno-and-bun)). The in-process runner needs
-`trustedVerbs: true` on every runtime. The Dynamic Workers driver for hosted Cloudflare
-([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md),
-[#314](https://github.com/restact/restact-js/issues/314)) is exported as `@restact/runner/workerd`; it reports
-`preempts: false` until the hosted contract job passes, so a Worker still sets `trustedVerbs: true`. The
-rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
+For uploads from users or agents, use `createPool` from `@restact/runner/node` on
+Node, Deno or Bun. The pool stops running verbs at the deadline. On Deno and Bun it
+uses child processes and needs JSPI. Deno also needs `--allow-run`. See
+[pool requirements](../runner/README.md#the-pool-on-deno-and-bun) and the
+[Linux process executor planned for shared hosts](../runner/README.md#isolation-for-shared-hosts).
+
+The in-process runner requires `trustedVerbs: true` everywhere. Untrusted execution
+on workerd is [planned for the first release](../runner/README.md#untrusted-verbs-on-workerd).
+The hosted Dynamic Workers driver (`@restact/runner/workerd`) still reports
+`preempts: false` after the [first hosted run](https://github.com/restact/restact-js/issues/318).
+Self-hosted workerd will use a separate executor.
+
+The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
 `trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
 present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
@@ -779,7 +817,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript
   --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 201
 ```
 
-The rules are in [ADR 0027](../../docs/decisions/0027-object-binding.md), which is proposed and not yet accepted.
+See [the object binding decision](../../docs/decisions/0027-object-binding.md) for the rules and their rationale.
 
 ### Options
 
@@ -898,56 +936,123 @@ until the store is cleaned under `implicit`. An audit helper is tracked in
 
 ## Verbs: deploy and properties
 
-`POST <base>/v1/modules?verb=<route>&kind=action|function` deploys JavaScript source (`Content-Type: text/javascript`)
-at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. Under strict
-[object binding](#object-binding) the object the route binds to (`/animals/dogs/fido`, `/pets`) has to exist first. The deployer owns a
-new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
-existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
-`exec` from anyone else is `400`.
+Send source in the body of `POST <base>/v1/modules`. The query string names the route
+and describes how the verb should run. For a working example, [install the shelf filter](../../README.md#add-the-filter).
+
+```http
+POST /restact/v1/modules?verb=shelf:fits&kind=function&produces=application/json
+Content-Type: text/javascript
+```
+
+With [strict binding](#object-binding), create the object first. For `shelf:fits` that’s
+`shelf`. For `pets/{id}:feed` it’s `pets`.
+
+- **201 Created** means you now own the verb. Its defaults are `read: public`,
+  `execute: public` and `write: owner`. Keep secrets out of uploaded source.
+- **200 OK** means you replaced an existing verb. Its write policy determines who can
+  replace it. The owner and policy stay in place. Only the owner can change `execute`
+  with `exec`. Anyone else who sends `exec` gets `400`.
+
+To replace just the program, use [`PUT …:verb/code`](#verb-properties).
 
 ### Presentation verbs
 
-A verb whose declared `produces` has the essence `application/vnd.restact.ui+json` (case and parameters ignored), whose
-stored kind is `function` and whose name is not an accessor or lifecycle-hook name, carries `"role": "view"` in its
-discovery entry, which `meta` and the MCP verb listing share. The role is computed; a stored `role` is never shown. A
-stored `kind=action` record with that `produces`, however it came to be stored, gets no role. The core serves the
-verb's output as any other `produces` and ships no renderer. A deploy of kind `action`, named or by default, whose
-`produces` or any `http_produces` entry has that essence is `400` `invalid-input` naming the parameter that carried
-it, and nothing is stored. An HTTP verb keeps its deployed kind, so an HTTP action is refused too.
+A [presentation verb](https://github.com/restact/restact/blob/main/draft-byrd-restact-presentation-00.md)
+returns a description of a view for a client to render. The core serves the document.
+It ships no renderer.
+
+Deploy a function with `produces=application/vnd.restact.ui%2Bjson`. The `%2B` encodes
+the literal plus in `application/vnd.restact.ui+json`. Discovery, `meta` and the MCP
+verb listing show `"role": "view"` when the stored kind is `function`, the declared
+`produces` matches that type (ignoring case and media type parameters), and the name
+is neither an accessor nor a lifecycle hook.
+
+The core computes the role and ignores any stored `role`. An action already in the store
+never gets a view role. A new action, including an HTTP action or a deploy that omits
+`kind`, gets `400 invalid-input` if it declares this type in `produces` or `http_produces`.
+The error names the parameter and the server stores nothing.
 
 ### Deploy parameters
 
-Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `input_schema` and `output_schema` (see [Verb schemas](#verb-schemas)), `lang`, `compose`, `object`, where `composition` is advertised `calls`, and, with `runsAsOwner`, `runs_as` (see [Runs as owner](#runs-as-owner)).
-Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
-`http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
-`object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
-reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. Both flags only withhold:
-`allow` stores nothing and never asks for more than the host grants (see [Grant ceiling](#grant-ceiling)). `requires`
-is a comma-separated
-list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
-is stored once and the list is stored sorted. For a script, `fuel` and the first `requires` token (in sorted order) the
-core does not advertise are `501`. A script's `mem_mb` is its heap. It is stored clamped to the runner's 24 MiB heap,
-and on a runner that reports `heapCap`, as `createRunner` and `createPool` do, it is passed to the runner as
-`heapBytes` on every call. On any other runner a `mem_mb` below 24 is `501`, and so is a call to a stored verb that
-holds one. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
-`wasmVerbs` and the core has an `artifacts` store, and it is then listed first in `acceptedSourceLanguages`. The
-component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
-to 1e11 and 512 MiB. A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` with its frame's `request` and `response`. A `PUT …:verb/code` of a component importing either is `400` naming `http` over a verb without the declaration or at a route with no verb, and the authority check comes first. The body is capped
-at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
-Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
-carries fuel, or a memory limit below 1 MiB, or below 24 MiB on a runner without `heapCap`: that is `501`. A name that is an accessor or a lifecycle hook (`get`, `list`,
-`set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
-carries a redirect grant other than `none`. With the `accessors` option the six accessor names are accepted
-([Accessor names](#accessor-names)); hook names stay refused. Source that is not valid UTF-8 is `400`. A parameter whose percent-decoded value is not valid UTF-8 is `400` `invalid-input` naming the parameter; a malformed escape such as `%zz` is taken literally. Source
-over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
-above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
-the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed
-detail "the runtime ran out of memory parsing the source"; every other outcome of `validate`, a throw or rejection
-included, is `503` with nothing stored. A runner without `validate` stores source unparsed. Code and
-policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths and in `verb=`. `verb=` is
-form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
-object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
+Use each parameter at most once. An unknown or repeated parameter gets `400`. Check
+[discovery](#discovery-document) for options that depend on a server feature.
+
+| Parameter                                               | What to send                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `verb`                                                  | Required route, for example `shelf:fits` or `pets/{id}:feed`.                      |
+| `kind`                                                  | `function` for GET or `action` for POST. Defaults to `action`.                     |
+| `exec`                                                  | `public` or `owner`. This sets who may invoke the verb.                            |
+| `produces`                                              | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
+| `lang`                                                  | Optional source media type. It must agree with `Content-Type`.                     |
+| `description`                                           | Up to 4096 characters for callers and agents.                                      |
+| `input_schema`, `output_schema`                         | [JSON Schema declarations](#verb-schemas) for clients.                             |
+| `wall_ms`                                               | Positive integer milliseconds. The server caps it at 30,000.                       |
+| `mem_mb`                                                | Positive integer MiB. See the language limits below.                               |
+| `fuel`                                                  | Positive integer compute budget for WebAssembly components. JavaScript gets `501`. |
+| `requires`                                              | Comma-separated feature tokens the server must support.                            |
+| `object`, `compose`                                     | `allow` (default) or `deny`. These can narrow the [host’s grants](#grant-ceiling). |
+| `calls`                                                 | Routes the verb may call. Requires [composition](#composition).                    |
+| `runs_as`                                               | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
+| `http`, `request_headers`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
+| `verify`, `verify_secret`                               | Require [webhook verification](#webhook-verification).                             |
+
+#### Routes and encoding
+
+Query parameters use form encoding. A raw `+` means a space, so write a literal plus
+as `%2B`. The core decodes each value once. For example, `verb=a%5Cb%3Ax` and the path
+`/a%5Cb:x` name the same verb on the object `a\b`. Both `a/:x` and `a:x` name `x` on `a`.
+A malformed escape such as `%zz` stays literal. Invalid UTF-8 after decoding gives
+`400 invalid-input` naming the parameter.
+
+The names `get`, `list`, `set`, `create`, `update` and `delete` require
+[accessors](#accessor-names). Lifecycle hook names (`on...`) stay reserved. A refused
+name gives `400` naming `verb`. An accessor with a redirect grant other than `none`
+gets a refusal naming `redirects`.
+
+#### Grants and requirements
+
+`allow` stores no extra grant. The host still decides what the verb can use.
+With `object=deny`, `obj.path()` and reads return no value, and writes fail with
+`forbidden`. Discovery and `meta` show the resulting interfaces without a `grants` field.
+
+Use lower kebab-case tokens in `requires`. An invalid entry, including an empty entry
+in a list, gives `400`. The core removes duplicates, sorts the tokens and returns
+`501` for the first unsupported token in that order.
+
+#### JavaScript limits and validation
+
+Send UTF-8 JavaScript. An unsupported language or charset gets `415`, invalid UTF-8
+source gets `400`, and source over 256 KiB gets `413`. Code and policy bodies also
+have the [`maxObjectBytes` limit](#size-and-path-limits).
+
+The core caps the JavaScript heap at 24 MiB. Both bundled runners report `heapCap`
+and receive the stored limit as `heapBytes` on every call. A runner without `heapCap`
+answers `501` on deployment or invocation with a lower limit. Replacing a component
+with a script also gets `501` if the component carries fuel, a memory limit below
+1 MiB, or a limit below 24 MiB on a runner without `heapCap`.
+
+If the runner implements `validate(source)`, the core calls it after the deployment
+checks and before storing code. A failure leaves the store unchanged.
+
+| Validation result                            | Response                                                                                  |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Syntax error                                 | `422 invalid-source` with the parser’s message, including line and column where available |
+| Memory limit                                 | `422 invalid-source` with “the runtime ran out of memory parsing the source”              |
+| Other failure, exception or rejected promise | `503`                                                                                     |
+| Runner has no `validate`                     | The core stores the script without parsing it.                                            |
+
+#### WebAssembly limits and validation
+
+`Content-Type: application/wasm` requires a runner with `wasmVerbs` and an `artifacts`
+store. Without both, deployment gets `501`. The body limit is the smaller of
+`maxObjectBytes` and the driver’s `maxComponentBytes`. The core checks the component
+and its imports before storing anything. It caps stored fuel at 1e11 and memory at
+512 MiB. See [WebAssembly components](#webassembly-components) for driver-specific limits.
+
+A component with `http=true` runs in mode `0x03` with the frame’s `request` and
+`response`. After checking authorization, `PUT …:verb/code` rejects a component
+importing either interface if the verb lacks that declaration or doesn’t exist.
+The response is `400` naming `http`.
 
 ### Verb schemas
 
@@ -1022,7 +1127,7 @@ What a value may be:
   only of `$ref`, such as a `$ref` that points at itself or two `$defs` entries that refer to each other.
 - The identifier rule: an identifier (`$id`, `$anchor`, `$dynamicAnchor`) nested at any depth under a member that is
   neither a schema keyword nor a data keyword, such as `x-meta`, is refused. An identifier is accepted inside the
-  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties`.
+  data keywords `const`, `default`, `enum` and `examples`, and as a name under `properties` or in `dependentRequired`.
 - A refusal is `400` `invalid-input` that deploys nothing. Its detail names the parameter and the JSON Pointer of the
   offending node:
 
@@ -1369,6 +1474,10 @@ commit answers as it finished, a true answer that wrote nothing.
 
 ### Composition
 
+Use the Node pool for verbs that call other verbs today. The Deno and Bun pools
+pass the driver’s composition tests. Whether to enable that feature in the core on
+those runtimes is [still under discussion](https://github.com/restact/restact-js/issues/614).
+
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the pool of
 `@restact/runner/node` on Node. The pool on Deno and Bun reports `composes: false` and gets none, as does a runner
 without either field. In process (`createRunner`, on any runtime) the
@@ -1543,7 +1652,7 @@ a redeploy or code replacement of such a record is `501` too (while `webhooks` i
 enforces: a stored redirect grant that is not one of the three shows `none`. On a host without `httpVerbs`, `meta` omits
 `httpVerb`.
 `createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
-[`@restact/runner`](../runner) at the current pin set it.
+[`@restact/runner`](../runner/README.md#api) at the current pin set it.
 
 Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in discovery and `meta`):
 
@@ -2451,6 +2560,8 @@ runner's cap of 64 lines of 4 KiB per frame still applies. See [ADR 0007](../../
 
 ## MCP
 
+[Try an MCP exchange with curl](../../docs/agents.md) to see how a client discovers and calls an uploaded function.
+
 `mcp: true` serves the [MCP facet](../../docs/decisions/0017-mcp-facet.md) at `<base>/mcp` and adds `mcp-facet` to the
 discovery `features`. It is off by default; with it off, `<base>/mcp` is a path the core does not serve.
 
@@ -2561,11 +2672,9 @@ not a per-artifact limit. When a put takes the total over the cap, the least rec
 larger than the cap is not cached and is rebuilt on every call, so keep the cap above the largest artifact. A value
 that is not a positive integer throws a `TypeError` when the store is made.
 
-`memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
-objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL
-([#161](https://github.com/restact/restact-js/issues/161)), MySQL
-([#159](https://github.com/restact/restact-js/issues/159)) and Redis
-([#160](https://github.com/restact/restact-js/issues/160)) are planned for after the first release.
+`memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql/README.md) is the persistent store, with
+objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. See the
+[storage roadmap](../store-sql/README.md#scope) for planned adapters and databases under consideration.
 
 ### The request ledger
 

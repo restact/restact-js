@@ -1,5 +1,7 @@
 # 0034. ownedByCaller writers
 
+[Decision records](README.md) · [Writer policies](../../packages/core/README.md#ownedbycaller)
+
 Status: Accepted, 2026-12-03, for #396. The storage choice was Nathan Byrd's, 2026-12-03. Amended 2026-12-04 for #491:
 section 2 follows restact/restact#249 as ruled.
 

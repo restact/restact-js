@@ -1,5 +1,7 @@
 # 0002. Runner provenance and integrity
 
+[Decision records](README.md) · [Runner provenance](../../packages/runner/README.md#provenance)
+
 Status: Accepted, 2026-11-08, approved by Chris.
 
 ## Context

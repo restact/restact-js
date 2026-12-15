@@ -71,7 +71,34 @@ describe("racer reports a worker that stopped", () => {
       await r.next("ready");
       await assert.rejects(
         within(r.next("created", 300), "created"),
-        /worker 0: no "created" after 300 ms; flags start=\[0,0\]/,
+        /worker 0: no "\w+", stalled for \d+ ms \(no progress\); flags start=\[0,0\]/,
+      );
+    } finally {
+      await within(r.done(), "terminate");
+    }
+  });
+
+  it("a phase slower than the deadline in total passes while the generation keeps advancing", {
+    timeout: 5000,
+  }, async () => {
+    const r = spawn("slow-progress");
+    try {
+      await r.next("ready");
+      assert.deepEqual(await within(r.next("created", 500), "created"), { created: ["v"] });
+    } finally {
+      await r.done();
+    }
+  });
+
+  it("a worker that advances and then stops still fails, naming the generation it stopped at", {
+    timeout: 5000,
+  }, async () => {
+    const r = spawn("progress-then-park");
+    try {
+      await r.next("ready");
+      await assert.rejects(
+        within(r.next("created", 400), "created"),
+        /no progress\).*generation=3/,
       );
     } finally {
       await within(r.done(), "terminate");

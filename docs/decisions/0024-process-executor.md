@@ -467,9 +467,10 @@ setpriv --reuid=<uid> --regid=<gid> --clear-groups --bounding-set=-all,+setuid,+
   --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap node server.js
 ```
 
-The `--bounding-set` option is by reading until CI's non-root leg runs, which uses it; in the measured container,
-`--cap-drop=all` with the four added back had already cut the bounding set to the four. `CAP_SETUID` lets code in the
-host become uid 0, and an exec as uid 0 gains the whole bounding set (by reading), so the set is cut to the four.
+CI's non-root leg starts its host with this line, `--bounding-set` included, and passed (pull request #686); in the
+measured container, `--cap-drop=all` with the four added back had already cut the bounding set to the four.
+`CAP_SETUID` lets code in the host become uid 0, and an exec as uid 0 gains the whole bounding set (by reading), so the
+set is cut to the four.
 
 A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and
 `CapabilityBoundingSet=` of the same four is the same start by reading, not measured. Ambient capabilities pass to every
@@ -481,7 +482,7 @@ uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
 Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace outside CI's
 root leg, a non-root host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the
 exec clears the ambient set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host
-outside a container, such as the systemd unit above.
+started by a systemd unit such as the one above.
 
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
@@ -685,10 +686,10 @@ K tests twice: as root of the runner's disposable VM, in a copy of the workspace
 (uid and gid 299000, the four capabilities inheritable and ambient, the bounding set cut to them, started by
 `setpriv`), each under `systemd-run --scope` with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1` and
 `GITHUB_ACTIONS=true` set on the `sudo env` line. The proof's live tests, which reach about 2 GiB resident, run in a
-second step of their own as root, and the whole proof (6c.R17) runs as the non-root host too. The non-root legs have not
-run yet, so no result of theirs is recorded here. The root leg's host is root of the initial user namespace; its first
-green run, on pull request #656 ([ADR 0001](0001-toolchain.md)), is the first measurement of that case. The first
-result of the non-root legs is recorded here when there is one. Test 6c.N17 skips there.
+second step of their own as root, and the whole proof (6c.R17) runs as the non-root host too. The root leg's host is
+root of the initial user namespace; its first green run, on pull request #656 ([ADR 0001](0001-toolchain.md)), is the
+first measurement of that case. The non-root legs' first green run is on pull request #686 (2026-12-15), the first
+measurement of a non-root host outside a container. Test 6c.N17 skips there.
 
 ## What slice 8 checks
 

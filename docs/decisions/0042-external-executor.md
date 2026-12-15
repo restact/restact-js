@@ -1144,7 +1144,8 @@ Beyond ADR 0023's and ADR 0024's:
 
 ## Amendments
 
-Each takes effect with the slice named, once this record is accepted.
+Each takes effect with the slice named, once this record is accepted. The ADR 0024 `integrityDigest` amendment and the
+ADR 0002 entry took effect with X1c on 2026-12-15.
 
 - ADR 0023 (X7): the Runtimes table gains a row, "External executor, self-hosted workerd": runtimes workerd with the
   server on Node on Linux; stops runaway code yes, the server's pool kills the child; limits process memory yes, each

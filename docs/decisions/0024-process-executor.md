@@ -71,9 +71,10 @@ for every child, whatever the host sets (ruling, Nathan, 2026-12-04, issue #247)
 640 MiB at start against 600 MiB at 8 MiB, and the proof at the 896 MiB floor refused. With one stack limit the memory a
 child counts at start does not depend on the host's setting. A hard stack limit under 8 MiB fails the start
 (`shell-ulimit`), and a real child's main thread stack is capped at 8 MiB. A shell without these limits (POSIX 2017
-requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `gen/integrity.js` digest and
+requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `integrityDigest` (the digest `gen/integrity.js` exports, [ADR 0042](0042-external-executor.md) R6 amendment) and
 protocol version; one of the last three that differs from the host's fails the start, so the core never records one
-compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself.
+compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself, and recomputes `integrityDigest` through `src/workerd/digest.ts`, which
+it imports, refusing with the `integrity` start error before its hello when the recomputation differs.
 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its

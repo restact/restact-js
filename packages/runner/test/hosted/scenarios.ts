@@ -87,26 +87,73 @@ async function two(d: Runner, token: () => string): Promise<Verdict> {
     : fail(`two composes: ${text(o)} after ${names.join()}`);
 }
 
-// The parent's deadline passes while its child spins: the parent ends as timeout at its own limit, the child ends soon
-// after the root settles, and the next call is served.
-async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
+// Waits of the parent-lost drop: the parent reaching compose, the child's first log after it, and the spin before the drop.
+// A cold isolate takes about a second, so the drop is timed from the child's start, never from the call's.
+export type ParentLostWait = { composeWaitMs: number; childStartWaitMs: number; spinMs: number };
+export const PARENT_LOST: ParentLostWait = {
+  composeWaitMs: 20_000,
+  childStartWaitMs: 5_000,
+  spinMs: 800,
+};
+
+// The child's deadline counts from its invoke, cold start included, so it must outlast the longest wait for its first log.
+export const childDeadlineMs = (w: ParentLostWait) => w.childStartWaitMs + w.spinMs + 2_500;
+
+// Resolves when p does, when ms pass or when stop does, and leaves no timer behind.
+async function within(p: Promise<void>, ms: number, stop: Promise<void>): Promise<void> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([p, stop, new Promise<void>((r) => (t = setTimeout(r, ms)))]);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// The root is dropped while its child spins: the parent ends as timeout promptly after the drop, the child ends soon after
+// the root settles, and the next call is served.
+export async function parentLost(
+  d: Runner,
+  token: () => string,
+  wait: ParentLostWait = PARENT_LOST,
+): Promise<Verdict> {
   const root = token();
+  const drop = new AbortController();
+  const childMs = childDeadlineMs(wait);
   let child: Promise<Outcome> | undefined;
   let childEnded = 0;
-  const t0 = performance.now();
+  let composed!: () => void;
+  let spinning!: () => void;
+  let parentDone!: () => void;
+  let over = false;
+  const reachedCompose = new Promise<void>((r) => (composed = r));
+  const childStarted = new Promise<void>((r) => (spinning = r));
+  const parentSettled = new Promise<void>((r) => (parentDone = r));
+  // Each wait is bounded and ends early if the parent settles by itself, so nothing here can hang or outlast the call.
+  let droppedAt = 0;
+  const dropper = (async () => {
+    await within(reachedCompose, wait.composeWaitMs, parentSettled);
+    if (child !== undefined) await within(childStarted, wait.childStartWaitMs, parentSettled);
+    await within(new Promise<void>(() => {}), wait.spinMs, parentSettled);
+    if (over) return;
+    droppedAt = performance.now();
+    drop.abort();
+  })();
   const parent = await d.invoke(verb("return compose('v', '')"), enc.encode(""), {
-    deadlineMs: 800,
+    deadlineMs: wait.composeWaitMs + childMs + 10_000,
+    signal: drop.signal,
     tree: { token: root },
     imports: {
       compose: {
         invoke: async () => {
-          child = d.invoke(verb("for (;;) {}"), enc.encode(""), {
-            deadlineMs: 2_500,
+          child = d.invoke(verb("console.log('up'); for (;;) {}"), enc.encode(""), {
+            deadlineMs: childMs,
+            onLog: () => spinning(),
             tree: { token: root, nested: true },
           });
           void child.then(() => {
             childEnded = performance.now();
           });
+          composed();
           const o = await child;
           if (!o.ok) throw o.error;
           return o.value;
@@ -115,10 +162,16 @@ async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
     },
   });
   const settled = performance.now();
-  const ms = Math.round(settled - t0);
-  if (parent.ok || parent.error.code !== "timeout" || ms < 750 || ms >= 1_800)
-    return fail(`the parent: ${JSON.stringify(parent)} after ${ms} ms`);
-  if (child === undefined) return fail("the parent never started its child");
+  over = true;
+  parentDone();
+  await dropper;
+  if (child === undefined)
+    return fail("the parent never started its child: " + JSON.stringify(parent));
+  const ms = Math.round(settled - droppedAt);
+  if (droppedAt === 0 || parent.ok || parent.error.code !== "timeout" || ms >= 1_800)
+    return fail(
+      `the parent: ${JSON.stringify(parent)}, ${droppedAt === 0 ? "ended before the drop" : ms + " ms after the drop"}`,
+    );
   const c = await child;
   const after = Math.round(childEnded - settled);
   if (c.ok || after > 1_000)
@@ -129,7 +182,7 @@ async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
   });
   return text(next) === "up"
     ? pass(
-        `the parent ended at ${ms} ms, the child ${after} ms after it, and the next call answered`,
+        `the parent ended ${ms} ms after the drop, the child ${after} ms after it, and the next call answered`,
       )
     : fail("the next call after a lost parent: " + text(next));
 }

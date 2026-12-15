@@ -16,7 +16,7 @@ Run from the repository root with Node 22.18 or later first on PATH. `w8.sh` wra
 export W8_SCRATCH=$HOME/restact-w8-scratch
 w8=packages/runner/test/hosted/w8.sh
 
-bash "$w8" build         # scratch project: packed runner and core, wrangler 4.172.1, three configs
+bash "$w8" build         # scratch project: packed runner and core (each tarball must hold dist/), wrangler 4.172.1, three configs
 bash "$w8" dry-run       # wrangler deploy --dry-run for each config, no network to Cloudflare
 ```
 
@@ -90,7 +90,11 @@ The measurements (M2 to M9) record numbers and do not decide a gate item. `burst
 
 ## Teardown and revocation
 
-`teardown` deletes the front, the executor and the probe, then prints the `restact-w8-*` scripts and Durable Object namespaces still on the account, which should be none. It exits 1 if a delete or a listing failed. Afterward:
+`teardown` deletes the front, the executor and the probe, then prints the `restact-w8-*` scripts and Durable Object namespaces still on the account, which should be none. It exits 1 if a delete or a listing failed.
+
+With a token that holds only Workers Admin, `wrangler delete` also prints a Forbidden warning (the Containers check) and an Authentication error (the KV namespaces listing) for each script, although the delete succeeds; wrangler 4.172.1 has no flag that skips those checks. Read the final listing: no scripts and no Durable Object namespaces left is what counts.
+
+Afterward:
 
 1. Read the period's usage in the dashboard.
 2. Delete the API token.

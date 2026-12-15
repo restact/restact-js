@@ -42,8 +42,8 @@ pnpm test
 | `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app.       |
 | `pnpm conformance`   | Runs the REST:ACT conformance suite through Hono. [Choose the pinned binary or a local build](packages/hono/README.md#conformance-run). |
 
-Run `pnpm build` before either packaging check. The runner rebuilds its own `dist`
-during packing, so a passing pack check alone can miss an incomplete build.
+Run `pnpm build` before either packaging check. The runner and core rebuild their own
+`dist` during packing, so a passing pack check alone can miss an incomplete build.
 The smoke test needs registry access and ports 8787 and 8788 free. It catches
 unresolved `workspace:` references, undeclared dependencies and missing JavaScript
 or WebAssembly at runtime. Use `check:pack` for declarations, licence and README.

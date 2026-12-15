@@ -10,13 +10,15 @@
 //     // new_sqlite_classes: [<the exports' keys>] }], every other key unchanged
 //   export type Steps = {
 //     pack(pkgDir: string, destDir: string): Promise<string>;   // path of the tarball it wrote into destDir
+//     list(tarball: string): Promise<string[]>;                // the tarball's entry names (tar -tzf)
 //     install(args: string[], cwd: string): Promise<void>;      // args are npm's: ["install", ...NPM_FLAGS]
 //   };
 //   export async function buildScratch(o: { out: string; runDate: string; repoRoot: string; steps: Steps }): Promise<Record>;
-//     // Order: pack runner, pack core (from <repoRoot>/packages/runner and /core, into a directory under out), write
+//     // Order: pack runner, pack core (from <repoRoot>/packages/runner and /core, into a directory under out), list both
+//     // tarballs (each must hold files under package/dist/, else an error before anything is installed), write
 //     // <out>/package.json, install in out, then write the three configs. It returns, and writes as <out>/build-record.json,
-//     // { wrangler, tarballs: { runner: { sha256 }, core: { sha256 } }, lockfileSha256, component: { source, sha256 } }.
-//     // A missing package-lock.json after install is an error.
+//     // { wrangler, tarballs: { runner: { sha256, distEntries }, core: { sha256, distEntries } }, lockfileSha256,
+//     //   component: { source, sha256 } }. A missing package-lock.json after install is an error.
 //
 //   Scratch contents. <out>/wrangler.executor.jsonc, wrangler.probe.jsonc and wrangler.front.jsonc: the repo's three files with
 //   "main" pointing at a file that exists in <out> (copy or generate it), and the front's vars filled with W8_RUN (a string
@@ -28,6 +30,7 @@
 //   test/hosted/executor-main.ts is the README's executor script (README lines 719 to 729) and is the main of
 //   wrangler.executor.jsonc. The configs are test/hosted/wrangler.{executor,probe,front}.jsonc (JSONC).
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -275,10 +278,12 @@ const RUNNER_TGZ = Buffer.from("runner tarball bytes");
 const CORE_TGZ = Buffer.from("core tarball bytes");
 const LOCK = '{"name":"scratch","lockfileVersion":3}';
 
-async function build(o: { lock?: boolean } = {}) {
+async function build(
+  o: { lock?: boolean; entries?: (tarball: string) => string[]; log?: string[] } = {},
+) {
   const { buildScratch, NPM_FLAGS } = await load();
   const out = tmp();
-  const log: string[] = [];
+  const log: string[] = o.log ?? [];
   const packs: { pkgDir: string; dest: string }[] = [];
   const installs: { args: string[]; cwd: string; hadPackageJson: boolean }[] = [];
   const steps = {
@@ -292,6 +297,12 @@ async function build(o: { lock?: boolean } = {}) {
       );
       writeFileSync(p, pkgDir.endsWith("core") ? CORE_TGZ : RUNNER_TGZ);
       return p;
+    },
+    list: async (tarball: string) => {
+      log.push("list");
+      return (
+        o.entries?.(tarball) ?? ["package/package.json", "package/dist/", "package/dist/index.js"]
+      );
     },
     install: async (args: string[], cwd: string) => {
       log.push("install");
@@ -309,7 +320,7 @@ test("the scratch package.json pins wrangler exactly and takes both tarballs as 
   const b = await build();
   assert.deepEqual(
     b.log,
-    ["pack", "pack", "install"],
+    ["pack", "pack", "list", "list", "install"],
     "the pack and install steps never ran as expected",
   );
   const p = pkgJson(b.out);
@@ -381,6 +392,55 @@ test("the record holds the digests of both tarballs and of the lockfile, and is 
 
 test("an install that leaves no lockfile is an error, since its digest could not be recorded", async () => {
   await assert.rejects(() => build({ lock: false }));
+});
+
+test("the record counts the dist/ files of both tarballs", async () => {
+  const b = await build({
+    entries: (t) =>
+      ["package/dist/a.js", "package/dist/b.js", "package/dist/", "package/x"].concat(
+        t.includes("core") ? ["package/dist/c.js"] : [],
+      ),
+  });
+  const r = b.result as { tarballs: Record<string, { distEntries: number }> };
+  assert.equal(r.tarballs.runner?.distEntries, 2);
+  assert.equal(r.tarballs.core?.distEntries, 3);
+  assert.deepEqual(JSON.parse(readFileSync(join(b.out, "build-record.json"), "utf8")), b.result);
+});
+
+for (const [label, pkg] of [
+  ["core", "core"],
+  ["runner", "runner"],
+] as const) {
+  test("a " + label + " tarball without dist/ stops the build before the install", async () => {
+    const empty = (t: string) =>
+      t.includes(pkg)
+        ? ["package/package.json", "package/dist/", "package/src/index.ts"]
+        : undefined;
+    const log: string[] = [];
+    await assert.rejects(
+      () => build({ log, entries: (t) => empty(t) ?? ["package/dist/index.js"] }),
+      (e: Error) => e.message.includes("@restact/" + pkg) && e.message.includes("without dist/"),
+    );
+    assert.ok(!log.includes("install"), "npm install ran after a tarball without dist/");
+  });
+}
+
+test('w8.sh is committed executable, so the README\'s `bash "$w8" <phase>` runs', (t) => {
+  let entry: string;
+  try {
+    entry = execFileSync(
+      "git",
+      ["-C", ROOT, "ls-files", "-s", "packages/runner/test/hosted/w8.sh"],
+      {
+        encoding: "utf8",
+      },
+    );
+  } catch {
+    t.skip("not a git checkout");
+    return;
+  }
+  if (entry === "") return t.skip("w8.sh is not tracked");
+  assert.match(entry, /^100755 /);
 });
 
 test("the scratch configs: the repo's three, with a main that exists and the front's two vars filled", async () => {

@@ -54,7 +54,8 @@
 //     POST /w8/measure/<m2|m5|m6a|m6b|m7|m8|m9>      POST /w8/probe/<g5|m3|m4|burst>
 //   Answer: 200 with JSON { id, status, message, ms, data }. id is "measure/<name>" or "probe/<name>". status is "recorded"
 //   when the measurement ran, "failed" when it threw or its dependency threw (the route never throws and never answers 5xx;
-//   the message names no thrown text), and for probe/g5 only "pass" or "fail". data is the measurement's own record.
+//   the message names no thrown text, and data.reason holds the error's class, a short message with URLs and long ids cut
+//   out, and the RPC flags), and for probe/g5 only "pass" or "fail". data is the measurement's own record.
 //   Key: the tenantKey given to createDriver is hmacHex(W8_TENANT_ROOT, "w8/<run>/<id>/<attempt>") with the id "measure/<name>",
 //   except that m6a and m6b share the id "measure/m6". No route calls ctx.waitUntil.
 //   /w8/probe/<name>: no driver is built and env.EXECUTOR and env.BUDGET are not read. It calls
@@ -1007,6 +1008,139 @@ for (const [label, o, survived] of [
     assert.deepEqual(e.touched, [], "m5 read " + e.touched.join(","));
   });
 }
+
+test("m5: every call after the abort goes through a stub taken anew, since the aborted one is broken", async () => {
+  let granted = 0;
+  let issued = 0;
+  const broken = new Set<number>();
+  const mk = () => {
+    const n = issued++;
+    const live = <T>(f: () => T) => {
+      if (broken.has(n)) throw new Error("the stub is broken");
+      return f();
+    };
+    return {
+      async lease(req: Json) {
+        return live(() => {
+          const left = (req.figureMs as number) - granted;
+          if (left < (req.needMs as number))
+            return { status: "spent", leftMs: left, day: "2026-12-13" };
+          granted += req.wantMs as number;
+          return { status: "granted", grantedMs: req.wantMs, day: "2026-12-13" };
+        });
+      },
+      async give(req: Json) {
+        return live(() => {
+          granted -= req.ms as number;
+          return {};
+        });
+      },
+      async abort() {
+        broken.add(n);
+        throw new Error("the Durable Object was reset");
+      },
+    };
+  };
+  const ns = { idFromName: () => ({}), get: mk };
+  const r = await frontRig();
+  const res = await r.send("/w8/measure/m5", guardedEnv({ BUDGET: ns, EXECUTOR: plainNs() }).env);
+  const body = res.json();
+  assert.equal(body.status, "recorded", res.text);
+  assert.equal(j(body.data).survived, true);
+  assert.equal(granted, 0, "the grant was not given back");
+});
+
+test("m5: the record says whether the grant was given back", async () => {
+  for (const [giveFails, want] of [
+    [false, true],
+    [true, false],
+  ] as const) {
+    let granted = 0;
+    const ns = {
+      idFromName: () => ({}),
+      get: () => ({
+        async lease(req: Json) {
+          const left = (req.figureMs as number) - granted;
+          if (left < (req.needMs as number))
+            return { status: "spent", leftMs: left, day: "2026-12-13" };
+          granted += req.wantMs as number;
+          return { status: "granted", grantedMs: req.wantMs, day: "2026-12-13" };
+        },
+        async give() {
+          if (giveFails) throw new Error("give refused");
+          return {};
+        },
+        async abort() {},
+      }),
+    };
+    const r = await frontRig();
+    const res = await r.send("/w8/measure/m5", guardedEnv({ BUDGET: ns, EXECUTOR: plainNs() }).env);
+    const body = res.json();
+    assert.equal(body.status, "recorded", res.text);
+    assert.equal(j(body.data).gaveBack, want);
+  }
+});
+
+test("m5: the inner flags survive a 180-character inner reason", async () => {
+  const ns = {
+    idFromName: () => ({}),
+    get: () => ({
+      async lease() {
+        throw Object.assign(new Error("w ".repeat(90)), { remote: true, retryable: true });
+      },
+    }),
+  };
+  const r = await frontRig();
+  const res = await r.send("/w8/measure/m5", guardedEnv({ BUDGET: ns, EXECUTOR: plainNs() }).env);
+  assert.equal(res.json().status, "failed");
+  assert.match(String(j(res.json().data).reason), /\[remote retryable\]$/);
+});
+
+test("m5: a failure after the grant says when the grant could not be given back", async () => {
+  let reads = 0;
+  const ns = {
+    idFromName: () => ({}),
+    get: () => ({
+      async lease(req: Json) {
+        if (req.needMs === 1000) return { status: "granted", day: "2026-12-13" };
+        if (++reads === 1) return { status: "spent", leftMs: 3_600_000, day: "2026-12-13" };
+        throw new Error("read refused");
+      },
+      async give() {
+        throw new Error("give refused");
+      },
+      async abort() {},
+    }),
+  };
+  const r = await frontRig();
+  const res = await r.send("/w8/measure/m5", guardedEnv({ BUDGET: ns, EXECUTOR: plainNs() }).env);
+  assert.equal(res.json().status, "failed");
+  assert.match(String(j(res.json().data).reason), /grant was not given back/);
+});
+
+test("m5: a failing call is recorded with its step, its error class and a scrubbed message", async () => {
+  const url = "https://" + ACCOUNT + ".example.com/path";
+  const ns = {
+    idFromName: () => ({}),
+    get: () => ({
+      async lease() {
+        throw Object.assign(new TypeError("boom " + GATE + " " + ROOT + " " + url), {
+          remote: true,
+        });
+      },
+    }),
+  };
+  const r = await frontRig();
+  const res = await r.send("/w8/measure/m5", guardedEnv({ BUDGET: ns, EXECUTOR: plainNs() }).env);
+  const body = res.json();
+  assert.equal(body.status, "failed");
+  assert.equal(body.message, "the measure did not run");
+  const reason = String(j(body.data).reason);
+  assert.match(reason, /^Error: the first read threw TypeError: boom /);
+  assert.match(reason, /\[remote\]/);
+  for (const s of [GATE, ROOT, ACCOUNT, "example.com"])
+    assert.equal((res.text + res.hdrs).includes(s), false, "the answer carries " + s.slice(0, 8));
+});
 
 // M6
 test("m6a leaves a hung root on a one-slot key and answers without closing; m6b asks the same key", async () => {

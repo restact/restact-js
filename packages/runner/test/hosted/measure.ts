@@ -123,40 +123,133 @@ async function m2(ctx: MeasureCtx) {
   }
 }
 
+const CUT_AT = 2_048;
+// Cuts what a thrown message can carry of a binding's text: URLs, hosts, emails and long runs that look like ids or keys.
+export function scrubText(s: string): string {
+  return (
+    s
+      // Bounded first: the patterns below scan from every position.
+      .slice(0, CUT_AT)
+      .replace(/\b[a-z][a-z0-9+.-]{0,30}:\/\/\S*/gi, "[url]")
+      .replace(/(^|[\s(<"'=,;])\/\/\S+/g, "$1[url]")
+      .replace(/[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,24}/gi, "[email]")
+      .replace(/\b(?:[a-z0-9-]{1,63}\.){0,10}workers\.dev\b\S*/gi, "[host]")
+      .replace(/\b(?:[a-z0-9-]{1,63}\.){1,10}[a-z]{2,24}(?::\d+|\/\S*)/gi, "[host]")
+      // Base64 with a + or / and a digit, 24 or more characters: words and paths with slashes stay. The plain-run rule after
+      // it also covers 32 hex digits, so they have no rule of their own.
+      .replace(/(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[+/])[A-Za-z0-9+/]{24,}={0,2}/g, "[token]")
+      .replace(/[A-Za-z0-9_-]{24,}/g, "[token]")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
+}
+
+const safeRead = (f: () => unknown): unknown => {
+  try {
+    return f();
+  } catch {
+    return undefined;
+  }
+};
+
+const FLAG_NAMES = ["remote", "retryable", "overloaded"] as const;
+
+// The class name, a scrubbed message cut to 160 characters and the platform's RPC flags of an error. Never throws: a getter
+// that throws reads as absent.
+function partsOf(e: unknown): { name: string; message: string; flags: string[] } {
+  const obj = typeof e === "object" && e !== null ? e : undefined;
+  const read = (k: string) =>
+    obj === undefined ? undefined : safeRead(() => (obj as Record<string, unknown>)[k]);
+  const rawName = read("name");
+  const named = typeof rawName === "string" ? scrubText(rawName) : "";
+  const name = /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(named) ? named : "Error";
+  const rawMessage = read("message");
+  const message = scrubText(
+    typeof rawMessage === "string" ? rawMessage : typeof e === "string" ? e : "",
+  ).slice(0, 160);
+  return { name, message, flags: FLAG_NAMES.filter((k) => read(k) === true) };
+}
+
+// The flags follow the cut message, so the cap never removes them.
+export function reasonOf(e: unknown): string {
+  const { name, message, flags } = partsOf(e);
+  return (
+    name +
+    (message === "" ? "" : ": " + message) +
+    (flags.length ? " [" + flags.join(" ") + "]" : "")
+  );
+}
+
+// What a status the budget answered may say: a short scrubbed word, or the type when it is not a string.
+const statusText = (s: unknown) => (typeof s === "string" ? scrubText(s).slice(0, 40) : typeof s);
+
 async function m5(ctx: MeasureCtx) {
   const ns = ctx.budget as { idFromName: Fn; get: Fn };
-  const stub = ns.get(ns.idFromName(BUDGET_NAME)) as {
-    lease: Fn;
-    give: Fn;
-    abort: Fn;
+  const id = ns.idFromName(BUDGET_NAME);
+  type Stub = { lease: Fn; give: Fn; abort: Fn };
+  // A stub whose object was aborted is broken, so every call after the abort goes through a stub taken anew.
+  const stub = () => ns.get(id) as Stub;
+  // A failing step names itself, so the record says which call threw.
+  const step = async <T>(name: string, f: () => Promise<T> | T): Promise<T> => {
+    try {
+      return await f();
+    } catch (e) {
+      // The inner flags ride on the wrapper, so the wrapper's own cap cannot cut them.
+      const p = partsOf(e);
+      throw Object.assign(
+        new Error(name + " threw " + p.name + (p.message === "" ? "" : ": " + p.message)),
+        Object.fromEntries(p.flags.map((k) => [k, true])),
+      );
+    }
   };
   // Needs one ms more than the figure, so it never fits and only reads what is left.
   const read = { v: 1, needMs: FIGURE_MS + 1, wantMs: FIGURE_MS + 1, figureMs: FIGURE_MS };
   const left = (r: unknown) => {
     const a = r as { status?: unknown; leftMs?: unknown; day?: unknown };
     if (a.status !== "spent" || typeof a.leftMs !== "number" || typeof a.day !== "string")
-      throw new Error("the budget did not answer a read");
+      throw new Error("the budget did not answer a read: status " + statusText(a.status));
     return { leftMs: a.leftMs, day: a.day };
   };
-  const before = left(await stub.lease(read));
+  const before = left(await step("the first read", async () => stub().lease(read)));
   let granted = false;
+  let result: { leftBefore: number; leftAfter: number; survived: boolean } | undefined;
+  let failure: unknown;
+  let failed = false;
   try {
-    const g = (await stub.lease({ v: 1, needMs: 1000, wantMs: 1000, figureMs: FIGURE_MS })) as {
-      status?: unknown;
-    };
-    if (g.status !== "granted") throw new Error("the budget did not grant");
+    const g = (await step("the grant", async () =>
+      stub().lease({ v: 1, needMs: 1000, wantMs: 1000, figureMs: FIGURE_MS }),
+    )) as { status?: unknown };
+    if (g.status !== "granted")
+      throw new Error("the budget did not grant: status " + statusText(g.status));
     granted = true;
     // A real abort rejects the call that triggered it; what matters is what the object holds afterwards.
-    await Promise.resolve(stub.abort()).catch(() => {});
-    const after = left(await stub.lease(read));
-    return {
+    await Promise.resolve(stub().abort()).catch(() => {});
+    const after = left(await step("the read after the abort", async () => stub().lease(read)));
+    result = {
       leftBefore: before.leftMs,
       leftAfter: after.leftMs,
       survived: after.leftMs === before.leftMs - 1000,
     };
-  } finally {
-    if (granted) await stub.give({ v: 1, day: before.day, ms: 1000 });
+  } catch (e) {
+    failed = true;
+    failure = e;
   }
+  // The give runs after the outcome is known, so a failing give is recorded and never hides the error on its way.
+  const gaveBack = granted
+    ? await Promise.resolve(stub().give({ v: 1, day: before.day, ms: 1000 })).then(
+        () => true,
+        () => false,
+      )
+    : undefined;
+  if (failed) {
+    const said = safeRead(() => (failure as { message?: unknown }).message);
+    if (gaveBack === false)
+      throw new Error(
+        (typeof said === "string" ? said : "m5 failed") + "; the grant was not given back",
+      );
+    throw failure;
+  }
+  return { ...(result as NonNullable<typeof result>), gaveBack };
 }
 
 // A hung root holds the key's only slot; the request ends without closing the driver, so nothing here disposes the session.

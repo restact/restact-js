@@ -1,5 +1,5 @@
 // Builds the scratch project of the one-time hosted run: the packed runner and core, an exact wrangler pin, the three configs
-// and the mains they name. Packing and installing are injected so a test can run the whole step without either.
+// and the mains they name. Packing, listing a tarball and installing are injected so a test can run the whole step without any.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -18,6 +18,8 @@ type Json = Record<string, unknown>;
 export type Config = Json;
 export type Steps = {
   pack(pkgDir: string, destDir: string): Promise<string>;
+  /** The entry names of a tarball. */
+  list(tarball: string): Promise<string[]>;
   install(args: string[], cwd: string): Promise<void>;
 };
 
@@ -90,6 +92,16 @@ function mainFor(name: (typeof NAMES)[number]): string {
   );
 }
 
+// Counts the files a tarball holds under package/dist/ and refuses one with none.
+async function distCount(name: string, tarball: string, steps: Steps): Promise<number> {
+  const n = (await steps.list(tarball)).filter(
+    (e) => e.startsWith("package/dist/") && !e.endsWith("/"),
+  ).length;
+  if (n === 0)
+    throw new Error(name + " was packed without dist/ (" + tarball + "): its build did not run");
+  return n;
+}
+
 export async function buildScratch(o: {
   out: string;
   runDate: string;
@@ -102,6 +114,11 @@ export async function buildScratch(o: {
   mkdirSync(tarDir, { recursive: true });
   const runner = await o.steps.pack(join(o.repoRoot, "packages", "runner"), tarDir);
   const core = await o.steps.pack(join(o.repoRoot, "packages", "core"), tarDir);
+  // Each package's prepack builds it; a tarball without dist/ would install fine and fail only inside the bundle.
+  const distEntries = {
+    runner: await distCount("@restact/runner", runner, o.steps),
+    core: await distCount("@restact/core", core, o.steps),
+  };
   const dep = (p: string) => "file:" + relative(out, p);
   writeFileSync(
     join(out, "package.json"),
@@ -139,8 +156,8 @@ export async function buildScratch(o: {
     until,
     npmFlags: [...NPM_FLAGS],
     tarballs: {
-      runner: { sha256: sha256(readFileSync(runner)) },
-      core: { sha256: sha256(readFileSync(core)) },
+      runner: { sha256: sha256(readFileSync(runner)), distEntries: distEntries.runner },
+      core: { sha256: sha256(readFileSync(core)), distEntries: distEntries.core },
     },
     lockfileSha256: sha256(readFileSync(lock)),
     component: { source, sha256: sha256(readFileSync(source)), path: COMPONENT },
@@ -178,6 +195,10 @@ const realSteps: Steps = {
     if (added.length !== 1)
       throw new Error("pack in " + pkgDir + " wrote " + added.length + " files");
     return join(destDir, added[0] as string);
+  },
+  async list(tarball) {
+    const { stdout } = await run("tar", ["-tzf", tarball], { maxBuffer: 64 * 1024 * 1024 });
+    return stdout.split("\n").filter((l) => l !== "");
   },
   async install(args, cwd) {
     await run("npm", args, { cwd });

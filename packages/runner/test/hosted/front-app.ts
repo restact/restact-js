@@ -1,6 +1,6 @@
 // The hosted test front of the one-time run (#318). Every route is a fixed plan step: no request
 // field becomes source, input, a deadline, a slot or a key. Dependencies are injected so this file imports no platform module.
-import { MEASURE_NAMES, type MeasureCtx, type MeasureName, measures } from "./measure.ts";
+import { MEASURE_NAMES, type MeasureCtx, type MeasureName, measures, reasonOf } from "./measure.ts";
 import { COMPOSE_NAMES, CORE_NAMES, PROBE_NAMES } from "./plan.ts";
 import {
   type CoreDeps,
@@ -248,7 +248,7 @@ export function createFrontApp(deps: FrontDeps) {
           },
         });
       };
-      // A thrown message can carry a binding's text, so a failure answers a fixed line and no data.
+      // A thrown message can carry a binding's text, so a failure answers a fixed line and a scrubbed reason.
       try {
         if (kind === "probe") {
           const ns = env.W8PROBE as { idFromName: Fn; get: Fn };
@@ -274,11 +274,12 @@ export function createFrontApp(deps: FrontDeps) {
           component: deps.component,
         });
         return answer("recorded", "recorded", data);
-      } catch {
+      } catch (e) {
+        // A reason is scrubbed to a class name, a short message with no URL or long id, and the platform's RPC flags.
         return answer(
           id === "g5" ? "fail" : "failed",
           advanced === undefined ? "the " + kind + " did not run" : ADVANCED_MESSAGE,
-          null,
+          advanced === undefined ? { reason: reasonOf(e) } : null,
         );
       }
     }

@@ -1,5 +1,7 @@
 # Security policy
 
+[Documentation](docs/README.md) · [Project overview](README.md)
+
 restact-js hosts untrusted verb code in a sandbox and enforces a caller's authority on every object access, so security reports are welcome and taken seriously.
 
 ## Report a vulnerability
@@ -29,6 +31,15 @@ No third party has audited restact-js yet. Treat its confinement guarantees as c
 ## Automated and LLM-generated reports
 
 A report produced by a scanner or a language model is welcome only if a person has read it and reproduced the problem against a current build. Include the reproduction. Automated reports that are unverified, or that describe a weakness without showing it, will be closed without a reply.
+
+## Running code from other people
+
+For the current choices, see the [runtime table](README.md#runtimes).
+The [shared-host isolation work](packages/runner/README.md#isolation-for-shared-hosts)
+and [workerd release plans](packages/runner/README.md#untrusted-verbs-on-workerd)
+describe protections still in development. Base deployment decisions on the runner
+you have installed. `trustedVerbs: true` means you trust every verb the store can
+return, including code written through another host.
 
 ## Scope
 

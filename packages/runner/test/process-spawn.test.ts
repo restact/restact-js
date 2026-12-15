@@ -558,7 +558,7 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
     const want = expected(asTree, { nnp: status("NoNewPrivs") === "0", host: process.pid });
     const seen = observed(head);
     if (cut) {
-      // Each refusal the head holds is one the host's facts call for, and only the tail is missing.
+      // Each refusal the head holds is one the host's facts call for, and at least one is missing.
       const left = want.map((p) => p.join("\0"));
       for (const p of seen) {
         const i = left.indexOf(p.join("\0"));

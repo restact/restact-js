@@ -201,7 +201,7 @@ Accepted by Nathan Byrd 2026-12-05 (ruling R33: the `RESTACT_UID` gate and a CI 
 repo's current pin, `ubuntu-26.04`). A `uid` job joins the heavy jobs, from slice 6c of ADR 0024.
 
 - It runs on `ubuntu-26.04` and needs `classify`, as the other heavy jobs do. Its tests start slot processes under other
-  uids by `setpriv`, which needs uid 0 with four capabilities, so it runs them under `sudo` as root of the runner's
+  uids by `setpriv`, which needs a host with four capabilities (ADR 0024 section 7), so it runs them under `sudo` as root of the runner's
   disposable VM, in copies of the workspace and of Node that root owns, with `GITHUB_ACTIONS=true` passed on the `sudo env` line.
   The five process-executor test files run in one step bounded by `systemd-run --scope` (512 tasks, 4 GiB, no swap) and
   `timeout`; the proof's live tests, which reach about 2 GiB resident, run in a second step of their own.

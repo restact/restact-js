@@ -23,9 +23,10 @@ the slice's design note: the slot's reads in step 4, the `pids.max` count and th
 2026-12-13 (the helper's answer never passes an end, and the proof's end after `uid-range-busy`, sections 6 and 8; the
 limit shell's check of a slot's ids and the startup check of setpriv's path, issues #557 and #558, sections 2 and 7) and
 2026-12-14 (the `proof-canary-lost` text of step 5, sections 6 and 8; the design of the two codes `uid-slot-ids` and
-`setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7). Two
-points are decided in the work and open to Nathan's ruling: the host's effective uid has to be 0 as well as hold the four
-capabilities, and the startup proof holds the helper's close to 1 s (section 8). What setpriv's loader and libraries,
+`setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7) and
+2026-12-15 (a host that is not uid 0 is allowed if it holds the four capabilities, issue #671, section 7). One point is
+decided in the work and open to Nathan's ruling: the startup proof holds the helper's close to 1 s (section 8). What
+setpriv's loader and libraries,
 and the shell's utilities, leave open is issue #635 (section 4). The other details of the uid preset stay proposed
 (Proposals). The slice's measured runs of 2026-12-06 and its CI job are under Evidence.
 
@@ -193,7 +194,8 @@ Not shown: the network, loopback services included; sibling children; survivors;
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
 package (measured); the host's other files, processes, sockets and credentials, its `/proc` mounted elsewhere included;
 what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `cat`, `readlink`, the loader, shared
-libraries and what those read (under the uid preset, setpriv's loader and libraries, which run as root with it, and the
+libraries and what those read (under the uid preset, setpriv's loader and libraries, which run as the host with its four
+capabilities, and the
 shell's utilities, which later slots run before the reach test, are issue #635); another name of a tested path under another device number (an overlay's layers, FUSE, a
 network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
 
@@ -201,7 +203,8 @@ The host does not judge Node's binary and the package root by owner and mode at 
 other: the reach test makes the write attempt in every child, as the slot, and sees access control lists and read-only
 mounts as the kernel applies them, where an owner rule would refuse a package owned by an account no slot can write, as
 the official Node images' `node` user (uid 1000) owns theirs (ruling, Nathan, 2026-12-14, issue #247). The exception is
-setpriv, which the host runs fresh, as root, for every slot start and for the helper: section 7 has its check.
+setpriv, which the host runs fresh, with its four capabilities, for every slot start and for the helper: section 7 has
+its check.
 
 ### 5. Memory
 
@@ -370,12 +373,14 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 /usr/bin/setpriv --reuid=<uid> --regid=<uid> --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all
 ```
 
-It needs a host that is root in its user namespace with `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP`,
-util-linux's `setpriv`, and a range of unused ids. Startup refuses and names what is missing. The rest of this paragraph
+It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set, as the
+user namespace's root or as another uid (ruling, Nathan, 2026-12-15, issue #671), util-linux's `setpriv`, and a range of
+unused ids. Startup refuses and names what is missing. The rest of this paragraph
 is proposed. `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's
 (section 8); without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`.
 Missing is a capability not in `CapEff`, `/usr/bin/setpriv`, an option it does not know, an id outside `uid_map` or
-`gid_map`, one that `/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a
+`gid_map`, one that is the host's own uid or gid in any of its four fields (`uid-range`, before the helper starts; the
+process scan stays behind it), one that `/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a
 process has, a zombie included; the last is looked for before each start too, and its refusal names the pids and says
 that the container, not the host process, must restart. The helper starts before the scan, and startup also refuses
 where any process but this pool's own helper has the spare uid, so of two pools on one range at least one is refused.
@@ -385,18 +390,19 @@ child's end is known (section 8).
 
 Startup also refuses (`setpriv-writable`) where `/usr/bin/setpriv`, `/usr/bin`, `/usr` or `/` is a symbolic link, is
 owned by a uid other than root (an overflow uid included), or has a group or other write bit, and then does not run the
-option probe, the first run of setpriv as root: the host runs setpriv as root for every slot start and for the helper,
-and a slot that could write it, or replace a directory above it, would run its own program as root (ruling, Nathan,
+option probe, the first run of setpriv: the host runs setpriv with its four capabilities for every slot start and for the
+helper, and a slot that could write it, or replace a directory above it, would run its own program as the host (ruling, Nathan,
 2026-12-13, issue #558; the code and its text, 2026-12-14). The check reads each path with `lstat` and follows no link.
 Only root can change an owner or a mode, so a change after startup is the operator's and is not seen. It runs with
 `uncontained: true` too, as every need of the preset does. Node and the package are not judged this way (section 4), and
-setpriv's loader and libraries, which run as root with it, are not checked (issue #635).
+setpriv's loader and libraries, which run as the host with it, are not checked (issue #635).
 
 setpriv looks `--reuid` and `--regid` up as account names before it parses a number, and ignores a failure of its
 ambient-capability step. The range check therefore also refuses a decimal account name inside the range, and the host
-reads the helper's ids and capability sets before its first kill (section 8). The host has to be uid 0 as well as hold
-the four capabilities, since setpriv changes the ids and drops the sets with them (decided in the work; open to Nathan's
-ruling). Every uid-preset code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
+reads the helper's ids and capability sets before its first kill (section 8). The host holds the four capabilities in
+its effective set and need not be uid 0 (ruling, Nathan, 2026-12-15, issue #671). The ambient form is the supported one:
+the host is started with the four capabilities inheritable and ambient, so that they survive the change of uid. The
+file-capability form (`setcap` on Node) is not supported until a run measures it. Every uid-preset code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
 `uid-proc-hidden`, `uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its
 opt-out, and `uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a
 row of section 4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14; decided in the work
@@ -419,13 +425,42 @@ slot-writable: it or an ancestor owned by neither the host's uid nor root, or wr
 included (ruling 18). The refusal names `TMPDIR` and `NODE_COMPILE_CACHE`; a cache enabled after startup is not seen, as
 the docs say.
 
-The host is root in its user namespace with four capabilities, which a host compromise gains; in a container without a
-user namespace that root is kernel uid 0, in default Docker with 14 capabilities (by reading). The deployment docs name
+The host holds four capabilities, which a host compromise gains. As the user namespace's root, in a container without a
+user namespace that root is kernel uid 0, in default Docker with 14 capabilities (by reading). A host that is not uid 0
+changes what a read-only bug or a slot reaches: the slot starts, the helper and every host read run as that uid, a slot
+or a capless uid 0 process cannot signal the host, and a path traversal in the host reads as that uid and not as root
+(measured: 6c.L01, L03 and L08 pass with a uid 1000 host). It does not change what code execution in the host reaches.
+`CAP_SETUID` lets a compromised host start a uid 0 process, and uid 0 owns root's files whatever its capability sets, so
+a non-root host is no boundary against code execution in the host. The deployment docs name
 its best target, user-namespaced containers such as baseline pods with `hostUsers: false`, Kubernetes' Restricted level
 as unsupported by either preset (by reading), rootful Docker only once slice 8 has run it, and its operating conditions:
 secrets that no other uid can read (`defaultMode: 0400`, one `runAsUser`, no automounted token), none in the host's
-argv, and egress to the metadata address restricted. Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that
-is root in the initial user namespace, a non-root host (by its needs refused).
+argv, and egress to the metadata address restricted.
+
+Two starts of the host, each with the four capabilities in its effective set. The container's root, with the capabilities
+the container is given (`--cap-drop=all` and the four, measured):
+
+```text
+node server.js
+```
+
+A non-root start, the ambient form (measured, as uid 1000 in the same container):
+
+```text
+setpriv --reuid=<uid> --regid=<gid> --clear-groups --inh-caps=+setuid,+setgid,+kill,+setpcap \
+  --ambient-caps=+setuid,+setgid,+kill,+setpcap node server.js
+```
+
+A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=`
+of the same four is the same start by reading, not measured. Two conditions hold for the non-root form. `uidBase`'s
+range, its last id the helper's, holds neither the host's uid nor its gid; with the host as uid 1000 and `uidBase` 998
+startup refuses with `uid-range`, "the id 1000 of the uid preset's range is the host's own uid" (measured). And
+`CAP_SETUID` is the host's, as the paragraph above says.
+
+Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace, a non-root
+host with file capabilities on Node (`setcap` needs `CAP_SETFCAP`, which the container does not grant; the exec gains
+privilege, so the kernel may make the host non-dumpable and give its `/proc` entries to root, by reading), and a non-root
+host outside a container, such as the systemd unit above.
 
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
@@ -568,11 +603,12 @@ records how each preset would take one and which versions carry it.
   it, with no seccomp filter (section 10). A root host is refused (section 7).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
   write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
-  stays, and by the container's root if the host loads code from `/tmp`. Its processes end with its call. While no
+  stays, and by the host's own uid if the host loads code from `/tmp`. Its processes end with its call. While no
   helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have, leave
   every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused, so
   calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that
-  can write setpriv's loader or a library setpriv loads runs its own code as root at the next start, and one that can
+  can write setpriv's loader or a library setpriv loads runs its own code as the host, with its four capabilities, at the next
+  start, and one that can
   write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images hold these root-owned and
   closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to bubblewrap first (ruling
   12).
@@ -612,6 +648,13 @@ on its first run: after `uid-range-busy` the proof's close ended the foreign pro
 the proof abandons the helper then (section 8). Test 6c.N17, which needs a read-only
 `/etc/passwd` naming an account with the slot's number, has its own container line (ruling, Nathan, 2026-12-14, issue
 #247); no run of it is recorded here.
+
+On 2026-12-15, at ffd9aebe, in the same kind of container (rootless podman, debian trixie-slim, `--cap-drop=all` and the
+four capabilities), tests 6c.P04 to P09, C04 to C07, N14 to N16, E03 to E07, R04 to R08, R15 to R17 and L01 to L09 (40
+tests) passed with the host as the container's root, and again with the host as uid 1000 holding the four capabilities in
+all five sets (`CapEff` 0x1e0), one run each. Under the uid 1000 host a slot has uid and gid 2000 in all four fields, every
+capability set 0 and `NoNewPrivs` 1. The ruling and the first measurement are on
+https://github.com/restact/restact-js/issues/671.
 
 The `uid` job of CI (`ubuntu-26.04`, sudo; [ADR 0001](0001-toolchain.md), amendment of 2026-12-15) runs the uid preset's
 K tests as root of the runner's disposable VM, in a copy of the workspace that root owns, under `systemd-run --scope`

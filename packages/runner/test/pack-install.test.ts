@@ -163,6 +163,7 @@ const FRONT_SET = [
     "wasmCodes",
     "wasmFrame",
     "frame",
+    "frameHost",
     "stubs",
     "wit",
     "events",

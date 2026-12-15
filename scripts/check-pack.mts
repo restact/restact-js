@@ -1,6 +1,6 @@
 // Packs each workspace package and checks the tarball holds what a consumer needs: LICENSE, README, package.json
-// and every built file `main`, `types` and `exports` name. Needs `pnpm build` first, and the runner's `prepack`
-// rebuilds its own dist, so a runner pass does not prove the build was complete. pnpm adds the workspace root's
+// and every built file `main`, `types` and `exports` name. Needs `pnpm build` first: the runner's and core's `prepack`
+// scripts rebuild their dist, so a pass for those two does not prove the build was complete. pnpm adds the workspace root's
 // LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";

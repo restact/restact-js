@@ -1,27 +1,15 @@
-# Express on Node
+# Run REST:ACT in Express
 
-An Express app that serves a REST:ACT endpoint at `/restact`, with verbs running on the Node worker pool and objects,
-verbs and artifacts held in memory. The whole server is [`src/server.ts`](src/server.ts); the lines that add the
-endpoint to an existing app are `createCore` and the one that mounts it:
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
-```ts
-const core = createCore({
-  basePath: "/restact",
-  runner: createPool({ size: 2 }),
-  ...memoryStore(),
-  etagKey: crypto.getRandomValues(new Uint8Array(32)),
-  principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
-  operator: (principal) => principal.sub === "dev-user", // may deploy at root scope, such as `:ping`
-});
-
-const app = express();
-app.use("/restact", restact(core));
-app.listen(8788, "127.0.0.1");
-```
+This [Express server](src/server.ts) mounts REST:ACT under `/restact`. It uses Node
+worker threads for uploaded code and an in-memory store. Everything runs locally.
 
 ## Run
 
-From the repository root:
+You’ll need Node 22.18+, pnpm 12, curl and [a local checkout](../../README.md#try-it).
+Run these commands from the repository root. If you’ve already built the checkout,
+run just the last one.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -29,81 +17,39 @@ pnpm build
 pnpm --filter @restact/example-express-node start
 ```
 
-The server listens on port 8788 and prints a bearer token. The example signs its own token, so it needs no identity
-provider: it makes an HS256 key when it starts, and the token stops working when the process ends. Without a token a
-caller is anonymous and may read but not deploy or write. In production, give `bearerProvider` your issuer and its
-key set instead (see the [core README](../../packages/core/README.md)).
-
-## Try it
-
-In another terminal, set the base URL and paste the printed token:
+Paste the printed `TOKEN=...` line into a second terminal and press Enter. Express
+uses port **8788**. Check that the middleware answers discovery.
 
 ```sh
 BASE=http://127.0.0.1:8788/restact
-TOKEN=<the token the server printed>
+curl -sS "$BASE/.well-known/restact"
 ```
 
-A verb binds to an object, so the object has to exist before the verb is deployed. A core with a principal provider
-enforces this by default (see [Object binding](../../packages/core/README.md#object-binding)). Create `demo`, an empty object you own:
+You should see a `service` object and an empty `verbs` list. Keep this `BASE` and
+[create the club’s game shelf](../../README.md#create-the-shelf). Once you’ve added
+the filter, try it with four players on the Express port.
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -sS "$BASE/v1/shelf:fits?input=4"
 ```
 
-```text
-201
+```json
+["Kites", "Red Moon"]
 ```
 
-Deploy a JavaScript function. A route is `<object>:<verb>`; here the object is `demo` and the verb `greet`:
+## Where the middleware goes
 
-```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return "hello, " + input; }' \
-  "$BASE/v1/modules?verb=demo:greet&kind=function"
+```ts
+const app = express();
+app.use("/restact", restact(core));
+app.listen(8788, "127.0.0.1");
 ```
 
-```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"function","capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
-```
+If you add `app.use(express.json())`, put it after the REST:ACT mount. Otherwise
+discovery can still work while the first PUT fails because Express already consumed
+the body. The [adapter guide](../../packages/express/README.md#request-bodies) covers
+apps that need to run a parser earlier.
 
-Without the `demo` object the deploy is `409` `object-binding`. Call the verb with `?input=`. A function is a `GET`, and
-its input arrives as a string:
-
-```sh
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world"
-```
-
-```text
-hello, world
-```
-
-A verb with no object, at root scope, reaches every object, so only an operator may deploy one. The server's
-`operator` function admits `dev-user`, the subject of the printed token:
-
-```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke() { return "pong"; }' "$BASE/v1/modules?verb=:ping&kind=function"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/notes/1:ping"
-```
-
-```text
-{"route":":ping","verb":{"name":"ping","kind":"function","capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
-pong
-```
-
-Write an object and read it back. The `PUT` prints only its status:
-
-```sh
-curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{"title":"first note"}' "$BASE/v1/notes/1"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/notes/1"
-```
-
-```text
-201
-{"title":"first note"}
-```
-
-The discovery document, which lists what the server supports and the verbs you may call, is at
-`$BASE/.well-known/restact`.
+The token grants operator access to `dev-user` and expires after one hour. Ctrl-C
+discards it and all your changes. To keep them, [configure a real issuer](../../docs/mounting.md#build-the-core)
+and [switch to SQLite](../../packages/store-sql/README.md#sqlite) or another durable store.

@@ -1,37 +1,42 @@
 # @restact/express
 
-Mounts a `@restact/core` instance in an [Express](https://expressjs.com) 4 or 5 app on Node. `restact(core)` is a
-middleware that turns the request into a Fetch `Request`, calls `core.fetch` and writes the `Response`. Private and
-pre-release.
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
+
+Serve REST:ACT inside an [Express](https://expressjs.com) 4 or 5 app on Node.
+The middleware converts the incoming request to a Fetch `Request`, calls `core.fetch`
+and streams the response back. Your authentication provider can read the Express `req`.
+
+[Run the local example](../../examples/express-node/README.md) or
+[build `restact.ts` for your app](../../docs/mounting.md#build-the-core). Place this
+file beside it. The order matters because REST:ACT needs the original request bytes.
 
 ```ts
 import express from "express";
-import { createCore, memoryStore } from "@restact/core";
 import { restact } from "@restact/express";
+import { core } from "./restact.ts";
 
-// `runner` and `principal` as in the root README.
-const { objects, verbs, artifacts } = memoryStore();
-const core = createCore({
-  basePath: "/restact",
-  runner,
-  objects,
-  verbs,
-  artifacts,
-  principal,
-  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
-});
 const app = express();
 app.use("/restact", restact(core));
-app.listen(8787);
+app.use(express.json()); // for the rest of the app
+app.get("/", (_req, res) => res.send("Club home"));
+app.listen(8788, "127.0.0.1");
 ```
+
+Visit `/` for the home page and `/restact/.well-known/restact` for discovery. If discovery
+works but an object PUT fails with `500 internal`, check [body parsers](#request-bodies) first.
 
 ## Mount rule
 
-Mount the middleware at the core's `basePath` with `app.use(basePath, restact(core))`. `basePath` is the full path
-from the origin: under `app.use("/api", router)`, a router that mounts the core at `/restact` needs a core with
-`basePath: "/api/restact"`. The adapter never calls `next()` to fall through, so a request that reaches it is the
-core's. Mounted at the root it answers every path, and the core answers `404` outside its base. Two mounts are two
-cores, with two discovery documents and two sets of stores.
+Give the core the full path a client requests. Express may split that path across routers.
+
+| Express registration                                                  | Core `basePath`  |
+| --------------------------------------------------------------------- | ---------------- |
+| `app.use("/restact", restact(core))`                                  | `"/restact"`     |
+| `app.use("/api", router)` and `router.use("/restact", restact(core))` | `"/api/restact"` |
+
+The adapter handles every request it receives, including a `404` outside the base.
+It never calls `next()` to fall through to another route. Give separate mounts their
+own cores, stores and discovery documents.
 
 ## Request bodies
 

@@ -1,5 +1,7 @@
 # 0036. Admission
 
+[Decision records](README.md) · [Admission](../../packages/core/README.md#admission)
+
 Status: Accepted, 2026-12-04, for #248 and #301, with the twelve rulings of section "Rulings". It adds a pointer line to
 ADR 0023 section 8, replaces a Consequences line of ADR 0024, amends ADR 0017 sections 2, 3 and 5, and adds an amendment
 line to ADR 0032 and to ADR 0035.

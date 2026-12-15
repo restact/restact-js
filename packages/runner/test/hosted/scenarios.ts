@@ -88,20 +88,29 @@ async function two(d: Runner, token: () => string): Promise<Verdict> {
 }
 
 // The parent's deadline passes while its child spins: the parent ends as timeout at its own limit, the child ends soon
-// after the root settles, and the next call is served.
+// after the root settles, and the next call is served. The parent's deadline covers two cold starts (parent, then child) and
+// leaves the child time to run before it; the child's is longer, so only the root's end stops it.
+const PARENT_MS = 3_500;
+const CHILD_MS = 8_000;
+// The least time from the child's call to the parent's deadline: one cold start for the child plus 500 ms of run time.
+// Less than that says nothing about a spinning child.
+const MIN_CHILD_RUN_MS = 1_500;
+
 async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
   const root = token();
   let child: Promise<Outcome> | undefined;
   let childEnded = 0;
+  let childCalledAt = 0;
   const t0 = performance.now();
   const parent = await d.invoke(verb("return compose('v', '')"), enc.encode(""), {
-    deadlineMs: 800,
+    deadlineMs: PARENT_MS,
     tree: { token: root },
     imports: {
       compose: {
         invoke: async () => {
+          childCalledAt = performance.now();
           child = d.invoke(verb("for (;;) {}"), enc.encode(""), {
-            deadlineMs: 2_500,
+            deadlineMs: CHILD_MS,
             tree: { token: root, nested: true },
           });
           void child.then(() => {
@@ -116,11 +125,22 @@ async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
   });
   const settled = performance.now();
   const ms = Math.round(settled - t0);
-  if (parent.ok || parent.error.code !== "timeout" || ms < 750 || ms >= 1_800)
+  if (
+    parent.ok ||
+    parent.error.code !== "timeout" ||
+    ms < PARENT_MS - 50 ||
+    ms >= PARENT_MS + 1_000
+  )
     return fail(`the parent: ${JSON.stringify(parent)} after ${ms} ms`);
-  if (child === undefined) return fail("the parent never started its child");
+  if (child === undefined)
+    return fail(`the parent never started its child; it ended after ${ms} ms`);
+  const ranMs = Math.round(t0 + PARENT_MS - childCalledAt);
   const c = await child;
   const after = Math.round(childEnded - settled);
+  if (ranMs < MIN_CHILD_RUN_MS)
+    return fail(
+      `the child started late: ${Math.round(childCalledAt - t0)} ms after the parent began, ${ranMs} ms before its deadline of ${PARENT_MS} ms; child ended ${after} ms after the root, ${after <= 1_000 ? "within 1 s" : "not within 1 s"}`,
+    );
   if (c.ok || after > 1_000)
     return fail(`the child: ${c.ok ? "ok" : c.error.code}, ${after} ms after the root`);
   const next = await d.invoke(verb("return 'up'"), enc.encode(""), {
@@ -129,7 +149,7 @@ async function parentLost(d: Runner, token: () => string): Promise<Verdict> {
   });
   return text(next) === "up"
     ? pass(
-        `the parent ended at ${ms} ms, the child ${after} ms after it, and the next call answered`,
+        `the parent ended at ${ms} ms with the child called ${ranMs} ms before its deadline, the child ended ${after} ms after the root, and the next call answered`,
       )
     : fail("the next call after a lost parent: " + text(next));
 }

@@ -1,6 +1,12 @@
 // The hosted test front of the one-time run (#318). Every route is a fixed plan step: no request
 // field becomes source, input, a deadline, a slot or a key. Dependencies are injected so this file imports no platform module.
-import { MEASURE_NAMES, type MeasureCtx, type MeasureName, measures } from "./measure.ts";
+import {
+  MEASURE_NAMES,
+  MEASURE_STEPS,
+  type MeasureCtx,
+  type MeasureName,
+  measures,
+} from "./measure.ts";
 import { COMPOSE_NAMES, CORE_NAMES, PROBE_NAMES } from "./plan.ts";
 import {
   type CoreDeps,
@@ -274,10 +280,16 @@ export function createFrontApp(deps: FrontDeps) {
           component: deps.component,
         });
         return answer("recorded", "recorded", data);
-      } catch {
+      } catch (e) {
+        // Only a step from the closed list is named; the thrown text can carry a binding's, so it is never echoed.
+        const step = (e as { step?: unknown } | null)?.step;
+        const named =
+          kind === "measure" && (MEASURE_STEPS as readonly unknown[]).includes(step)
+            ? " at " + String(step)
+            : "";
         return answer(
           id === "g5" ? "fail" : "failed",
-          advanced === undefined ? "the " + kind + " did not run" : ADVANCED_MESSAGE,
+          advanced === undefined ? "the " + kind + " did not run" + named : ADVANCED_MESSAGE,
           null,
         );
       }

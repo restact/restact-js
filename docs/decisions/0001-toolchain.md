@@ -1,5 +1,7 @@
 # 0001. Toolchain and CI
 
+[Decision records](README.md) · [Development setup](../../CONTRIBUTING.md#set-up)
+
 Status: Accepted, 2026-11-08, approved by Chris.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment of 2026-11-29 (#15).

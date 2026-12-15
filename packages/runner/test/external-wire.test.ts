@@ -154,7 +154,7 @@ const FULL: ExternalJob = {
   http: true,
   heapBytes: 4096,
   log: true,
-  tree: { token: "t", tenant: "acme", nested: true },
+  tree: { token: "t", tenant: "anon", nested: true },
   correlationId: "req-1",
   op: INVOKE_OP,
 };
@@ -162,7 +162,7 @@ const JOBS: Record<string, ExternalJob> = {
   "invoke minimal": INVOKE,
   "invoke full": FULL,
   "tree token only": { ...INVOKE, tree: { token: "t" } },
-  "tree tenant, nested false": { ...INVOKE, tree: { token: "t", tenant: "a", nested: false } },
+  "tree tenant, nested false": { ...INVOKE, tree: { token: "t", tenant: "0123456789abcdef", nested: false } },
   validate: { http: false, log: false, op: { k: "validate", source: "src" } },
   compile: {
     http: false,
@@ -222,13 +222,13 @@ test("X1a.03 golden bytes: hello, refused, each job case", () => {
       http: "01",
       heap: opth(u32h(4096)),
       log: "01",
-      tree: opth(strh("t") + opth(strh("acme")) + opth("01")),
+      tree: opth(strh("t") + opth(strh("anon")) + opth("01")),
       corr: opth(strh("req-1")),
       op: invokeOp(),
     }),
     "tree token only": jobBody({ tree: opth(strh("t") + opth() + opth()), op: invokeOp() }),
     "tree tenant, nested false": jobBody({
-      tree: opth(strh("t") + opth(strh("a")) + opth("00")),
+      tree: opth(strh("t") + opth(strh("0123456789abcdef")) + opth("00")),
       op: invokeOp(),
     }),
     validate: jobBody({ op: "01" + strh("src") }),

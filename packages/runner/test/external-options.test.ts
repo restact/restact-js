@@ -179,7 +179,21 @@ describe("X3a.14 a hostile options object", () => {
   test("a revoked Proxy is a TypeError", () => {
     const { proxy, revoke } = Proxy.revocable({}, {});
     revoke();
-    assert.throws(() => checkExternalOptions(proxy), TypeError);
+    // The restact: prefix keeps V8's own TypeError for a revoked proxy from passing.
+    assert.throws(
+      () => checkExternalOptions(proxy),
+      (e: unknown) => e instanceof TypeError && e.message.startsWith("restact: "),
+    );
+  });
+  test("a throwing url getter is still listed after binding's problem", () => {
+    const o: Record<string, unknown> = { binding: {}, tenantKey: KEY };
+    Object.defineProperty(o, "url", {
+      enumerable: true,
+      get() {
+        throw new Error("boom");
+      },
+    });
+    assert.equal(msgOf(o), `${PREFIX}${BINDING_SHAPE}; url: reading it threw.`);
   });
 });
 

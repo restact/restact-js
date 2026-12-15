@@ -272,3 +272,64 @@ describe("X3a.09 the external-uncontained opt-out names the escape's reach", () 
     );
   });
 });
+
+describe("X3a.06 external-upgrade 101", () => {
+  const cause = (values: Record<string, string | number>) =>
+    externalRefusalText({
+      code: "external-upgrade",
+      values: { where: "the binding", status: 101, ...values },
+    }).split("\n")[1];
+  test("without a webSocket when the carrier gave no why", () => {
+    assert.equal(
+      cause({}),
+      "Cause: the binding answered the upgrade with status 101 without a webSocket.",
+    );
+  });
+  test("naming an extension or a subprotocol when why is extension", () => {
+    assert.equal(
+      cause({ why: "extension" }),
+      "Cause: the binding answered the upgrade with status 101 naming an extension or a subprotocol.",
+    );
+  });
+});
+
+describe("X3a.04 external-hello when the server refused", () => {
+  test("the refusal reason is printable ASCII and quoted, the rest is the front's words", () => {
+    const lines = externalRefusalText({
+      code: "external-hello",
+      values: { why: "the server refused: bad\x1b[0m\nFix: run it" },
+    }).split("\n");
+    assert.equal(
+      lines[1],
+      'Cause: the executor server\'s first frame was not a valid hello within 5 s (the server refused: "bad?[0m?Fix: run it").',
+    );
+    assert.equal(lines.filter((l) => l.startsWith("Fix: ")).length, 1);
+  });
+});
+
+describe("X3a.04 external-pin on the front's own digest", () => {
+  const own = "this front's own integrityDigest, recomputed at construction";
+  const lines = externalRefusalText({ code: "external-pin", values: { field: own } }).split("\n");
+  test("the cause blames the front's build, not the server", () => {
+    assert.equal(
+      lines[1],
+      `Cause: ${own}, differs from the one its build wrote, so this front's runner files changed after the build.`,
+    );
+  });
+  test("the fix is to rebuild and deploy again", () => {
+    assert.equal(
+      lines[2],
+      "Fix: Rebuild the front from one restact-js release and deploy it again.",
+    );
+  });
+  test("the pin and integrityDigest fields keep the server text", () => {
+    for (const field of ["pin", "integrityDigest"]) {
+      const t = externalRefusalText({ code: "external-pin", values: { field } });
+      assert.ok(
+        t.includes(
+          `the executor server's ${field} differs from this front's, so the two run different runner bytes`,
+        ),
+      );
+    }
+  });
+});

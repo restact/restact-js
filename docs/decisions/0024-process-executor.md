@@ -611,7 +611,7 @@ the proof abandons the helper then (section 8). Test 6c.N17, which needs a read-
 `/etc/passwd` naming an account with the slot's number, has its own container line (ruling, Nathan, 2026-12-14, issue
 #247); no run of it is recorded here.
 
-The `uid` job of CI (`ubuntu-26.04`, sudo) runs the uid preset's K tests as root of the runner's disposable VM, in a copy
+The `uid` job of CI (`ubuntu-26.04`, sudo; [ADR 0001](0001-toolchain.md), amendment of 2026-12-15) runs the uid preset's K tests as root of the runner's disposable VM, in a copy
 of the workspace that root owns, under `systemd-run --scope` with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1`
 and `GITHUB_ACTIONS=true` set on the `sudo env` line; the proof's live tests, which reach about 2 GiB resident, run in a
 second step of their own. That host is root of the initial user namespace, the case that section 7 lists as not measured:

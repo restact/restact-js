@@ -319,8 +319,8 @@ Three rules hold for each tree token, so that a frame never runs beside a frame 
 - A nested frame's outcome is delivered to its caller only once its own compose imports have returned, so the caller
   stays suspended while anything the frame started could still run. A frame that opens a tree answers at once. No timer
   bounds the hold, because a release before the import returns could resume the composer beside a descendant the front
-  cannot see. A store call in flight for an orphaned import is bounded only by the store's own timeouts
-  ([#657](https://github.com/restact/restact-js/issues/657)).
+  cannot see. A store call in flight for an orphaned import ends with the request, whose end aborts its signal
+  (ADR 0022, amendment 2026-12-15).
 
 Object writes a child holds for the commit are dropped when its parent's frame ends; writes that committed at their
 call stay (ADR 0023 section 5).

@@ -277,3 +277,26 @@ Chris, 2026-11-25, on #240, each as recommended:
 10. `signal` joins the existing options of the drivers' `invoke` and `compile`, with an optional second argument to
     `validate`. The pool treats an abort like its timer.
 11. A figure below the 30 s wall ceiling is allowed. The effective wall is the smaller of the two.
+
+## Amendment, 2026-12-15 (#657)
+
+Proposed, pending a maintainer's ruling. It narrows ruling 4 ("The signal follows the deadline only") and the signal
+promise of section 8.
+
+The request's end also aborts the signal. When `fetch` or `core.invoke` returns, the core clears the timer and aborts
+the signal with an `AbortError`. A store call that an orphaned import has in flight, such as a compose import or an
+object read that a verb started and did not wait for, then ends with the request instead of at the store's own
+timeouts. A gate still pending rejects, and a gate started later is refused before it calls its store or driver.
+`expired()` reads true from then on, so a late step is refused as `timeout`. Nobody sees that answer: the root has
+already answered.
+
+Section 8 now reads: one `AbortSignal` that aborts once, at `at` with a `TimeoutError`, or at the request's end with
+an `AbortError`, whichever comes first. A client disconnect is still not wired. A store or driver that listens for the
+abort removes its listener when its call settles, so the end of one request never reaches the next call on a shared
+connection.
+
+Options considered:
+
+- abort the signal at the request's end (chosen). Store work stops, and nothing outlives the answer;
+- reject the pending gates at the request's end and leave the signal to the deadline. The import returns within a
+  bound and the stores see no new abort, but the store call itself still runs until it ends.

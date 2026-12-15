@@ -55,7 +55,8 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
     ms,
   );
   const signal = ctl.signal;
-  // A timer can fire a hair before the clock reads `at`, so an abort counts as passed.
+  // A timer can fire a hair before the clock reads `at`, so an abort counts as passed. So does the request's end: a
+  // step an orphaned import starts after the answer is refused as late.
   const expired = () => signal.aborted || performance.now() >= at;
   const dl: Deadline = {
     at,

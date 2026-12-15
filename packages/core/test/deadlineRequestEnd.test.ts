@@ -57,12 +57,19 @@ describe("startDeadline: done() ends the request", () => {
     assert.equal(called, false);
   });
 
-  it("the timeout timer does not fire after done(): the reason stays the AbortError", async (t) => {
-    const c = clock(t);
-    const { dl, done } = startDeadline(MS);
+  // An abort lands once, so the reason alone cannot show the timer went: a timer left behind would hold the request's
+  // controller, and keep a process alive, until the deadline.
+  it("done() clears the deadline's timer", (t) => {
+    const set = t.mock.method(globalThis, "setTimeout");
+    const clear = t.mock.method(globalThis, "clearTimeout");
+    const { done } = startDeadline(MS);
+    assert.equal(set.mock.callCount(), 1, "the deadline set one timer");
+    const handle = set.mock.calls[0]?.result;
     done();
-    await c.advance(MS * 2);
-    assert.equal((dl.signal.reason as Error).name, "AbortError");
+    assert.ok(
+      clear.mock.calls.some((c) => c.arguments[0] === handle),
+      "done() cleared the deadline's own timer",
+    );
   });
 });
 
@@ -74,7 +81,7 @@ async function orphaned(t: TestContext) {
   const r = objectRig({
     objects: (i) => slow.objects(i),
     requestTimeoutMs: MS,
-  } as Parameters<typeof objectRig>[0]);
+  });
   await seed(r.inner, "/a/b", { owner: "alice", members: { n: 1 } });
   const d = await deploy(r, "a/b:v", { as: "alice" });
   assert.equal(d.status, 201, "deploying the verb");

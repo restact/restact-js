@@ -59,6 +59,7 @@ import { classifyStart } from "../../process/start.ts";
 import {
   judgeIdState,
   judgeRangeBusy,
+  judgeSetprivChain,
   type ScanEntry,
   setprivProbeArgv,
 } from "../../process/uid.ts";
@@ -84,6 +85,7 @@ import {
   holdersOfIds,
   probeSetpriv,
   readSetprivBinary,
+  readSetprivChain,
   readUidStatics,
   reapUid,
   type StartHelperOptions,
@@ -113,6 +115,7 @@ export type ProveIo = Readonly<{
   readStatic(): StaticReadings;
   readUidStatics(range: { uidBase: number; slots: number }): UidStatics;
   readSetprivBinary(): ReturnType<typeof readSetprivBinary>;
+  readSetprivChain(): ReturnType<typeof readSetprivChain>;
   probeSetpriv(argv: readonly string[]): ReturnType<typeof probeSetpriv>;
   startHelper(o: StartHelperOptions): Promise<Helper | Refusal>;
   // The pids holding an id from lo to hi (both included) in any uid or gid field.
@@ -132,6 +135,7 @@ const REAL_IO: ProveIo = {
   readStatic: () => readStatic(),
   readUidStatics: (range) => readUidStatics(range),
   readSetprivBinary: () => readSetprivBinary(),
+  readSetprivChain: () => readSetprivChain(),
   probeSetpriv: (argv) => probeSetpriv(argv),
   startHelper: (o) => startHelper(o),
   holders: (lo, hi) => holdersOfIds(lo, hi),
@@ -805,8 +809,12 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   if (uidPreset !== undefined) {
     const { range } = uidPreset;
     const binary = io.readSetprivBinary();
+    // Chain and probe are a read and a run of the file; a binary that is not there to run has neither.
+    const chain =
+      binary.k === "ok" && binary.v === "executable" ? io.readSetprivChain() : undefined;
     let probe: NonNullable<StaticInput["preset"]>["probe"];
-    if (binary.k === "ok" && binary.v === "executable") {
+    // The probe is the first run of setpriv as root, so it waits for a chain that only root can write.
+    if (chain !== undefined && chain.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
       probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots));
       if ("ok" in probe) version = probe.version;
     }
@@ -814,6 +822,7 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       k: "uid",
       statics: io.readUidStatics(range),
       binary,
+      ...(chain === undefined ? {} : { chain }),
       ...(probe === undefined ? {} : { probe }),
     };
   }

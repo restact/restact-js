@@ -61,21 +61,38 @@ const realUidIo = (): UidIo => ({
 const MAX_DEPTH = 4096;
 // A chain is read by realpath and lstat, so it is never "absent".
 type ChainReading = Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
-function readChain(io: UidIo, dir: string): ChainReading {
+// The walk from a first path up to "/" by lstat; a failed read is unreadable at the link that failed when byLink, else at the
+// path the caller started from.
+function readLinks(
+  lstat: UidIo["lstat"],
+  first: string,
+  origin: string,
+  byLink: boolean,
+): ChainReading {
   const out: ChainLink[] = [];
+  let p = first;
   try {
-    let path = io.realpath(dir);
-    if (!path.startsWith("/")) return { k: "malformed", path: dir };
+    if (!p.startsWith("/")) return { k: "malformed", path: origin };
     for (let n = 0; n < MAX_DEPTH; n++) {
-      const s = io.lstat(path);
-      out.push({ path, uid: s.uid, mode: s.mode });
-      if (path === "/") return { k: "ok", v: out };
-      path = path.slice(0, path.lastIndexOf("/")) || "/";
+      const s = lstat(p);
+      out.push({ path: p, uid: s.uid, mode: s.mode });
+      if (p === "/") return { k: "ok", v: out };
+      p = p.slice(0, p.lastIndexOf("/")) || "/";
     }
-    return { k: "malformed", path: dir };
+    return { k: "malformed", path: origin };
+  } catch (e) {
+    return { k: "unreadable", path: byLink ? p : origin, errno: errnoOf(e) };
+  }
+}
+
+function readChain(io: UidIo, dir: string): ChainReading {
+  let real: string;
+  try {
+    real = io.realpath(dir);
   } catch (e) {
     return { k: "unreadable", path: dir, errno: errnoOf(e) };
   }
+  return readLinks(io.lstat, real, dir, false);
 }
 
 /**
@@ -106,6 +123,17 @@ export function readUidStatics(
     tmpdir: readChain(io, io.tmpdir()),
     compileCache: cache === undefined ? undefined : readChain(io, cache),
   };
+}
+
+/**
+ * The path, then each directory above it up to "/", by lstat alone: a link is read as a link and never followed. The
+ * path argument is a test seam, never an option. A failed lstat ends the read there.
+ */
+export function readSetprivChain(
+  io: Pick<UidIo, "lstat"> = realUidIo(),
+  path: string = SETPRIV,
+): ChainReading {
+  return readLinks(io.lstat, path, path, true);
 }
 
 /** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is. */

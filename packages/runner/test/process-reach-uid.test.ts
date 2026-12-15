@@ -2,12 +2,13 @@
 // each test name starts with its id and class. Each K1 test edits the slot argv (or the host) once, runs the limit shell
 // as the stand-in for Node with the reporter fixture as its command, in reach mode with the helper's pid, and compares
 // the shell's set of refusals with the set the test computes from its own reads. Every assertion message carries what the
-// probe read, because the K tests run only in the container of the note's section 5, by the orchestrator.
+// probe read, because the K tests run where nobody watches: the containers of the note's section 5 (by the orchestrator)
+// and CI's uid job (under sudo, ubuntu-26.04, GITHUB_ACTIONS=true).
 //
 // SAFETY. These tests start processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each K test
 // skips unless RESTACT_UID=1 and, with it set, calls needUid() first (through inRange), which FAILS where a kill(-1) is
 // not contained. The ungated run never sets RESTACT_UID and starts no process. The K tests run in the container line of
-// section 5: pattern '^6c\.L0[1-9] ' on this file.
+// section 5 (pattern '^6c\.L0[1-9] ' on this file) and in CI's uid job.
 //
 // Ungated: 6c.L00 pure (the argv edits find their elements exactly once; no process).
 //
@@ -524,6 +525,9 @@ type Run = {
   track?: Tracked[]; // shells to check by pid at the end (inRangeTracked)
   // The ids the shell runs as, when they are not the slot's; with them no probe runs.
   noProbe?: { uid: number; gid: number; who: Who };
+  // The id the shell is told (6c task 8): the slot's by default, the edited id where the edit names another, and null (the
+  // sentinel -) where the shell runs as uid 0, which is never a slot's id.
+  slotId?: number | null;
 };
 
 async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
@@ -581,6 +585,7 @@ async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
     hostPid: r.host.pid,
     hostPidNamespace: r.host.pidNamespace,
     helperPid: r.helperPid,
+    ...(o.slotId === null ? {} : { slotId: o.slotId ?? r.base + o.slot }),
     node: host.node,
     root: host.root,
     packageFiles: host.packageFiles,
@@ -795,6 +800,7 @@ test(
         slot: 0,
         track: seen,
         edit: asId((b) => b + SLOTS),
+        slotId: r.base + SLOTS, // the shell is told the id it runs as: the spare's
         noProbe: {
           uid: r.base + SLOTS,
           gid: r.base + SLOTS,
@@ -838,6 +844,7 @@ test(
         slot: 0,
         track: seen,
         edit: asId(() => 0),
+        slotId: null, // uid 0 is never a slot's id: the sentinel, as bubblewrap and an operator's argv pass
         noProbe: {
           uid: 0,
           gid: 0,
@@ -846,6 +853,18 @@ test(
       });
       assert.ok(has(o, "host-signal", String(r.host.pid)), "host-signal names the host: " + o.why);
       assert.equal(has(o, "host-environ"), false, "the host's environ is unreadable: " + o.why);
+      // Named, not only in the set: the expected set comes from opensCorePattern, so a refusal that both sides lost would
+      // still agree. Gated on the host's own facts, read here: the identity uid map, /proc/sys not a read-only mount, and
+      // core_pattern owned by uid 0 with its owner write bit (real root, as in CI's job, then opens it to append).
+      const cp = statSync(CORE_PATTERN);
+      if (
+        isIdentityMap(readFileSync("/proc/self/uid_map", "utf8")) &&
+        !onReadOnly(CORE_PATTERN) &&
+        cp.uid === 0 &&
+        (cp.mode & 0o200) !== 0
+      ) {
+        assert.ok(has(o, "core-pattern"), "core-pattern is refused for uid 0: " + o.why);
+      }
       assert.equal(has(o, "cap-prm"), false, "no permitted capability: " + o.why);
       assert.equal(
         has(o, "helper-signal") || has(o, "helper-environ"),
@@ -1151,6 +1170,7 @@ test(
         hostPid: target.pid,
         hostPidNamespace: r.host.pidNamespace,
         helperPid: r.helperPid,
+        slotId: r.base,
         node: r.host.node,
         root: r.host.root,
         packageFiles: r.host.packageFiles,

@@ -14,6 +14,7 @@ import {
   type IdSpan,
   judgeProcMount,
   judgeRange,
+  judgeSetprivChain,
   judgeSlotWritable,
   judgeUidHost,
   type ProcMount,
@@ -91,6 +92,10 @@ export type StaticInput = Readonly<{
         k: "uid";
         statics: UidStatics;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
+        // /usr/bin/setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
+        // Present exactly when binary reads executable, and required then: a chain beside any other reading throws, since the
+        // proof reads none through a binary that is not there to run.
+        chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
     | undefined;
@@ -327,7 +332,10 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     // The binary's read can fail like any host file; that is its own refusal, and no bwrap-absent is made from it.
     const bad = unusable(i.preset.binary);
     if (bad) out.push(bad);
-    if (i.preset.k === "uid") out.push(...uidFileRefusals(i.preset.statics));
+    if (i.preset.k === "uid") {
+      out.push(...uidFileRefusals(i.preset.statics));
+      if (i.preset.chain !== undefined) push(out, unusable(i.preset.chain));
+    }
     // pid 1 as the host's own status reports it: the sandbox's init and the outer would not be told apart from the host.
     if (
       r.hostPid === 1 &&
@@ -351,11 +359,33 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     const p = i.preset;
     const uid = p.k === "uid";
     const b = p.binary;
+    // A chain that refuses is judged before the option probe: the probe is the first run of setpriv as root.
+    const chainRefusal =
+      p.k === "uid" && p.chain?.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
     if (p.k === "uid") {
-      // An executable binary with no probe result would skip the option check, and the pool would start unchecked.
-      if (b.k === "ok" && b.v === "executable" && p.probe === undefined) {
+      // The proof reads the chain and runs the probe only for an executable binary, and runs the probe only on a chain
+      // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
+      // setpriv was run as root without the check.
+      const runnable = b.k === "ok" && b.v === "executable";
+      if (!runnable && p.chain !== undefined) {
         throw new TypeError(
-          "restact: the uid preset's setpriv reads executable, so the option probe's result is required",
+          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads no chain for one that is not",
+        );
+      }
+      if (runnable && p.chain === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's setpriv reads executable, so the chain of setpriv is required",
+        );
+      }
+      const probeDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      if (probeDue && p.probe === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's setpriv reads executable and its chain passes, so the option probe's result is required",
+        );
+      }
+      if (!probeDue && p.probe !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has an option probe's result, but its setpriv is not executable or its chain was refused or unreadable",
         );
       }
       // The range check covers statics.range; a range that is not maxProcesses leaves slot ids unchecked.
@@ -375,6 +405,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
         values: { path: uid ? SETPRIV : BWRAP, found: b.k === "absent" ? "absent" : b.v },
       });
     }
+    push(out, chainRefusal);
     if (p.probe !== undefined && !("ok" in p.probe)) out.push(p.probe);
     if (p.k === "uid") out.push(...uidJudgements(r, p.statics));
     else out.push(...judgeLayout(p.layout));

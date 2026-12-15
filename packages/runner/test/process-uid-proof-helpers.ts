@@ -21,7 +21,7 @@ import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper, HelperIo, StartHelperOptions } from "../src/node/process/uid.ts";
 import { encodeHello, encodeReport, PROTOCOL_VERSION, type Report } from "../src/process/frames.ts";
-import type { StaticReadings, UidStatics } from "../src/process/preconditions.ts";
+import type { Reading, StaticReadings, UidStatics } from "../src/process/preconditions.ts";
 import type { Status } from "../src/process/procfs.ts";
 import type { ProcEntry } from "../src/process/proof.ts";
 import type { Refusal } from "../src/process/refusals.ts";
@@ -87,6 +87,13 @@ export const goodStatics = (
   ...o,
 });
 export const SETPRIV_VERSION = "setpriv from util-linux 2.42.4";
+// /usr/bin/setpriv, /usr/bin, /usr and / as lstat reports them (type bits in the mode): root's, and closed to group and others.
+export const SETPRIV_CHAIN_OK = [
+  link("/usr/bin/setpriv", 0, 0o100755),
+  link("/usr/bin", 0, 0o040755),
+  link("/usr", 0, 0o040755),
+  link("/", 0, 0o040755),
+];
 export const helperStart = (status: string, step: string): Refusal => ({
   code: "helper-start",
   values: { status, step },
@@ -253,6 +260,13 @@ export const RANGE = { uidBase: UID_BASE, slots: SLOTS_PURE };
 export type Drive = {
   readings?: Partial<StaticReadings>;
   statics?: Partial<UidStatics>;
+  // What the proof's readSetprivChain() gives (6c task 8): the root-owned, closed chain of a healthy host by default. A test
+  // that wants to count the reads passes chainReads: { n: 0 }; the read is not in the log, which several tests pin whole.
+  chain?: Reading<readonly { path: string; uid: number; mode: number }[]>;
+  chainReads?: { n: number };
+  // What the proof's readSetprivBinary() gives: executable by default. Anything else must keep the proof from reading the
+  // chain and from running the probe, since both are runs or reads of a file that is not there to be run.
+  binary?: Reading<"executable" | "not-regular" | "not-executable">;
   // What startHelper gives: the fake helper (the default), a refusal, or the real startHelper over this HelperIo.
   helper?: { refusal: Refusal } | { io: HelperIo };
   helperKill?: Refusal;
@@ -333,7 +347,11 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const io = {
     readStatic: () => healthyReadings(d.readings),
     readUidStatics: () => goodStatics(range, d.statics),
-    readSetprivBinary: () => ok("executable" as const),
+    readSetprivBinary: () => d.binary ?? ok("executable" as const),
+    readSetprivChain: () => {
+      if (d.chainReads !== undefined) d.chainReads.n += 1;
+      return d.chain ?? ok(SETPRIV_CHAIN_OK);
+    },
     probeSetpriv: async () => {
       log.push("probe-setpriv");
       return { ok: true as const, version: SETPRIV_VERSION };

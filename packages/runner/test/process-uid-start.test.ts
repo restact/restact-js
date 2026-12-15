@@ -3,8 +3,8 @@
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
 // skips unless RESTACT_UID=1, and with it set calls needUid() first, which FAILS where a kill(-1) is not contained. The
-// ungated run never sets RESTACT_UID. The K tests run by the orchestrator only, by the lines of the design note's
-// section 5 (pattern '^6c\.C0[46] ' for C04 and C06, '^6c\.C0[57] ' for C05 and C07).
+// ungated run never sets RESTACT_UID. The K tests run by the orchestrator, by the lines of the design note's
+// section 5 (pattern '^6c\.C0[46] ' for C04 and C06, '^6c\.C0[57] ' for C05 and C07), and in CI's uid job (sudo, ubuntu-26.04).
 //
 // Ungated (6c.C01 to 6c.C03, pure): no process starts. These tests replace node:child_process's spawn for their own
 // duration (mock.method on the module's default export, then syncBuiltinESMExports so spawn.ts's import sees it) and read
@@ -216,6 +216,7 @@ test(
       hostPid: FAKE_HOST.pid,
       hostPidNamespace: FAKE_HOST.pidNamespace,
       helperPid: 777,
+      slotId: UID_BASE + 3, // 6c.N02: the shell is told the id setpriv is given
       node: FAKE_HOST.node,
       root: FAKE_HOST.root,
       packageFiles: FAKE_HOST.packageFiles,
@@ -271,6 +272,66 @@ test("6c.C01 pure: the preset's slotPrefix is slotArgv", UNGATED, async () => {
     assert.deepEqual([...preset.slotPrefix(uid)], [...slotArgv(uid)]);
   }
 });
+
+// ---- 6c.N02: the slot id the shell is told is the id setpriv is given --------------------------------------------------------
+
+test(
+  "6c.N02 pure: under uid slotPrefix gets uidBase + slot once and argument 8 of the shell is that id; no preset and bubblewrap pass -",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    const { spawnChild, shellInputOf } = await loadSpawn();
+    const real = launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, SLOTS);
+    const seen: number[] = [];
+    const slotPrefix = (uid: number): readonly string[] => {
+      seen.push(uid);
+      return (real.preset as { slotPrefix(uid: number): readonly string[] }).slotPrefix(uid);
+    };
+    const launcher = { ...real, preset: { ...real.preset, slotPrefix } } as typeof real;
+    // The shell's own name is its $0, and the id is its 8th word after the contract version: index 8 of shellArgs.
+    const slotWord = (c: Call): string | undefined => {
+      const at = c.args.indexOf("restact-limit");
+      assert.ok(at > 0, "the shell's arguments are in the argv");
+      return c.args[at + 8];
+    };
+    await intercepted(async (i) => {
+      for (const [slot, mode] of [
+        [0, "test"],
+        [3, "skip"],
+      ] as const) {
+        spawnChild(uidSpec({ launcher, slot, mode }));
+      }
+      assert.equal(i.calls.length, 2, "the intercept fired twice");
+      assert.deepEqual(seen, [UID_BASE, UID_BASE + 3], "slotPrefix got each slot's id, once");
+      for (const [n, id] of [UID_BASE, UID_BASE + 3].entries()) {
+        const c = i.calls[n] as Call;
+        assert.equal(slotWord(c), String(id), "the shell is told the id");
+        // The same id is what setpriv is given, so the shell checks what was asked for.
+        assert.ok(c.args.includes("--reuid=" + String(id)), "setpriv --reuid");
+        assert.ok(c.args.includes("--regid=" + String(id)), "setpriv --regid");
+      }
+      // No preset: the shell is told no id, even though the spec names a slot.
+      const none = launcherFor(checkProcessOptions({ uncontained: true }), FAKE_HOST, NO_LAYOUT);
+      spawnChild(uidSpec({ launcher: none, slot: 3 }));
+      assert.equal(i.calls.length, 3, "the intercept fired for the third spawn");
+      assert.equal(slotWord(i.calls[2] as Call), "-");
+    });
+    // Bubblewrap is not spawned here (its status descriptor needs a real stdio): its input and argument list are read.
+    const bw = launcherFor(checkProcessOptions({}), FAKE_HOST, [
+      { path: "/usr/bin", kind: "dir" },
+      { path: "/usr/lib", kind: "dir" },
+      { path: "/usr/lib64", kind: "absent" },
+      { path: "/bin", kind: { link: "usr/bin" } },
+      { path: "/lib", kind: { link: "usr/lib" } },
+      { path: "/lib64", kind: { link: "usr/lib" } },
+    ]);
+    const bwInput = shellInputOf(uidSpec({ launcher: bw, slot: 3 }));
+    assert.equal((bwInput as { slotId?: number }).slotId, undefined, "bubblewrap has no slot id");
+    assert.equal(shellArgs(bwInput)[8], "-");
+    const uidInput = shellInputOf(uidSpec({ launcher }));
+    assert.equal((uidInput as { slotId?: number }).slotId, UID_BASE + 3);
+  },
+);
 
 // ---- 6c.C02: launcherFor and the spawn's internal errors -----------------------------------------------------------------
 
@@ -546,6 +607,7 @@ test(
         hostPid: r.host.pid,
         hostPidNamespace: r.host.pidNamespace,
         helperPid: r.helperPid,
+        slotId: r.base,
         node: r.host.node,
         root: r.host.root,
         packageFiles: r.host.packageFiles,
@@ -631,6 +693,209 @@ test(
         );
       }
       t.diagnostic(lines.join("\n"));
+    });
+  },
+);
+
+// ---- 6c.N14 to 6c.N17: the shell refuses a slot whose ids are not the slot's (#557) -----------------------------------------
+// K1, gated like C06: the limit shell with the reporter fixture as its command (no Node) under an edited or real slotArgv.
+// The edited argv is the only way to make setpriv give another id than the one asked for without an account source. Each
+// test starts at most 2 shells, one at a time, each ending by itself within 8 s at 3 processes (setpriv, sh, readlink);
+// the process of base + 1 is slot 1's id, which no slot holds, and inRange's finally kills it by the helper.
+
+type Ran = { code: number | null; out: string; err: string };
+
+async function runShell(
+  r: { raw(c: ReturnType<typeof spawn>, slot: number): ReturnType<typeof spawn> },
+  argv: readonly string[],
+  slot: number,
+): Promise<Ran> {
+  const [cmd, ...args] = argv;
+  assert.ok(cmd);
+  const child = r.raw(
+    spawn(cmd, args, { cwd: "/", env: {}, detached: true, stdio: ["ignore", "pipe", "pipe"] }),
+    slot,
+  );
+  let out = "";
+  let err = "";
+  const cap = 65_536;
+  child.stdout?.on("data", (d: Buffer) => {
+    if (out.length < cap) out += d.toString("utf8");
+  });
+  child.stderr?.on("data", (d: Buffer) => {
+    if (err.length < cap) err += d.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve) => {
+    const t = setTimeout(() => {
+      killGroup(child.pid);
+      resolve(null);
+    }, 8_000);
+    child.on("close", (c) => {
+      clearTimeout(t);
+      resolve(c);
+    });
+  });
+  return { code, out, err };
+}
+
+type RangeCtx = Parameters<Parameters<typeof inRange>[0]>[0];
+function reporterOf(r: RangeCtx): string {
+  const reporter = join(r.host.root, "test/fixtures/process/reporter.sh");
+  assert.ok(existsSync(reporter), "the fixture is on the host's path");
+  return reporter;
+}
+function inputFor(r: RangeCtx, mode: "test" | "skip", slotId: number): ShellInput {
+  return {
+    mode,
+    dataBytes: CANARY_DATA,
+    taskLimit: r.checked.taskLimit as number,
+    hostPid: r.host.pid,
+    hostPidNamespace: r.host.pidNamespace,
+    helperPid: r.helperPid,
+    slotId,
+    node: r.host.node,
+    root: r.host.root,
+    packageFiles: r.host.packageFiles,
+  };
+}
+const four = (n: number): string => [n, n, n, n].join(",");
+const refusedAt = (r: Ran, want: string): void => {
+  assert.deepEqual(shellLines(r.err), [want, "restact-limit/1 end 1"], r.err);
+  assert.equal(r.code, 3, r.err);
+  assert.equal(r.out, "", "descriptor 1 stays empty");
+  assert.equal(
+    r.err.split("\n").some((l) => l.startsWith("reporter ")),
+    false,
+    "the child never started",
+  );
+};
+// The argv of slotArgv(base) with the named options given another id.
+const edited = (base: number, to: number, which: readonly ("reuid" | "regid")[]): string[] =>
+  slotArgv(base).map((a) => {
+    for (const w of which)
+      if (a === "--" + w + "=" + String(base)) return "--" + w + "=" + String(to);
+    return a;
+  });
+
+test(
+  "6c.N14 K1 --reuid and --regid edited to base + 1, the shell told base: the refusal names both ids, in reach and skip mode",
+  K1,
+  async () => {
+    await inRange(async (r) => {
+      const other = r.base + 1;
+      const argvOf = (mode: "test" | "skip") => {
+        const a = edited(r.base, other, ["reuid", "regid"]);
+        // The edit took: without this the shell would be told base and given base, and the test would pass for nothing.
+        assert.ok(a.includes("--reuid=" + String(other)) && a.includes("--regid=" + String(other)));
+        return spawnArgv(a, limitShell(), shellArgs(inputFor(r, mode, r.base)), [
+          "/bin/sh",
+          reporterOf(r),
+          "a b",
+        ]);
+      };
+      for (const mode of ["test", "skip"] as const) {
+        const ran = await runShell(r, argvOf(mode), 1);
+        refusedAt(
+          ran,
+          "restact-limit/1 refuse uid-slot-ids want=" +
+            String(r.base) +
+            " uid=" +
+            four(other) +
+            " gid=" +
+            four(other),
+        );
+      }
+    });
+  },
+);
+
+test(
+  "6c.N15 K1 --regid alone edited to base + 1: only the gid differs, and the refusal says so",
+  K1,
+  async () => {
+    await inRange(async (r) => {
+      const other = r.base + 1;
+      const a = edited(r.base, other, ["regid"]);
+      assert.ok(a.includes("--regid=" + String(other)) && a.includes("--reuid=" + String(r.base)));
+      const argv = spawnArgv(a, limitShell(), shellArgs(inputFor(r, "test", r.base)), [
+        "/bin/sh",
+        reporterOf(r),
+        "a b",
+      ]);
+      const ran = await runShell(r, argv, 0);
+      refusedAt(
+        ran,
+        "restact-limit/1 refuse uid-slot-ids want=" +
+          String(r.base) +
+          " uid=" +
+          four(r.base) +
+          " gid=" +
+          four(other),
+      );
+    });
+  },
+);
+
+test(
+  "6c.N16 K1 the real slotArgv(base), the shell told base, reach mode with the helper's pid: no shell line and exit 0",
+  K1,
+  async () => {
+    await inRange(async (r) => {
+      const argv = spawnArgv(
+        slotArgv(r.base),
+        limitShell(),
+        shellArgs(inputFor(r, "test", r.base)),
+        ["/bin/sh", reporterOf(r), "a b"],
+      );
+      const ran = await runShell(r, argv, 0);
+      assert.deepEqual(shellLines(ran.err), [], "all eight ids are base: " + ran.err);
+      assert.equal(ran.code, 0, ran.err);
+      assert.ok(ran.err.split("\n").includes("reporter arg=a b"), "the reporter ran");
+    });
+  },
+);
+
+// N17 needs its own container line: a read-only passwd bound over /etc/passwd (the orchestrator adds
+//   -v <worktree>/packages/runner/test/fixtures/process/uid/passwd-name-2000:/etc/passwd:ro
+// and -e RESTACT_UID_BASE=2000 -e RESTACT_UID_PASSWD_FIXTURE=1). The account is named by the base id and has the uid
+// base + 1, so setpriv, which reads --reuid as a name before a number, runs the slot as base + 1.
+const N17 =
+  process.env.RESTACT_UID_PASSWD_FIXTURE === "1"
+    ? K1
+    : { ...K1, skip: "needs the passwd fixture bind of 6c.N17" };
+test(
+  "6c.N17 K1 an account named base whose uid is base + 1: the real slotArgv(base) runs the shell as base + 1 and it refuses",
+  N17,
+  async () => {
+    await inRange(async (r) => {
+      assert.equal(r.base, 2000, "the fixture names the account 2000: RESTACT_UID_BASE=2000");
+      const fixture = readFileSync(
+        join(r.host.root, "test/fixtures/process/uid/passwd-name-2000"),
+        "utf8",
+      );
+      // The bind fired: this container's /etc/passwd is the fixture, so the name lookup has something to find.
+      assert.equal(
+        readFileSync("/etc/passwd", "utf8"),
+        fixture,
+        "/etc/passwd is the bound fixture",
+      );
+      const argv = spawnArgv(
+        slotArgv(r.base),
+        limitShell(),
+        shellArgs(inputFor(r, "test", r.base)),
+        ["/bin/sh", reporterOf(r), "a b"],
+      );
+      const ran = await runShell(r, argv, 1);
+      // The name-first lookup moved the uid only: no group is named 2000, so --regid stays numeric.
+      refusedAt(
+        ran,
+        "restact-limit/1 refuse uid-slot-ids want=" +
+          String(r.base) +
+          " uid=" +
+          four(r.base + 1) +
+          " gid=" +
+          four(r.base),
+      );
     });
   },
 );

@@ -317,6 +317,7 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     "4242",
     "pid:[4026531836]",
     "-",
+    "-", // 6c.N01: the slot id, after the helper pid; - when the host passes none
     "/usr/bin/node",
     "/srv/pkg",
     "4",
@@ -329,6 +330,7 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     dataBytes: "unlimited",
     taskLimit: 32,
     helperPid: 77,
+    slotId: 2003,
     packageFiles: [],
   });
   assert.deepEqual(full, [
@@ -340,6 +342,7 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
     "4242",
     "pid:[4026531836]",
     "77",
+    "2003",
     "/usr/bin/node",
     "/srv/pkg",
     "0",
@@ -348,6 +351,34 @@ test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and he
   // The data limit is floor(bytes / 1024).
   assert.equal(shellArgs({ ...INPUT, dataBytes: 939_524_096 + 1023 })[3], "917504");
   assert.equal(shellArgs({ ...INPUT, dataBytes: 896 * 1024 * 1024 })[3], "917504");
+});
+
+test("6c.N01 pure: shellArgs puts the slot id at index 8, after the helper pid, and - when there is none", () => {
+  assert.equal(shellArgs(INPUT)[8], "-");
+  for (const id of [1, 2001, 4294967294]) {
+    const a = shellArgs({ ...INPUT, helperPid: 77, slotId: id });
+    assert.deepEqual(a.slice(7, 10), ["77", String(id), "/usr/bin/node"], "slot " + String(id));
+    // The count and the separator keep their meaning one place later.
+    assert.equal(a[11], String(INPUT.packageFiles.length));
+    assert.equal(a.at(-1), "--");
+    assert.equal(a.length, 13 + INPUT.packageFiles.length);
+  }
+  // The id is independent of the helper pid: a slot id with no helper still lands at index 8.
+  assert.deepEqual(shellArgs({ ...INPUT, slotId: 2001 }).slice(7, 10), [
+    "-",
+    "2001",
+    "/usr/bin/node",
+  ]);
+});
+
+test("6c.N01 pure: a slot id of 0, 4294967295 or 1.5 is an internal error, so no argv names root or the invalid id", () => {
+  for (const bad of [0, 4294967295, 1.5, -1, Number.NaN, 2 ** 32]) {
+    assert.throws(
+      () => shellArgs({ ...INPUT, slotId: bad }),
+      (e: unknown) => e instanceof Error && /^restact: internal error: /.test(e.message),
+      String(bad),
+    );
+  }
 });
 
 test("6a.L04 spawnArgv puts the launcher's prefix first, then /bin/sh -c, the script, the shell's arguments and the child", () => {
@@ -642,6 +673,67 @@ test("6a.L07 shellRefusals maps the shell's own lines, a usage line and an unkno
     unknown[0]?.code,
     "shell-usage",
     "an unknown id is a fault of the shell's contract, not silence",
+  );
+});
+
+// 6c.N03: the uid preset's check of a slot's ids is the shell's own line, in neither the reach spec nor SHELL_KEYS' reach ids.
+const IDS_LINE = "refuse uid-slot-ids want=2001 uid=2001,2001,2002,2001 gid=2001,2001,2001,2001";
+
+test("6c.N03 pure: a refuse uid-slot-ids line maps to the code uid-slot-ids with three values and its raw line", () => {
+  const l = line(IDS_LINE);
+  const rep = report(l + "\n" + line("end 1") + "\n");
+  assert.equal(rep.unknown, 0, "the id and its keys are known to the parse");
+  assert.deepEqual(rep.refused, [
+    {
+      id: "uid-slot-ids",
+      values: { want: "2001", uid: "2001,2001,2002,2001", gid: "2001,2001,2001,2001" },
+    },
+  ]);
+  const out = refusalsOf(l + "\n" + line("end 1") + "\n");
+  assert.equal(out.length, 1, "no shell-usage beside it");
+  assert.equal(out[0]?.code, "uid-slot-ids", "not reach-uid-slot-ids, and not shell-usage");
+  assert.deepEqual(
+    { ...(out[0]?.values as object) },
+    {
+      want: "2001",
+      uid: "2001,2001,2002,2001",
+      gid: "2001,2001,2001,2001",
+    },
+  );
+  assert.equal(out[0]?.raw, l);
+  assert.ok(REFUSAL_CODES.includes("uid-slot-ids" as never), "the code is in the catalogue");
+  // The text renders and quotes each value.
+  const text = refusalText(out[0] as Refusal);
+  assert.ok(text.includes('"2001,2001,2002,2001"'), text);
+});
+
+test("6c.N03 pure: the unreadable form keeps both values as the word, and one missing value is shell-usage missing-value", () => {
+  const un = refusalsOf(
+    line("refuse uid-slot-ids want=2001 uid=unreadable gid=unreadable") + "\n" + line("end 1"),
+  );
+  assert.deepEqual(
+    un.map((r) => r.code),
+    ["uid-slot-ids"],
+  );
+  assert.equal(refusalValue(un[0], "uid"), "unreadable");
+  assert.equal(refusalValue(un[0], "gid"), "unreadable");
+  for (const cut of [
+    "refuse uid-slot-ids want=2001 uid=1,1,1,1",
+    "refuse uid-slot-ids uid=1,1,1,1 gid=1,1,1,1",
+    "refuse uid-slot-ids want=2001 gid=1,1,1,1",
+  ]) {
+    const out = refusalsOf(line(cut) + "\n" + line("end 1"));
+    assert.deepEqual(
+      out.map((r) => [r.code, refusalValue(r, "reason")]),
+      [["shell-usage", "missing-value"]],
+      cut,
+    );
+  }
+  // A key outside its set is a fault of the contract, as for every other id.
+  const extra = refusalsOf(line(IDS_LINE + " pid=5") + "\n" + line("end 1"));
+  assert.ok(
+    extra.some((r) => r.code === "shell-usage"),
+    "an unknown key is counted",
   );
 });
 

@@ -185,9 +185,9 @@ export const token = await new SignJWT()
 Choose [Deno](#deno), [Bun](#bun) or [Node HTTP](#node-http). Save that server
 alongside `core.ts` and run its start command from the same directory. On Deno and Bun the pool starts
 a child process per active slot. Use a runtime with WebAssembly promise integration (JSPI)
-enabled by default, such as the versions in [mise.toml](../mise.toml). The core currently
-allows [composition](../packages/core/README.md#composition) only on Node. Enabling
-it on [Deno and Bun](https://github.com/restact/restact-js/issues/614) is under discussion.
+enabled by default, such as the versions in [mise.toml](../mise.toml). The pool advertises
+[composition](../packages/core/README.md#composition) on every runtime; on Deno and Bun a tree of verbs holds one
+process per frame (see [the pool's sizing](../packages/runner/README.md#the-pool-on-deno-and-bun)).
 
 ### Deno
 

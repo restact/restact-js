@@ -1,0 +1,52 @@
+{
+  "setpriv-writable the root directory owned by 1000": {
+    "code": "setpriv-writable",
+    "values": {
+      "path": "/",
+      "kind": "directory",
+      "owner": 1000,
+      "mode": "755"
+    },
+    "text": "restact: the process pool did not start (setpriv-writable).\nCause: the path \"/\" is owned by uid 1000 and has mode \"755\", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv as root for every slot start and for the helper.\nFix: make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#setpriv-writable"
+  },
+  "setpriv-writable a link": {
+    "code": "setpriv-writable",
+    "values": {
+      "path": "/usr/bin/setpriv",
+      "kind": "link",
+      "owner": 0,
+      "mode": "777"
+    },
+    "text": "restact: the process pool did not start (setpriv-writable).\nCause: the path \"/usr/bin/setpriv\" is a symbolic link, and the uid preset wants /usr/bin/setpriv and each directory above it to be no link, owned by root, with no group or other write bit: the host runs /usr/bin/setpriv as root for every slot start and for the helper.\nFix: make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#setpriv-writable"
+  },
+  "setpriv-writable a directory of the overflow uid": {
+    "code": "setpriv-writable",
+    "values": {
+      "path": "/usr",
+      "kind": "directory",
+      "owner": 65534,
+      "mode": "755"
+    },
+    "text": "restact: the process pool did not start (setpriv-writable).\nCause: the path \"/usr\" is owned by uid 65534 and has mode \"755\", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv as root for every slot start and for the helper.\nFix: make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#setpriv-writable"
+  },
+  "uid-slot-ids a gid that differs": {
+    "code": "uid-slot-ids",
+    "values": {
+      "want": "2001",
+      "uid": "2001,2001,2001,2001",
+      "gid": "2001,2001,2001,2000"
+    },
+    "raw": "restact-limit/1 refuse uid-slot-ids want=2001 uid=2001,2001,2001,2001 gid=2001,2001,2001,2000",
+    "text": "restact: the process pool did not start (uid-slot-ids).\nCause: the limit shell of a slot started as uid and gid \"2001\" runs as uid \"2001,2001,2001,2001\" and gid \"2001,2001,2001,2000\" (real, effective, saved and file-system ids, from its /proc/self/status), so setpriv did not give it the slot's ids.\nFix: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-slot-ids\nRaw: \"restact-limit/1 refuse uid-slot-ids want=2001 uid=2001,2001,2001,2001 gid=2001,2001,2001,2000\""
+  },
+  "uid-slot-ids unreadable": {
+    "code": "uid-slot-ids",
+    "values": {
+      "want": "2001",
+      "uid": "unreadable",
+      "gid": "unreadable"
+    },
+    "raw": "restact-limit/1 refuse uid-slot-ids want=2001 uid=unreadable gid=unreadable",
+    "text": "restact: the process pool did not start (uid-slot-ids).\nCause: the limit shell of a slot started as uid and gid \"2001\" could not read its own ids from /proc/self/status.\nFix: check that no security module or seccomp profile denies a slot its own /proc/self/status, and report this text if none does.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-slot-ids\nRaw: \"restact-limit/1 refuse uid-slot-ids want=2001 uid=unreadable gid=unreadable\""
+  }
+}

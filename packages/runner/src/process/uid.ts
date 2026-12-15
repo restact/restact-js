@@ -13,7 +13,8 @@ export const UID_CAPS = 0x1e0n;
 export const HELPER_CAPS = 0x80n;
 
 const MAX_ID = 4294967295;
-// The kernel's invalid id is 2^32 - 1, so the last id a slot or the helper may hold is one below it.
+// The kernel's invalid id is 2^32 - 1, so the last id a slot or the helper may hold is one below it. The helper loads
+// this file alone under --permission, so it imports nothing; shell.ts keeps its own copy, which must equal this one.
 const MAX_SLOT_ID = MAX_ID - 1;
 
 const restactError = (msg: string): TypeError => new TypeError("restact: " + msg);
@@ -223,26 +224,63 @@ export function judgeSlotWritable(
   chain: readonly ChainLink[],
   hostUid: number,
 ): Refusal | undefined {
-  if (chain[0] !== undefined && !chain[0].path.startsWith("/")) {
-    throw restactError("the chain of " + kind + " names each directory up to /");
-  }
+  return judgeChain(chain, "the chain of " + kind, "directory", (l) =>
+    (l.uid !== hostUid && l.uid !== 0) || (l.mode & 0o022) !== 0
+      ? {
+          code: "uid-tmp-writable",
+          values: { kind, path: l.path, owner: l.uid, mode: (l.mode & 0o7777).toString(8) },
+        }
+      : undefined,
+  );
+}
+
+// The shape checks of both chain judges: each entry is the parent of the one before, the first is absolute and the last
+// is "/". The first fault ends the walk; a chain that is not whole throws, as an unchecked ancestor would pass.
+function judgeChain(
+  chain: readonly ChainLink[],
+  what: string,
+  noun: string,
+  fault: (l: ChainLink) => Refusal | undefined,
+): Refusal | undefined {
+  const names = what + " names each " + noun + " up to /";
+  if (chain[0] !== undefined && !chain[0].path.startsWith("/")) throw restactError(names);
   for (const [i, l] of chain.entries()) {
     const below = chain[i - 1];
     if (
       below !== undefined &&
       l.path !== (below.path.slice(0, below.path.lastIndexOf("/")) || "/")
     ) {
-      throw restactError("the chain of " + kind + " names each directory up to /");
+      throw restactError(names);
     }
-    if ((l.uid !== hostUid && l.uid !== 0) || (l.mode & 0o022) !== 0) {
-      return {
-        code: "uid-tmp-writable",
-        values: { kind, path: l.path, owner: l.uid, mode: (l.mode & 0o7777).toString(8) },
-      };
-    }
+    const r = fault(l);
+    if (r !== undefined) return r;
   }
-  if (chain.at(-1)?.path !== "/") throw restactError("the chain of " + kind + " runs up to /");
+  if (chain.at(-1)?.path !== "/") throw restactError(what + " runs up to /");
   return undefined;
+}
+
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+const S_IFLNK = 0o120000;
+
+// The host runs setpriv as root for every start, so a slot that could replace it or a directory above it would run its
+// own code as root: each link must be no symbolic link (a link's target is not judged), owned by uid 0 alone (an
+// overflow owner is not root), and have no group or other write bit. The chain is read as judgeSlotWritable's is; the
+// first fault ends the walk, and a chain that is not whole up to / throws.
+export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefined {
+  return judgeChain(chain, "the chain of setpriv", "link", (l) => {
+    const type = l.mode & S_IFMT;
+    if (type !== S_IFLNK && l.uid === 0 && (l.mode & 0o022) === 0) return undefined;
+    return {
+      code: "setpriv-writable",
+      values: {
+        path: l.path,
+        kind: type === S_IFLNK ? "link" : type === S_IFDIR ? "directory" : "file",
+        owner: l.uid,
+        mode: (l.mode & 0o7777).toString(8),
+      },
+    };
+  });
 }
 
 export type ScanEntry =

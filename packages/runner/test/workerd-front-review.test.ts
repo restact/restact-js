@@ -68,7 +68,7 @@ test("a token reused under another tenant is refused and touches nothing of the 
   assert.equal((await root).ok, true);
 });
 
-test("a child waiting for its root's admission settles unavailable when the root ends (m3)", async () => {
+test("a child waiting for its root's admission ends with the root: timeout once sent, else unavailable (m3)", async () => {
   // The root ends k microtasks after the grant lands. Some k falls between the grant and the root taking its session,
   // and there the child must still be finished, not left to its own deadline.
   for (let k = 0; k < 12; k++) {
@@ -89,9 +89,14 @@ test("a child waiting for its root's admission settles unavailable when the root
     await p;
     ac.abort();
     await root;
-    assert.ok(await isSettled(child, 1000), "k=" + k + ": the child waits for its own deadline");
+    assert.ok(await isSettled(child, 1000), `k=${k}: the child waits for its own deadline`);
     const o = await child;
-    assert.ok(isErr(o, "unavailable") || o.ok, "k=" + k + ": " + JSON.stringify(o));
+    // The root's end settles the child at once: a sent child ends timeout, one never sent unavailable.
+    const sent = (fake.sessions[0]?.runs.length ?? 0) > 1;
+    assert.ok(
+      isErr(o, sent ? "timeout" : "unavailable"),
+      `k=${k} sent=${sent}: ${JSON.stringify(o)}`,
+    );
   }
 });
 

@@ -16,6 +16,10 @@ join a live tree on workerd. Both drivers end a frame's descendants with it and 
 composer's end, and a child ends no later than its parent's end, lost or otherwise. A child on a second driver and an
 uploaded child below a native frame are not ended early by the change
 ([#646](https://github.com/restact/restact-js/issues/646)).
+Amended 2026-12-15, for [#614](https://github.com/restact/restact-js/issues/614) (Nathan Byrd): section 7 and Runtimes
+say the pool on Deno and Bun reports `composes: false`. It reports `composes: true`, the core advertises `composition`
+there, and section 7 applies there unchanged (ADR 0010, amendment of 2026-12-15). `composes: false` remains a host's own
+runner's report, and the stub driver that the tests name stands in for one.
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),

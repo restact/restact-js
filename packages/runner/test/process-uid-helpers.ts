@@ -3,10 +3,11 @@
 // hide a leftover process. Nothing here starts a process unless RESTACT_UID=1 is set, and no function here is ever
 // called outside a test that called needUid() first.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { HostFacts } from "../src/node/process/host.ts";
+import type { Launcher } from "../src/node/process/launchers.ts";
 import type { SpawnSpec } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
@@ -25,7 +26,7 @@ export const KSKIP =
     ? LINUX
     : ON
       ? false
-      : "set RESTACT_UID=1: this test starts the uid preset's helper, whose program calls kill(-1); it runs only in the container lines of the design note's section 5, by the orchestrator";
+      : "set RESTACT_UID=1: this test starts the uid preset's helper, whose program calls kill(-1); it runs in the container lines of the design note's section 5 (by the orchestrator) and in CI's uid job (under sudo, ubuntu-26.04, GITHUB_ACTIONS=true)";
 // K2: the helper alone or with at most 4 slot shells; every wait inside is at most 10 s.
 export const K2 = { skip: KSKIP, timeout: 20_000 };
 // K1: the helper and at most 4 slot shells, no canary, each under 16 MiB; every wait inside is at most 10 s.
@@ -33,7 +34,7 @@ export const K1 = { skip: KSKIP, timeout: 20_000 };
 // K3: the helper and canaries that never grow, at most 4 at once, about 100 MiB each; every wait inside is at most 30 s.
 export const K3 = { skip: KSKIP, timeout: 30_000 };
 
-const isIdentityMap = (text: string): boolean => {
+export const isIdentityMap = (text: string): boolean => {
   const maps = parseIdMap(text);
   const only = maps?.length === 1 ? maps[0] : undefined;
   return (
@@ -175,6 +176,52 @@ export const ownCapEff = (): bigint => {
   assert.ok(m?.[1], "/proc/self/status has a CapEff line");
   return BigInt("0x" + m[1]);
 };
+
+// A capability set of /proc/self/status, by the name of its line.
+export const ownCaps = (name: string): bigint => {
+  const m = new RegExp("^" + name + ":\\t([0-9a-f]+)$", "m").exec(
+    readFileSync("/proc/self/status", "utf8"),
+  );
+  assert.ok(m?.[1], "/proc/self/status has a " + name + " line");
+  return BigInt("0x" + m[1]);
+};
+
+// The reason a test that runs setpriv (or reaches code that would) as this test's own uid must skip, or false. Shared by
+// the same-uid tests of process-uid-host.test.ts and 6c.R03.
+export const setprivSkip = (): string | false => {
+  if ((process.getuid?.() ?? -1) === 0 || process.geteuid?.() === 0) {
+    return "the test is uid 0: H07's slot argv would change a uid, and a probe runs the same options";
+  }
+  for (const name of ["CapEff", "CapPrm", "CapInh", "CapAmb"]) {
+    const cap = ownCaps(name);
+    // 0xc0 is CAP_SETGID and CAP_SETUID. A desktop session may hold an unrelated inheritable capability.
+    if ((cap & 0xc0n) !== 0n) {
+      return (
+        "the test's own " +
+        name +
+        " is " +
+        cap.toString(16) +
+        ", with CAP_SETUID or CAP_SETGID: setpriv could change a uid"
+      );
+    }
+  }
+  // A setuid or setgid setpriv would give its process more than this test's own ids.
+  try {
+    const mode = statSync(SETPRIV).mode;
+    if ((mode & 0o6000) !== 0) {
+      return SETPRIV + " has mode " + (mode & 0o7777).toString(8) + ": a setuid or setgid bit";
+    }
+  } catch {
+    // Absent: needSetpriv fails the test with its message.
+  }
+  // File capabilities (cap_setuid) on setpriv would give its process more than this test's own ids. A host without
+  // getcap (ENOENT) does not skip; the mode check above stands.
+  const caps = spawnSync("getcap", [SETPRIV], { timeout: 5000, encoding: "utf8" });
+  if (caps.error === undefined && caps.stdout.trim() !== "") {
+    return SETPRIV + " has file capabilities: " + caps.stdout.trim();
+  }
+  return false;
+};
 export const uidOptions = (extra: Record<string, unknown> = {}) =>
   checkProcessOptions({ launcher: "uid", uidBase: UID_BASE, ...extra });
 
@@ -187,10 +234,14 @@ export type Ctx = {
   host: HostFacts;
   helperPid: number;
   checked: ReturnType<typeof checkProcessOptions>;
+  // The uid launcher over the range, for a test that calls the proof's own functions.
+  launcher: Launcher;
   start(
     slot: number,
     o?: {
       taskLimit?: number;
+      // The control (6c.R15) has no data limit; every other canary has CANARY_DATA unless a test says otherwise.
+      dataBytes?: number | "unlimited";
       mode?: "test" | "skip";
       helloMs?: number;
       // Replaces the argv before "/bin/sh" (6c.E06 puts a fixture between setpriv and the shell).
@@ -237,6 +288,7 @@ export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
       helper: h,
       helperPid: h.pid,
       checked,
+      launcher,
       raw: (c, slot) => {
         used.add(slot);
         raws.push(c);
@@ -255,7 +307,7 @@ export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
                 } as typeof launcher),
           host,
           mode: o.mode ?? "test",
-          dataBytes: CANARY_DATA,
+          dataBytes: o.dataBytes ?? CANARY_DATA,
           taskLimit: o.taskLimit ?? (checked.taskLimit as number),
           helperPid: h.pid,
           slot,

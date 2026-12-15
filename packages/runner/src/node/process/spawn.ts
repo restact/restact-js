@@ -92,7 +92,8 @@ function wrapperPrefix(s: SpawnSpec): readonly string[] {
   return uidPrefix(p, s.slot);
 }
 
-function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
+// The id setpriv is given for a slot and the id the limit shell expects are this one value.
+function slotIdOf(p: UidPreset, slot: number | undefined): number {
   if (slot === undefined || !Number.isInteger(slot) || slot < 0 || slot >= p.range.slots) {
     throw new Error(
       "restact: internal error: the slot " +
@@ -101,7 +102,11 @@ function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
         String(p.range.slots),
     );
   }
-  return p.slotPrefix(p.range.uidBase + slot);
+  return p.range.uidBase + slot;
+}
+
+export function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
+  return p.slotPrefix(slotIdOf(p, slot));
 }
 
 // What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
@@ -113,6 +118,7 @@ export function shellInputOf(s: SpawnSpec): ShellInput {
     hostPid: s.host.pid,
     hostPidNamespace: s.host.pidNamespace,
     ...(s.helperPid === undefined ? {} : { helperPid: s.helperPid }),
+    ...(s.launcher.preset?.k === "uid" ? { slotId: slotIdOf(s.launcher.preset, s.slot) } : {}),
     node: s.launcher.node,
     root: s.launcher.root,
     packageFiles: s.host.packageFiles.map((f) => childPath(s, f)),

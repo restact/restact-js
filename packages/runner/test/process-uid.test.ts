@@ -40,6 +40,7 @@ import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type { IdRange, Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
+import * as uidModule from "../src/process/uid.ts";
 import {
   HELPER_CAPS,
   helperArgv,
@@ -677,6 +678,126 @@ describe("6c.A07 judgeSlotWritable", () => {
     assert.deepStrictEqual(
       plain(judgeSlotWritable("tmpdir", chain, 1000)),
       refusal("tmpdir", "/tmp/a", 2001, "700"),
+    );
+  });
+});
+
+// 6c.N05: the chain /usr/bin/setpriv, /usr/bin, /usr, / (task 8, issue 558). Read through the namespace, so that a missing
+// export fails each test with its name and not the whole file at the import.
+type Link = { path: string; uid: number; mode: number };
+const judgeChain = (chain: readonly Link[]): R => {
+  const f = (uidModule as Record<string, unknown>).judgeSetprivChain;
+  assert.equal(typeof f, "function", "src/process/uid.ts exports judgeSetprivChain");
+  return (f as (c: readonly Link[]) => R)(chain);
+};
+const FILE = 0o100000;
+const DIR = 0o040000;
+const SYMLINK = 0o120000;
+// A healthy chain as lstat reports it: type bits and permission bits in mode.
+const goodChain = (): Link[] => [
+  { path: "/usr/bin/setpriv", uid: 0, mode: FILE | 0o755 },
+  { path: "/usr/bin", uid: 0, mode: DIR | 0o755 },
+  { path: "/usr", uid: 0, mode: DIR | 0o755 },
+  { path: "/", uid: 0, mode: DIR | 0o555 },
+];
+
+describe("6c.N05 judgeSetprivChain", () => {
+  const writable = (path: string, kind: string, owner: number, mode: string) => ({
+    code: "setpriv-writable",
+    values: { path, kind, owner, mode },
+  });
+  test("root's 0755 chain, and / at 0555, pass", () => {
+    assert.equal(judgeChain(goodChain()), undefined);
+    const closed = goodChain().map((l) => ({ ...l, mode: (l.mode & ~0o7777) | 0o555 }));
+    closed[0] = { path: "/usr/bin/setpriv", uid: 0, mode: FILE | 0o555 };
+    assert.equal(judgeChain(closed), undefined);
+  });
+  // Negative: a slot is no group and no capability, so only an owner that is not root, a write bit or a link can let one in.
+  test("each link owned by 1000, 2001 or 65534 refuses, naming that link, its kind, owner and mode", () => {
+    for (const owner of [1000, 2001, 65534]) {
+      for (let at = 0; at < 4; at++) {
+        const chain = goodChain();
+        const l = chain[at] as Link;
+        chain[at] = { ...l, uid: owner };
+        assert.deepStrictEqual(
+          plain(judgeChain(chain)),
+          writable(l.path, at === 0 ? "file" : "directory", owner, (l.mode & 0o7777).toString(8)),
+          String(owner) + " at " + l.path,
+        );
+      }
+    }
+  });
+  test("the host's own uid is no more root than a slot's: a chain of 1000 refuses at its first link", () => {
+    const chain = goodChain().map((l) => ({ ...l, uid: 1000 }));
+    assert.deepStrictEqual(
+      plain(judgeChain(chain)),
+      writable("/usr/bin/setpriv", "file", 1000, "755"),
+    );
+  });
+  test("a group or other write bit refuses: 0775, 0757, 1777 and 0722 on a directory, 0775 on the file", () => {
+    for (const mode of [0o775, 0o757, 0o1777, 0o722, 0o702]) {
+      const chain = goodChain();
+      chain[1] = { path: "/usr/bin", uid: 0, mode: DIR | mode };
+      assert.deepStrictEqual(
+        plain(judgeChain(chain)),
+        writable("/usr/bin", "directory", 0, mode.toString(8)),
+        mode.toString(8),
+      );
+    }
+    const file = goodChain();
+    file[0] = { path: "/usr/bin/setpriv", uid: 0, mode: FILE | 0o775 };
+    assert.deepStrictEqual(plain(judgeChain(file)), writable("/usr/bin/setpriv", "file", 0, "775"));
+  });
+  test("a setgid or setuid bit and a read-only group or other bit pass: 2755, 4755, 0750, 0705", () => {
+    for (const mode of [0o2755, 0o4755, 0o750, 0o705]) {
+      const chain = goodChain();
+      chain[1] = { path: "/usr/bin", uid: 0, mode: DIR | mode };
+      assert.equal(judgeChain(chain), undefined, mode.toString(8));
+    }
+  });
+  test("a symbolic link refuses by its type bits, whoever owns it and wherever it points", () => {
+    for (let at = 0; at < 4; at++) {
+      const chain = goodChain();
+      const l = chain[at] as Link;
+      chain[at] = { ...l, mode: SYMLINK | 0o777 };
+      assert.deepStrictEqual(
+        plain(judgeChain(chain)),
+        writable(l.path, "link", 0, "777"),
+        "a link at " + l.path,
+      );
+    }
+    // The link is judged as a link, not as a root-owned 0777 file: a 0755 link refuses too.
+    const quiet = goodChain();
+    quiet[2] = { path: "/usr", uid: 0, mode: SYMLINK | 0o755 };
+    assert.deepStrictEqual(plain(judgeChain(quiet)), writable("/usr", "link", 0, "755"));
+  });
+  test("the link nearest the file is the one named", () => {
+    const chain = goodChain();
+    chain[1] = { path: "/usr/bin", uid: 1000, mode: DIR | 0o755 };
+    chain[2] = { path: "/usr", uid: 2001, mode: DIR | 0o777 };
+    assert.deepStrictEqual(
+      plain(judgeChain(chain)),
+      writable("/usr/bin", "directory", 1000, "755"),
+    );
+  });
+  // Negative: a chain that has not been checked up to / leaves a directory unjudged, so it throws and never passes.
+  test("a gap, a wrong start, a chain that does not end at / and an empty chain throw", () => {
+    const gap = goodChain();
+    gap.splice(1, 1);
+    assert.throws(() => judgeChain(gap), restactError, "a gap");
+    const sibling = goodChain();
+    sibling[2] = { path: "/opt", uid: 0, mode: DIR | 0o755 };
+    assert.throws(() => judgeChain(sibling), restactError, "a sibling for a parent");
+    const relative = goodChain();
+    relative[0] = { path: "usr/bin/setpriv", uid: 0, mode: FILE | 0o755 };
+    assert.throws(() => judgeChain(relative), restactError, "a relative start");
+    assert.throws(() => judgeChain(goodChain().slice(0, 3)), restactError, "no /");
+    assert.throws(() => judgeChain([]), restactError, "empty");
+  });
+  test("a fault found before the chain ends short is still the refusal", () => {
+    assert.deepStrictEqual(
+      plain(judgeChain([{ path: "/usr/bin/setpriv", uid: 1000, mode: FILE | 0o755 }])),
+      writable("/usr/bin/setpriv", "file", 1000, "755"),
     );
   });
 });

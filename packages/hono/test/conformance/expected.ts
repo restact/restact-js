@@ -106,3 +106,19 @@ export const ACCESSOR_REQUIRED_FEATURES: string[] = [
   "bare-path-accessor-dispatch",
   "set-list-accessors",
 ];
+
+// The composition leg (#614): the cells of each pass that compose, run under Deno and Bun over the child-process pool.
+// Each runs with the Node run's expectation, read from that pass's pinned table, so a cell that comes out differently
+// on those runtimes is a problem. A bump of RESTACT_CONFORMANCE_TAG re-checks the prefixes.
+export const COMPOSITION_ONLY = {
+  core: [
+    "OPT/COMP-",
+    "OPT/JS-COMPOSE-DENY",
+    "OPT/WSCOPE-COMPOSED",
+    "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED",
+    "AUTHZ/JS-COMPOSE-CALLER",
+    "COMPOSE/",
+  ],
+  httpVerbs: ["OPT/HTTPV-COMPOSE"],
+  accessors: ["OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED"],
+} as const;

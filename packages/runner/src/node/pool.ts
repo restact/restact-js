@@ -84,7 +84,7 @@ export type Pool = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
-  readonly composes: boolean; // false over child processes: composition is advertised on the Node pool only (ADR 0010 section 7)
+  readonly composes: true; // on worker threads and on child processes alike (ADR 0010 section 7)
   readonly preempts: true; // the deadline ends a running invocation: terminate() on Node, SIGKILL of a child process on Deno and Bun
   readonly wasmVerbs: PoolWasmVerbs;
   close(): Promise<void>;
@@ -508,7 +508,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     heapCap: true,
     asyncImports: true,
     preempts: true,
-    composes: !children,
+    composes: true,
     get executors() {
       return sched.executors;
     },

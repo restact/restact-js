@@ -34,10 +34,18 @@ export const ok = <T>(v: T) => ({ k: "ok", v }) as const;
 // ---- a healthy host (root by default), as the static readings and the uid statics see it ------------------------------------------
 
 export const HOST_PID = 4242;
-// The host as a uid of its own (all four ids of uid and gid) holding the four capabilities in its effective set, as an
-// operator's setpriv or a service's AmbientCapabilities= start leaves it: a twin of the root host above.
+// The host as a uid of its own (all four ids of uid and gid) holding the four capabilities in every set, ambient
+// included, as an operator's setpriv or a service's AmbientCapabilities= start leaves it: setpriv inherits only the
+// ambient set of a host that is not uid 0.
 export const nonRootHost = (id: number, pid = HOST_PID): Status =>
-  status(pid, { uid: [id, id, id, id], gid: [id, id, id, id] });
+  status(pid, {
+    uid: [id, id, id, id],
+    gid: [id, id, id, id],
+    capInh: 0x1e0n,
+    capPrm: 0x1e0n,
+    capEff: 0x1e0n,
+    capAmb: 0x1e0n,
+  });
 const status = (pid: number, o: Partial<Status> = {}): Status => ({
   pid,
   ppid: 1,

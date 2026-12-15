@@ -33,8 +33,9 @@
 //  - Besides the equality with the computed set, each test asserts the ids the note names, and the ones it excludes.
 //  - 6c.L06 needs the slot to reach a copy on the tmpfs at TMPDIR. That mount is 0700 in section 5's line, so the test sets
 //    the mount's root to 0711 for its duration and restores the mode in the finally. It accepts a tmpfs mount root, or a 0700
-//    directory on a tmpfs that is root's or the host's own, and fails on any other directory. The copy is at most 4 package files and the reporter; it fails with a
-//    message if the files exceed 12 MiB or the tmpfs has less than that free.
+//    directory on a tmpfs that is root's or the host's own, and fails on any other directory. The copy is at most 4
+//    package files and the reporter; it fails with a message if the files exceed 12 MiB or the tmpfs has less than that
+//    free.
 //  - 6c.L07 creates /run/secrets/restact-test (and /run/secrets if missing) and removes what it made. Under --read-only
 //    podman mounts a tmpfs on /run. If the directory cannot be made, the test FAILS with the mount it needs, never skips.
 //  - The shell compares its pid namespace with the host's, so the reporter runs in the host's namespace as in 6c.C06.
@@ -841,8 +842,12 @@ test(
         "the host's CapPrm is not 0, the premise of the environ reasoning above: " +
           String(hostCap),
       );
-      // The effective uid is what the kernel compares for a signal, and what the host's capabilities belong to.
-      const hostIsRoot = process.geteuid?.() === 0;
+      // The kernel lets a sender signal a target whose real or saved uid equals the sender's real or effective uid; the
+      // slot is uid 0 throughout, so the host is reachable where its real or saved uid (fields 0 and 2 of Uid) is 0.
+      const hostUids = /^Uid:\s*(\d+)\s+(\d+)\s+(\d+)/m.exec(
+        readFileSync("/proc/self/status", "utf8"),
+      );
+      const hostIsRoot = hostUids?.[1] === "0" || hostUids?.[3] === "0";
       const o = await reachRun(t, r, {
         slot: 0,
         track: seen,
@@ -899,7 +904,8 @@ test(
     const tmp = realpathSync(tmpdir());
     const tmpRow = mounts().find((m) => m.point === tmp);
     // Section 5's container mounts a tmpfs here. CI's job makes the directory with install -d (root, 0700) on a tmpfs
-    // filesystem; a host that is not root has its own 0700 directory there. Either way the test changes the mode of a directory it knows is its own scratch.
+    // filesystem; a host that is not root has its own 0700 directory there. Either way the test changes the mode of a
+    // directory it knows is its own scratch.
     const TMPFS_MAGIC = 0x01021994;
     const tmpSt = statSync(tmp);
     const installed =

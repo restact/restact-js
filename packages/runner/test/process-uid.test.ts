@@ -170,78 +170,157 @@ describe("6c.A01 the argv is section 7's, with no --", () => {
 
 describe("6c.A03 judgeUidHost", () => {
   const caps = "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP";
+  const ZERO = "0000000000000000";
+  const FOUR = 0x1e0n;
   test("uid 1000 without capabilities names the uid and all four, and never a uid", () => {
     assert.deepStrictEqual(
       plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0n }))),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: caps, capEff: "0000000000000000" },
+        values: { uid: 1000, missing: caps, capEff: ZERO, capAmb: ZERO },
       },
     );
   });
-  // The preset allows a host that is not uid 0 when it holds the four in its effective set (ambient capabilities).
-  test("uid 1000 with the four capabilities passes", () => {
+  // A process that is not uid 0 passes only its ambient set to setpriv (capabilities(7)), so both sets must hold the four.
+  test("uid 1000 with the four in its effective and ambient sets passes", () => {
     assert.equal(
-      judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1e0n })),
+      judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: FOUR, capAmb: FOUR })),
       undefined,
     );
   });
-  test("uid 1000 with one capability missing names that capability alone", () => {
+  // Negative: the effective set alone does not reach setpriv from a non-root host, so it must be refused.
+  test("uid 1000 with the four effective and an empty ambient set names all four", () => {
     assert.deepStrictEqual(
-      plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1a0n }))),
+      plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: FOUR, capAmb: 0n }))),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: "CAP_SETGID", capEff: "00000000000001a0" },
+        values: { uid: 1000, missing: caps, capEff: "00000000000001e0", capAmb: ZERO },
       },
     );
   });
-  // Negative: capabilities held only in the permitted, inheritable or ambient set are not in effect; only CapEff counts.
-  test("the four in every set but the effective one refuse", () => {
+  test("uid 1000 with the four effective and three ambient names the one ambient lacks", () => {
+    assert.deepStrictEqual(
+      plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: FOUR, capAmb: 0x1a0n }))),
+      {
+        code: "uid-capabilities",
+        values: {
+          uid: 1000,
+          missing: "CAP_SETGID",
+          capEff: "00000000000001e0",
+          capAmb: "00000000000001a0",
+        },
+      },
+    );
+  });
+  test("uid 1000 with one capability missing from both sets names it once", () => {
+    assert.deepStrictEqual(
+      plain(
+        judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1a0n, capAmb: 0x1a0n })),
+      ),
+      {
+        code: "uid-capabilities",
+        values: {
+          uid: 1000,
+          missing: "CAP_SETGID",
+          capEff: "00000000000001a0",
+          capAmb: "00000000000001a0",
+        },
+      },
+    );
+  });
+  test("a capability missing from the effective set and another from the ambient one are both named, in order", () => {
+    assert.deepStrictEqual(
+      plain(
+        judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1c0n, capAmb: 0x160n })),
+      ),
+      {
+        code: "uid-capabilities",
+        values: {
+          uid: 1000,
+          missing: "CAP_KILL,CAP_SETUID",
+          capEff: "00000000000001c0",
+          capAmb: "0000000000000160",
+        },
+      },
+    );
+  });
+  // Negative: the four in the permitted and inheritable sets are not in effect or ambient; both of those count.
+  test("the four in every set but the effective and ambient ones refuse", () => {
     assert.deepStrictEqual(
       plain(
         judgeUidHost(
           status({
             uid: [1000, 1000, 1000, 1000],
             capEff: 0n,
-            capPrm: 0x1e0n,
-            capInh: 0x1e0n,
-            capAmb: 0x1e0n,
+            capPrm: FOUR,
+            capInh: FOUR,
+            capAmb: 0n,
           }),
         ),
       ),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: caps, capEff: "0000000000000000" },
+        values: { uid: 1000, missing: caps, capEff: ZERO, capAmb: ZERO },
       },
     );
   });
-  // The effective uid is what the refusal names; the capabilities alone decide it, whatever the uid.
-  test("the effective uid is named, and no uid changes the verdict", () => {
-    assert.equal(judgeUidHost(status({ uid: [1000, 0, 0, 0], capEff: 0x1e0n })), undefined);
-    assert.equal(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: 0x1e0n })), undefined);
+  // Negative: an ambient set without the effective set is no host either.
+  test("the four ambient and none effective refuse for all four", () => {
     assert.deepStrictEqual(
-      plain(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: 0xe0n }))),
+      plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0n, capAmb: FOUR }))),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: "CAP_SETPCAP", capEff: "00000000000000e0" },
+        values: { uid: 1000, missing: caps, capEff: ZERO, capAmb: "00000000000001e0" },
       },
     );
   });
-  test("uid 0 without CAP_SETPCAP names it", () => {
+  // The effective uid (the second field) is what decides whether the ambient set is required; the other three do not.
+  test("the effective uid decides: real and saved uid 0 do not excuse the ambient set, and uid 0 effective does", () => {
+    assert.equal(judgeUidHost(status({ uid: [1000, 0, 0, 0], capEff: FOUR })), undefined);
+    assert.equal(
+      judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: FOUR, capAmb: FOUR })),
+      undefined,
+    );
+    assert.deepStrictEqual(
+      plain(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: FOUR, capAmb: 0n }))),
+      {
+        code: "uid-capabilities",
+        values: { uid: 1000, missing: caps, capEff: "00000000000001e0", capAmb: ZERO },
+      },
+    );
+    assert.deepStrictEqual(
+      plain(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: 0xe0n, capAmb: 0xe0n }))),
+      {
+        code: "uid-capabilities",
+        values: {
+          uid: 1000,
+          missing: "CAP_SETPCAP",
+          capEff: "00000000000000e0",
+          capAmb: "00000000000000e0",
+        },
+      },
+    );
+  });
+  // A uid 0 host is judged on its effective set alone: its ambient set is empty and setpriv inherits what root holds.
+  test("uid 0 without CAP_SETPCAP names it, with the ambient set read as it is", () => {
     assert.deepStrictEqual(plain(judgeUidHost(status({ uid: [0, 0, 0, 0], capEff: 0xe0n }))), {
       code: "uid-capabilities",
-      values: { uid: 0, missing: "CAP_SETPCAP", capEff: "00000000000000e0" },
+      values: { uid: 0, missing: "CAP_SETPCAP", capEff: "00000000000000e0", capAmb: ZERO },
     });
   });
   test("uid 0 without CAP_KILL names it alone", () => {
     assert.deepStrictEqual(plain(judgeUidHost(status({ uid: [0, 0, 0, 0], capEff: 0x1c0n }))), {
       code: "uid-capabilities",
-      values: { uid: 0, missing: "CAP_KILL", capEff: "00000000000001c0" },
+      values: { uid: 0, missing: "CAP_KILL", capEff: "00000000000001c0", capAmb: ZERO },
     });
   });
-  test("uid 0 with exactly the four, with Docker's default set, and with all, passes", () => {
-    for (const capEff of [0x1e0n, 0xa80425fbn, 0x1ffffffffffn]) {
-      assert.equal(judgeUidHost(status({ uid: [0, 0, 0, 0], capEff })), undefined, String(capEff));
+  test("uid 0 with exactly the four, with Docker's default set, and with all, passes with an empty ambient set", () => {
+    for (const capEff of [FOUR, 0xa80425fbn, 0x1ffffffffffn]) {
+      assert.equal(
+        judgeUidHost(status({ uid: [0, 0, 0, 0], capEff, capAmb: 0n })),
+        undefined,
+        String(capEff),
+      );
     }
   });
 });

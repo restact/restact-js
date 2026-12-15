@@ -1638,7 +1638,7 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
       "want",
     ]);
   });
-  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs as root and
+  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs with the host's four capabilities and
   // the id check runs in skip mode, so the text must say the launcher is what clears the cause.
   for (const code of IDS_CODES) {
     test(code + " offers the launcher opt-out and no other", () => {
@@ -1659,7 +1659,7 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
     const lines = textOf("setpriv-writable").split("\n");
     assert.equal(
       lines[1],
-      'Cause: the path "/usr/bin" is owned by uid 0 and has mode "775", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv as root for every slot start and for the helper.',
+      'Cause: the path "/usr/bin" is owned by uid 0 and has mode "775", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper.',
     );
     assert.equal(
       lines[2],

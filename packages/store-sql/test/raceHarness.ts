@@ -1,7 +1,17 @@
 // The two-thread driver for sqliteRace.test.ts: a worker, its message inbox, and a failure signal.
+import { DatabaseSync } from "node:sqlite";
 import { MessageChannel, Worker } from "node:worker_threads";
 
 export const N = 200;
+
+// The race connection: a lock wait is the race working, and a commit can stall for seconds under writeback (#465); a
+// per-commit fsync would make an atomicity race hostage to the disk, so durability is off.
+export function openRaceDb(file: string): DatabaseSync {
+  const db = new DatabaseSync(file, { timeout: 30_000 });
+  db.exec("PRAGMA journal_mode=WAL");
+  db.exec("PRAGMA synchronous=NORMAL");
+  return db;
+}
 
 export type Msg = { ready?: true; created?: (string | false)[]; replaced?: (string | false)[] };
 
@@ -45,8 +55,8 @@ export function racer(
       }
     }
   });
-  // Settles a wait on a live but blocked worker so the finally can terminate it (node:test's timeout never runs that
-  // finally); the flags show whether a racer is parked at a start flag or at the barrier.
+  // Fails a wait on a live but stalled worker so the finally can terminate it; the deadline restarts whenever the
+  // barrier generation advances, so a slow disk that still progresses passes. The flags show where a racer is parked.
   const next = (k: keyof Msg, deadlineMs = 30_000): Promise<Msg> =>
     new Promise<Msg>((res, rej) => {
       const m = seen.get(k);
@@ -55,23 +65,37 @@ export function racer(
       const w = {
         k,
         res: (v: Msg) => {
-          clearTimeout(timer);
+          clearInterval(timer);
           res(v);
         },
         rej: (e: Error) => {
-          clearTimeout(timer);
+          clearInterval(timer);
           rej(e);
         },
       };
-      const timer = setTimeout(() => {
-        pending.delete(w);
-        const f = Array.from(flags, (_, i) => Atomics.load(flags, i));
-        const e = new Error(
-          `worker ${id}: no "${k}" after ${deadlineMs} ms; flags start=[${f[0]},${f[1]}] barrier arrivals=${f[2]} generation=${f[3]}`,
-        );
-        console.error(e.message); // survives a terminate() that hangs on a thread stuck in native code
-        rej(e);
-      }, deadlineMs);
+      let lastGen = Atomics.load(flags, 3);
+      let lastMove = performance.now();
+      const timer = setInterval(
+        () => {
+          const gen = Atomics.load(flags, 3);
+          if (gen !== lastGen) {
+            lastGen = gen;
+            lastMove = performance.now();
+            return;
+          }
+          const stalled = performance.now() - lastMove;
+          if (stalled < deadlineMs) return;
+          clearInterval(timer);
+          pending.delete(w);
+          const f = Array.from(flags, (_, i) => Atomics.load(flags, i));
+          const e = new Error(
+            `worker ${id}: no "${String(k)}", stalled for ${Math.round(stalled)} ms (no progress); flags start=[${f[0]},${f[1]}] barrier arrivals=${f[2]} generation=${f[3]}`,
+          );
+          console.error(e.message); // survives a terminate() that hangs on a thread stuck in native code
+          rej(e);
+        },
+        Math.min(1000, Math.max(10, deadlineMs / 4)),
+      );
       pending.add(w);
     });
   return { next, port: ch.port1, done: () => worker.terminate() };

@@ -1,5 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
+[Decision records](README.md) · [HTTP verbs](../../packages/core/README.md#http-verbs)
+
 Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12), N11 and N12 (Nathan,
 2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 and T2 (PR #77), T3 and T4 (PR
 #78), T5 (PR #144) and T6 (this record's close and the READMEs; its PR also closes #140, #146 and #147). Accepted first

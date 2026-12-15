@@ -1,5 +1,7 @@
 # 0005. Stores
 
+[Decision records](README.md) · [Store interfaces](../../packages/core/README.md#stores)
+
 Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-verbs.md).
 
 Amended by ADR 0018 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned

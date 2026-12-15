@@ -1,5 +1,7 @@
 # 0020. Tarball smoke
 
+[Decision records](README.md) · [Packaging checks](../../CONTRIBUTING.md#additional-checks)
+
 Status: Accepted, 2026-11-23, for #238. Approved by Nathan, 2026-11-23.
 
 ## Context

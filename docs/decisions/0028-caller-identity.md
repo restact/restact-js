@@ -1,5 +1,7 @@
 # 0028. Caller identity and setSubject
 
+[Decision records](README.md) · [Caller identity](../../packages/core/README.md#caller-identity)
+
 Status: Accepted by Nathan, 2026-11-29, for #100 and #338. It encodes Nathan's rulings D1 to D4 of 2026-11-29 (comments on #100
 and #338). It depends on #162 (a well-formed `sub`, ADR 0005 and ADR 0006 amendments).
 

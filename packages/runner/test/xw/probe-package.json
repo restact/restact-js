@@ -1,0 +1,9 @@
+{
+  "name": "restact-xw-scratch",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ws": "8.23.2",
+    "restact-ext-plugin": "file:./plugin"
+  }
+}

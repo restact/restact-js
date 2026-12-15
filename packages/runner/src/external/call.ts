@@ -10,7 +10,7 @@ import { encodeResult } from "../process/frames.ts";
 import type { Outcome } from "../runner.ts";
 import { escapeAndCut, type LogEntry } from "../stubs.ts";
 import type { Tree } from "../workerd/slots.ts";
-import { type CallClock, type Upgrade, wireSocket } from "./carrier.ts";
+import { type CallClock, upgrade as openUpgrade, type Upgrade, wireSocket } from "./carrier.ts";
 import { createStreamReader } from "./stream.ts";
 import {
   BACKING_OFF,
@@ -71,8 +71,6 @@ export type HelloRead =
   | { k: "deadline" };
 
 type HandshakeOptions = { deadlineAt: number; signal?: AbortSignal; clock: CallClock };
-
-import { upgrade as openUpgrade } from "./carrier.ts";
 
 // Runs synchronously in the turn the hello frame arrives, so a close queued right behind the hello cannot stop the job
 // from leaving.
@@ -154,6 +152,9 @@ function openHello(
           const fr = selectFromServer(r.frame);
           if (decided) {
             push({ k: "frame", frame: fr });
+            // Nothing after the call's last frame is read, decoded or queued.
+            if (fr.k === "refused" || (fr.k === "message" && fr.m.t === "done")) dead = true;
+            if (dead) return;
             continue;
           }
           if (fr.k === "hello") {
@@ -298,14 +299,20 @@ const helloValue = (h: ExecutorHello, name: string): string => {
 };
 
 export async function runCall(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> {
+  const ref: { cleanup?: () => void } = {};
   try {
-    return await run(spec, ctx);
+    return await run(spec, ctx, ref);
   } catch {
+    ref.cleanup?.();
     return hostFailed();
   }
 }
 
-async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> {
+async function run(
+  spec: CallSpec,
+  ctx: CallContext,
+  ref: { cleanup?: () => void },
+): Promise<Outcome<unknown>> {
   const { clock, backoff } = ctx;
   const admitted = backoff.admit();
   if (admitted.k === "blocked") return unavailable(BACKING_OFF, admitted.retryAfterMs);
@@ -355,6 +362,7 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
     spec.signal?.removeEventListener("abort", expire);
     conn?.close();
   };
+  ref.cleanup = cleanup;
   arm();
   spec.signal?.addEventListener("abort", expire, { once: true });
   if (spec.signal?.aborted) expire();
@@ -364,7 +372,8 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
   let notSent = false;
   const hook: HelloHook = (hello, c) => {
     conn = c;
-    if (ctl.signal.aborted || deadlineAt - clock.now() <= 0) {
+    const now = clock.now();
+    if (ctl.signal.aborted || deadlineAt - now <= 0) {
       noTime = true;
       return;
     }
@@ -387,7 +396,7 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
       onSettle: cleanup,
     });
     host = h;
-    const sent = sendJob(spec, deadlineAt, clock.now(), c);
+    const sent = sendJob(spec, deadlineAt, now, c);
     if (sent === "over") h.settle(hostFailed());
     else if (sent === "failed") {
       notSent = true;
@@ -415,9 +424,9 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
     case "connect-failed": {
       const retry = backoff.failed(token);
       const parts: string[] = [];
-      if (read.status !== undefined) parts.push("status=" + String(read.status));
-      if (read.message) parts.push("message=" + read.message);
-      if (read.reference) parts.push("reference=" + read.reference);
+      if (read.status !== undefined) parts.push(`status=${String(read.status)}`);
+      if (read.message) parts.push(`message=${read.message}`);
+      if (read.reference) parts.push(`reference=${read.reference}`);
       event(
         "start-failed",
         read.classification,
@@ -433,8 +442,8 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
     case "wire":
       backoff.connected(token);
       event("start-failed", "server-changed", {
-        fix: "differing fields: wire; " + SERVER_CHANGED_FIX,
-        untrustedHead: shown("wire=" + String(read.wire)),
+        fix: `differing fields: wire; ${SERVER_CHANGED_FIX}`,
+        untrustedHead: shown(`wire=${String(read.wire)}`),
       });
       return early(unavailable(SERVER_CHANGED));
     case "hello":
@@ -443,8 +452,8 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
   backoff.connected(token);
   if (changed) {
     event("start-failed", "server-changed", {
-      fix: "differing fields: " + changed.join(", ") + "; " + SERVER_CHANGED_FIX,
-      untrustedHead: shown(changed.map((n) => n + "=" + helloValue(read.hello, n)).join(" ")),
+      fix: `differing fields: ${changed.join(", ")}; ${SERVER_CHANGED_FIX}`,
+      untrustedHead: shown(changed.map((n) => `${n}=${helloValue(read.hello, n)}`).join(" ")),
     });
     return early(unavailable(SERVER_CHANGED));
   }
@@ -457,7 +466,7 @@ async function run(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> 
     event("start-failed", "hello");
     return unavailable(CONNECT_FAILED, backoff.failed(token));
   }
-  void pump(h, c, deadlineAt, clock, event, ctx);
+  void pump(h, c, deadlineAt, clock, event);
   return h.outcome;
 }
 
@@ -503,7 +512,7 @@ type Emit = (
 function refusedOutcome(reason: RefusedReason, event: Emit): Outcome<unknown> {
   event(
     "start-failed",
-    "refused-" + reason,
+    `refused-${reason}`,
     reason === "operator"
       ? { fix: OPERATOR_FIX }
       : reason === "bad-job"
@@ -521,7 +530,6 @@ async function pump(
   deadlineAt: number,
   clock: CallClock,
   event: Emit,
-  _ctx: CallContext,
 ): Promise<void> {
   try {
     while (!host.settled) {

@@ -70,6 +70,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseStat, parseStatus, type Status } from "../src/process/procfs.ts";
 import { HELPER_CAPS, helperArgv, judgeIdState, MAX_RANGE_SLOTS } from "../src/process/uid.ts";
+import { END_WAIT_MS } from "../src/process/proof.ts";
 import { show, sleep } from "./process-proof-helpers.ts";
 import {
   holdersOfRange,
@@ -1289,7 +1290,7 @@ test("6c.P03 B2: an end with no exit is a close-step refusal after the bound and
   assert.deepEqual(f.signals(), ["signal:SIGKILL"], "one signal");
 });
 
-// #674: the close's own bound (replyMs + 10 ms a slot) is the one limit on end of file to exit; there is no separate 1 s.
+// #674: the close's own bound (replyMs + 10 ms a slot) is the one limit on end of file to exit.
 test("6c.P03 B2 #674: a helper that exits 1.3 s after end of file, inside a 2.03 s bound, closes ok with no signal", async () => {
   const { startHelper } = await uidMod();
   // Bound 2000 + 3 * 10 = 2030 ms; the exit at 1300 ms is past 1 s and 730 ms inside the bound.
@@ -1519,6 +1520,7 @@ test("6c.P03 B2: a failed write of hello ends the program with exit 2 and no kil
 async function withHelper(
   slots: number,
   body: (h: Helper, base: number, mine: Slot[]) => Promise<void>,
+  replyMs?: number,
 ): Promise<void> {
   const base = needUid();
   const mine: Slot[] = [];
@@ -1531,6 +1533,7 @@ async function withHelper(
       root: PKG,
       range: { uidBase: base, slots },
       id: "6c3-" + process.pid + "-" + Date.now(),
+      ...(replyMs === undefined ? {} : { replyMs }),
     });
     assert.ok(!isRefusal(r), "the helper starts: " + show(r));
     helper = r;
@@ -1643,29 +1646,34 @@ test("6c.P07 K2: strays in slots 0 and 1, then kill(0) leaves slot 1's", K2, asy
 });
 
 test(
-  "6c.P08 K2: end of file with strays in both slots leaves neither, and the helper exits 0 within 1 s",
+  "6c.P08 K2: end of file with strays in both slots leaves neither, and the helper exits 0 within the close's bound",
   K2,
   async (t) => {
-    await withHelper(2, async (h, base, mine) => {
-      await spawnSlot(base, STRAY, mine);
-      await spawnSlot(base + 1, STRAY, mine);
-      await until(live(base, 1), 3000, "slot 0's stray in /proc");
-      await until(live(base + 1, 1), 3000, "slot 1's stray in /proc");
-      const t0 = Date.now();
-      const closed = h.close();
-      assert.equal(await settled(closed, 1000), true, "close settles within 1 s");
-      assert.deepEqual(await closed, { ok: true }, "the sweep and the exit were clean");
-      // The margin under the close's own bound, shown in the uid job's TAP output (#674).
-      t.diagnostic(`helper close ms: ${String(Date.now() - t0)}`);
-      const exit = await Promise.race([h.exited, sleep(1000).then(() => undefined)]);
-      assert.deepEqual(
-        exit,
-        { code: 0, signal: null },
-        "the helper exits 0 within 1 s of end of file",
-      );
-      assert.ok(Date.now() - t0 < 1500);
-      await until(noneOf(base, 2), 1000, "neither slot has a process, zombies included");
-    });
+    const { CLOSE_SLOT_MS } = await uidMod();
+    // The close's own bound with the reply wait set to END_WAIT_MS; the outer checks add a fixed margin to it.
+    const bound = END_WAIT_MS + 2 * CLOSE_SLOT_MS;
+    await withHelper(
+      2,
+      async (h, base, mine) => {
+        await spawnSlot(base, STRAY, mine);
+        await spawnSlot(base + 1, STRAY, mine);
+        await until(live(base, 1), 3000, "slot 0's stray in /proc");
+        await until(live(base + 1, 1), 3000, "slot 1's stray in /proc");
+        const t0 = Date.now();
+        const closed = h.close();
+        const result = await closed;
+        const took = Date.now() - t0;
+        // Shown first, so a slow close still prints its time in the uid job's TAP output (#674).
+        t.diagnostic(`helper close ms: ${String(took)}`);
+        assert.deepEqual(result, { ok: true }, "the sweep and the exit were clean");
+        assert.ok(took <= bound, "the close came within its bound of " + bound + " ms: " + took);
+        const exit = await Promise.race([h.exited, sleep(bound).then(() => undefined)]);
+        assert.deepEqual(exit, { code: 0, signal: null }, "the helper exits 0 within the close's bound");
+        assert.ok(Date.now() - t0 < bound + 500);
+        await until(noneOf(base, 2), 1000, "neither slot has a process, zombies included");
+      },
+      END_WAIT_MS,
+    );
   },
 );
 

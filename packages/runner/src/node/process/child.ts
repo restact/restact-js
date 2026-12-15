@@ -16,7 +16,7 @@ import {
   type Report,
 } from "../../process/frames.ts";
 import { parseChildArgs } from "../../process/shell.ts";
-import { integrityDigestOf } from "../../workerd/digest.ts";
+import { integrityDigestSync } from "./integrity.ts";
 
 function fail(code: number, line: string): never {
   try {
@@ -172,7 +172,7 @@ async function main(): Promise<void> {
   // A malformed gen/ makes the serializer throw; that is the same refusal.
   let current: string | undefined;
   try {
-    current = await integrityDigestOf(gen);
+    current = integrityDigestSync(gen);
   } catch {
     current = undefined;
   }

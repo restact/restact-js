@@ -538,6 +538,7 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
   assert.deepEqual(closure([child]), [
     "gen/integrity.js",
     "src/node/process/child.ts",
+    "src/node/process/integrity.ts",
     "src/process/channel.ts",
     "src/process/frames.ts",
     "src/process/reader.ts",

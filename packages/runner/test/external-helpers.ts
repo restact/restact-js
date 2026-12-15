@@ -190,6 +190,9 @@ export type ServerScript = {
   pool?: ScriptPool;
 };
 
+// What a pool call that waits for its signal rejects with; the scripted server treats only this as expected.
+export class PoolAborted extends Error {}
+
 const macro = () => new Promise<void>((r) => setImmediate(r));
 const BYTES_OK = new Uint8Array([1, 2, 3]);
 
@@ -217,7 +220,11 @@ export function scriptedServer(script: ServerScript, clock: FakeClock) {
     const frameOf = (f: RawFrame): void => {
       if (!gotJob) {
         const j = selectFromFront(f, { k: "job" });
-        if (j.k !== "job") return; // a bad job is the front's mistake; the test sees no job
+        if (j.k !== "job") {
+          // A job the server cannot accept is answered as the real server does; the test sees no job.
+          if (j.k === "bad-job") void conn.sendRefused("bad-job");
+          return;
+        }
         gotJob = true;
         jobs.push(j.job);
         reader.setPhase("server-result");
@@ -338,8 +345,8 @@ export function scriptedServer(script: ServerScript, clock: FakeClock) {
         await conn.close();
       } catch (e) {
         // The pool call is aborted when the front closes; that rejection is the expected end of a silent verb. Anything
-        // else is a script defect and still surfaces as an unhandled rejection.
-        if (!ctl.signal.aborted) throw e;
+        // else, including an error after the server's own close, still surfaces as an unhandled rejection.
+        if (!(e instanceof PoolAborted)) throw e;
       } finally {
         answeredResolve();
       }

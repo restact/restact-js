@@ -13,6 +13,7 @@ import { build, encodeDone, encodeLog } from "../src/process/frames.ts";
 import {
   HELLO,
   okBytes,
+  PoolAborted,
   type ServerConn,
   type ServerScript,
   scriptedServer,
@@ -103,9 +104,13 @@ function fakeBackoff(block?: number) {
 
 const invokeOp = () => ({ k: "invoke", source: "src-1", input: new Uint8Array([9, 8]) });
 
-async function start(script: ServerScript, over: Partial<Spec> = {}, o: { block?: number } = {}) {
+async function start(
+  script: ServerScript,
+  over: Partial<Spec> = {},
+  o: { block?: number; clock?: FakeClock } = {},
+) {
   const mod = await loadCall();
-  const clock = new FakeClock();
+  const clock = o.clock ?? new FakeClock();
   const server = scriptedServer(script, clock);
   live.push(server);
   const events: PendingEvent[] = [];
@@ -116,7 +121,11 @@ async function start(script: ServerScript, over: Partial<Spec> = {}, o: { block?
   );
   return { mod, clock, server, events, backoff, p };
 }
-const run = async (script: ServerScript, over: Partial<Spec> = {}, o: { block?: number } = {}) => {
+const run = async (
+  script: ServerScript,
+  over: Partial<Spec> = {},
+  o: { block?: number; clock?: FakeClock } = {},
+) => {
   const r = await start(script, over, o);
   return { ...r, out: await r.p };
 };
@@ -152,7 +161,7 @@ const gate = () => {
 // A pool call that waits for the front to close, as a verb that never finishes does.
 const silent = (o: { signal: AbortSignal }) =>
   new Promise<never>((_, reject) =>
-    o.signal.addEventListener("abort", () => reject(new Error("aborted"))),
+    o.signal.addEventListener("abort", () => reject(new PoolAborted("aborted"))),
   );
 const okDone = (c: ServerConn) => c.sendDone({ ok: true, value: OK_BYTES }, "bytes");
 
@@ -267,8 +276,9 @@ test("X2c.10 a hello of wire 2 is the same refusal and the fix names wire", asyn
   assertUnavailable(out, T.SERVER_CHANGED);
   const e = only(events);
   assert.equal(e.classification, "server-changed");
-  assert.ok(e.fix?.startsWith("differing fields: ") && e.fix.includes("wire"), String(e.fix));
-  assert.ok(e.fix?.endsWith(T.SERVER_CHANGED_FIX));
+  assert.equal(e.kind, "start-failed");
+  assert.equal(e.fix, "differing fields: wire; " + T.SERVER_CHANGED_FIX);
+  assert.ok(e.untrustedHead?.includes("wire=2"), String(e.untrustedHead));
   assert.equal(server.jobs.length, 0);
   assert.deepEqual(backoff.calls, ["admit", "connected:7"]);
 });
@@ -1036,4 +1046,187 @@ test("X2c.47 openAndReadHello leaves no connection open for any result but hello
   hello.conn.close();
   await ok.settled();
   assert.equal(ok.openCount, 0);
+});
+
+// ---- review round: timers, clock reads, memory bound, fallbacks ----
+
+// Node and workerd fire a timer whose delay passes 2,147,483,647 ms after 1 ms; FakeClock never clamps.
+class ClampingClock extends FakeClock {
+  delays: number[] = [];
+  constructor() {
+    super();
+    const base = this.setTimeout;
+    this.setTimeout = (fn: () => void, ms = 0) => {
+      this.delays.push(ms);
+      return base(fn, ms > MAX_JOB_MS ? 1 : ms);
+    };
+  }
+}
+
+test("X2c.30 a limit past the timer maximum keeps the call open and re-arms until the deadline", async () => {
+  const clock = new ClampingClock();
+  const LONG = 3_000_000_000;
+  const { p, server } = await start(
+    { pool: { invoke: async (_s, _i, o) => silent(o) } },
+    { limitMs: LONG },
+    { clock },
+  );
+  let settled = false;
+  void p.then(() => {
+    settled = true;
+  });
+  await flush();
+  assert.equal(server.jobs.length, 1, "the job was out");
+  await clock.advance(1_000);
+  assert.equal(settled, false, "a timer clamped to 1 ms must not end a call with time left");
+  await clock.advance(MAX_JOB_MS);
+  assert.equal(settled, false, "still 852,516,353 ms left after the first re-arm");
+  await clock.advance(LONG);
+  assert.deepEqual(await p, timedOut);
+  assert.ok(
+    clock.delays.every((d) => d <= MAX_JOB_MS),
+    "no timer was armed past the maximum: " + clock.delays,
+  );
+});
+
+// Reads one value per call after arming, so the clock can reach the deadline between two reads of one turn.
+class DriftClock extends FakeClock {
+  drift = 0;
+  constructor() {
+    super();
+    this.now = () => {
+      const v = this.t;
+      this.t += this.drift;
+      return v;
+    };
+  }
+}
+
+test("X2c.48 the job's ms comes from one clock read: a clock that reaches the limit mid-turn is the front's timeout, never bad-job", async () => {
+  const clock = new DriftClock();
+  const { p, server, events, backoff } = await start(
+    {
+      pool: { invoke: async (_s, _i, o) => silent(o) },
+      onHello: () => {
+        clock.t = LIMIT - 1;
+        clock.drift = 1;
+      },
+    },
+    {},
+    { clock },
+  );
+  await flush();
+  clock.drift = 0;
+  await clock.advance(LIMIT);
+  const out = await p;
+  assert.deepEqual(out, timedOut, "a refused bad-job would be unavailable");
+  assert.deepEqual(events, []);
+  assert.equal(backoff.calls.includes("failed:7"), false);
+  for (const j of server.jobs) assert.ok((j.op as any).ms >= 1);
+});
+
+test("X2c.49 a hello that arrives with no time left, the timer not yet fired, settles timeout and sends no job", async () => {
+  const clock = new FakeClock();
+  const { out, server, events } = await run(
+    {
+      onHello: () => {
+        clock.t = LIMIT;
+      },
+    },
+    {},
+    { clock },
+  );
+  assert.deepEqual(out, timedOut);
+  assert.equal(server.jobs.length, 0);
+  assert.deepEqual(events, []);
+});
+
+// A terminal frame followed by a flood, in one message.
+const flood = (first: Uint8Array) => {
+  const line = okBytes(encodeLog({ stream: "log", line: "x" }));
+  return new Uint8Array([...first, ...Array.from({ length: 50 }, () => [...line]).flat()]);
+};
+
+test("X2c.50 after a done or refused frame the connection queues and decodes nothing more", async () => {
+  const mod = await loadCall();
+  const done = okBytes(encodeDone({ ok: true, value: OK_BYTES }, "bytes"));
+  const refused = (await import("../src/external/wire.ts")).encodeRefused("closed");
+  for (const [name, first, tag] of [
+    ["done", done, "message"],
+    ["refused", refused, "refused"],
+  ] as const) {
+    const clock = new FakeClock();
+    const server = scriptedServer({ onHello: (c) => c.sendFrame(flood(first)) }, clock);
+    live.push(server);
+    const r = await mod.openAndReadHello(server.upgrade, { deadlineAt: LIMIT, clock });
+    assert.equal(r.k, "hello");
+    const one = await r.conn.next();
+    assert.equal(one.frame?.k, tag, name);
+    const second = await Promise.race([r.conn.next(), flush().then(() => "nothing")]);
+    assert.equal(second, "nothing", name + ": a frame after the terminal one was queued");
+    r.conn.close();
+  }
+});
+
+test("X2c.50 a flood after a compile done leaves the done's outcome, no log line and a closed socket", async () => {
+  const artifact = new Uint8Array([1, 2, 3, 4]);
+  const record = {
+    artifactSha256: createHash("sha256").update(artifact).digest("hex"),
+    imports: ["rest-act:plugin/object"],
+    functions: ["main#run"],
+    artifact,
+  };
+  const lines: string[] = [];
+  const op = { k: "compile", component: new Uint8Array([0, 97, 115, 109]), recompile: false };
+  const { out, server } = await run(
+    {
+      onJob: (c) =>
+        c.sendFrame(flood(okBytes(encodeDone({ ok: true, value: record } as any, "envelope")))),
+    },
+    { op, onLog: (e) => lines.push(e.line) },
+  );
+  assert.deepEqual(out, { ok: true, value: record });
+  assert.deepEqual(lines, []);
+  await server.settled();
+  assert.equal(server.conns[0]?.frontClosed, true);
+});
+
+test("X2c.51 a timeout claim 1.5 ms short of the limit is the claim, unminted", async () => {
+  const { out } = await timeoutAt(1.5);
+  assert.deepEqual(out, {
+    ok: false,
+    error: { code: "timeout", message: "server says late", minted: false },
+  });
+});
+
+test("X2c.52 a reply that cannot be encoded ends the call host-error and sends no result frame", async () => {
+  let conn: ServerConn | undefined;
+  const { out, events } = await run(
+    {
+      onJob: async (c) => {
+        conn = c;
+        void c.call("object", "get", ["k"]);
+      },
+    },
+    // A text value that is not a string: structuredClone accepts it, the result codec cannot write it.
+    { imports: { object: { get: async () => ({ tag: "text", val: 5 }) } } },
+  );
+  assert.deepEqual(out, hostFailed);
+  assert.deepEqual(events, []);
+  assert.equal(conn?.socket.sent.length, 1, "only the job was sent");
+});
+
+test("X2c.53 a job that cannot be sent is a failed connect: unavailable, start-failed hello, failed()", async () => {
+  const T = await loadTexts();
+  const { out, events, backoff, server } = await run({
+    onHello: (c) => {
+      c.socket.sendThrows = true;
+    },
+  });
+  assertUnavailable(out, T.CONNECT_FAILED, 1000);
+  const e = only(events);
+  assert.equal(e.kind, "start-failed");
+  assert.equal(e.classification, "hello");
+  assert.ok(backoff.calls.includes("failed:7"), backoff.calls.join());
+  assert.equal(server.jobs.length, 0);
 });

@@ -4,7 +4,7 @@
 
 The [mounting guide](../../docs/mounting.md#cookie-sessions) shows the provider in
 [src/session-provider.ts](src/session-provider.ts) and the starter in [src/restact.ts](src/restact.ts).
-This example keeps both under test, so the guide and the code cannot drift apart.
+This example keeps both under test.
 
 The provider reads the `sid` cookie. No cookie is the anonymous caller, a cookie the
 app’s lookup does not know is refused with `401`, a request that carries `sid` more than once

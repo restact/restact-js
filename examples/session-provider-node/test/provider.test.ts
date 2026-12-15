@@ -46,21 +46,40 @@ describe("sessionProvider", () => {
   });
 
   it("finds sid among several cookies", async () => {
-    const out = await provider.authenticate(req("theme=dark; sid=sid-user-2; lang=en"), {});
-    assert.ok("principal" in out);
-    assert.equal(out.principal.sub, "user-2");
+    // The form with no space after the semicolon is legal too.
+    for (const cookie of ["theme=dark; sid=sid-user-2; lang=en", "a=1;sid=sid-user-2"]) {
+      const out = await provider.authenticate(req(cookie), {});
+      assert.ok("principal" in out, cookie);
+      assert.equal(out.principal.sub, "user-2", cookie);
+    }
   });
 
   it("refuses a Cookie field that carries sid more than once, in either order", async () => {
     // Anyone who can set a cookie on the app's domain can plant a second sid; the bearer provider likewise refuses a
     // repeated Authorization field.
-    for (const cookie of ["sid=forged; sid=sid-user-1", "sid=sid-user-1; sid=forged"]) {
+    for (const cookie of [
+      "sid=forged; sid=sid-user-1",
+      "sid=sid-user-1; sid=forged",
+      "sid=forged;sid=sid-user-1",
+      "sid=sid-user-1;sid=forged",
+    ]) {
       assert.deepEqual(
         await provider.authenticate(req(cookie), {}),
         { refuse: "unauthorized" },
         cookie,
       );
     }
+    // Two Cookie header lines reach the provider joined with "; ".
+    const split = new Headers();
+    split.append("cookie", "sid=forged");
+    split.append("cookie", "sid=sid-user-1");
+    assert.deepEqual(
+      await provider.authenticate(
+        new Request("http://app.example/restact/", { headers: split }),
+        {},
+      ),
+      { refuse: "unauthorized" },
+    );
   });
 
   it("treats a cookie whose name only ends in sid as no sid cookie", async () => {

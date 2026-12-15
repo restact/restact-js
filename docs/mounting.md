@@ -92,7 +92,8 @@ new, empty store. Call `await runner.close()` when the app shuts down.
 - **Deployment options.** The commented lines in the starter are the ones a deployed mount
   usually sets. Uncomment them with your own values. `hosts` defaults to `localhost`,
   `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
-  list it ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
+  list it. A list you set replaces the default, so a local request gets `403` unless you list
+  `localhost` too ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
   [origins allowed to write cross-site](../packages/core/README.md#cross-site-requests). `operator`
   decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
   and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
@@ -146,8 +147,8 @@ export function sessionProvider(
 }
 ```
 
-Save the block as `session-provider.ts` next to `restact.ts`. In the starter, import it and use it in place
-of `bearerProvider(...)`:
+Save the block as `session-provider.ts` next to `restact.ts`. In the starter, import it, use it in place
+of `bearerProvider(...)` and drop the `bearerProvider` import:
 
 ```ts
 import { sessionProvider } from "./session-provider.ts";
@@ -176,8 +177,9 @@ A browser attaches the cookie on its own, so the core refuses an unsafe
 `origins` is an exception list: name only origins you control, because each can write as the signed-in user.
 List your own public origin when a proxy ends TLS in front of the app, since a same-origin write from a browser
 that sends no `Sec-Fetch-Site` is otherwise refused. Set the cookie with `Secure`, `HttpOnly` and
-`SameSite=Lax`. A `__Host-` name prefix keeps a sibling subdomain from planting one, and the provider refuses a
-request that carries the cookie twice.
+`SameSite=Lax`. To keep a sibling subdomain from planting a cookie, name it `__Host-sid`, which a browser
+accepts only with `Secure`, `Path=/` and no `Domain` attribute, and change `sid=` in the provider's pattern to
+`__Host-sid=`. The provider refuses a request that carries the cookie twice.
 
 The tested version of this provider and the starter is
 [examples/session-provider-node](../examples/session-provider-node/README.md).

@@ -1,5 +1,7 @@
 # 0022. Request deadline
 
+[Decision records](README.md) · [Request deadline](../../packages/core/README.md#request-deadline)
+
 Status: Accepted, 2026-11-25, for #240. Rulings 1 to 11 under "Rulings" (Chris, 2026-11-25).
 
 ## Context

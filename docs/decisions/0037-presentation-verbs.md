@@ -1,5 +1,7 @@
 # 0037. Presentation verbs
 
+[Decision records](README.md) · [Presentation verbs](../../packages/core/README.md#presentation-verbs)
+
 Status: Accepted, 2026-12-05, for #531.
 
 References: #531, draft-byrd-restact-presentation-00 (sections "A presentation verb", "The media type", "Conformance

@@ -1,5 +1,7 @@
 # 0017. MCP facet
 
+[Decision records](README.md) · [MCP walkthrough](../agents.md)
+
 Status: Accepted, 2026-11-19 (Nathan), for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
 Conformance: the pinned restact-conformance (nightly-20261122) has MCP checks, `OPT/HTTPV-MCP-RESPONSE` and
 `OPT/HTTPV-MCP-BINARY`, in its HTTPV group, which runs only when the server advertises `verb-http-handler`. The

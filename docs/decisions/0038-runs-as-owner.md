@@ -1,5 +1,7 @@
 # 0038. Runs as owner
 
+[Decision records](README.md) · [Running as the owner](../../packages/core/README.md#runs-as-owner)
+
 Status: Accepted, 2026-12-05, for #503. It amends ADRs 0007, 0009, 0010, 0011, 0028, 0032, 0033 and 0035 where they
 say that restact-js has no runs-as-owner (listed under Consequences). Nathan Byrd ruled the recommended option for each
 choice under "Choices for a maintainer" and approved the proposed text of both spec escalations on 2026-12-05.

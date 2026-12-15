@@ -1,5 +1,7 @@
 # 0004. Core package and HTTP seam
 
+[Decision records](README.md) · [Mounting guide](../mounting.md)
+
 Status: Accepted, 2026-11-10.
 
 Amended 2026-11-22 (#111): `target` stays a required, positional argument of `core.fetch`. The Hono, Express and fetch

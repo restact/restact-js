@@ -1,5 +1,7 @@
 # 0021. Indexed route lookup
 
+[Decision records](README.md) · [Route lookup](../../packages/store-sql/README.md#route-lookup-and-its-index)
+
 Status: Accepted, 2026-11-23, for #241. Approved by Nathan, 2026-11-23. It reverses an alternative that
 [ADR 0005](0005-stores.md) rejected on 2026-11-17, and amends ADRs 0005, 0009, 0014 and 0016.
 

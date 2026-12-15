@@ -1,5 +1,7 @@
 # 0013. Object imports
 
+[Decision records](README.md) · [Object imports](../../packages/core/README.md#the-object-import)
+
 Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Rulings under "Rulings" (Nathan,
 2026-11-14 and 2026-11-15).
 

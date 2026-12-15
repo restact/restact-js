@@ -1,5 +1,7 @@
 # 0007. Invocation trees
 
+[Decision records](README.md) · [Verb logs](../../packages/core/README.md#verb-logs)
+
 Status: Accepted, 2026-11-10. Amended 2026-11-30, for #315: a tree-wide log budget (Tree log budget, under Decision); the
 amendment is Accepted, approved by Christopher Byrd, 2026-12-02.
 

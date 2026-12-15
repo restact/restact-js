@@ -63,7 +63,7 @@ const MAX_DEPTH = 4096;
 type ChainReading = Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
 // The walk from a first path up to "/" by lstat; a failed read is unreadable at the link that failed when byLink, else at the
 // path the caller started from.
-function walkChain(
+function readLinks(
   lstat: UidIo["lstat"],
   first: string,
   origin: string,
@@ -92,7 +92,7 @@ function readChain(io: UidIo, dir: string): ChainReading {
   } catch (e) {
     return { k: "unreadable", path: dir, errno: errnoOf(e) };
   }
-  return walkChain(io.lstat, real, dir, false);
+  return readLinks(io.lstat, real, dir, false);
 }
 
 /**
@@ -133,7 +133,7 @@ export function readSetprivChain(
   io: Pick<UidIo, "lstat"> = realUidIo(),
   path: string = SETPRIV,
 ): ChainReading {
-  return walkChain(io.lstat, path, path, true);
+  return readLinks(io.lstat, path, path, true);
 }
 
 /** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is. */

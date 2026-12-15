@@ -224,7 +224,7 @@ export function judgeSlotWritable(
   chain: readonly ChainLink[],
   hostUid: number,
 ): Refusal | undefined {
-  return walkChain(chain, "the chain of " + kind, "directory", (l) =>
+  return judgeChain(chain, "the chain of " + kind, "directory", (l) =>
     (l.uid !== hostUid && l.uid !== 0) || (l.mode & 0o022) !== 0
       ? {
           code: "uid-tmp-writable",
@@ -236,7 +236,7 @@ export function judgeSlotWritable(
 
 // The shape checks of both chain judges: each entry is the parent of the one before, the first is absolute and the last
 // is "/". The first fault ends the walk; a chain that is not whole throws, as an unchecked ancestor would pass.
-function walkChain(
+function judgeChain(
   chain: readonly ChainLink[],
   what: string,
   noun: string,
@@ -268,7 +268,7 @@ const S_IFLNK = 0o120000;
 // overflow owner is not root), and have no group or other write bit. The chain is read as judgeSlotWritable's is; the
 // first fault ends the walk, and a chain that is not whole up to / throws.
 export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefined {
-  return walkChain(chain, "the chain of setpriv", "link", (l) => {
+  return judgeChain(chain, "the chain of setpriv", "link", (l) => {
     const type = l.mode & S_IFMT;
     if (type !== S_IFLNK && l.uid === 0 && (l.mode & 0o022) === 0) return undefined;
     return {

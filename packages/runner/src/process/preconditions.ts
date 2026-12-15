@@ -93,7 +93,8 @@ export type StaticInput = Readonly<{
         statics: UidStatics;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
         // /usr/bin/setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
-        // Present exactly when binary reads executable; a binary that is not there to run has no chain read.
+        // Present exactly when binary reads executable, and required then: a chain beside any other reading throws, since the
+        // proof reads none through a binary that is not there to run.
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
@@ -366,6 +367,11 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
       // setpriv was run as root without the check.
       const runnable = b.k === "ok" && b.v === "executable";
+      if (!runnable && p.chain !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, so none was read",
+        );
+      }
       if (runnable && p.chain === undefined) {
         throw new TypeError(
           "restact: the uid preset's setpriv reads executable, so the chain of setpriv is required",

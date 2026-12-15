@@ -2748,27 +2748,36 @@ describe("6c.R20 paths of the proof's end and identity that the fakes reach", ()
   );
 });
 
-describe("6c.R21 the helper's exit after end of file is held to 1 s (the design note's window)", () => {
+describe("6c.R21 #674 the helper's end of file to exit has one bound: the close's own (replyMs + 10 ms a slot)", () => {
+  // The old rule failed a close over a fixed 1 s ("exit after N ms"). Now the close itself decides: a slow exit inside its
+  // bound passes, and only a close that had to fall back to SIGKILL fails, as the helper's own close refusal.
   test(
-    "a close that answers ok after 1.2 s rejects the proof with helper-start at step close and the time it took",
+    "a close that answers ok after 1.2 s adds no refusal (the fixed 1 s limit is gone)",
     UNGATED_6C,
     async () => {
       const { driveProve } = await loadUidProofHelpers();
       const d = await driveProve({ helperCloseDelayMs: 1_200 });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
-      const slow = d.err.refusals.find(
-        (r) => r.code === "helper-start" && r.values["step"] === "close",
+      assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
+      assert.deepEqual(
+        d.err.refusals.filter((r) => r.code === "helper-start"),
+        [],
+        "no helper-start: " + d.err.refusals.map((r) => r.code).join(","),
       );
-      assert.ok(
-        slow !== undefined,
-        "helper-start (close) is in the rejection: " + d.err.refusals.map((r) => r.code).join(","),
-      );
-      const m = /^exit after ([0-9]+) ms$/.exec(String(vals(slow)["status"]));
-      assert.ok(m !== null, "the status reads true: " + JSON.stringify(slow.values));
-      assert.ok(
-        Number(m[1]) > 1_000,
-        "it names a time over 1000 ms: " + String(vals(slow)["status"]),
-      );
+    },
+  );
+
+  test(
+    "a close that had to SIGKILL the helper rejects the proof with helper-start at step close",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, helperStart } = await loadUidProofHelpers();
+      const d = await driveProve({ helperClose: helperStart("no exit", "close") });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
+      const r = d.err.refusals.find((x) => x.code === "helper-start" && x.values["step"] === "close");
+      assert.ok(r !== undefined, "helper-start (close): " + d.err.refusals.map((x) => x.code).join(","));
+      assert.equal(vals(r)["status"], "no exit");
     },
   );
 

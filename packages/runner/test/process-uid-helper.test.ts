@@ -160,6 +160,15 @@ const uidMod = async (): Promise<{
   };
   helperChild(proc: ChildProcess, kill: (pid: number, signal: string) => void): HelperChild;
   CLOSE_SLOT_MS: number;
+  reapUid(
+    o: {
+      helper: Helper;
+      slots: readonly number[];
+      range: { uidBase: number; slots: number };
+      spawned: readonly never[];
+    },
+    io?: { holders?: (base: number, count: number) => readonly number[] },
+  ): Promise<{ refusal?: Refused; holders: readonly number[] }>;
   realHelperIo(): HelperIo;
 }> => (await loadUid()) as never;
 const isRefusal = (r: Helper | { ok: true } | Refused): r is Refused => "code" in r;
@@ -628,6 +637,7 @@ function fakeIo(o: {
   // "refuse" (a refuse line, then exit 2 after 20 ms) and "no-exit" (an end line and no exit) are the other two.
   onEnd?: "end0" | "end1" | "silent" | "refuse" | "no-exit";
   endDelayMs?: number; // the answer to the end of stdin comes this late
+  exitDelayMs?: number; // the end line comes at once and the helper's exit this long after the end of stdin
   stderr?: string; // the helper's first stderr line, as the child reports it
   startTimes?: bigint[]; // the start time of each read, in order; the last one repeats
 }): FakeIo {
@@ -677,7 +687,10 @@ function fakeIo(o: {
             return;
           }
           ch.push("end");
-          if (o.onEnd !== "no-exit") finish({ code: o.onEnd === "end1" ? 1 : 0, signal: null });
+          if (o.onEnd === "no-exit") return;
+          const x: Exit = { code: o.onEnd === "end1" ? 1 : 0, signal: null };
+          if (o.exitDelayMs === undefined) finish(x);
+          else setTimeout(() => finish(x), o.exitDelayMs); // one timer, at most 1.3 s
         };
         if (o.endDelayMs === undefined) answer();
         else setTimeout(answer, o.endDelayMs); // one timer, at most 300 ms
@@ -1274,6 +1287,47 @@ test("6c.P03 B2: an end with no exit is a close-step refusal after the bound and
   assert.equal(r.values.step, "close");
   assert.ok(Date.now() - t0 < 1000);
   assert.deepEqual(f.signals(), ["signal:SIGKILL"], "one signal");
+});
+
+// #674: the close's own bound (replyMs + 10 ms a slot) is the one limit on end of file to exit; there is no separate 1 s.
+test("6c.P03 B2 #674: a helper that exits 1.3 s after end of file, inside a 2.03 s bound, closes ok with no signal", async () => {
+  const { startHelper } = await uidMod();
+  // Bound 2000 + 3 * 10 = 2030 ms; the exit at 1300 ms is past 1 s and 730 ms inside the bound.
+  const f = fakeIo({ exitDelayMs: 1_300 });
+  const h = await startHelper({ ...START, replyMs: 2_000 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  assert.deepEqual(await h.close(), { ok: true });
+  assert.ok(f.events.includes("stdin-end"), "the end of input was sent: the interception fired");
+  assert.deepEqual(f.signals(), []);
+});
+
+test("6c.P03 B2 #674: reapUid takes a close that exits 1.3 s after end of file inside the bound: no refusal", async () => {
+  const { startHelper, reapUid } = await uidMod();
+  const f = fakeIo({ exitDelayMs: 1_300 });
+  const h = await startHelper({ ...START, replyMs: 2_000 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  const r = await reapUid(
+    { helper: h, slots: [], range: { uidBase: 1994, slots: 3 }, spawned: [] },
+    { holders: () => [] },
+  );
+  assert.ok(f.events.includes("stdin-end"), "the close was asked: the interception fired");
+  assert.equal(r.refusal, undefined, "the proof's close check adds a limit of its own: " + show(r.refusal));
+  assert.deepEqual(f.signals(), []);
+});
+
+test("6c.P03 B2 #674: reapUid fails a helper the close had to SIGKILL as helper-start at step close", async () => {
+  const { startHelper, reapUid } = await uidMod();
+  const f = fakeIo({ onEnd: "no-exit" });
+  const h = await startHelper({ ...START, replyMs: 100 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  const r = await reapUid(
+    { helper: h, slots: [], range: { uidBase: 1994, slots: 3 }, spawned: [] },
+    { holders: () => [] },
+  );
+  assert.deepEqual(f.signals(), ["signal:SIGKILL"], "the close fell back to SIGKILL: the interception fired");
+  assert.equal(r.refusal?.code, "helper-start");
+  assert.equal(r.refusal?.values["step"], "close");
+  assert.equal(r.refusal?.values["status"], "no exit");
 });
 
 test("6c.P03 B2: a kill after a successful close writes nothing and says the helper ended", async () => {

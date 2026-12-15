@@ -23,9 +23,9 @@ the slice's design note: the slot's reads in step 4, the `pids.max` count and th
 2026-12-13 (the helper's answer never passes an end, and the proof's end after `uid-range-busy`, sections 6 and 8; the
 limit shell's check of a slot's ids and the startup check of setpriv's path, issues #557 and #558, sections 2 and 7) and
 2026-12-14 (the `proof-canary-lost` text of step 5, sections 6 and 8; the design of the two codes `uid-slot-ids` and
-`setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7). Two
-points are decided in the work and open to Nathan's ruling: the host's effective uid has to be 0 as well as hold the four
-capabilities, and the startup proof holds the helper's close to 1 s (section 8). What setpriv's loader and libraries,
+`setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7). One
+point is decided in the work and open to Nathan's ruling: the host's effective uid has to be 0 as well as hold the four
+capabilities. The startup proof's helper close has one bound, ruled 2026-12-15 (issue #674, section 8). What setpriv's loader and libraries,
 and the shell's utilities, leave open is issue #635 (section 4). The other details of the uid preset stay proposed
 (Proposals). The slice's measured runs of 2026-12-06 and its CI job are under Evidence.
 
@@ -497,9 +497,11 @@ The host's close writes the end of file and then waits for the helper's `end` li
 the reply wait plus 10 ms for each slot; past that it sends `SIGKILL` to the helper's group, and the slots not yet swept
 keep their processes until a new helper clears the range or the container ends. A helper that refuses a kill line ends
 at once with no sweep, and a close after that returns the same refusal: a fresh helper, closed, sweeps the range, or the
-range is not used again. No kill is asked after the first refusal or after a close. At startup the reply wait is 1 s, and
-the proof also fails a close that took longer than 1 s from the end of file to the helper's exit, as `helper-start`
-(step `close`): the proof's constant, not a window of the helper, and decided in the work, open to Nathan's ruling.
+range is not used again. No kill is asked after the first refusal or after a close. At startup the reply wait is 1 s.
+The proof fails a close as `helper-start` (step `close`) exactly when the close had to fall back to `SIGKILL`, that is,
+when the helper did not exit within the close's bound of the reply wait plus 10 ms for each slot. The proof has no limit of
+its own on the time from end of file to exit; Nathan ruled this on 2026-12-15 (issue #674). The `uid` job's TAP output
+shows the measured time of a real close (`helper close ms`).
 
 A proof that holds `uid-range-busy` found processes it did not start, and kills nothing it did not start: it sends the
 helper no kill line, not even for the slots it used, since a helper kill reaches every process of those uids and of the

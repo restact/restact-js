@@ -751,15 +751,12 @@ export async function endUid(
   return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
 }
 
-// The helper's exit after end of file is held to 1 s (the slice 6c design note's window).
-const HELPER_EXIT_MS = 1000;
-
 /**
  * Ends a pool's range: the helper kills each slot in the order given and is closed, then each spawned process still
  * unreaped gets its group SIGKILL, then the range (the slots and the spare) is read for holders for at most END_WAIT_MS.
  * No kill is asked after the first refusal, whose reason, or the close's, is reported as the helper gave it; with none, a
- * holder left after the wait is proof-end naming its pid. A close that took over HELPER_EXIT_MS from end of file to the
- * helper's exit is helper-start too.
+ * holder left after the wait is proof-end naming its pid. A close that had to fall back to SIGKILL (no exit within its own bound, the
+ * reply wait plus 10 ms a slot) is refused by the close itself as helper-start (step close); the proof adds no limit of its own.
  *
  * With end "abandon" (a proof that found another pool's processes in its range) no kill line is sent: a helper kill
  * reaches every process of the slot's uid and of the spare, which may be another pool's. The helper is abandoned instead
@@ -798,12 +795,8 @@ export async function reapUid(
   if (abandon) {
     await o.helper.abandon();
   } else {
-    const closeStart = Date.now();
     const closed = await o.helper.close();
-    const took = Date.now() - closeStart;
     if ("code" in closed) refusal ??= closed;
-    else if (took > HELPER_EXIT_MS)
-      refusal ??= helperStart("exit after " + String(took) + " ms", "close");
   }
   for (const s of o.spawned) if (!s.reaped()) s.killGroup();
   // The whole range after a close; after an abandon only the ids this proof used.

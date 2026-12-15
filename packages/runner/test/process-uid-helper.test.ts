@@ -1311,7 +1311,11 @@ test("6c.P03 B2 #674: reapUid takes a close that exits 1.3 s after end of file i
     { holders: () => [] },
   );
   assert.ok(f.events.includes("stdin-end"), "the close was asked: the interception fired");
-  assert.equal(r.refusal, undefined, "the proof's close check adds a limit of its own: " + show(r.refusal));
+  assert.equal(
+    r.refusal,
+    undefined,
+    "the proof's close check adds a limit of its own: " + show(r.refusal),
+  );
   assert.deepEqual(f.signals(), []);
 });
 
@@ -1324,7 +1328,11 @@ test("6c.P03 B2 #674: reapUid fails a helper the close had to SIGKILL as helper-
     { helper: h, slots: [], range: { uidBase: 1994, slots: 3 }, spawned: [] },
     { holders: () => [] },
   );
-  assert.deepEqual(f.signals(), ["signal:SIGKILL"], "the close fell back to SIGKILL: the interception fired");
+  assert.deepEqual(
+    f.signals(),
+    ["signal:SIGKILL"],
+    "the close fell back to SIGKILL: the interception fired",
+  );
   assert.equal(r.refusal?.code, "helper-start");
   assert.equal(r.refusal?.values["step"], "close");
   assert.equal(r.refusal?.values["status"], "no exit");
@@ -1637,7 +1645,7 @@ test("6c.P07 K2: strays in slots 0 and 1, then kill(0) leaves slot 1's", K2, asy
 test(
   "6c.P08 K2: end of file with strays in both slots leaves neither, and the helper exits 0 within 1 s",
   K2,
-  async () => {
+  async (t) => {
     await withHelper(2, async (h, base, mine) => {
       await spawnSlot(base, STRAY, mine);
       await spawnSlot(base + 1, STRAY, mine);
@@ -1647,6 +1655,8 @@ test(
       const closed = h.close();
       assert.equal(await settled(closed, 1000), true, "close settles within 1 s");
       assert.deepEqual(await closed, { ok: true }, "the sweep and the exit were clean");
+      // The margin under the close's own bound, shown in the uid job's TAP output (#674).
+      t.diagnostic(`helper close ms: ${String(Date.now() - t0)}`);
       const exit = await Promise.race([h.exited, sleep(1000).then(() => undefined)]);
       assert.deepEqual(
         exit,

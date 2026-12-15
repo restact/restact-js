@@ -2775,8 +2775,13 @@ describe("6c.R21 #674 the helper's end of file to exit has one bound: the close'
       const d = await driveProve({ helperClose: helperStart("no exit", "close") });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
       assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
-      const r = d.err.refusals.find((x) => x.code === "helper-start" && x.values["step"] === "close");
-      assert.ok(r !== undefined, "helper-start (close): " + d.err.refusals.map((x) => x.code).join(","));
+      const r = d.err.refusals.find(
+        (x) => x.code === "helper-start" && x.values["step"] === "close",
+      );
+      assert.ok(
+        r !== undefined,
+        "helper-start (close): " + d.err.refusals.map((x) => x.code).join(","),
+      );
       assert.equal(vals(r)["status"], "no exit");
     },
   );

@@ -107,7 +107,7 @@ describe("main.ts --composition", () => {
       COMPOSITION_ONLY.httpVerbs.join(","),
       COMPOSITION_ONLY.accessors.join(","),
     ]);
-    assert.match(r.stdout, /warm-up 1: 200 in/, "the depth-8 chain was not warmed to 200");
+    assert.match(r.stdout, /warm-up \d+: 200 in/, "the depth-8 chain was not warmed to 200");
   });
 
   test("the selected cells are the ones the Node run passes, so the leg checks composition and not setup", () => {

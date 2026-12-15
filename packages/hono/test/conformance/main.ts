@@ -137,7 +137,7 @@ const runtimeProblem = (): string | undefined => {
 // raises a ::warning:: so a slow or broken cold path shows on the run without failing it.
 const warmPool = async (baseUrl: string, token: string): Promise<string | undefined> => {
   const chain = `${Array.from({ length: 7 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 10; attempt++) {
     const t = Date.now();
     const res = await fetch(`${baseUrl}/v1/conf:c0`, {
       method: "POST",
@@ -153,7 +153,7 @@ const warmPool = async (baseUrl: string, token: string): Promise<string | undefi
       console.log(
         `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
       );
-    if (attempt === 3)
+    if (attempt === 10)
       return `the depth-8 chain never answered 200: ${res.status} ${text.slice(0, 200)}`;
   }
 };

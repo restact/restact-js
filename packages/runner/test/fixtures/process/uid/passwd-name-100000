@@ -1,2 +1,0 @@
-root:x:0:0:root:/root:/bin/sh
-100000:x:100001:100001::/nonexistent:/usr/sbin/nologin

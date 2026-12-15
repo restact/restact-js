@@ -856,8 +856,8 @@ test(
 );
 
 // N17 needs its own container line: a read-only passwd bound over /etc/passwd (the orchestrator adds
-//   -v <worktree>/packages/runner/test/fixtures/process/uid/passwd-name-100000:/etc/passwd:ro
-// and -e RESTACT_UID_BASE=100000 -e RESTACT_UID_PASSWD_FIXTURE=1). The account is named by the base id and has the uid
+//   -v <worktree>/packages/runner/test/fixtures/process/uid/passwd-name-2000:/etc/passwd:ro
+// and -e RESTACT_UID_BASE=2000 -e RESTACT_UID_PASSWD_FIXTURE=1). The account is named by the base id and has the uid
 // base + 1, so setpriv, which reads --reuid as a name before a number, runs the slot as base + 1.
 const N17 =
   process.env.RESTACT_UID_PASSWD_FIXTURE === "1"
@@ -868,9 +868,9 @@ test(
   N17,
   async () => {
     await inRange(async (r) => {
-      assert.equal(r.base, 100000, "the fixture names the account 100000: RESTACT_UID_BASE=100000");
+      assert.equal(r.base, 2000, "the fixture names the account 2000: RESTACT_UID_BASE=2000");
       const fixture = readFileSync(
-        join(r.host.root, "test/fixtures/process/uid/passwd-name-100000"),
+        join(r.host.root, "test/fixtures/process/uid/passwd-name-2000"),
         "utf8",
       );
       // The bind fired: this container's /etc/passwd is the fixture, so the name lookup has something to find.
@@ -886,7 +886,7 @@ test(
         ["/bin/sh", reporterOf(r), "a b"],
       );
       const ran = await runShell(r, argv, 1);
-      // The name-first lookup moved the uid only: no group is named 100000, so --regid stays numeric.
+      // The name-first lookup moved the uid only: no group is named 2000, so --regid stays numeric.
       refusedAt(
         ran,
         "restact-limit/1 refuse uid-slot-ids want=" +

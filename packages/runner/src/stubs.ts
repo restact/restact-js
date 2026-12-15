@@ -225,7 +225,7 @@ export function createWasiStubs(
     "wasi:cli/environment": {
       getEnvironment: () => (opts.env ?? []).map(([k, v]) => [k, v] as [string, string]),
     },
-    "wasi:cli/exit": { exit: unsupported("exit") },
+    "wasi:cli/exit": { exit: unsupported("exit"), exitWithCode: unsupported("exit-with-code") },
     "wasi:cli/stderr": { getStderr: () => stderr },
     "wasi:cli/stdout": { getStdout: () => stdout },
     "wasi:cli/stdin": { getStdin: () => stdin },

@@ -349,3 +349,22 @@ test("a random call after the deadline throws, as the clock and log stubs do", (
       `${name}.${fn}`,
     );
 });
+
+// restactd's js_runner.wasm and wasm-runner pair may import exit-with-code (jco: exitWithCode) beside exit, and a
+// missing import fails instantiation. Both must exist and both must refuse, so a verb can never end the host process.
+test("wasi:cli/exit: exit and exitWithCode both exist and throw, so a verb cannot end the host", () => {
+  const { s } = stubs();
+  const x = iface(s, "wasi:cli/exit") as unknown as Record<
+    string,
+    ((...a: unknown[]) => unknown) | undefined
+  >;
+  assert.equal(typeof x.exit, "function", "exit is imported");
+  assert.equal(
+    typeof x.exitWithCode,
+    "function",
+    "exitWithCode is imported (jco name of exit-with-code)",
+  );
+  assert.throws(() => x.exit?.({ tag: "err" }), /not available to a verb/);
+  for (const code of [0, 1, 255])
+    assert.throws(() => x.exitWithCode?.(code), /not available to a verb/, `code ${code}`);
+});

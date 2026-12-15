@@ -1,5 +1,7 @@
 # 0029. Request ledger and Idempotency-Key
 
+[Decision records](README.md) · [Idempotency keys](../../packages/core/README.md#idempotency-key)
+
 Status: Accepted by Nathan, 2026-11-29, for #265. It encodes Nathan's rulings D7 and D8 of 2026-11-29 (comment on #265) and
 builds on the ruling of 2026-11-24 on #243 (explicit idempotency in the verb is the release contract). ADR 0032 builds
 the webhook replay guard of #76 on the seam this record defines.

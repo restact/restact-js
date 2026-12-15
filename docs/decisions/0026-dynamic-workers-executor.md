@@ -1,5 +1,7 @@
 # 0026. Dynamic Workers executor
 
+[Decision records](README.md) · [Hosted Cloudflare](../../packages/runner/README.md#hosted-cloudflare)
+
 Status: Accepted by Nathan Byrd, 2026-11-29, for #16 (tracking issue #314). Proposed 2026-11-29 in a design written
 against main 0c0d6c9, the REST:ACT draft at restact/restact 9dffc3a and restactd's pinned runner c2bf9b5. The rulings
 are on [#16](https://github.com/restact/restact-js/issues/16#issuecomment-7260582675) and are numbered 25 to 29 in

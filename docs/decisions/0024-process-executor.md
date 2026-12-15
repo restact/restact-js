@@ -373,9 +373,12 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 /usr/bin/setpriv --reuid=<uid> --regid=<uid> --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all
 ```
 
-It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set, as the
-user namespace's root or as another uid (ruling, Nathan, 2026-12-15, issue #671), util-linux's `setpriv`, and a range of
-unused ids. Startup refuses and names what is missing. The rest of this paragraph
+It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
+is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed in the
+ambient form only). The reason is the kernel's rule (capabilities(7); by reading, not measured): a process that is not
+uid 0 passes only its ambient set to a program without file capabilities, so `setpriv`, started by a non-root host, holds
+what the host's `CapAmb` holds. The preset also needs util-linux's `setpriv` and a range of unused ids. Startup refuses
+and names what is missing; the `uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph
 is proposed. `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's
 (section 8); without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`.
 Missing is a capability not in `CapEff`, `/usr/bin/setpriv`, an option it does not know, an id outside `uid_map` or
@@ -390,7 +393,7 @@ child's end is known (section 8).
 
 Startup also refuses (`setpriv-writable`) where `/usr/bin/setpriv`, `/usr/bin`, `/usr` or `/` is a symbolic link, is
 owned by a uid other than root (an overflow uid included), or has a group or other write bit, and then does not run the
-option probe, the first run of setpriv: the host runs setpriv with its four capabilities for every slot start and for the
+option probe, the first run of setpriv: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the
 helper, and a slot that could write it, or replace a directory above it, would run its own program as the host (ruling, Nathan,
 2026-12-13, issue #558; the code and its text, 2026-12-14). The check reads each path with `lstat` and follows no link.
 Only root can change an owner or a mode, so a change after startup is the operator's and is not seen. It runs with
@@ -402,7 +405,9 @@ ambient-capability step. The range check therefore also refuses a decimal accoun
 reads the helper's ids and capability sets before its first kill (section 8). The host holds the four capabilities in
 its effective set and need not be uid 0 (ruling, Nathan, 2026-12-15, issue #671). The ambient form is the supported one:
 the host is started with the four capabilities inheritable and ambient, so that they survive the change of uid. The
-file-capability form (`setcap` on Node) is not supported until a run measures it. Every uid-preset code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
+file-capability form (`setcap` on Node) is refused at startup with `uid-capabilities` (by reading; the approved container
+cannot build this host, since `setcap` needs `CAP_SETFCAP`): an exec of a file with file capabilities clears the ambient
+set, so such a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
 `uid-proc-hidden`, `uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its
 opt-out, and `uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a
 row of section 4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14; decided in the work
@@ -452,15 +457,16 @@ setpriv --reuid=<uid> --regid=<gid> --clear-groups --inh-caps=+setuid,+setgid,+k
 ```
 
 A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=`
-of the same four is the same start by reading, not measured. Two conditions hold for the non-root form. `uidBase`'s
+of the same four is the same start by reading, not measured. Ambient capabilities pass to every program the host starts
+outside `setpriv`, as a root host's bounding set does. Two conditions hold for the non-root form. `uidBase`'s
 range, its last id the helper's, holds neither the host's uid nor its gid; with the host as uid 1000 and `uidBase` 998
 startup refuses with `uid-range`, "the id 1000 of the uid preset's range is the host's own uid" (measured). And
 `CAP_SETUID` is the host's, as the paragraph above says.
 
 Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace, a non-root
-host with file capabilities on Node (`setcap` needs `CAP_SETFCAP`, which the container does not grant; the exec gains
-privilege, so the kernel may make the host non-dumpable and give its `/proc` entries to root, by reading), and a non-root
-host outside a container, such as the systemd unit above.
+host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the exec clears the ambient
+set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host outside a container,
+such as the systemd unit above.
 
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
@@ -657,9 +663,12 @@ capability set 0 and `NoNewPrivs` 1. The ruling and the first measurement are on
 https://github.com/restact/restact-js/issues/671.
 
 The `uid` job of CI (`ubuntu-26.04`, sudo; [ADR 0001](0001-toolchain.md), amendment of 2026-12-15) runs the uid preset's
-K tests as root of the runner's disposable VM, in a copy of the workspace that root owns, under `systemd-run --scope`
-with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1` and `GITHUB_ACTIONS=true` set on the `sudo env` line; the
-proof's live tests, which reach about 2 GiB resident, run in a second step of their own. That host is root of the
+K tests twice: as root of the runner's disposable VM, in a copy of the workspace that root owns, and as a non-root host
+(uid and gid 299000, the four capabilities inheritable and ambient, the bounding set cut to them, started by
+`setpriv`), each under `systemd-run --scope` with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1` and
+`GITHUB_ACTIONS=true` set on the `sudo env` line. The proof's live tests, which reach about 2 GiB resident, run in a
+second step of their own as root, and the whole proof (6c.R17) runs as the non-root host too. The non-root legs have not
+run yet, so no result of theirs is recorded here. That host is root of the
 initial user namespace, the case that section 7 lists as not measured: its first run is the first measurement, and a
 result is recorded here when there is one. Test 6c.N17 skips there.
 
@@ -741,7 +750,8 @@ Beyond the process column of ADR 0023's:
   or other write bit, and no probe run (issue #558); a proof that holds `uid-range-busy`, with no helper kill sent and
   no process it did not start ended; the reap shell of step 5 in each state `proof-canary-lost` names.
 - CI lanes: the `ci` job runs the pure and B tests of every preset, and the uid preset's K tests skip there. The `uid`
-  job (`ubuntu-26.04`, under sudo, as root of the runner's VM) runs them, `RESTACT_UID=1`; the bubblewrap tests need
+  job (`ubuntu-26.04`, under sudo) runs them as root of the runner's VM and again as a non-root host, and the whole proof
+  6c.R17 as that host too, `RESTACT_UID=1`; the bubblewrap tests need
   `RESTACT_BWRAP=1` and the `unshare` case `RESTACT_UNSHARE=1`, which CI does not set.
 - `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
   `pids.max` too small.

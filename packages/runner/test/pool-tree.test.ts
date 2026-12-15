@@ -202,8 +202,7 @@ test("pool tree: with two spinning calls of one tenant at size 2, another tenant
 
 // validate, compile and wasm invoke each hand the tree to the scheduler: a second root of a tenant that already holds its
 // share waits, while another tenant's call of the same kind runs on the free place. With no tree passed the second root
-// would take that place and finish. The proof is the order calls end in, not a time window, so a slow or crowded machine
-// cannot fail it (#616).
+// would take that place and finish. The calls are judged by the order they end in, which no machine speed changes.
 test("pool tree: validate, compile and wasm invoke pass the tree, so a tenant's second root waits and another tenant's runs", async () => {
   const p = (await makePool({ size: 2 })) as unknown as Pool & { wasmVerbs: Wasm };
   const ac = new AbortController();
@@ -237,7 +236,7 @@ test("pool tree: validate, compile and wasm invoke pass the tree, so a tenant's 
       spinDone = true;
       return o;
     });
-    // The spin counts toward A's share from the moment it is submitted, so A is at its share from here on.
+    // The spin holds A's whole share; it counts toward it from submission, before it reaches a worker.
     for (const [name, call] of Object.entries(kinds)) {
       // The second root is submitted first, in this turn, so without its tree it would reach the free place first and
       // the other tenant's call would end after it.
@@ -248,8 +247,11 @@ test("pool tree: validate, compile and wasm invoke pass the tree, so a tenant's 
         secondDone = true;
         return o;
       });
-      const other = await call({ token: "b-" + name, tenant: HEX_B });
-      assert.ok(other.ok, name + ": another tenant's call failed: " + JSON.stringify(other));
+      // Two of the other tenant's calls in a row: a second root let go when the first one ends would still end first.
+      for (const k of [1, 2]) {
+        const other = await call({ token: "b" + k + "-" + name, tenant: HEX_B });
+        assert.ok(other.ok, name + ": another tenant's call failed: " + JSON.stringify(other));
+      }
       assert.equal(
         spinDone,
         false,

@@ -9,15 +9,21 @@ import { CAP, REUSED, TAGS } from "./wire.ts";
 export const MAX_MESSAGE_BYTES = 1_048_576;
 export type MessageBreach = "text-message" | "message-too-large" | "not-binary";
 
+// Captured once so a hostile value's own properties are never consulted.
+const byteLengthOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")
+  ?.get as () => number;
+const sliceOf = ArrayBuffer.prototype.slice;
+
 export function messageBytes(
   data: unknown,
 ): { k: "bytes"; bytes: Uint8Array } | { k: "breach"; why: MessageBreach } {
   // Every read can run hostile code (a Proxy, a getter), so any throw is a not-binary breach.
   try {
     if (typeof data === "string") return { k: "breach", why: "text-message" };
-    if (!(data instanceof ArrayBuffer)) return { k: "breach", why: "not-binary" };
-    if (data.byteLength > MAX_MESSAGE_BYTES) return { k: "breach", why: "message-too-large" };
-    return { k: "bytes", bytes: new Uint8Array(data.slice(0)) };
+    // The prototype getter throws unless data is a real ArrayBuffer, which a Proxy or a subclass spoof cannot fake.
+    const length = Reflect.apply(byteLengthOf, data, []) as number;
+    if (length > MAX_MESSAGE_BYTES) return { k: "breach", why: "message-too-large" };
+    return { k: "bytes", bytes: new Uint8Array(Reflect.apply(sliceOf, data, [0]) as ArrayBuffer) };
   } catch {
     return { k: "breach", why: "not-binary" };
   }
@@ -32,21 +38,24 @@ export function cutMessages(bytes: Uint8Array): Uint8Array[] {
 
 export type Phase = "front-hello" | "front-call" | "server-job" | "server-result";
 
+// Null-prototype tables so no Object.prototype entry counts as a tag.
+const table = (o: Record<number, number>): Readonly<Record<number, number>> =>
+  Object.assign(Object.create(null) as Record<number, number>, o);
 const CAPS: Readonly<Record<Phase, Readonly<Record<number, number>>>> = {
-  "front-hello": { [TAGS.hello]: CAP.hello, [TAGS.refused]: CAP.refused },
-  "front-call": {
+  "front-hello": table({ [TAGS.hello]: CAP.hello, [TAGS.refused]: CAP.refused }),
+  "front-call": table({
     [REUSED.call]: CAP.call,
     [REUSED.log]: CAP.log,
     [REUSED.done]: CAP.done,
     [TAGS.refused]: CAP.refused,
-  },
-  "server-job": { [TAGS.job]: CAP.job },
-  "server-result": { [REUSED.result]: CAP.result },
+  }),
+  "server-job": table({ [TAGS.job]: CAP.job }),
+  "server-result": table({ [REUSED.result]: CAP.result }),
 };
 
 export function capFor(phase: Phase): (type: number) => number {
-  const table = CAPS[phase];
-  return (type) => table[type] ?? 0;
+  const caps = CAPS[phase];
+  return (type) => caps[type] ?? 0;
 }
 
 export type StreamRead =
@@ -68,6 +77,8 @@ export type StreamReader = {
 
 export function createStreamReader(phase: Phase): StreamReader {
   let current = phase;
+  // The first breach is final: a stopped reader repeats it, whatever the phase becomes.
+  let latched: StreamRead | undefined;
   const reader = createFrameReader({ capOf: (t) => capFor(current)(t) });
   const map = (r: ReturnType<typeof reader.next>): StreamRead => {
     if (r.k === "over-cap") {
@@ -80,10 +91,15 @@ export function createStreamReader(phase: Phase): StreamReader {
     }
     return r;
   };
+  const latch = (r: StreamRead): StreamRead => {
+    if (latched !== undefined) return latched;
+    if (r.k === "breach") latched = r;
+    return r;
+  };
   return {
     push: (b) => reader.push(b),
-    next: () => map(reader.next()),
-    end: () => map(reader.end()),
+    next: () => latch(map(reader.next())),
+    end: () => latch(map(reader.end())),
     setPhase(p) {
       current = p;
     },

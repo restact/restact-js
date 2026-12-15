@@ -52,8 +52,8 @@ export function createFrameReader(
   let bodyLen = 0; // the declared body length, once the header is in
   let buf: Uint8Array | undefined; // the body being collected, allocated at its first byte; its length is its capacity
   let filled = 0;
-  // The one completed frame next() has not returned. Bytes behind it wait in tail[tailStart..tailEnd]; the tail is
-  // non-empty only while a frame is pending.
+  // The one completed frame next() has not returned. Bytes behind it wait in tail[tailStart..tailEnd]; an eager
+  // reader keeps the tail non-empty only while a frame is pending; a capOf reader also holds it unparsed after next().
   let pending: RawFrame | undefined;
   let tail = EMPTY;
   let tailStart = 0;

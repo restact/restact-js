@@ -1,54 +1,172 @@
-// The reach oracle's owned-mount rule (the shell's, ADR 0024) under a real mount layout: a directory the uid owns on a
-// read-only mount with no writable mount of its device is not refused; the same on a writable mount is. Runs under
-// bubblewrap, so it is gated like the other W tests (RESTACT_BWRAP=1; CI sets it and a missing bwrap fails, not skips).
+// The reach oracle's owned-mount rule (the shell's, ADR 0024; issue #577) under real mount layouts, and the shell and the
+// oracle together on a layout that reaches each branch of the rule. Ids 6a.W01 and 6a.W02, class W1.
+//
+// Both tests start the real /usr/bin/bwrap and are skipped unless RESTACT_BWRAP=1 (CI sets it; with it set a missing
+// bwrap FAILS, not skips, and so does a refused user namespace: the sandboxed child prints nothing).
+//  - 6a.W01: 1 sandbox, 2 processes (the outer bwrap and one Node); the oracle is called on three directories the uid owns:
+//    a read-only tmpfs (not refused), a writable tmpfs (refused), and a read-only bind of a directory on the host's own
+//    device, which a writable mount of that device still accompanies (refused).
+//  - 6a.W02: 1 sandbox, at most 4 processes at once (the outer bwrap, the sandbox's Node, the test runner's file process and
+//    the limit shell with one cat or readlink): the existing 6a.L16 runs inside bubblewrap with its temp directory under
+//    nested mounts that reach all three branches of the rule, so the shell and the oracle must agree there.
+//
+// Bounds, by construction:
+//  - No loop starts a process: each test writes its count above. Each run is a runArgv run: bwrap carries --die-with-parent,
+//    the run has a process group of its own, a timeout of 8 s (spawnSync would block the event loop, so the test's own
+//    timeout could not fire) and a group SIGKILL in its end, then a wait of at most 1 s for each process that carried the
+//    marker, which every test asserts is none.
+//  - Files only under a directory each test makes with mkdtemp under the OS temp directory, removed in a finally. Nothing
+//    here writes a package file: the runs read the repository and write only under that directory.
+//
+// The scope line, from packages/runner (the W tests run only by it on a development machine):
+//   pnpm exec node -v    # must print v22.23.4; if not, put ~/.local/share/mise/shims first on PATH
+//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-reach-oracle.test.ts
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import { BWRAP } from "../src/process/bubblewrap.ts";
-import { needBwrap, WSKIP } from "./process-bwrap-helpers.ts";
+import { needBwrap, runArgv, WSKIP } from "./process-bwrap-helpers.ts";
+import { UID } from "./process-reach-helpers.ts";
 
-const HELPERS = pathToFileURL(new URL("./process-reach-helpers.ts", import.meta.url).pathname).href;
+const HELPERS = new URL("./process-reach-helpers.ts", import.meta.url).href;
+const RUNNER = new URL("..", import.meta.url).pathname;
+const SHELL_TEST = new URL("./process-limit-shell.test.ts", import.meta.url).pathname;
+const W1 = { skip: WSKIP, timeout: 15_000 };
 
-test("6a.C11 O1 W1: the oracle passes an owned read-only tmpfs and refuses an owned writable one", {
-  skip: WSKIP,
-  timeout: 15_000,
-}, () => {
-  needBwrap();
-  // Mount points the test owns; bubblewrap cannot create one at /.
-  const dir = mkdtempSync(join(tmpdir(), "restact-oracle-"));
-  const ro = join(dir, "ro");
-  const rw = join(dir, "rw");
-  mkdirSync(ro);
-  mkdirSync(rw);
-  const script = `
-    const h = await import(${JSON.stringify(HELPERS)});
-    console.log(JSON.stringify([h.ownedMountRefused(${JSON.stringify(ro)}), h.ownedMountRefused(${JSON.stringify(rw)})]));`;
-  const r = spawnSync(
-    BWRAP,
-    [
-      "--dev-bind",
-      "/",
-      "/",
-      "--tmpfs",
-      ro,
-      "--remount-ro",
-      ro,
-      "--tmpfs",
-      rw,
-      "--",
-      process.execPath,
-      "--input-type=module",
-      "-e",
-      script,
-    ],
-    { encoding: "utf8", timeout: 10_000 },
-  );
-  rmSync(dir, { recursive: true, force: true });
-  assert.equal(r.status, 0, "bwrap or node failed: " + r.stderr);
-  // Both directories are owned by the test's uid, so only the mount rule tells them apart.
-  assert.deepEqual(JSON.parse(r.stdout.trim()), [false, true]);
-});
+test(
+  "6a.W01 W1: the oracle passes an owned read-only tmpfs and refuses an owned writable tmpfs and an owned read-only bind with a writable twin",
+  W1,
+  async () => {
+    needBwrap();
+    // Mount points the test owns; bubblewrap cannot create one at /.
+    const dir = mkdtempSync(join(tmpdir(), "restact-oracle-"));
+    try {
+      const [ro, rw, twin] = ["ro", "rw", "twin"].map((n) => join(dir, n)) as [
+        string,
+        string,
+        string,
+      ];
+      for (const p of [ro, rw, twin]) mkdirSync(p);
+      const marker = "restact-oracle-" + randomBytes(8).toString("hex");
+      // Each path's owner and the verdict, printed from inside the sandbox, so the pin shows the uid is the only thing the
+      // mount rule is told apart by.
+      const script = `
+      const fs = await import("node:fs");
+      const h = await import(${JSON.stringify(HELPERS)});
+      const ps = ${JSON.stringify([ro, rw, twin])};
+      console.log(JSON.stringify({ uids: ps.map((p) => fs.statSync(p).uid), refused: ps.map((p) => h.ownedMountRefused(p)) }));`;
+      const r = await runArgv(
+        [
+          BWRAP,
+          "--die-with-parent",
+          "--dev-bind",
+          "/",
+          "/",
+          "--tmpfs",
+          ro,
+          "--remount-ro",
+          ro,
+          "--tmpfs",
+          rw,
+          // A read-only bind of a directory on the host's device: the mount is read-only, yet the device is still listed
+          // writable by the dev-bind of / above.
+          "--bind",
+          twin,
+          twin,
+          "--remount-ro",
+          twin,
+          "--setenv",
+          "RESTACT_MARKER",
+          marker,
+          "--",
+          process.execPath,
+          "--input-type=module",
+          "-e",
+          script,
+        ],
+        { marker },
+      );
+      assert.equal(r.code, 0, "bwrap or node failed: " + r.stderr);
+      assert.equal(r.timedOut, false);
+      assert.deepEqual(r.left, []);
+      const got = JSON.parse(r.stdout.trim()) as { uids: number[]; refused: boolean[] };
+      assert.deepEqual(got.uids, [UID, UID, UID]);
+      assert.deepEqual(got.refused, [false, true, true]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "6a.W02 W1: 6a.L16 passes inside bubblewrap with its temp directory under a read-only tmpfs, a read-only bind and a writable bind",
+  W1,
+  async () => {
+    needBwrap();
+    const dir = mkdtempSync(join(tmpdir(), "restact-oracle-"));
+    try {
+      // D/ro is a read-only tmpfs holding D/ro/x, a read-only bind of D/x (a device a writable mount still accompanies), which
+      // holds D/ro/x/w, a writable bind of D/x/w. The ancestors of the temp directory hit each branch of the rule: the
+      // oracle and the shell both pass D/ro, both refuse D/ro/x.
+      mkdirSync(join(dir, "ro"));
+      mkdirSync(join(dir, "x", "w"), { recursive: true });
+      const [ro, x, w] = [join(dir, "ro"), join(dir, "x"), join(dir, "x", "w")] as [
+        string,
+        string,
+        string,
+      ];
+      const marker = "restact-oracle-" + randomBytes(8).toString("hex");
+      const r = await runArgv(
+        [
+          BWRAP,
+          "--die-with-parent",
+          "--dev-bind",
+          "/",
+          "/",
+          "--tmpfs",
+          ro,
+          "--bind",
+          x,
+          join(ro, "x"),
+          "--bind",
+          w,
+          join(ro, "x", "w"),
+          "--remount-ro",
+          join(ro, "x"),
+          "--remount-ro",
+          ro,
+          "--setenv",
+          "TMPDIR",
+          join(ro, "x", "w"),
+          "--setenv",
+          "RESTACT_MARKER",
+          marker,
+          "--chdir",
+          RUNNER,
+          "--",
+          process.execPath,
+          "--test",
+          "--test-reporter=tap",
+          "--test-name-pattern=^6a\\.L16 ",
+          SHELL_TEST,
+        ],
+        { marker },
+      );
+      assert.equal(r.timedOut, false);
+      assert.deepEqual(r.left, []);
+      assert.equal(
+        r.code,
+        0,
+        "6a.L16 failed inside the sandbox: " + r.stdout.slice(-3000) + r.stderr,
+      );
+      // Exactly one test ran, so a pattern that matches nothing cannot pass.
+      assert.match(r.stdout, /^# pass 1$/m);
+      assert.match(r.stdout, /^# fail 0$/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

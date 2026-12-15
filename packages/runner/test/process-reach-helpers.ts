@@ -82,13 +82,14 @@ export const byPair = (a: Pair, b: Pair): number =>
 export function ownedMountRefused(p: string): boolean {
   if (statSync(p).uid !== UID) return false;
   let id: string | undefined;
-  const fd = openSync(p, "r");
+  let fd: number | undefined;
   try {
-    id = /^mnt_id:\s*(\S+)/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
+    fd = openSync(p, "r");
+    id = /^mnt_id:[ \t]*(\S+)/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
   } catch {
     return true;
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
   }
   // mountinfo fields: id, parent, major:minor, root, mount point, per-mount options.
   const rows = readFileSync("/proc/self/mountinfo", "utf8")

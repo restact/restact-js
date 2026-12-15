@@ -20,6 +20,7 @@ const CODES = [
   "bwrap-layout",
   "uid-capabilities",
   "setpriv-absent",
+  "setpriv-writable",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",
@@ -29,6 +30,7 @@ const CODES = [
   "bwrap-setup",
   "helper-start",
   "uid-range-busy",
+  "uid-slot-ids",
   "reach-self-signal",
   "reach-self-environ",
   "reach-dev-null-write",
@@ -132,6 +134,7 @@ type ValuesByCode = {
   "bwrap-layout": { path: Scalar; found: Scalar };
   "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar };
   "setpriv-absent": { path: Scalar; found: Scalar };
+  "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
   "uid-range": { id: Scalar; place: Scalar };
   "uid-proc-hidden": { option: Scalar };
@@ -141,6 +144,7 @@ type ValuesByCode = {
   "bwrap-setup": { status: Scalar };
   "helper-start": { status: Scalar; step: Scalar };
   "uid-range-busy": { ids: Scalar; pids: Scalar };
+  "uid-slot-ids": { want: Scalar; uid: Scalar; gid: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
   "reach-dev-null-write": { control: Scalar; path: Scalar };
@@ -471,6 +475,25 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "install util-linux's setpriv so that /usr/bin/setpriv exists, or use the bubblewrap preset",
     optOut: "launcher",
   },
+  "setpriv-writable": {
+    cause: (v) =>
+      (scalar(v, "kind") === "link"
+        ? "the path " + val(v, "path") + " is a symbolic link"
+        : "the path " +
+          val(v, "path") +
+          " is owned by uid " +
+          val(v, "owner") +
+          " and has mode " +
+          val(v, "mode")) +
+      ", and the uid preset wants /usr/bin/setpriv and each directory above it " +
+      (scalar(v, "kind") === "link"
+        ? "to be no link, owned by root, with no group or other write bit"
+        : "owned by root with no group or other write bit") +
+      ": the host runs /usr/bin/setpriv as root for every slot start and for the helper",
+    fix: () =>
+      "make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
   "setpriv-options": {
     cause: (v) =>
       "setpriv refused the uid preset's options with " +
@@ -622,6 +645,25 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "pids"),
     fix: () =>
       "restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool",
+    optOut: "launcher",
+  },
+  "uid-slot-ids": {
+    cause: (v) =>
+      scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
+        ? "the limit shell of a slot started as uid and gid " +
+          val(v, "want") +
+          " could not read its own ids from /proc/self/status"
+        : "the limit shell of a slot started as uid and gid " +
+          val(v, "want") +
+          " runs as uid " +
+          val(v, "uid") +
+          " and gid " +
+          val(v, "gid") +
+          " (real, effective, saved and file-system ids, from its /proc/self/status), so setpriv did not give it the slot's ids",
+    fix: (v) =>
+      scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
+        ? "check that no security module or seccomp profile denies a slot its own /proc/self/status, and report this text if none does"
+        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
     optOut: "launcher",
   },
   "reach-self-signal": {
@@ -1067,12 +1109,14 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "proof-reap",
   "uid-capabilities",
   "setpriv-absent",
+  "setpriv-writable",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",
   "uid-tmp-writable",
   "helper-start",
   "uid-range-busy",
+  "uid-slot-ids",
   "uid-state",
 ];
 function optOutLine(code: RefusalCode, o: OptOut): string {

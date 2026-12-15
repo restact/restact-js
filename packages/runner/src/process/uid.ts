@@ -245,6 +245,44 @@ export function judgeSlotWritable(
   return undefined;
 }
 
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+const S_IFLNK = 0o120000;
+
+// The host runs setpriv as root for every start, so a slot that could replace it or a directory above it would run its
+// own code as root: each link must be no symbolic link (a link's target is not judged), owned by uid 0 alone (an
+// overflow owner is not root), and have no group or other write bit. The chain is read as judgeSlotWritable's is; the
+// first fault ends the walk, and a chain that is not whole up to / throws.
+export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefined {
+  const what = "the chain of setpriv";
+  if (chain[0] !== undefined && !chain[0].path.startsWith("/")) {
+    throw restactError(what + " names each link up to /");
+  }
+  for (const [i, l] of chain.entries()) {
+    const below = chain[i - 1];
+    if (
+      below !== undefined &&
+      l.path !== (below.path.slice(0, below.path.lastIndexOf("/")) || "/")
+    ) {
+      throw restactError(what + " names each link up to /");
+    }
+    const type = l.mode & S_IFMT;
+    if (type === S_IFLNK || l.uid !== 0 || (l.mode & 0o022) !== 0) {
+      return {
+        code: "setpriv-writable",
+        values: {
+          path: l.path,
+          kind: type === S_IFLNK ? "link" : type === S_IFDIR ? "directory" : "file",
+          owner: l.uid,
+          mode: (l.mode & 0o7777).toString(8),
+        },
+      };
+    }
+  }
+  if (chain.at(-1)?.path !== "/") throw restactError(what + " runs up to /");
+  return undefined;
+}
+
 export type ScanEntry =
   | { pid: number; uid: readonly number[]; gid: readonly number[] }
   | { pid: number; unreadable: string };

@@ -1,6 +1,6 @@
 # The limit shell of the process executor (ADR 0024 section 2). The host runs it as
 #   <launcher prefix> /bin/sh -c <this text> restact-limit 1 <mode> <data> <tasks> <host pid> <host pid namespace>
-#     <helper pid> <node> <root> <n> <file 1> ... <file n> -- <child argv>
+#     <helper pid> <slot id> <node> <root> <n> <file 1> ... <file n> -- <child argv>
 # and the child is Node, started through /usr/bin/env -i. The shell tests the reach of the process it runs as (rules 1 to
 # 4 and ruling 18), sets the limits the child cannot raise, and replaces itself with the child.
 # It reads no input, writes nothing to descriptor 1 (the channel) and reads no byte of descriptor 0. It never expands
@@ -60,8 +60,14 @@ is_num() {
   [ "${#1}" -le 12 ]
 }
 
+# A slot id: a positive decimal of at most 10 digits, no leading zero, from 1 to 4294967294 (2^32 - 2: -1 is no id).
+is_slot_id() {
+  is_num "$1" || return 1
+  [ "${#1}" -le 10 ] && [ "$1" -le 4294967294 ]
+}
+
 # ---- Step 1: the arguments ----
-[ "$#" -ge 10 ] || usage too-few-arguments
+[ "$#" -ge 11 ] || usage too-few-arguments
 [ "$1" = 1 ] || usage bad-version
 mode=$2
 case $mode in
@@ -87,8 +93,10 @@ case $ns_digits in
 esac
 helper=$7
 [ "$helper" = - ] || is_num "$helper" || usage bad-helper
-node=$8
-root=$9
+slot=$8
+[ "$slot" = - ] || is_slot_id "$slot" || usage bad-slot-id
+node=$9
+root=${10}
 case $node in
   /*) ;;
   *) usage bad-node ;;
@@ -97,7 +105,7 @@ case $root in
   /*) ;;
   *) usage bad-root ;;
 esac
-nfiles=${10}
+nfiles=${11}
 case $nfiles in
   0 | [1-9]*) ;;
   *) usage bad-count ;;
@@ -120,7 +128,7 @@ if [ "$mode" = reach ]; then
   # Zero files would pass every package check with nothing read.
   [ "$nfiles" != 0 ] || usage bad-count
 fi
-shift 10
+shift 11
 [ "$#" -ge "$((nfiles + 2))" ] || usage bad-count
 idx=0
 filelist=
@@ -160,6 +168,38 @@ cd / 2>&- || {
 # the open would create one where /dev is writable, so it has to be a character device and no link before it is opened.
 { [ -c /dev/null ] && ! [ -L /dev/null ]; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 { true 3>/dev/null && { [ "$mode" = skip ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
+
+# The slot's ids: the preset's setpriv gives the slot id as uid and gid, and a name lookup can map the number to another
+# account, so the shell compares all eight ids (real, effective, saved, file-system) before anything else runs. A line
+# that cannot be read refuses too.
+if [ "$slot" != - ]; then
+  ids_u=
+  ids_g=
+  { while read -r ik i1 i2 i3 i4 _; do
+    case $ik in
+      Uid:) ids_u=$i1,$i2,$i3,$i4 ;;
+      Gid:) ids_g=$i1,$i2,$i3,$i4 ;;
+      *) ;;
+    esac
+  done </proc/self/status; } 2>/dev/null
+  ids_ok=1
+  for ids_v in "$ids_u" "$ids_g"; do
+    [ "$ids_v" = "$slot,$slot,$slot,$slot" ] || ids_ok=0
+  done
+  if [ "$ids_ok" = 0 ]; then
+    # A missing line, or a line with a missing field, is unreadable: no partial list is shown.
+    case $ids_u in
+      '' | , | *,, | ,* | *, | *,,*) ids_u=unreadable ;;
+      *) ;;
+    esac
+    case $ids_g in
+      '' | , | *,, | ,* | *, | *,,*) ids_g=unreadable ;;
+      *) ;;
+    esac
+    refuse uid-slot-ids "want=$slot" "uid=$ids_u" "gid=$ids_g"
+    finish
+  fi
+fi
 
 # ---- Step 3: the reach test ----
 # Calls <callback> with each newline-ended entry of <list>, in order.

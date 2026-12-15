@@ -108,6 +108,30 @@ export function readUidStatics(
   };
 }
 
+/**
+ * The path, then each directory above it up to "/", by lstat alone: a link is read as a link and never followed. The
+ * path argument is a test seam, never an option. A failed lstat ends the read there.
+ */
+export function readSetprivChain(
+  io: Pick<UidIo, "lstat"> = realUidIo(),
+  path: string = SETPRIV,
+): ChainReading {
+  const out: ChainLink[] = [];
+  try {
+    let p = path;
+    if (!p.startsWith("/")) return { k: "malformed", path };
+    for (let n = 0; n < MAX_DEPTH; n++) {
+      const s = io.lstat(p);
+      out.push({ path: p, uid: s.uid, mode: s.mode });
+      if (p === "/") return { k: "ok", v: out };
+      p = p.slice(0, p.lastIndexOf("/")) || "/";
+    }
+    return { k: "malformed", path };
+  } catch (e) {
+    return { k: "unreadable", path, errno: errnoOf(e) };
+  }
+}
+
 /** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is. */
 export function readSetprivBinary(
   io: BinaryIo = { path: SETPRIV, stat: statSync, access: accessSync },

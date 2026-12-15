@@ -2183,6 +2183,56 @@ describe("6c.R10 no slot process is spawned before startHelper has resolved to a
   );
 });
 
+describe("6c.R10 a host that is not root but holds the four capabilities is judged as root is", () => {
+  test(
+    "a uid 1000 host owning its tmp directory passes the static gate: the helper starts and a canary is spawned",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, link, nonRootHost, HOST_PID } = await loadUidProofHelpers();
+      const d = await driveProve({
+        readings: { status: ok(nonRootHost(1000, HOST_PID)) },
+        statics: { tmpdir: ok([link("/srv/tmp", 1000, 0o700), link("/srv"), link("/")]) },
+      });
+      // The intercepts fired: the helper resolved through the injected io and the spawn was the stub's.
+      assert.ok(d.log.includes("helper-resolved"), "the helper started: " + d.log.join(","));
+      assert.ok(d.log.includes("spawn"), "a canary was started: " + d.log.join(","));
+      const refusals = d.err instanceof ProcessPoolRefusedError ? d.err.refusals : [];
+      assert.deepEqual(
+        refusals.filter((r) => r.code === "uid-capabilities" || r.code === "uid-range"),
+        [],
+      );
+    },
+  );
+
+  // Negative: a host whose own uid is in the range would signal and be signalled by a slot; nothing starts.
+  test(
+    "a host whose uid is inside the range is uid-range for that id, with no helper and no spawn",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, link, nonRootHost, HOST_PID, RANGE } = await loadUidProofHelpers();
+      const id = RANGE.uidBase + 1;
+      const d = await driveProve({
+        readings: { status: ok(nonRootHost(id, HOST_PID)) },
+        statics: { tmpdir: ok([link("/srv/tmp", id, 0o700), link("/srv"), link("/")]) },
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+      assert.deepEqual(d.err.refusals, [
+        { code: "uid-range", values: { id, place: "the host's own uid" } },
+      ]);
+      assert.ok(
+        d.log.includes("probe-setpriv"),
+        "the interception fired, the first step ran: " + d.log.join(","),
+      );
+      assert.deepEqual(
+        d.log.filter((l) => l !== "probe-setpriv"),
+        [],
+        "no helper, no scan, no spawn: " + d.log.join(","),
+      );
+      assert.deepEqual(d.calls, [], "spawn was never called");
+    },
+  );
+});
+
 describe("6c.R11 under uid no bubblewrap step is reached", () => {
   test(
     "a canary that said hello and was found reaches its state step with no init to read: its reader starts, no bwrap-* refusal, and no wait for a child-pid",

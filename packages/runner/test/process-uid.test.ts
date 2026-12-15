@@ -14,10 +14,11 @@
 //     A span's last id (first + count - 1) is at most 4294967295, and a count is at least 1.
 //  4. parseStatus gains capInh, capBnd, capAmb (bigint) and groups (number[]); each missing line is undefined overall.
 //     Groups is the kernel's text: "Groups:\t" then each id followed by one space.
-//  5. judgeRange(range, maps, files): range is { uidBase, slots } with the ids uidBase to uidBase + slots, the last the
+//  5. judgeRange(range, maps, files, host): range is { uidBase, slots } with the ids uidBase to uidBase + slots, the last the
 //     spare; uidBase is from 1, slots is from 0 to 1024, and any other value throws. maps is { uid, gid } as parseIdMap
 //     gives them (an id is mapped when inside <= id < inside + count). files is { passwd, group, subuid, subgid } spans.
-//     It returns one uid-range refusal per bad id, in id order, naming the first failing place of: "uid_map", "gid_map", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
+//     host is { uid, gid }: the four uid and the four gid fields of the host's own status.
+//     It returns one uid-range refusal per bad id, in id order, naming the first failing place of: "uid_map", "gid_map", "the host's own uid", "the host's own gid", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
 //     with an id past 4294967294 gives one refusal instead, naming the first such id with the place "past 4294967294".
 //  6. judgeProcMount takes { point, fsType, superOptions } entries: hidepid is a superblock option, which
 //     mountinfo prints after the file system type. Only entries at "/proc" count: every one must be a proc file
@@ -169,32 +170,60 @@ describe("6c.A01 the argv is section 7's, with no --", () => {
 
 describe("6c.A03 judgeUidHost", () => {
   const caps = "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP";
-  test("uid 1000 without capabilities names the uid and all four", () => {
+  test("uid 1000 without capabilities names the uid and all four, and never a uid", () => {
     assert.deepStrictEqual(
       plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0n }))),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: "uid 0," + caps, capEff: "0000000000000000" },
+        values: { uid: 1000, missing: caps, capEff: "0000000000000000" },
       },
     );
   });
-  test("uid 1000 with the four capabilities refuses, naming uid 0 alone", () => {
+  // The preset allows a host that is not uid 0 when it holds the four in its effective set (ambient capabilities).
+  test("uid 1000 with the four capabilities passes", () => {
+    assert.equal(
+      judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1e0n })),
+      undefined,
+    );
+  });
+  test("uid 1000 with one capability missing names that capability alone", () => {
     assert.deepStrictEqual(
-      plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1e0n }))),
+      plain(judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: 0x1a0n }))),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: "uid 0", capEff: "00000000000001e0" },
+        values: { uid: 1000, missing: "CAP_SETGID", capEff: "00000000000001a0" },
       },
     );
   });
-  // The effective uid is what the capabilities belong to, so a real uid of 0 under an effective 1000 refuses and the reverse passes.
-  test("the effective uid is read, not the real one", () => {
+  // Negative: capabilities held only in the permitted, inheritable or ambient set are not in effect; only CapEff counts.
+  test("the four in every set but the effective one refuse", () => {
+    assert.deepStrictEqual(
+      plain(
+        judgeUidHost(
+          status({
+            uid: [1000, 1000, 1000, 1000],
+            capEff: 0n,
+            capPrm: 0x1e0n,
+            capInh: 0x1e0n,
+            capAmb: 0x1e0n,
+          }),
+        ),
+      ),
+      {
+        code: "uid-capabilities",
+        values: { uid: 1000, missing: caps, capEff: "0000000000000000" },
+      },
+    );
+  });
+  // The effective uid is what the refusal names; the capabilities alone decide it, whatever the uid.
+  test("the effective uid is named, and no uid changes the verdict", () => {
     assert.equal(judgeUidHost(status({ uid: [1000, 0, 0, 0], capEff: 0x1e0n })), undefined);
+    assert.equal(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: 0x1e0n })), undefined);
     assert.deepStrictEqual(
-      plain(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: 0x1e0n }))),
+      plain(judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: 0xe0n }))),
       {
         code: "uid-capabilities",
-        values: { uid: 1000, missing: "uid 0", capEff: "00000000000001e0" },
+        values: { uid: 1000, missing: "CAP_SETPCAP", capEff: "00000000000000e0" },
       },
     );
   });
@@ -344,9 +373,11 @@ describe("6c.A05 judgeRange", () => {
   const FULL: readonly IdRange[] = [{ inside: 0, outside: 0, count: 4294967295 }];
   const NONE: Files = { passwd: [], group: [], subuid: [], subgid: [] };
   const maps: Maps = { uid: FULL, gid: FULL };
+  // A root host: its ids are never in a range, which starts at 1.
+  const ROOT = { uid: [0, 0, 0, 0], gid: [0, 0, 0, 0] };
   const one = (id: number, place: string) => ({ code: "uid-range", values: { id, place } });
-  const run = (r: { uidBase: number; slots: number }, mp: Maps, files: Files) => {
-    return judgeRange(r, mp, files).map(plain);
+  const run = (r: { uidBase: number; slots: number }, mp: Maps, files: Files, host = ROOT) => {
+    return judgeRange(r, mp, files, host).map(plain);
   };
   test("a range that is mapped and named nowhere passes", () => {
     assert.deepStrictEqual(run(range, maps, NONE), []);
@@ -442,6 +473,90 @@ describe("6c.A05 judgeRange", () => {
   test("a range that ends on 2^32 - 2 passes", () => {
     assert.deepStrictEqual(run({ uidBase: 4294967293, slots: 1 }, maps, NONE), []);
   });
+  // Negative: a slot that held an id of the host would signal the host, and the host would signal it; each id is one
+  // refusal (a root host cannot hit this, a range starting at 1).
+  const mine = (uid: number[], gid: number[] = [1000, 1000, 1000, 1000]) => ({ uid, gid });
+  test("an id that is the host's own uid refuses with that place, and the id after it passes", () => {
+    const r = { uidBase: 998, slots: 3 }; // 998 to 1001, the spare last
+    assert.deepStrictEqual(run(r, maps, NONE, mine([1000, 1000, 1000, 1000], [5, 5, 5, 5])), [
+      one(1000, "the host's own uid"),
+    ]);
+  });
+  test("an id that is the host's own gid refuses with that place", () => {
+    const r = { uidBase: 1498, slots: 3 };
+    assert.deepStrictEqual(
+      run(r, maps, NONE, mine([1000, 1000, 1000, 1000], [1500, 1500, 1500, 1500])),
+      [one(1500, "the host's own gid")],
+    );
+  });
+  test("any of the four fields counts, so a real uid or a saved gid is the host's own", () => {
+    const r = { uidBase: 2000, slots: 2 };
+    for (let at = 0; at < 4; at++) {
+      const u = [1, 1, 1, 1];
+      u[at] = 2001;
+      assert.deepStrictEqual(
+        run(r, maps, NONE, mine(u, [1, 1, 1, 1])),
+        [one(2001, "the host's own uid")],
+        "uid field " + String(at),
+      );
+      const g = [1, 1, 1, 1];
+      g[at] = 2002;
+      assert.deepStrictEqual(
+        run(r, maps, NONE, mine([1, 1, 1, 1], g)),
+        [one(2002, "the host's own gid")],
+        "gid field " + String(at),
+      );
+    }
+  });
+  test("the spare is checked like a slot", () => {
+    assert.deepStrictEqual(run(range, maps, NONE, mine([2002, 2002, 2002, 2002])), [
+      one(2002, "the host's own uid"),
+    ]);
+  });
+  test("an id that is both the host's uid and its gid names the uid", () => {
+    assert.deepStrictEqual(
+      run(range, maps, NONE, mine([2000, 2000, 2000, 2000], [2000, 2000, 2000, 2000])),
+      [one(2000, "the host's own uid")],
+    );
+  });
+  test("two ids of the host in the range give two refusals in id order, a uid and a gid", () => {
+    assert.deepStrictEqual(
+      run(range, maps, NONE, mine([2001, 2001, 2001, 2001], [2000, 2000, 2000, 2000])),
+      [one(2000, "the host's own gid"), one(2001, "the host's own uid")],
+    );
+  });
+  // The maps are checked first, and the host's ids before the account files.
+  test("an unmapped id names its map before the host, and the host before an account file", () => {
+    const hole = [
+      { inside: 0, outside: 0, count: 2001 },
+      { inside: 2002, outside: 2002, count: 1000 },
+    ]; // every id of the range but 2001
+    const own = mine([2001, 2001, 2001, 2001]);
+    assert.deepStrictEqual(run(range, { uid: hole, gid: FULL }, NONE, own), [one(2001, "uid_map")]);
+    assert.deepStrictEqual(run(range, { uid: FULL, gid: hole }, NONE, own), [one(2001, "gid_map")]);
+    const files = {
+      ...NONE,
+      passwd: [{ first: 2001, count: 1 }],
+      subuid: [{ first: 2000, count: 3 }],
+    };
+    assert.deepStrictEqual(run(range, maps, files, own), [
+      one(2000, "/etc/subuid"),
+      one(2001, "the host's own uid"),
+      one(2002, "/etc/subuid"),
+    ]);
+  });
+  test("a host whose ids are outside the range leaves the range as it was", () => {
+    assert.deepStrictEqual(
+      run(range, maps, NONE, mine([1999, 2003, 1000, 0], [1999, 2003, 1000, 0])),
+      [],
+    );
+  });
+  test("past 2^32 - 2 still gives its one refusal, whatever the host's ids", () => {
+    assert.deepStrictEqual(
+      run({ uidBase: 4294967293, slots: 2 }, maps, NONE, mine([4294967293, 0, 0, 0])),
+      [one(4294967295, "past 4294967294")],
+    );
+  });
   // Negative: uid 0 is never a base, and the numbers must be whole and safe.
   test("a uidBase below 1 or not a safe whole number, and slots below 0 or not whole, throw", () => {
     for (const r of [
@@ -453,12 +568,12 @@ describe("6c.A05 judgeRange", () => {
       { uidBase: 2000, slots: -1 },
       { uidBase: 2000, slots: 1.5 },
     ]) {
-      assert.throws(() => judgeRange(r, maps, NONE), restactError, JSON.stringify(r));
+      assert.throws(() => judgeRange(r, maps, NONE, ROOT), restactError, JSON.stringify(r));
     }
   });
   test("slots up to 1024 are judged and 1025 throws", () => {
-    assert.equal(judgeRange({ uidBase: 2000, slots: 1024 }, maps, NONE).length, 0);
-    assert.throws(() => judgeRange({ uidBase: 2000, slots: 1025 }, maps, NONE), restactError);
+    assert.equal(judgeRange({ uidBase: 2000, slots: 1024 }, maps, NONE, ROOT).length, 0);
+    assert.throws(() => judgeRange({ uidBase: 2000, slots: 1025 }, maps, NONE, ROOT), restactError);
   });
   test("a uidBase of 1 is the lowest base", () => {
     assert.deepStrictEqual(run({ uidBase: 1, slots: 1 }, maps, NONE), []);

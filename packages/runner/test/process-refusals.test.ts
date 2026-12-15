@@ -1501,6 +1501,20 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     assert.ok(cause("uid-range-busy").includes("4711"));
     assert.ok(cause("uid-range-busy").includes("4712"));
   });
+  // Negative: the text must not ask for uid 0; a host that is another user with the four capabilities is allowed.
+  test("uid-capabilities asks for the four capabilities in the effective set, never for root", () => {
+    const lines = textOf("uid-capabilities").split("\n");
+    assert.equal(
+      lines[1],
+      'Cause: the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set; the host\'s uid is 1000, it lacks "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP", and its CapEff reads "0000000000000000".',
+    );
+    assert.equal(
+      lines[2],
+      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root or as another user that holds them as ambient capabilities, or use the bubblewrap preset.",
+    );
+    assert.doesNotMatch(lines[1] as string, /root|uid 0/);
+    assert.match(lines[2] as string, /ambient capabilities/);
+  });
   test("uid-proc-hidden's Cause for no proc mount says the host has none, and the Fix mounts proc", () => {
     const lines = refusalText(
       refusalOf("uid-proc-hidden", {
@@ -1564,6 +1578,37 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       cause("past 4294967294", 4294967295),
       "Cause: the id 4294967295 of the uid preset's range is past 4294967294.",
     );
+  });
+  // The place is unquoted, like "past 4294967294": it is a sentence of ours and not host text.
+  test("uid-range's Cause for the host's own uid or gid names the place unquoted", () => {
+    const cause = (place: string) =>
+      refusalText(
+        refusalOf("uid-range", {
+          values: { id: 1000, place },
+        } as unknown as Partial<Refusal>),
+      ).split("\n")[1];
+    assert.equal(
+      cause("the host's own uid"),
+      "Cause: the id 1000 of the uid preset's range is the host's own uid.",
+    );
+    assert.equal(
+      cause("the host's own gid"),
+      "Cause: the id 1000 of the uid preset's range is the host's own gid.",
+    );
+  });
+  test("uid-range's Fix says the ids are none of the host's own", () => {
+    const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
+    assert.equal(
+      fix,
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+    );
+    // The same Fix for every place, the host's own included.
+    for (const place of ["the host's own uid", "the host's own gid"]) {
+      const text = refusalText(
+        refusalOf("uid-range", { values: { id: 1000, place } } as unknown as Partial<Refusal>),
+      );
+      assert.equal(text.split("\n")[2], fix, place);
+    }
   });
 });
 

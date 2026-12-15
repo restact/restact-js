@@ -32,8 +32,8 @@
 //    probe: their file facts are computed from modes, ids and mounts (jsAccess), and the note fixes their ids.
 //  - Besides the equality with the computed set, each test asserts the ids the note names, and the ones it excludes.
 //  - 6c.L06 needs the slot to reach a copy on the tmpfs at TMPDIR. That mount is 0700 in section 5's line, so the test sets
-//    the mount's root to 0711 for its duration and restores the mode in the finally. It accepts a tmpfs mount root, or a root-owned
-//    0700 directory on a tmpfs, and fails on any other directory. The copy is at most 4 package files and the reporter; it fails with a
+//    the mount's root to 0711 for its duration and restores the mode in the finally. It accepts a tmpfs mount root, or a 0700
+//    directory on a tmpfs that is root's or the host's own, and fails on any other directory. The copy is at most 4 package files and the reporter; it fails with a
 //    message if the files exceed 12 MiB or the tmpfs has less than that free.
 //  - 6c.L07 creates /run/secrets/restact-test (and /run/secrets if missing) and removes what it made. Under --read-only
 //    podman mounts a tmpfs on /run. If the directory cannot be made, the test FAILS with the mount it needs, never skips.
@@ -823,13 +823,14 @@ test(
 );
 
 test(
-  "6c.L05 K1: uid and gid 0 with the rest kept: host-signal is refused, and the host's environ stays unreadable",
+  "6c.L05 K1: uid and gid 0 with the rest kept: host-signal is refused only where the host is uid 0, and the host's environ stays unreadable",
   outer(8_000 + 1_000),
   async (t) => {
     await inRangeTracked(async (r, seen) => {
       // The shell runs as uid 0 with every capability set empty (no-new-privs, bounding and inheritable sets cleared, so the
       // exec of a root process leaves nothing permitted). It runs ONLY the reporter in reach mode: no probe, no canary, no
-      // other code. The test is uid 0 too, so the shell can signal the host (ids alone decide a signal). It cannot read the
+      // other code. Where the test is uid 0 too, the shell can signal the host (ids alone decide a signal); where the host is
+      // another uid, a shell with no CAP_KILL cannot, and host-signal must be absent. It cannot read the
       // host's environ: ptrace read access also needs the target's permitted capabilities to be a subset of the reader's,
       // and the host holds capabilities where this reader holds none. The shell also refuses what uid 0 owns (dev-null-owner,
       // owned-mount, and core-pattern as real root with the identity uid map) where the mounts are not read-only; the test
@@ -840,6 +841,8 @@ test(
         "the host's CapPrm is not 0, the premise of the environ reasoning above: " +
           String(hostCap),
       );
+      // The effective uid is what the kernel compares for a signal, and what the host's capabilities belong to.
+      const hostIsRoot = process.geteuid?.() === 0;
       const o = await reachRun(t, r, {
         slot: 0,
         track: seen,
@@ -848,10 +851,21 @@ test(
         noProbe: {
           uid: 0,
           gid: 0,
-          who: { host: true, helper: false, hostEnviron: false, helperEnviron: false },
+          who: { host: hostIsRoot, helper: false, hostEnviron: false, helperEnviron: false },
         },
       });
-      assert.ok(has(o, "host-signal", String(r.host.pid)), "host-signal names the host: " + o.why);
+      if (hostIsRoot) {
+        assert.ok(
+          has(o, "host-signal", String(r.host.pid)),
+          "host-signal names the host: " + o.why,
+        );
+      } else {
+        assert.equal(
+          has(o, "host-signal"),
+          false,
+          "a capless uid 0 cannot signal another uid: " + o.why,
+        );
+      }
       assert.equal(has(o, "host-environ"), false, "the host's environ is unreadable: " + o.why);
       // Named, not only in the set: the expected set comes from opensCorePattern, so a refusal that both sides lost would
       // still agree. Gated on the host's own facts, read here: the identity uid map, /proc/sys not a read-only mount, and
@@ -885,14 +899,16 @@ test(
     const tmp = realpathSync(tmpdir());
     const tmpRow = mounts().find((m) => m.point === tmp);
     // Section 5's container mounts a tmpfs here. CI's job makes the directory with install -d (root, 0700) on a tmpfs
-    // filesystem. Either way the test changes the mode of a directory it knows is its own scratch.
+    // filesystem; a host that is not root has its own 0700 directory there. Either way the test changes the mode of a directory it knows is its own scratch.
     const TMPFS_MAGIC = 0x01021994;
     const tmpSt = statSync(tmp);
     const installed =
-      tmpSt.uid === 0 && (tmpSt.mode & 0o7777) === 0o700 && statfsSync(tmp).type === TMPFS_MAGIC;
+      (tmpSt.uid === 0 || tmpSt.uid === process.geteuid?.()) &&
+      (tmpSt.mode & 0o7777) === 0o700 &&
+      statfsSync(tmp).type === TMPFS_MAGIC;
     assert.ok(
       tmpRow?.fstype === "tmpfs" || installed,
-      "6c.L06 needs TMPDIR to be the root of a tmpfs mount or a root-owned 0700 directory on a tmpfs; " +
+      "6c.L06 needs TMPDIR to be the root of a tmpfs mount or a 0700 directory on a tmpfs owned by root or by the host's uid; " +
         tmp +
         " is neither (mount " +
         show(tmpRow) +

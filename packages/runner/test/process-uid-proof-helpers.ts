@@ -31,9 +31,13 @@ import { NO_LAYOUT, UID_BASE, uidOptions } from "./process-uid-helpers.ts";
 
 export const ok = <T>(v: T) => ({ k: "ok", v }) as const;
 
-// ---- a healthy root host, as the static readings and the uid statics see it ------------------------------------------
+// ---- a healthy host (root by default), as the static readings and the uid statics see it ------------------------------------------
 
 export const HOST_PID = 4242;
+// The host as a uid of its own (all four ids of uid and gid) holding the four capabilities in its effective set, as an
+// operator's setpriv or a service's AmbientCapabilities= start leaves it: a twin of the root host above.
+export const nonRootHost = (id: number, pid = HOST_PID): Status =>
+  status(pid, { uid: [id, id, id, id], gid: [id, id, id, id] });
 const status = (pid: number, o: Partial<Status> = {}): Status => ({
   pid,
   ppid: 1,

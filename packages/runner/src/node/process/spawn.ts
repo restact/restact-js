@@ -92,7 +92,7 @@ function wrapperPrefix(s: SpawnSpec): readonly string[] {
   return uidPrefix(p, s.slot);
 }
 
-function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
+export function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
   if (slot === undefined || !Number.isInteger(slot) || slot < 0 || slot >= p.range.slots) {
     throw new Error(
       "restact: internal error: the slot " +

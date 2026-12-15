@@ -204,11 +204,14 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
     const room = pidsRoom(l);
     if (room !== undefined && (tight === undefined || room < tight.room)) tight = { l, room };
   }
-  const need = i.maxProcesses * (i.taskLimit + 1);
+  // The uid preset's helper is one more process of the host's cgroup, under no task limit of its own: it counts as one
+  // more slot's worth of tasks.
+  const helper = i.preset?.k === "uid" ? 1 : 0;
+  const need = (i.maxProcesses + helper) * (i.taskLimit + 1);
   if (!tight || need <= tight.room) return undefined;
   const { l, room } = tight;
-  const fitProcesses = Math.floor(room / (i.taskLimit + 1));
-  const fitTask = Math.floor(room / i.maxProcesses) - 1;
+  const fitProcesses = Math.floor(room / (i.taskLimit + 1)) - helper;
+  const fitTask = Math.floor(room / (i.maxProcesses + helper)) - 1;
   return {
     code: "cgroup-pids",
     values: {
@@ -218,6 +221,7 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
       maxProcesses: i.maxProcesses,
       taskLimit: i.taskLimit,
       needed: need,
+      ...(helper === 1 ? { helper: "yes" } : {}),
       // A figure is shown only inside its option's range.
       ...(fitProcesses >= 1 ? { fitMaxProcesses: fitProcesses } : {}),
       ...(fitTask >= TASK_LIMIT.min ? { fitTaskLimit: fitTask } : {}),

@@ -81,6 +81,7 @@ import { parseIdMap, type Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import { refuse } from "../src/process/refusals.ts";
 import { parseIdFile, SETPRIV, setprivProbeArgv, slotArgv } from "../src/process/uid.ts";
+import { ownCaps, setprivSkip } from "./process-uid-helpers.ts";
 
 const MIB = 1_048_576;
 const GIB = 1024 * MIB;
@@ -687,14 +688,6 @@ function ownChain(dir: string): { path: string; uid: number; mode: number }[] {
     p = p.slice(0, p.lastIndexOf("/")) || "/";
   }
 }
-// A capability set of /proc/self/status, by the name of its line.
-const ownCaps = (name: string): bigint => {
-  const m = new RegExp("^" + name + ":\\t([0-9a-f]+)$", "m").exec(
-    readFileSync("/proc/self/status", "utf8"),
-  );
-  assert.ok(m?.[1], "/proc/self/status has a " + name + " line");
-  return BigInt("0x" + m[1]);
-};
 const ownCapEff = (): bigint => ownCaps("CapEff");
 const normal = (r: unknown): unknown => {
   const x = r as Reading<{ path: string; uid: number; mode: number }[]>;
@@ -989,40 +982,6 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
 
 // ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------
 
-const setprivSkip = (): string | false => {
-  if ((process.getuid?.() ?? -1) === 0 || process.geteuid?.() === 0) {
-    return "the test is uid 0: H07's slot argv would change a uid, and a probe runs the same options";
-  }
-  for (const name of ["CapEff", "CapPrm", "CapInh", "CapAmb"]) {
-    const cap = ownCaps(name);
-    // 0xc0 is CAP_SETGID and CAP_SETUID. A desktop session may hold an unrelated inheritable capability.
-    if ((cap & 0xc0n) !== 0n) {
-      return (
-        "the test's own " +
-        name +
-        " is " +
-        cap.toString(16) +
-        ", with CAP_SETUID or CAP_SETGID: setpriv could change a uid"
-      );
-    }
-  }
-  // A setuid or setgid setpriv would give its process more than this test's own ids.
-  try {
-    const mode = statSync(SETPRIV).mode;
-    if ((mode & 0o6000) !== 0) {
-      return SETPRIV + " has mode " + (mode & 0o7777).toString(8) + ": a setuid or setgid bit";
-    }
-  } catch {
-    // Absent: needSetpriv fails the test with its message.
-  }
-  // File capabilities (cap_setuid) on setpriv would give its process more than this test's own ids. A host without
-  // getcap (ENOENT) does not skip; the mode check above stands.
-  const caps = spawnSync("getcap", [SETPRIV], { timeout: 5000, encoding: "utf8" });
-  if (caps.error === undefined && caps.stdout.trim() !== "") {
-    return SETPRIV + " has file capabilities: " + caps.stdout.trim();
-  }
-  return false;
-};
 const SKIP = setprivSkip();
 const needSetpriv = () =>
   assert.ok(

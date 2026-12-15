@@ -121,6 +121,11 @@ type ReapFn = (
   },
   io?: { holders?: (base: number, count: number) => readonly number[] },
 ) => Promise<{ refusal?: Refusal; holders: readonly number[] }>;
+// The same, with the way the helper is ended.
+type ReapAbandonFn = (
+  o: Parameters<ReapFn>[0] & { end: "close" | "abandon" },
+  io?: Parameters<ReapFn>[1],
+) => ReturnType<ReapFn>;
 type EndInput = Parameters<typeof import("../src/process/proof.ts").judgeEnd>[0] & {
   uid?: boolean;
   uidClearAtMs?: number;
@@ -325,6 +330,9 @@ function standHelper(o: {
       log.push("close");
       return o.close === undefined ? { ok: true } : o.close();
     },
+    async abandon() {
+      log.push("abandon");
+    },
   };
   return { helper, log };
 }
@@ -438,6 +446,93 @@ test(
     }
     for (const k of sent)
       assert.ok(k.pid !== FAKE.pid, "no signal by the canary's own pid: " + show(sent));
+  },
+);
+
+// ---- 6c.E25 and 6c.E26: end "abandon" sends the helper no line at all (ADR 0024 section 8, ruling of 2026-12-14) ------------
+//
+// A kill line for a slot the proof used also reaches every process of that slot's uid and every process holding the spare
+// (the helper only sets its effective uid), so a proof that found another pool's processes in its range sends none. The
+// host signals only its own unreaped process groups, then reads the ids it used; a holder left is the proof's failure.
+
+test(
+  "6c.E25 R2-S1: reapUid with end abandon writes no kill and no close for the slots it used, abandons once, group-kills its own, then reads each used id alone",
+  STAND_IN,
+  async () => {
+    const reap = (await reapUidX()) as unknown as ReapAbandonFn;
+    const a = world();
+    const b = world();
+    const { helper, log } = standHelper({});
+    const reads: [number, number][] = [];
+    const { r, sent } = await recorded(() =>
+      reap(
+        {
+          helper,
+          slots: [0, 1],
+          range: { uidBase: FAKE_BASE, slots: 4 },
+          spawned: [a.c.spawned, b.c.spawned],
+          end: "abandon",
+        },
+        {
+          holders: (base, count) => {
+            log.push("read " + String(base - FAKE_BASE));
+            reads.push([base, count]);
+            return [];
+          },
+        },
+      ),
+    );
+    // The host's own groups are SIGKILLed between the abandon and the reads, which the log does not show.
+    assert.deepEqual(
+      log,
+      ["abandon", "read 0", "read 1"],
+      "the abandon alone, then the used ids: " + show(log),
+    );
+    assert.deepEqual(
+      reads,
+      [
+        [FAKE_BASE, 1],
+        [FAKE_BASE + 1, 1],
+      ],
+      "only the ids used: neither the other slots nor the spare",
+    );
+    assert.equal(r.refusal, undefined, show(r));
+    for (const [name, x] of [
+      ["a", a],
+      ["b", b],
+    ] as const) {
+      assert.ok(x.groupKillsAt.length >= 1, "the unreaped canary " + name + " got its group kill");
+    }
+    // The recorder passes nothing through, so a signal by pid would show here: the helper is never signalled by the host's pid.
+    for (const k of sent) assert.ok(k.pid !== helper.pid, "no signal to the helper: " + show(sent));
+  },
+);
+
+test(
+  "6c.E26 R2-S1: with end abandon a process left on a used id fails the proof (proof-end naming it), and still no kill line is written",
+  STAND_IN,
+  async () => {
+    const reap = (await reapUidX()) as unknown as ReapAbandonFn;
+    const a = world();
+    const { helper, log } = standHelper({});
+    const { r } = await recorded(() =>
+      reap(
+        {
+          helper,
+          slots: [0, 1],
+          range: { uidBase: FAKE_BASE, slots: 4 },
+          spawned: [a.c.spawned],
+          end: "abandon",
+        },
+        // A survivor on slot 1's id, which only the host's own read can see.
+        { holders: (base) => (base === FAKE_BASE + 1 ? [7777] : []) },
+      ),
+    );
+    assert.equal(r.refusal?.code, "proof-end", "fails closed: " + show(r));
+    assert.equal(valuesOf(r.refusal)["pid"], 7777);
+    assert.equal(valuesOf(r.refusal)["check"], "uid");
+    assert.deepEqual(plain(r.holders), [7777]);
+    assert.deepEqual(log, ["abandon"], "no kill line, no close: " + show(log));
   },
 );
 

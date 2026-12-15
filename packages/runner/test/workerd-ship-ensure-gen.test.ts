@@ -118,6 +118,7 @@ test("a comment added to src/frame.ts rewrites the bundle, jsChild and childBuil
     withoutChild(i0),
     "a child edit changed an integrity value that is not the child's",
   );
+  assert.notEqual(i1.integrityDigest, i0.integrityDigest);
   const after = snapshot(gen);
   for (const dir of ["js_runner_jspi/", "wasm_compiler/", "wasm_runner/", "js_runner."])
     assert.deepEqual(under(after, dir), under(before, dir), `${dir} was touched`);

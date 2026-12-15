@@ -169,7 +169,14 @@ async function main(): Promise<void> {
   }
   // The recorded digest must be the digest of the exports as loaded: a gen/ edited after the generator ran is refused
   // before the host sees a hello.
-  if ((await integrityDigestOf(gen)) !== gen.integrityDigest) {
+  // A malformed gen/ makes the serializer throw; that is the same refusal.
+  let current: string | undefined;
+  try {
+    current = await integrityDigestOf(gen);
+  } catch {
+    current = undefined;
+  }
+  if (current === undefined || current !== gen.integrityDigest) {
     writeAll(encodeStartError("integrity"));
     process.exit(1);
   }

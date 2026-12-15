@@ -112,6 +112,7 @@ test("a comment added to src/frame.ts rewrites every bundle that ships it, all c
     assert.notEqual(i1[DIGEST[k]], i0[DIGEST[k]], DIGEST[k]);
   }
   assert.notEqual(i1.childBuild, i0.childBuild);
+  assert.notEqual(i1.integrityDigest, i0.integrityDigest);
   assert.deepEqual(
     jcoOnly(i1),
     jcoOnly(i0),
@@ -148,6 +149,7 @@ for (const [file, kind] of [
     const i1 = await integrityOf(gen);
     assert.notEqual(i1[DIGEST[kind]], i0[DIGEST[kind]]);
     assert.notEqual(i1.childBuild, i0.childBuild);
+    assert.notEqual(i1.integrityDigest, i0.integrityDigest);
     for (const other of (["js", "wr", "cc"] as Kind[]).filter((k) => k !== kind)) {
       assert.equal(i1[DIGEST[other]], i0[DIGEST[other]], `${DIGEST[other]} moved`);
       assert.deepEqual(

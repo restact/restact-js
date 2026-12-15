@@ -118,19 +118,22 @@ test("X1c.07 the text opens with the versioned domain tag", async () => {
 // ---- the child --------------------------------------------------------------------------------------------------
 
 // Everything the child loads is under src/ plus gen/integrity.js, so a copy of both is a package the test may alter.
-function childCopy(t: TestContext, tamper: boolean): string {
+function childCopy(t: TestContext, tamper: boolean | "malformed"): string {
   const root = mkdtempSync(join(tmpdir(), "x1c-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
   cpSync(join(PKG, "package.json"), join(root, "package.json"));
   const integrity = readFileSync(join(PKG, "gen", "integrity.js"), "utf8");
   // A changed component hash with an untouched integrityDigest is a gen/ edited after it was generated.
-  const edited = tamper
-    ? integrity.replace(
-        /^(export const component = ")(.)/m,
-        (_m, a: string, c: string) => a + (c === "0" ? "1" : "0"),
-      )
-    : integrity;
+  const edited =
+    tamper === "malformed"
+      ? integrity.replace(/^export const jco = .*$/m, "export const jco = 1;")
+      : tamper
+        ? integrity.replace(
+            /^(export const component = ")(.)/m,
+            (_m, a: string, c: string) => a + (c === "0" ? "1" : "0"),
+          )
+        : integrity;
   if (tamper) assert.notEqual(edited, integrity, "the copy was altered");
   cpSync(join(PKG, "gen"), join(root, "gen"), {
     recursive: true,
@@ -179,6 +182,11 @@ test("X1c.08 the child refuses a stale digest with a start-error before any hell
   assert.deepEqual([...frame], [0x06, 0, 0, 0, 0x02, 0, 0, 0, 0, 0x00], "start-error integrity");
   const d = decodeFromChild({ type: frame[4] as number, id: 0, body: frame.slice(9) });
   assert.deepEqual(d, { k: "start-error", reason: "integrity" });
+});
+
+test("X1c.08b a malformed gen/ also gets the start-error frame", async (t) => {
+  const frame = await firstFrame(t, childCopy(t, "malformed"));
+  assert.deepEqual([...frame], [0x06, 0, 0, 0, 0x02, 0, 0, 0, 0, 0x00], "start-error integrity");
 });
 
 test("X1c.09 an unaltered child's hello carries gen.integrityDigest", async (t) => {

@@ -37,7 +37,7 @@ export const bundleDigest = (
   );
 
 // The exports of gen/integrity.js that the integrity digest covers, in serialization order (ADR 0042 R10).
-export const INTEGRITY_EXPORTS: readonly string[] = [
+export const INTEGRITY_EXPORTS: readonly string[] = Object.freeze([
   "component",
   "glue",
   "jco",
@@ -56,7 +56,7 @@ export const INTEGRITY_EXPORTS: readonly string[] = [
   "wrChild",
   "ccChild",
   "childBuild",
-];
+]);
 
 const encodeExport = (name: string, v: unknown): ["s", string] | ["m", [string, string][]] => {
   if (typeof v === "string") return ["s", v];

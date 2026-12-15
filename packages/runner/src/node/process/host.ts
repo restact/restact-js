@@ -1,5 +1,5 @@
 // The host's own facts for a spawn (ADR 0024 sections 2 and 4, slice 6a): its pid and pid namespace, the pinned runner's
-// pin and the digest of gen/integrity.js, the real paths of Node and the package, and the package files the limit shell
+// pin and integrityDigest from gen/integrity.js, the real paths of Node and the package, and the package files the limit shell
 // tests. Read once per pool start from the host's own /proc and package tree, never from a child.
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ export type HostFacts = Readonly<{
   pid: number;
   pidNamespace: string; // readlink /proc/self/ns/pid
   pin: string; // gen/integrity.js's pin
-  integrity: string; // the lowercase hex SHA-256 of gen/integrity.js's bytes
+  integrity: string; // gen/integrity.js's integrityDigest (lowercase hex SHA-256 of its other exports)
   node: string; // realpath of process.execPath
   root: string; // realpath of the package root
   entry: string; // the child entry under root

@@ -61,21 +61,38 @@ const realUidIo = (): UidIo => ({
 const MAX_DEPTH = 4096;
 // A chain is read by realpath and lstat, so it is never "absent".
 type ChainReading = Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
-function readChain(io: UidIo, dir: string): ChainReading {
+// The walk from a first path up to "/" by lstat; a failed read is unreadable at the link that failed when byLink, else at the
+// path the caller started from.
+function readLinks(
+  lstat: UidIo["lstat"],
+  first: string,
+  origin: string,
+  byLink: boolean,
+): ChainReading {
   const out: ChainLink[] = [];
+  let p = first;
   try {
-    let path = io.realpath(dir);
-    if (!path.startsWith("/")) return { k: "malformed", path: dir };
+    if (!p.startsWith("/")) return { k: "malformed", path: origin };
     for (let n = 0; n < MAX_DEPTH; n++) {
-      const s = io.lstat(path);
-      out.push({ path, uid: s.uid, mode: s.mode });
-      if (path === "/") return { k: "ok", v: out };
-      path = path.slice(0, path.lastIndexOf("/")) || "/";
+      const s = lstat(p);
+      out.push({ path: p, uid: s.uid, mode: s.mode });
+      if (p === "/") return { k: "ok", v: out };
+      p = p.slice(0, p.lastIndexOf("/")) || "/";
     }
-    return { k: "malformed", path: dir };
+    return { k: "malformed", path: origin };
+  } catch (e) {
+    return { k: "unreadable", path: byLink ? p : origin, errno: errnoOf(e) };
+  }
+}
+
+function readChain(io: UidIo, dir: string): ChainReading {
+  let real: string;
+  try {
+    real = io.realpath(dir);
   } catch (e) {
     return { k: "unreadable", path: dir, errno: errnoOf(e) };
   }
+  return readLinks(io.lstat, real, dir, false);
 }
 
 /**
@@ -106,6 +123,17 @@ export function readUidStatics(
     tmpdir: readChain(io, io.tmpdir()),
     compileCache: cache === undefined ? undefined : readChain(io, cache),
   };
+}
+
+/**
+ * The path, then each directory above it up to "/", by lstat alone: a link is read as a link and never followed. The
+ * path argument is a test seam, never an option. A failed lstat ends the read there.
+ */
+export function readSetprivChain(
+  io: Pick<UidIo, "lstat"> = realUidIo(),
+  path: string = SETPRIV,
+): ChainReading {
+  return readLinks(io.lstat, path, path, true);
 }
 
 /** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is. */
@@ -155,6 +183,12 @@ export type Helper = Readonly<{
   kill(slot: number): Promise<{ ok: true } | Refusal>;
   /** Ends the helper's input and waits for its "end" and exit 0; any other end is a SIGKILL to its group and a refusal. */
   close(): Promise<{ ok: true } | Refusal>;
+  /**
+   * Ends the helper by a SIGKILL to its own group (by its pid, while unreaped) with no kill line and no end of file: the
+   * helper's sweep of every slot, and its kill(-1) as the spare, would reach processes it did not start. A kill or a close
+   * after it is a refusal that writes nothing; a second abandon signals nothing.
+   */
+  abandon(): Promise<void>;
   exited: Promise<HelperExit>;
 }>;
 
@@ -445,8 +479,15 @@ export async function startHelper(
     const r = await within(it.next(), ms);
     return r === TIMED_OUT ? r : r.done === true ? undefined : (r.value as string);
   };
-  const ended = async (r: Refusal): Promise<Refusal> => {
+  // The group is signalled once: a later end (a pending call settling after the abandon) finds it gone.
+  let signalled = false;
+  const sigkill = (): void => {
+    if (signalled) return;
+    signalled = true;
     child.kill("SIGKILL");
+  };
+  const ended = async (r: Refusal): Promise<Refusal> => {
+    sigkill();
     await within(child.exited, 1000);
     return r;
   };
@@ -501,6 +542,7 @@ export async function startHelper(
   };
   let closing: Promise<{ ok: true } | Refusal> | undefined;
   let closed = false;
+  let abandoned = false;
   const closeMs = replyMs + slots * CLOSE_SLOT_MS;
 
   return {
@@ -513,6 +555,7 @@ export async function startHelper(
         throw new TypeError("restact: the slot is a whole number from 0");
       }
       return serial(async () => {
+        if (abandoned && broken !== undefined) return broken;
         if (broken !== undefined || closed) return helperStart("ended", "kill");
         child.stdin.write(String(slot) + "\n");
         const reply = await next(replyMs);
@@ -526,6 +569,13 @@ export async function startHelper(
         if (line?.k === "refuse") return refused(helperStart("refuse " + line.why, "kill"));
         return fail(helperStart("bad reply", "kill"));
       });
+    },
+    // Outside serial: a kill that waits for its reply must not hold the abandon back.
+    abandon: async () => {
+      abandoned = true;
+      broken ??= helperStart("abandoned", "close");
+      sigkill();
+      await within(child.exited, 1000);
     },
     close: () => {
       closing ??= serial(async (): Promise<{ ok: true } | Refusal> => {
@@ -701,11 +751,20 @@ export async function endUid(
   return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
 }
 
+// The helper's exit after end of file is held to 1 s (the slice 6c design note's window).
+const HELPER_EXIT_MS = 1000;
+
 /**
  * Ends a pool's range: the helper kills each slot in the order given and is closed, then each spawned process still
  * unreaped gets its group SIGKILL, then the range (the slots and the spare) is read for holders for at most END_WAIT_MS.
  * No kill is asked after the first refusal, whose reason, or the close's, is reported as the helper gave it; with none, a
- * holder left after the wait is proof-end naming its pid.
+ * holder left after the wait is proof-end naming its pid. A close that took over HELPER_EXIT_MS from end of file to the
+ * helper's exit is helper-start too.
+ *
+ * With end "abandon" (a proof that found another pool's processes in its range) no kill line is sent: a helper kill
+ * reaches every process of the slot's uid and of the spare, which may be another pool's. The helper is abandoned instead
+ * of closed (no end of file, so no sweep), the host SIGKILLs only its own unreaped groups, and only the ids of the
+ * slots given (the ones this proof used) are read back; a survivor is proof-end.
  */
 export async function reapUid(
   o: Readonly<{
@@ -713,6 +772,7 @@ export async function reapUid(
     slots: readonly number[];
     range: { uidBase: number; slots: number };
     spawned: readonly Spawned[];
+    end?: "close" | "abandon";
   }>,
   io: Readonly<{ holders?: (base: number, count: number) => readonly number[] }> = {},
 ): Promise<{ refusal?: Refusal; holders: readonly number[] }> {
@@ -720,27 +780,43 @@ export async function reapUid(
     io.holders ?? ((base: number, count: number) => holdersOfIds(base, base + count - 1));
   let refusal: Refusal | undefined;
   let thrown: unknown;
+  const abandon = o.end === "abandon";
   try {
-    for (const slot of o.slots) {
-      const r = await o.helper.kill(slot);
-      if ("code" in r) {
-        refusal = r;
-        break;
+    if (!abandon) {
+      for (const slot of o.slots) {
+        const r = await o.helper.kill(slot);
+        if ("code" in r) {
+          refusal = r;
+          break;
+        }
       }
     }
   } catch (e) {
     // A slot the helper cannot be asked for: the close and the group kills below still run.
     thrown = e;
   }
-  const closed = await o.helper.close();
-  if ("code" in closed) refusal ??= closed;
+  if (abandon) {
+    await o.helper.abandon();
+  } else {
+    const closeStart = Date.now();
+    const closed = await o.helper.close();
+    const took = Date.now() - closeStart;
+    if ("code" in closed) refusal ??= closed;
+    else if (took > HELPER_EXIT_MS)
+      refusal ??= helperStart("exit after " + String(took) + " ms", "close");
+  }
   for (const s of o.spawned) if (!s.reaped()) s.killGroup();
-  const count = o.range.slots + 1;
+  // The whole range after a close; after an abandon only the ids this proof used.
+  const spans: [number, number][] = abandon
+    ? o.slots.map((s) => [o.range.uidBase + s, 1])
+    : [[o.range.uidBase, o.range.slots + 1]];
+  const read = (): readonly number[] =>
+    spans.flatMap(([base, count]) => holdersNow(() => holders(base, count)));
   const deadline = Date.now() + END_WAIT_MS;
-  let last = holdersNow(() => holders(o.range.uidBase, count));
+  let last = read();
   while (last.length > 0 && Date.now() < deadline) {
     await sleepMs(END_POLL_MS);
-    last = holdersNow(() => holders(o.range.uidBase, count));
+    last = read();
   }
   if (thrown !== undefined) throw thrown;
   if (refusal === undefined && last.length > 0) {

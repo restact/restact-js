@@ -7,7 +7,17 @@ import { describe, it } from "node:test";
 import type { D1Like } from "../src/d1.ts";
 import { d1Store } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
-import { dbP, freshPrefix, install, load, make, spy, storeOn, won } from "./d1.helpers.ts";
+import {
+  dbP,
+  freshPrefix,
+  install,
+  load,
+  make,
+  miniflareBinding,
+  spy,
+  storeOn,
+  won,
+} from "./d1.helpers.ts";
 import {
   CATALOG,
   candidatesOf,
@@ -28,7 +38,7 @@ import { schemaThreeCases } from "./schemaThree.cases.ts";
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
     // Pinned by `pnpm typecheck`, which covers test/ (tsconfig include).
-    const db: D1Like = await dbP;
+    const db: D1Like = await miniflareBinding();
     assert.equal(typeof db.prepare, "function");
   });
 });

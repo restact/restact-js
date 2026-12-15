@@ -82,7 +82,8 @@ async function integrityOf(gen: string): Promise<Record<string, unknown>> {
   )) as Record<string, unknown>;
 }
 const withoutChild = (i: Record<string, unknown>) => {
-  const { jsChild: _a, childBuild: _b, wrChild: _c, ccChild: _d, ...rest } = i;
+  // integrityDigest covers the child digests, so it moves with them (ADR 0042 R10).
+  const { jsChild: _a, childBuild: _b, wrChild: _c, ccChild: _d, integrityDigest: _e, ...rest } = i;
   return rest;
 };
 

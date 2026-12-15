@@ -546,6 +546,8 @@ test("X1a.16 decoded records have a null prototype", () => {
 
 test("X1a.17 a polluted Object.prototype does not give a decoded job a tree", () => {
   const proto = Object.prototype as Record<string, unknown>;
+  // Built before the pollution: the helper reads optional fields off a plain object and would write the polluted ones.
+  const frame = jobFrame({ op: invokeOp() });
   for (const [key, value] of [
     ["tree", { token: "evil" }],
     ["heapBytes", 1],
@@ -553,7 +555,7 @@ test("X1a.17 a polluted Object.prototype does not give a decoded job a tree", ()
   ] as const) {
     proto[key] = value;
     try {
-      const got = selectFromFront(jobFrame({ op: invokeOp() }), { k: "job" });
+      const got = selectFromFront(frame, { k: "job" });
       assert.equal(got.k, "job", key);
       if (got.k !== "job") return;
       assert.equal(got.job[key], undefined, key);

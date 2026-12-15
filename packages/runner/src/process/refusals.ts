@@ -18,9 +18,17 @@ const CODES = [
   "bwrap-absent",
   "bwrap-options",
   "bwrap-layout",
+  "uid-capabilities",
+  "setpriv-absent",
+  "setpriv-options",
+  "uid-range",
+  "uid-proc-hidden",
+  "uid-tmp-writable",
   "bwrap-userns",
   "bwrap-apparmor",
   "bwrap-setup",
+  "helper-start",
+  "uid-range-busy",
   "reach-self-signal",
   "reach-self-environ",
   "reach-dev-null-write",
@@ -62,6 +70,7 @@ const CODES = [
   "proof-canary-lost",
   "proof-identity",
   "bwrap-init",
+  "uid-state",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
@@ -101,6 +110,8 @@ type ValuesByCode = {
     maxProcesses: Scalar;
     taskLimit: Scalar;
     needed: Scalar;
+    // "yes" under the uid preset, whose helper is one process beyond maxProcesses.
+    helper?: YesNo;
     fitMaxProcesses?: Scalar;
     fitTaskLimit?: Scalar;
   };
@@ -119,9 +130,17 @@ type ValuesByCode = {
   "bwrap-absent": { path: Scalar; found: Scalar };
   "bwrap-options": { status: Scalar; version: Scalar };
   "bwrap-layout": { path: Scalar; found: Scalar };
+  "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar };
+  "setpriv-absent": { path: Scalar; found: Scalar };
+  "setpriv-options": { status: Scalar; version: Scalar };
+  "uid-range": { id: Scalar; place: Scalar };
+  "uid-proc-hidden": { option: Scalar };
+  "uid-tmp-writable": { kind: Scalar; path: Scalar; owner: Scalar; mode: Scalar };
   "bwrap-userns": { status: Scalar; maxUserNamespaces: Scalar };
   "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
   "bwrap-setup": { status: Scalar };
+  "helper-start": { status: Scalar; step: Scalar };
+  "uid-range-busy": { ids: Scalar; pids: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
   "reach-dev-null-write": { control: Scalar; path: Scalar };
@@ -163,6 +182,7 @@ type ValuesByCode = {
   "proof-canary-lost": { canary: Scalar; status: Scalar };
   "proof-identity": { id: Scalar; matches: Scalar; nspid: Scalar };
   "bwrap-init": { childPid: Scalar; check: Scalar };
+  "uid-state": { process: Scalar; pid: Scalar; check: Scalar; want: Scalar; got: Scalar };
   "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
   "proof-reap": { pid: Scalar; waitMs: Scalar };
   "proof-descriptors": { descriptor: Scalar };
@@ -364,8 +384,10 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "pidsMax") +
       " pids and holds " +
       val(v, "pidsCurrent") +
-      ", and maxProcesses " +
-      val(v, "maxProcesses") +
+      ", and " +
+      (Object.hasOwn(v, "helper") && yes(v, "helper")
+        ? "(maxProcesses " + val(v, "maxProcesses") + " + 1 for the uid preset's helper)"
+        : "maxProcesses " + val(v, "maxProcesses")) +
       " times (taskLimit " +
       val(v, "taskLimit") +
       " + 1) needs " +
@@ -430,6 +452,73 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there",
     optOut: "launcher",
   },
+  "uid-capabilities": {
+    cause: (v) =>
+      "the uid preset needs a host that is root in its user namespace with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP; the host's uid is " +
+      val(v, "uid") +
+      ", it lacks " +
+      val(v, "missing") +
+      ", and its CapEff reads " +
+      val(v, "capEff"),
+    fix: () =>
+      "run the host as the container's root with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "setpriv-absent": {
+    cause: (v) =>
+      "the uid preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
+    fix: () =>
+      "install util-linux's setpriv so that /usr/bin/setpriv exists, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "setpriv-options": {
+    cause: (v) =>
+      "setpriv refused the uid preset's options with " +
+      val(v, "status") +
+      ", and its version reads " +
+      val(v, "version"),
+    fix: () =>
+      "install util-linux 2.31 or later, whose setpriv has `--ambient-caps`, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "uid-range": {
+    cause: (v) =>
+      "the id " +
+      val(v, "id") +
+      " of the uid preset's range is " +
+      (scalar(v, "place") === "past 4294967294"
+        ? "past 4294967294"
+        : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
+    fix: () =>
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    optOut: "launcher",
+  },
+  "uid-proc-hidden": {
+    cause: (v) =>
+      scalar(v, "option") === "no /proc mount"
+        ? "the host has no proc file system mounted at /proc, and the uid preset reads the status of every process of its range"
+        : "the host's /proc is mounted with " +
+          val(v, "option") +
+          ", and the uid preset reads the status of every process of its range",
+    fix: () =>
+      "mount proc at /proc without the hidepid option, so that the host reads every process of the range",
+    optOut: "launcher",
+  },
+  "uid-tmp-writable": {
+    cause: (v) =>
+      "the directory " +
+      val(v, "path") +
+      " (the " +
+      val(v, "kind") +
+      " check) is owned by uid " +
+      val(v, "owner") +
+      " and has mode " +
+      val(v, "mode") +
+      ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
+    fix: () =>
+      "point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way",
+    optOut: "launcher",
+  },
   "bwrap-userns": {
     cause: (v) =>
       "bubblewrap made no user namespace (" +
@@ -458,6 +547,26 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ")",
     fix: () =>
       "read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset",
+    optOut: "launcher",
+  },
+  "helper-start": {
+    cause: (v) =>
+      "the uid preset's helper did not start: it ended with " +
+      val(v, "status") +
+      " at the step " +
+      val(v, "step"),
+    fix: () =>
+      "read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold",
+    optOut: "launcher",
+  },
+  "uid-range-busy": {
+    cause: (v) =>
+      "processes hold ids of the uid preset's range: ids " +
+      val(v, "ids") +
+      ", pids " +
+      val(v, "pids"),
+    fix: () =>
+      "restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool",
     optOut: "launcher",
   },
   "reach-self-signal": {
@@ -789,6 +898,23 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         : "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
     optOut: "launcher",
   },
+  "uid-state": {
+    cause: (v) =>
+      "the process " +
+      val(v, "process") +
+      " (pid " +
+      val(v, "pid") +
+      ") failed the uid check " +
+      val(v, "check") +
+      ": the host reads " +
+      val(v, "got") +
+      " in its /proc status where " +
+      val(v, "want") +
+      " is wanted",
+    fix: () =>
+      "check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
+    optOut: "launcher",
+  },
   "proof-end": {
     cause: (v) =>
       "the process " +
@@ -869,6 +995,15 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "bwrap-setup",
   "bwrap-init",
   "proof-reap",
+  "uid-capabilities",
+  "setpriv-absent",
+  "setpriv-options",
+  "uid-range",
+  "uid-proc-hidden",
+  "uid-tmp-writable",
+  "helper-start",
+  "uid-range-busy",
+  "uid-state",
 ];
 function optOutLine(code: RefusalCode, o: OptOut): string {
   if (o === "none") return "Opt-out: none clears this.";

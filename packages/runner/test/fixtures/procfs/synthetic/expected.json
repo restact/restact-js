@@ -8,6 +8,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -31,6 +35,16 @@
           "$big": "0"
         },
         "noNewPrivs": 0,
+        "capInh": {
+          "$big": "0"
+        },
+        "capBnd": {
+          "$big": "0"
+        },
+        "capAmb": {
+          "$big": "0"
+        },
+        "groups": [],
         "nspid": [2187]
       }
     },
@@ -40,6 +54,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -63,6 +81,16 @@
           "$big": "0"
         },
         "noNewPrivs": 1,
+        "capInh": {
+          "$big": "0"
+        },
+        "capBnd": {
+          "$big": "0"
+        },
+        "capAmb": {
+          "$big": "0"
+        },
+        "groups": [],
         "nspid": [2187, 53, 1]
       }
     },
@@ -72,6 +100,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -99,6 +131,16 @@
           "$big": "0"
         },
         "noNewPrivs": 0,
+        "capInh": {
+          "$big": "0"
+        },
+        "capBnd": {
+          "$big": "0"
+        },
+        "capAmb": {
+          "$big": "0"
+        },
+        "groups": [],
         "nspid": [2187]
       }
     },
@@ -108,6 +150,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t000001ffffffffff",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -131,6 +177,16 @@
           "$big": "2199023255551"
         },
         "noNewPrivs": 0,
+        "capInh": {
+          "$big": "0"
+        },
+        "capBnd": {
+          "$big": "2199023255551"
+        },
+        "capAmb": {
+          "$big": "0"
+        },
+        "groups": [],
         "nspid": [2187]
       }
     },
@@ -140,6 +196,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\tffffffffffffffff",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -163,6 +223,16 @@
           "$big": "0"
         },
         "noNewPrivs": 0,
+        "capInh": {
+          "$big": "0"
+        },
+        "capBnd": {
+          "$big": "18446744073709551615"
+        },
+        "capAmb": {
+          "$big": "0"
+        },
+        "groups": [],
         "nspid": [2187]
       }
     },
@@ -172,6 +242,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
         "Gid:\t1001\t1001\t1001\t1001",
@@ -189,6 +263,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "Uid:\t1001\t1001\t1001\t1001",
         "Gid:\t1001\t1001\t1001\t1001",
@@ -206,6 +284,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Gid:\t1001\t1001\t1001\t1001",
@@ -223,6 +305,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -240,6 +326,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -257,6 +347,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -274,6 +368,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -291,6 +389,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -308,6 +410,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -325,6 +431,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -344,6 +454,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -363,6 +477,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -382,6 +500,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -401,6 +523,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -420,6 +546,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -439,6 +569,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -458,6 +592,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -477,6 +615,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -496,6 +638,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187 x",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -514,6 +660,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187 ",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -532,6 +682,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187\t",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -550,6 +704,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t-5",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -568,6 +726,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t+5",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -586,6 +748,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t02187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -604,6 +770,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t0x10",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -622,6 +792,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t 2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -640,6 +814,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t1234567890123456",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -658,6 +836,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t0",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -676,6 +858,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -694,6 +880,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t1x",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -712,6 +902,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -730,6 +924,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -748,6 +946,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001",
@@ -766,6 +968,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001\t1001",
@@ -784,6 +990,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t-1\t1001",
@@ -802,6 +1012,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t4294967296",
@@ -820,6 +1034,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001 1001 1001 1001",
@@ -838,6 +1056,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -856,6 +1078,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -874,6 +1100,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -892,6 +1122,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -910,6 +1144,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -928,6 +1166,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -946,6 +1188,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -964,6 +1210,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -982,6 +1232,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -1000,6 +1254,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -1018,6 +1276,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -1036,6 +1298,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -1054,6 +1320,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -1072,6 +1342,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid:\t2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",
@@ -1090,6 +1364,10 @@
       "parser": "parseStatus",
       "lines": [
         "Name:\tnode",
+        "Groups:\t",
+        "CapInh:\t0000000000000000",
+        "CapBnd:\t0000000000000000",
+        "CapAmb:\t0000000000000000",
         "Pid 2187",
         "PPid:\t2186",
         "Uid:\t1001\t1001\t1001\t1001",

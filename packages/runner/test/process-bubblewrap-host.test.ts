@@ -89,8 +89,12 @@ const status = (pid: number): Status => ({
   threads: 1,
   uid: [1001, 1001, 1001, 1001],
   gid: [1001, 1001, 1001, 1001],
+  capInh: 0n,
   capPrm: 0n,
   capEff: 0n,
+  capBnd: 0n,
+  capAmb: 0n,
+  groups: [],
   noNewPrivs: 0,
   nspid: [pid],
 });

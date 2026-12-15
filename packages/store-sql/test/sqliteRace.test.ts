@@ -4,10 +4,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
 import { sqliteStore } from "../src/sqlite.ts";
-import { N, racer } from "./raceHarness.ts";
+import { N, openRaceDb, racer } from "./raceHarness.ts";
 
 let dir: string;
 before(async () => {
@@ -18,11 +17,10 @@ after(() => rm(dir, { recursive: true, force: true }));
 for (const kind of ["objects", "verbs"] as const) {
   describe(`two connections race on one file: ${kind}`, () => {
     it(`each of ${N} creates and ${N} replacements has one winner, whose write is stored`, {
-      timeout: 60_000,
+      timeout: 120_000, // the stall watchdog in raceHarness.ts is the limit that should fire
     }, async () => {
       const file = join(dir, `${kind}.db`);
-      const db = new DatabaseSync(file, { timeout: 5000 });
-      db.exec("PRAGMA journal_mode=WAL");
+      const db = openRaceDb(file);
       const store = sqliteStore(db); // installs the schema before either racer opens the file
 
       const flags = new Int32Array(new SharedArrayBuffer(16));

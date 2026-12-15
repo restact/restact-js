@@ -394,8 +394,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
             : undefined,
       }) as Promise<Outcome<T>>;
     });
-    inflight.add(p);
-    void p.finally(() => inflight.delete(p)).catch(() => {});
+    // Only the load is awaited: once it hands over, the scheduler's close() covers the job, and a held nested outcome
+    // must not keep close() waiting on the core's import.
+    inflight.add(loaded);
+    void loaded.finally(() => inflight.delete(loaded)).catch(() => {});
     return p;
   };
 

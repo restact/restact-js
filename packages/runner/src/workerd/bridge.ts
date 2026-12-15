@@ -34,6 +34,9 @@ export type BridgeOptions = {
   correlationId?: string;
   // Runs once, when the frame settles by any route: the front clears its timer and signal listener here.
   onSettle?: () => void;
+  // Called with true just before a compose import runs and with false when it returns, whether or not the frame has
+  // settled: the front holds a composed frame's outcome until its own import is done.
+  onCompose?: (open: boolean) => void;
 };
 
 export type FrameBridge = {
@@ -128,10 +131,14 @@ export function createFrameBridge(o: BridgeOptions): FrameBridge {
       const f = isObj(target) ? own(target, fn) : undefined;
       if (typeof f !== "function") return { k: "unsupported" };
       // compose gets the tree's time left; dispatch.ts allows the child no extra argument.
-      const v: unknown = await f.apply(
-        target,
-        iface === "compose" ? [...args, { remainingMs: left }] : args,
-      );
+      const comp = iface === "compose";
+      if (comp) o.onCompose?.(true);
+      let v: unknown;
+      try {
+        v = await f.apply(target, comp ? [...args, { remainingMs: left }] : args);
+      } finally {
+        if (comp) o.onCompose?.(false);
+      }
       // Only the view's own bytes cross, never its parent buffer. Anything else is copied so a function, a getter or a
       // shared reference never reaches the child; a value that cannot be cloned is answered host.
       return { k: "ok", v: isU8(v) ? new Uint8Array(v) : structuredClone(v) };

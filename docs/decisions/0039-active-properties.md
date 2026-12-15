@@ -264,8 +264,8 @@ Dispatch never exceeds the caller's authority: the code runs as the caller, or a
 The dispatch step is core logic in a new module of `packages/core/src`, called from `serve`. The Hono and Express
 adapters do not change. It needs no worker thread and no store method, since resolution uses `candidates` as an
 invocation does, so it runs the same on Node, Cloudflare Workers, Deno and Bun, with the in-memory store and store-sql.
-An accessor that composes child accessors needs composition, which only the Node pool advertises. The smoke suites each
-gain one dispatched `GET`. No new dependency.
+An accessor that composes child accessors needs composition, which the pool advertises on Node, Deno and Bun (ADR 0010, amendment of 2026-12-15, #614). The smoke
+suites each gain one dispatched `GET`. No new dependency.
 
 ## Alternatives considered
 

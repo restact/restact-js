@@ -734,18 +734,21 @@ What differs from the thread pool:
 
 - **`maxWorkers` defaults to 9**, as on Node. A slot is a whole process, about 54
   to 70 MB idle and 140 to 380 MB once it has served calls (measured on Deno 2.9 and Bun 1.4), and a process starts only
-  for a call that needs one, so that memory is paid under real concurrency. Lower `maxWorkers` on a small host.
-- **Composition is not advertised on these pools.** `createPool` reports `composes: false` there, so `createCore` lists
-  no `composition` token and a script's compose call answers `501` `unsupported-feature`, as in process. The driver itself
-  composes: it passes the contract suite's composition checks and the conformance suite's composition cells, run against
-  a Deno host and a Bun host. A maintainer ruling (ADR 0010, 2026-11-10) names the Node pool for the advertisement, and
-  listing composition here waits on a ruling of its own ([#614](https://github.com/restact/restact-js/issues/614)). The
-  limits are the thread pool's: each frame holds its slot while its children run, so a tree `n` frames deep holds `n +
-  1` slots, and when concurrent composing calls fill the pool with parents the pool refuses one queued child
-  `unavailable` at once rather than let every call wait out its deadline ([The pool and its
+  for a call that needs one, so that memory is paid under real concurrency. A composition tree holds one slot for each
+  frame that is running or waiting on a child, so the deepest tree the core allows, 8 frames, holds 8 slots: about 1.1 to
+  3.0 GB once they have served calls (8 x 140 to 380 MB). Concurrent trees each hold their own. Lower `maxWorkers` on a
+  small host, but a tree deeper than `maxWorkers` - 1 frames is refused (see [The pool and its
+  queue](#the-pool-and-its-queue)).
+- **Composition is advertised.** `createPool` reports `composes: true` on every runtime, so `createCore` lists the
+  `composition` token and a script's compose call runs a child. CI runs the conformance suite's composition cells against
+  a Deno 2.9.7 host and a Bun 1.4.4 host (`pnpm conformance:deno`, `pnpm conformance:bun`; [ADR
+  0008](../../docs/decisions/0008-conformance-ci.md)), and the contract suite's composition checks run in each smoke. The
+  limits are the thread pool's: each frame holds its slot while its children run, a tree `n` frames deep holds `n` slots
+  and one more while its next child waits for a slot, and when concurrent composing calls fill the pool with parents the
+  pool refuses one queued child `unavailable` at once rather than let every call wait out its deadline ([The pool and its
   queue](#the-pool-and-its-queue)).
 - **The first wasm call on a new slot costs 50 to 90 ms more**, since compiled modules cannot be shared between
-  processes. A replacement after a kill pays it again.
+  processes. A replacement after a kill pays it again, and so does each new slot a composition tree takes.
 - **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's
   own load of the modules finishes; it cannot reach the child.
 - **The engine needs JSPI** (`WebAssembly.Suspending` and `WebAssembly.promising`): Bun 1.4 or later, or a Deno with JSPI

@@ -487,6 +487,30 @@ test("the route builds an externally contained driver with the hosted options", 
   );
 });
 
+test("calls past the cap are counted in truncated, and an answer that lost nothing has no truncated", async () => {
+  const { check } = stubCheck("c1");
+  const r0 = stubDriver();
+  const send = async (n: number) => {
+    const r = await rig({
+      checks: [check],
+      create: (opts) => {
+        for (let i = 0; i < n; i++)
+          (opts.diagnostics as (d: unknown) => void)({ cause: "answered" });
+        return r0.driver;
+      },
+    });
+    return (
+      await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env)
+    ).json();
+  };
+  const full = await send(150);
+  assert.equal((full.calls as unknown[]).length, 150);
+  assert.equal("truncated" in full, false);
+  const over = await send(157);
+  assert.equal((over.calls as unknown[]).length, 150);
+  assert.equal(over.truncated, 7);
+});
+
 test("the route answers the driver's call records in calls and nothing else of a call", async () => {
   const { check } = stubCheck("c1");
   const r0 = stubDriver();

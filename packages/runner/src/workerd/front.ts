@@ -27,6 +27,7 @@ import {
 import { type BudgetStub, createLedger, type Hold, type Ledger } from "./budget.ts";
 import {
   type AdmitReason,
+  budgetCause,
   type CallCause,
   type CallDiagnostic,
   type ChildEnd,
@@ -712,10 +713,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     void hold?.ready.then((h) => {
       if (h.ok || h.reason === "gone" || settled) return;
       const text = budgetRefused(h.reason, req.correlationId);
-      seen.cause =
-        h.reason === "budget-spent" || h.reason === "budget-wire-mismatch"
-          ? h.reason
-          : "budget-unreachable";
+      seen.cause = budgetCause(h.reason);
       return bridge.refuse(
         text,
         h.retryAfterMs === undefined ? undefined : Math.ceil(h.retryAfterMs),

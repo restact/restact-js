@@ -89,6 +89,8 @@ export type CallCause =
   | "budget-spent"
   | "budget-unreachable"
   | "budget-wire-mismatch"
+  | "budget-bad-need"
+  | "budget-refused"
   | "front-ended";
 
 /** One call's end, for a test run's record (the driver's `diagnostics` option). */
@@ -193,6 +195,20 @@ export function readChild(v: unknown): ChildTiming | undefined {
   if (typeof wallMs !== "number" || !Number.isFinite(wallMs) || typeof cold !== "boolean")
     return undefined;
   return Object.freeze({ wallMs: Math.round(Math.min(Math.max(wallMs, 0), MAX_WALL_MS)), cold });
+}
+
+/** The cause of a refused hold. A reason the front does not know is its own word, never "unreachable". */
+export function budgetCause(reason: string): CallCause {
+  switch (reason) {
+    case "budget-spent":
+    case "budget-unreachable":
+    case "budget-wire-mismatch":
+      return reason;
+    case "bad-need":
+      return "budget-bad-need";
+    default:
+      return "budget-refused";
+  }
 }
 
 export function readRefusal(v: unknown): RunRefusal | undefined {

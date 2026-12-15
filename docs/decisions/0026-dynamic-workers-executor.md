@@ -521,8 +521,6 @@ Per call:
   breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
 - The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
 
-Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. It receives one record per call made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's answers are unchanged.
-
 Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7c): the front uses the ledger, so the daily
 budget breaker of section 10 is built. `budget` is `{ childSecondsPerDay, namespace }` or `false`; `namespace` needs
 `idFromName` and `get`, `childSecondsPerDay` is a positive integer up to 2,147,483,647, and the `BUDGET` stub is made on
@@ -546,6 +544,8 @@ ancestor keeps its hold, so a tree of depth d can hold d reservations. The guard
 each evicted isolate strands about one call's limit plus 3 s plus one lease unit, and one tenant that keeps its S slots
 busy all day can spend S x 86,400 child-seconds. This is breaking for a host with `budget: { childSecondsPerDay }`, which
 now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
+
+Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. It receives one record per call made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's run answers are unchanged. A refused queued admit now always carries `reason` `queue-full` or `aborted`, which a front that does not know the field ignores.
 
 ### 10. Spend guards
 

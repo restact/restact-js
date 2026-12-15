@@ -3,6 +3,7 @@
 // input: a category, a refusal or a number off the vocabulary is dropped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { budgetCause } from "../src/workerd/diagnostics.ts";
 import {
   type Behaviour,
   BUSY,
@@ -279,6 +280,15 @@ test("every cause of an unavailable deploy answers with a different cause", asyn
     "an unreachable budget": "budget-unreachable",
     "a budget wire mismatch": "budget-wire-mismatch",
   });
+  // A hold the ledger refuses for a reason of its own (a need it cannot price) is neither "unreachable" nor a known one.
+  for (const [reason, cause] of [
+    ["bad-need", "budget-bad-need"],
+    ["something-new", "budget-refused"],
+  ] as const) {
+    assert.equal(budgetCause(reason), cause);
+    assert.ok(!Object.values(causes).includes(cause));
+    causes[reason] = cause;
+  }
   assert.equal(new Set(Object.values(causes)).size, Object.keys(causes).length);
 });
 

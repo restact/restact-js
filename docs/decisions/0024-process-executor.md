@@ -377,48 +377,49 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 ```
 
 It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
-is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed in the
-ambient form only). The reason is the kernel's rule (capabilities(7); by reading, not measured): a process that is not
-uid 0 passes only its ambient set to a program without file capabilities, so `setpriv`, started by a non-root host, holds
-what the host's `CapAmb` holds. The preset also needs util-linux's `setpriv` and a range of unused ids. Startup refuses
-and names what is missing; the `uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph
-is proposed. `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's
-(section 8); without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`.
-Missing is a capability not in `CapEff` or, for a host that is not uid 0, not in `CapAmb`, `/usr/bin/setpriv`, an option it does not know, an id outside `uid_map` or
-`gid_map`, one that is the host's own uid or gid in any of its four fields (`uid-range`, before the helper starts; the
-process scan stays behind it), one that `/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a
-process has, a zombie included; the last is looked for before each start too, and its refusal names the pids and says
-that the container, not the host process, must restart. The helper starts before the scan, and startup also refuses
-where any process but this pool's own helper has the spare uid, so of two pools on one range at least one is refused.
-The docs say that ranges are identical or disjoint and own no files, which is not detected, and give a `uidBase` per
-platform, one range per container on a kernel without user namespaces (section 5). A slot's id is used again once its
-child's end is known (section 8).
+is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, and the
+ambient form is the supported one; requiring the ambient set at startup is decided in the work and open to Nathan's
+ruling). The reason is the kernel's rule (capabilities(7); by reading, not measured): a process that is not uid 0 passes
+only its ambient set to a program without file capabilities, so `setpriv`, started by a non-root host, holds what the
+host's `CapAmb` holds. The preset also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and names
+what is missing; the `uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
+`uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
+without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
+capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `/usr/bin/setpriv`, an option it does
+not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields
+(`uid-range`, before the helper starts; the process scan stays behind it), one that `/etc/passwd`, `/etc/group` or a
+range in `/etc/subuid` or `/etc/subgid` names, or one that a process has, a zombie included; the last is looked for
+before each start too, and its refusal names the pids and says that the container, not the host process, must restart.
+The helper starts before the scan, and startup also refuses where any process but this pool's own helper has the spare
+uid, so of two pools on one range at least one is refused. The docs say that ranges are identical or disjoint and own no
+files, which is not detected, and give a `uidBase` per platform, one range per container on a kernel without user
+namespaces (section 5). A slot's id is used again once its child's end is known (section 8).
 
 Startup also refuses (`setpriv-writable`) where `/usr/bin/setpriv`, `/usr/bin`, `/usr` or `/` is a symbolic link, is
 owned by a uid other than root (an overflow uid included), or has a group or other write bit, and then does not run the
-option probe, the first run of setpriv: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the
-helper, and a slot that could write it, or replace a directory above it, would run its own program as the host (ruling, Nathan,
-2026-12-13, issue #558; the code and its text, 2026-12-14). The check reads each path with `lstat` and follows no link.
-Only root can change an owner or a mode, so a change after startup is the operator's and is not seen. It runs with
-`uncontained: true` too, as every need of the preset does. Node and the package are not judged this way (section 4), and
-setpriv's loader and libraries, which run as the host with it, are not checked (issue #635).
+option probe, the first run of setpriv: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and
+CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory above it,
+would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
+check reads each path with `lstat` and follows no link. Only root can change an owner or a mode, so a change after
+startup is the operator's and is not seen. It runs with `uncontained: true` too, as every need of the preset does. Node
+and the package are not judged this way (section 4), and setpriv's loader and libraries, which run as the host with it,
+are not checked (issue #635).
 
 setpriv looks `--reuid` and `--regid` up as account names before it parses a number, and ignores a failure of its
 ambient-capability step. The range check therefore also refuses a decimal account name inside the range, and the host
 reads the helper's ids and capability sets before its first kill (section 8). The host holds the four capabilities in
 its effective set and need not be uid 0 (ruling, Nathan, 2026-12-15, issue #671). The ambient form is the supported one:
 the host is started with the four capabilities inheritable and ambient, so that they survive the exec of Node and the
-host's later exec of `setpriv` (by reading). The launching `setpriv` keeps its permitted set across its change from uid 0
-by `PR_SET_KEEPCAPS` (by reading). The file-capability form (`setcap` on Node) is refused at startup with
+host's later exec of `setpriv` (by reading). The launching `setpriv` keeps its permitted set across its change from uid
+0 by `PR_SET_KEEPCAPS` (by reading). The file-capability form (`setcap` on Node) is refused at startup with
 `uid-capabilities` (decided in the work and open to Nathan's ruling; by reading, since the approved container cannot
 build this host: `setcap` needs `CAP_SETFCAP`). An exec of a file with file capabilities clears the ambient set, so such
 a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset
-code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
-`uid-proc-hidden`, `uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its
-opt-out, and `uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a
-row of section 4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14, and for all
-eleven, 2026-12-15, issue #247). Usability is kept by making refusals rarer and their fixes exact (#673), never by
-loosening a check.
+code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`, `uid-proc-hidden`,
+`uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its opt-out, and
+`uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a row of section
+4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14, and for all eleven, 2026-12-15, issue
+#247). Usability is kept by making refusals rarer and their fixes exact (#673), never by loosening a check.
 
 It starts where bubblewrap's reference form does not, a default rootless podman container (#247 has its error, and the
 flags under which it does). #247 has what was measured there with the host as the container's root, one run each, by a
@@ -439,22 +440,26 @@ the docs say.
 
 The host holds four capabilities, which a host compromise gains. As the user namespace's root, in a container without a
 user namespace that root is kernel uid 0, in default Docker with 14 capabilities (by reading). A host that is not uid 0
-changes what a read-only bug or a slot reaches. `setpriv`, for every slot start and for the helper, and every host read run as that uid (by reading). A slot cannot signal or read the host (measured: 6c.L01 with a uid 1000 host), and a capless uid 0 process cannot signal a host that is not uid 0 (measured: 6c.L05). A path traversal in the host reads as that uid and not as root (by reading). It does not change what code execution in the host reaches.
-`CAP_SETUID` lets a compromised host start a uid 0 process (by reading; 6c.L05 measures it, starting a uid 0 shell from the uid 1000 host with `--reuid=0`), and uid 0 owns root's files whatever its capability sets, so
-a non-root host is no boundary against code execution in the host. The deployment docs name
-its best target, user-namespaced containers such as baseline pods with `hostUsers: false`, Kubernetes' Restricted level
-as unsupported by either preset (by reading), rootful Docker only once slice 8 has run it, and its operating conditions:
-secrets that no other uid can read (`defaultMode: 0400`, one `runAsUser`, no automounted token), none in the host's
-argv, and egress to the metadata address restricted.
+changes what a read-only bug or a slot reaches. `setpriv` starts as that uid for every slot start and for the helper's,
+and every read the host makes runs as that uid (by reading). A slot cannot signal or read the host (measured: 6c.L01
+with a uid 1000 host), and a capless uid 0 process cannot signal a host that is not uid 0 (measured: 6c.L05). A path
+traversal in the host reads as that uid and not as root (by reading). It does not change what code execution in the host
+reaches. `CAP_SETUID` lets a compromised host start a uid 0 process (measured: 6c.L05 starts a uid 0 shell from the uid
+1000 host with `--reuid=0`), and uid 0 owns root's files whatever its capability sets, so a non-root host is no boundary
+against code execution in the host. The deployment docs name its best target, user-namespaced containers such as
+baseline pods with `hostUsers: false`, Kubernetes' Restricted level as unsupported by either preset (by reading),
+rootful Docker only once slice 8 has run it, and its operating conditions: secrets that no other uid can read
+(`defaultMode: 0400`, one `runAsUser`, no automounted token), none in the host's argv, and egress to the metadata
+address restricted.
 
-Two starts of the host, each with the four capabilities in its effective set. The container's root, with the capabilities
-the container is given (`--cap-drop=all` and the four, measured):
+Two starts of the host, each with the four capabilities in its effective set. The container's root, with the
+capabilities the container is given (`--cap-drop=all` and the four, measured):
 
 ```text
 node server.js
 ```
 
-A non-root start, the ambient form (measured, as uid 1000 in the same container):
+A non-root start, the ambient form (measured without `--bounding-set`, as uid 1000 in the same container):
 
 ```text
 setpriv --reuid=<uid> --regid=<gid> --clear-groups --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
@@ -462,20 +467,20 @@ setpriv --reuid=<uid> --regid=<gid> --clear-groups --bounding-set=-all,+setuid,+
 ```
 
 The `--bounding-set` option is by reading until CI's non-root leg runs, which uses it; in the measured container
-`--cap-drop=all` had already cut the bounding set to the four. `CAP_SETUID` lets code in the host become uid 0, and an
-exec as uid 0 gains the whole bounding set, so the set is cut to the four.
+the container's `--cap-drop=all` and the four had already cut it. `CAP_SETUID` lets code in the host become uid 0, and
+an exec as uid 0 gains the whole bounding set (by reading), so the set is cut to the four.
 
-A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=`
-of the same four is the same start by reading, not measured. Ambient capabilities pass to every program the host starts
-outside `setpriv` (by reading), as a root host's bounding set does. Two conditions hold for the non-root form. `uidBase`'s
-range, its last id the helper's, holds neither the host's uid nor its gid; with the host as uid 1000 and `uidBase` 998
-startup refuses with `uid-range`, "the id 1000 of the uid preset's range is the host's own uid" (measured). And
-`CAP_SETUID` is the host's, as the paragraph above says.
+A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and
+`CapabilityBoundingSet=` of the same four is the same start by reading, not measured. Ambient capabilities pass to every
+program the host starts outside `setpriv` (by reading), as a root host's bounding set does. Two conditions hold for the
+non-root form. `uidBase`'s range, its last id the helper's, holds neither the host's uid nor its gid; with the host as
+uid 1000 and `uidBase` 998 startup refuses with `uid-range`, "the id 1000 of the uid preset's range is the host's own
+uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
 
-Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace, a non-root
-host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the exec clears the ambient
-set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host outside a container,
-such as the systemd unit above.
+Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace outside CI's
+root leg, a non-root host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the
+exec clears the ambient set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host
+outside a container, such as the systemd unit above.
 
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
@@ -621,15 +626,14 @@ records how each preset would take one and which versions carry it.
   it, with no seccomp filter (section 10). A root host is refused (section 7).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
   write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
-  stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call. While no
-  helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have, leave
-  every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused, so
-  calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that
-  can write setpriv's loader or a library setpriv loads runs its own code as the host, with its four capabilities, at the next
-  start, and one that can
-  write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images hold these root-owned and
-  closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to bubblewrap first (ruling
-  12).
+  stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call.
+  While no helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have,
+  leave every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused,
+  so calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that can write
+  setpriv's loader or a library setpriv loads runs its own code as the host, with its four capabilities, at the next
+  start, and one that can write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images
+  hold these root-owned and closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to
+  bubblewrap first (ruling 12).
 - With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
   escape exceeds the caller's authority.
 - For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 9.6 GiB by
@@ -669,11 +673,11 @@ the proof abandons the helper then (section 8). Test 6c.N17, which needs a read-
 
 On 2026-12-15, at ffd9aebe, in the same kind of container (rootless podman, debian trixie-slim, `--cap-drop=all` and the
 four capabilities), tests 6c.P04 to P09, C04 to C07, N14 to N16, E03 to E07, R04 to R08, R15 to R17 and L01 to L09 (40
-tests) passed with the host as the container's root, and again with the host as uid 1000 holding the four capabilities in
-all five sets (`CapEff` 0x1e0), one run each. Under the uid 1000 host a slot has uid and gid 2000 in all four fields, every
-capability set 0 and `NoNewPrivs` 1. The ruling and the first measurement are on
-https://github.com/restact/restact-js/issues/671. On 2026-12-15 the 40 tests passed again with both hosts at 4640f48a, the
-first run with the ambient check live in `needUid` and the proof's static gate.
+tests) passed with the host as the container's root, and again with the host as uid 1000 holding the four capabilities
+in all five sets (`CapEff` 0x1e0), one run each. Under the uid 1000 host a slot has uid and gid 2000 in all four fields,
+every capability set 0 and `NoNewPrivs` 1. The ruling and the first measurement are on
+https://github.com/restact/restact-js/issues/671. On 2026-12-15 the 40 tests passed again with both hosts at 4640f48a,
+the first run with the ambient check live in `needUid` and the proof's static gate.
 
 The `uid` job of CI (`ubuntu-26.04`, sudo; [ADR 0001](0001-toolchain.md), amendment of 2026-12-15) runs the uid preset's
 K tests twice: as root of the runner's disposable VM, in a copy of the workspace that root owns, and as a non-root host
@@ -681,9 +685,9 @@ K tests twice: as root of the runner's disposable VM, in a copy of the workspace
 `setpriv`), each under `systemd-run --scope` with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1` and
 `GITHUB_ACTIONS=true` set on the `sudo env` line. The proof's live tests, which reach about 2 GiB resident, run in a
 second step of their own as root, and the whole proof (6c.R17) runs as the non-root host too. The non-root legs have not
-run yet, so no result of theirs is recorded here. The root leg's host is root of the
-initial user namespace, the case that section 7 lists as not measured; the root leg's first green run is recorded on
-issue #656 ([ADR 0001](0001-toolchain.md)), and the first result of the non-root legs is recorded here when there is one. Test 6c.N17 skips there.
+run yet, so no result of theirs is recorded here. The root leg's host is root of the initial user namespace; its first
+green run, on pull request #656 ([ADR 0001](0001-toolchain.md)), is the first measurement of that case. The first
+result of the non-root legs is recorded here when there is one. Test 6c.N17 skips there.
 
 ## What slice 8 checks
 
@@ -758,14 +762,14 @@ Beyond the process column of ADR 0023's:
 - uid: each need missing, named in the refusal, an id in a file or a process too, the pids named; two pools on one range
   that start at once, at least one refused and no uid ever shared; a compile cache or `os.tmpdir()` that a slot can
   write, built with `chmod` as a non-root user; section 7's runs, siblings of one uid and of two; `/tmp`, `/dev/shm`,
-  IPC; a survivor looping in `kill(-1)`; a helper that does not start, and one that dies; a pid 1 that does not reap; a slot
-  whose uid or gid differs from its id, in both modes (issue #557); a setpriv path with a link, another owner, or a group
-  or other write bit, and no probe run (issue #558); a proof that holds `uid-range-busy`, with no helper kill sent and
-  no process it did not start ended; the reap shell of step 5 in each state `proof-canary-lost` names.
+  IPC; a survivor looping in `kill(-1)`; a helper that does not start, and one that dies; a pid 1 that does not reap; a
+  slot whose uid or gid differs from its id, in both modes (issue #557); a setpriv path with a link, another owner, or a
+  group or other write bit, and no probe run (issue #558); a proof that holds `uid-range-busy`, with no helper kill sent
+  and no process it did not start ended; the reap shell of step 5 in each state `proof-canary-lost` names.
 - CI lanes: the `ci` job runs the pure and B tests of every preset, and the uid preset's K tests skip there. The `uid`
-  job (`ubuntu-26.04`, under sudo) runs them as root of the runner's VM and again as a non-root host, and the whole proof
-  6c.R17 as that host too, `RESTACT_UID=1`; the bubblewrap tests need
-  `RESTACT_BWRAP=1` and the `unshare` case `RESTACT_UNSHARE=1`, which CI does not set.
+  job (`ubuntu-26.04`, under sudo) runs them as root of the runner's VM and again as a non-root host, and the whole
+  proof 6c.R17 as that host too, `RESTACT_UID=1`; the bubblewrap tests need `RESTACT_BWRAP=1` and the `unshare` case
+  `RESTACT_UNSHARE=1`, which CI does not set.
 - `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
   `pids.max` too small.
 - End: an `end` that fails and then works, one that hangs, one that exits 0 after the fallback, an engine the host
@@ -828,3 +832,4 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
 | `RESTACT_UNSHARE`: name                                      | slice 6b         |
 | the `/dev/null` type check (issue #509)                      | sections 2, 4    |
+

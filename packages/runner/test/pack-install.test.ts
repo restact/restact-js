@@ -156,6 +156,7 @@ const FRONT_SET = [
     "digest",
     "budget-object",
     "budget",
+    "diagnostics",
   ].map((f) => `dist/workerd/${f}.js`),
   ...[
     "dispatch",
@@ -176,6 +177,7 @@ const EXECUTOR_SET = [
     "durable",
     "executor",
     "killrate",
+    "diagnostics",
     "retire",
     "code",
     "digest",

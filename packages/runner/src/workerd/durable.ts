@@ -2,6 +2,7 @@
 // injected, so this module imports nothing from cloudflare: and loads on Node for tests; the shipped main module passes
 // DurableObject and RpcTarget. One object is one slot: the first admit fixes its slot name and level, and the Executor is
 // built then.
+import type { AdmitReason } from "./diagnostics.ts";
 import {
   BACKOFF_MESSAGE,
   checkExecutorEnv,
@@ -21,7 +22,11 @@ const BUNDLE_REFUSAL =
   "the executor's child bundle failed its integrity check; redeploy the executor script with the bundle shipped in the same @restact/runner version";
 const WIRE_FIX = "deploy the front and the executor script from one @restact/runner version";
 
-type Unavailable = { status: "unavailable"; message: string; reason?: "wire-mismatch" | "backoff" };
+type Unavailable = {
+  status: "unavailable";
+  message: string;
+  reason?: "wire-mismatch" | "backoff" | AdmitReason;
+};
 const refuse = (message: string): Unavailable => ({ status: "unavailable", message });
 
 type Level = "L1" | "L2";

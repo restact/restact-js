@@ -51,7 +51,7 @@
 //   test/hosted/front-app.ts, new routes. createFrontApp deps gain one optional field: component?: Uint8Array (a small wasm
 //   component the M2 and M9 routes compile). Same gate as the check routes: POST, W8_GATE, W8_TENANT_ROOT, W8_RUN, W8_UNTIL, the
 //   bearer, ?attempt= absent, "1" or "2"; anything else is an empty 404 before createDriver or any binding is touched.
-//     POST /w8/measure/<m2|m5|m6a|m6b|m7|m8|m9>      POST /w8/probe/<g5|m3|m4|burst>
+//     POST /w8/measure/<m2|m5|m6a|m6b|m7|m8|m9|m10>      POST /w8/probe/<g5|m3|m4|burst>
 //   Answer: 200 with JSON { id, status, message, ms, data }. id is "measure/<name>" or "probe/<name>". status is "recorded"
 //   when the measurement ran, "failed" when it threw or its dependency threw (the route never throws and never answers 5xx;
 //   the message names no thrown text), and for probe/g5 only "pass" or "fail". data is the measurement's own record.
@@ -116,7 +116,7 @@ const RUN = "run1";
 const UNTIL = "2026-12-16T00:00:00.000Z";
 const NOW = Date.parse(UNTIL) - 3_600_000;
 
-const MEASURES = ["m2", "m5", "m6a", "m6b", "m7", "m8", "m9"];
+const MEASURES = ["m2", "m5", "m6a", "m6b", "m7", "m8", "m9", "m10"];
 const PROBES = ["g5", "m3", "m4", "burst"];
 const IDS = [
   "w8p:gc:1",
@@ -885,6 +885,45 @@ test("measure routes: a driver or a budget that throws is recorded as failed, ne
   }
 });
 
+// M10
+test("m10: eight cold first calls, each on a tenant of its own, each followed by a warm call on the same slot", async () => {
+  const d = recDriver();
+  const r = await frontRig({ create: () => d.driver });
+  const res = await r.send(
+    "/w8/measure/m10?attempt=1",
+    guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env,
+  );
+  assert.equal(res.status, 200, res.text);
+  const body = res.json();
+  assert.equal(body.status, "recorded", res.text);
+  assert.equal(d.rec.invoke.length, 16);
+  const tenants = d.rec.invoke.map((c) => j(c.opts.tree)?.tenant as string);
+  assert.equal(new Set(tenants).size, 8, "a round reused a tenant, so its first call was not cold");
+  for (const [i, t] of tenants.entries()) {
+    assert.match(t, /^[0-9a-f]{16,64}$/);
+    assert.equal(t, tenants[i - (i % 2)], "a warm call went to another slot than its cold call");
+  }
+  const rounds = j(body.data).rounds as Json[];
+  assert.equal(rounds.length, 8);
+  for (const x of rounds)
+    assert.deepEqual(Object.keys(x).sort(), ["cold", "coldMs", "warm", "warmMs"]);
+  assert.equal(r.created.length, 1);
+  assert.equal(d.rec.close >= 1, true, "the driver was not closed");
+});
+
+test("every measure and check route turns the driver's diagnostics on and answers its records in calls", async () => {
+  const d = recDriver();
+  const r = await frontRig({
+    create: (opts: Json) => {
+      assert.equal(typeof opts.diagnostics, "function", "the front did not ask for diagnostics");
+      (opts.diagnostics as (x: unknown) => void)({ cause: "answered", code: "ok" });
+      return d.driver;
+    },
+  });
+  const res = await r.send("/w8/measure/m10", measureEnv());
+  assert.deepEqual(res.json().calls, [{ cause: "answered", code: "ok" }]);
+});
+
 // M2
 test("m2: two compiles, four js and four wasm calls split between anonymous and identified, wall per kind", async () => {
   const d = recDriver();
@@ -1210,7 +1249,7 @@ test("m9: two runs that take the same time give no rate", async () => {
 });
 
 // G4 covers every driver a handler builds, so the measurement routes that build one carry the header too.
-const DRIVER_MEASURES = ["m2", "m6a", "m6b", "m7", "m9"];
+const DRIVER_MEASURES = ["m2", "m6a", "m6b", "m7", "m9", "m10"];
 const measureEnv = () => guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env;
 for (const name of DRIVER_MEASURES) {
   test("measure/" + name + " answers x-w8-clock: frozen after building a driver", async () => {

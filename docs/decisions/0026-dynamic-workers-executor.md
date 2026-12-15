@@ -545,6 +545,8 @@ each evicted isolate strands about one call's limit plus 3 s plus one lease unit
 busy all day can spend S x 86,400 child-seconds. This is breaking for a host with `budget: { childSecondsPerDay }`, which
 now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
 
+Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. It receives one record per call made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's run answers are unchanged. A refused queued admit now always carries `reason` `queue-full` or `aborted`, which a front that does not know the field ignores.
+
 ### 10. Spend guards
 
 - `cpuMs` on every child call; `requestTimeoutMs` stays the host's ceiling.

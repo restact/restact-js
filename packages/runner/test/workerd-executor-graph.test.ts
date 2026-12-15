@@ -25,6 +25,7 @@ const WITHIN = [
   "src/workerd/digest.ts",
   "src/workerd/durable.ts",
   "src/workerd/killrate.ts",
+  "src/workerd/diagnostics.ts", // the executor's fixed-vocabulary end reasons (ADR 0026 section 9)
   "src/workerd/retire.ts",
   "src/workerd/wireVersion.ts",
   "src/integrityError.ts",

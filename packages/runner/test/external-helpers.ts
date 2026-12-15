@@ -336,6 +336,10 @@ export function scriptedServer(script: ServerScript, clock: FakeClock) {
           await conn.sendRefused(outcome.error.reason);
         else await conn.sendDone(outcome, expect);
         await conn.close();
+      } catch (e) {
+        // The pool call is aborted when the front closes; that rejection is the expected end of a silent verb. Anything
+        // else is a script defect and still surfaces as an unhandled rejection.
+        if (!ctl.signal.aborted) throw e;
       } finally {
         answeredResolve();
       }

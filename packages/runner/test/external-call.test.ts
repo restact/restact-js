@@ -643,7 +643,7 @@ test("X2c.32 a frame after done is dropped with no event, and it reached a close
   const lines: string[] = [];
   let closedAtLate: boolean | undefined;
   const g = { calls: 0 };
-  const { out, events } = await run(
+  const { out, events, server } = await run(
     {
       onJob: async (c) => {
         await okDone(c);
@@ -654,6 +654,8 @@ test("X2c.32 a frame after done is dropped with no event, and it reached a close
     },
     { onLog: (e) => lines.push(e.line), imports: { object: { get: () => g.calls++ } } },
   );
+  // onJob keeps running after the front settles; wait for its late sends before reading what they found.
+  await server.conns[0]?.answered;
   assert.equal(closedAtLate, true, "the late frames were sent after the front settled and closed");
   assert.deepEqual(out, { ok: true, value: OK_BYTES });
   assert.deepEqual(events, []);
@@ -806,10 +808,14 @@ test("X2c.40 compose receives the time left on the front's clock at serve time",
       op: invokeOp(),
       limitMs: LIMIT,
       http: false,
-      imports: { compose: { invoke: (...a: unknown[]) => {
+      imports: {
+        compose: {
+          invoke: (...a: unknown[]) => {
             seen.push(a);
             return new Uint8Array(0);
-          } } },
+          },
+        },
+      },
     },
     { open: server.upgrade, clock, pinned: PINNED, emit: () => {}, backoff: fakeBackoff() },
   );
@@ -821,7 +827,8 @@ test("X2c.40 compose receives the time left on the front's clock at serve time",
 
 test("X2c.41 an import that is not an own data property is unsupported, and its pair counts as handed", async () => {
   let ran = 0;
-  const inherited = Object.create({ get: () => {
+  const inherited = Object.create({
+    get: () => {
       ran++;
       return { tag: "text", val: "no" };
     },

@@ -1,5 +1,7 @@
 # 0023. Executor family
 
+[Decision records](README.md) · [Choosing a runner](../../packages/runner/README.md#choose-a-runner)
+
 Status: Accepted by Nathan, 2026-11-28, for #262, with [ADR 0024](0024-process-executor.md). Proposed 2026-11-24 against
 main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd, 2026-11-29 (rulings 25 to 29), with the

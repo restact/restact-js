@@ -1,0 +1,306 @@
+# Add REST:ACT to a web app
+
+[Documentation](README.md) · [Project overview](../README.md)
+
+Choose a path the app can give to REST:ACT. We’ll use `/restact`, so your existing pages
+can stay where they are. The app handles connections. The core authenticates each request,
+looks up the object or verb, and gives your app a Fetch `Response` to send back.
+
+For a running app with local credentials, start with [Hono](../examples/hono-node/README.md)
+or [Express](../examples/express-node/README.md). For your own Node app, install the
+packages below, [build the core](#build-the-core), then choose [Hono](#hono) or
+[Express](#express) and [check the mount](#check-the-mount).
+
+For [Deno, Bun or Node HTTP](#serve-the-core-directly), skip to the shared local
+setup. On Cloudflare Workers, follow the [D1 guide](../packages/hono/README.md#cloudflare-workers).
+
+## Use the packages outside this checkout
+
+The packages aren’t on npm yet. To try them in another project, build and pack them locally.
+Run this in the repository root in a POSIX shell.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+PACKS=$(mktemp -d)
+for package in core runner hono express store-sql; do
+  (cd "packages/$package" && pnpm pack --pack-destination "$PACKS")
+done
+echo "$PACKS"
+```
+
+In the same shell, change to your app’s directory. Run the line for your framework.
+These examples assume an ESM project with the framework already installed. Hono on Node
+also needs `@hono/node-server`.
+
+```sh
+# Hono
+pnpm add "$PACKS"/restact-core-*.tgz "$PACKS"/restact-runner-*.tgz "$PACKS"/restact-hono-*.tgz
+# Express
+pnpm add "$PACKS"/restact-core-*.tgz "$PACKS"/restact-runner-*.tgz "$PACKS"/restact-express-*.tgz
+```
+
+For a direct Fetch handler, install just the core and runner. For SQL, include
+`"$PACKS"/restact-store-sql-*.tgz`. Package managers can record local paths in your
+manifest. Keep the tarballs somewhere stable if you plan to reinstall or share the app.
+
+## Build the core
+
+This Node module assumes you’ve [installed the packages](#use-the-packages-outside-this-checkout)
+and your app already issues JWTs. Save it as `restact.ts` and
+replace the issuer, audience, signing algorithm and key URL with your provider’s values.
+Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share
+it across instances using the same store so clients can rely on their entity tags.
+
+```ts
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+import { createPool } from "@restact/runner/node";
+
+const principal = bearerProvider({
+  issuer: "https://issuer.example",
+  audience: "restact",
+  algorithms: ["ES256"],
+  jwksUrl: new URL("https://issuer.example/jwks.json"),
+});
+
+export const runner = createPool({ size: 2 });
+export const core = createCore({
+  basePath: "/restact",
+  principal,
+  runner,
+  ...memoryStore(),
+  etagKey: process.env.ETAG_KEY,
+});
+```
+
+Create the core once for the app. Creating it inside the handler would give each request a
+new, empty store. Call `await runner.close()` when the app shuts down.
+
+- **Identity.** The [bearer provider](../packages/core/README.md#the-bearer-provider)
+  verifies tokens. Requests without one are anonymous. By default an authenticated caller
+  can create an object and attach verbs to it. Only grant [operator access](../packages/core/README.md#root-scope-and-the-operator)
+  to someone who should be able to install a verb across the whole site.
+- **Execution.** The Node pool can interrupt uploaded code. Review [admission limits](../packages/core/README.md#admission)
+  when choosing how many calls your app should handle at once.
+- **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
+  to keep objects, code and compiled artifacts. Existing app data stays separate unless you
+  connect it through [your own store](../packages/core/README.md#stores) or
+  [host-written verbs](../packages/core/README.md#native-verbs).
+
+## Hono
+
+After [building the core](#build-the-core), add this to a module with your existing Hono `app`, next to `restact.ts`.
+
+```ts
+import { restact } from "@restact/hono";
+import { core } from "./restact.ts";
+
+app.all("/restact/*", restact(core));
+```
+
+Keep the request body unread. Check that header middleware preserves the core’s
+[Content Security Policy](../packages/hono/README.md#mount-rule), then [check the mount](#check-the-mount).
+
+For Workers, use [the D1 setup](../packages/hono/README.md#cloudflare-workers) for
+your own verbs. For user uploads, follow the [Dynamic Workers release work](../packages/runner/README.md#untrusted-verbs-on-workerd).
+
+## Express
+
+After [building the core](#build-the-core), register the middleware before `express.json()` or any other body parser.
+
+```ts
+import { restact } from "@restact/express";
+import { core } from "./restact.ts";
+
+app.use("/restact", restact(core));
+```
+
+For a router under `/api`, give the core the full `basePath: "/api/restact"` and mount
+the middleware at `/restact` on that router. See [request bodies](../packages/express/README.md#request-bodies)
+if your app can’t change middleware order.
+
+## Check the mount
+
+Use your app’s port. The example below uses the Hono default from this repo.
+
+```sh
+BASE=http://127.0.0.1:8787/restact
+curl -sS "$BASE/.well-known/restact"
+```
+
+Look for `service.features` and `verbs`. An empty list of verbs is fine. To try a write,
+set `TOKEN` to a JWT from your issuer and [create the shelf](../README.md#create-the-shelf) using
+your app’s `BASE`.
+
+Before going beyond loopback, set [`hosts`](../packages/core/README.md#host-allowlist)
+to the names the server receives. Behind a proxy, check [public URLs](../packages/core/README.md#base-path)
+and [browser origins](../packages/core/README.md#cross-site-requests) separately.
+
+## Serve the core directly
+
+The adapters call `core.fetch(request, host, target)`. Pass the unread Fetch request, any
+context your identity provider needs (`{}` for bearer tokens) and the raw request target
+if available. URL parsing can erase `..` before the core sees it. Node exposes the raw
+target as `req.url`. Deno preserves the original URL and Bun normalizes it. See
+[dot segments](../packages/core/README.md#dot-segments).
+
+For a local test, [install and build the checkout](../README.md#try-it). Stop before
+the command that starts Hono. From the repository root, make a directory where the
+examples can use the Hono project’s dependencies.
+
+```sh
+mkdir -p examples/hono-node/mount
+cd examples/hono-node/mount
+```
+
+Save this shared file as `core.ts`. It creates a fresh signing key and a one-hour token for
+local use. All three examples use the pool so you can try uploaded verbs.
+
+```ts
+// core.ts
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+import { createPool } from "@restact/runner/node";
+import { SignJWT } from "jose";
+
+const key = crypto.getRandomValues(new Uint8Array(32));
+export const core = createCore({
+  basePath: "/restact",
+  runner: createPool({ size: 2, maxWorkers: 2 }),
+  ...memoryStore(),
+  etagKey: crypto.getRandomValues(new Uint8Array(32)),
+  principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
+});
+
+export const token = await new SignJWT()
+  .setProtectedHeader({ alg: "HS256" })
+  .setIssuer("local")
+  .setAudience("restact")
+  .setSubject("dev-user")
+  .setExpirationTime("1h")
+  .sign(key);
+```
+
+Choose [Deno](#deno), [Bun](#bun) or [Node HTTP](#node-http). Save that server
+alongside `core.ts` and run its start command from the same directory. On Deno and Bun the pool starts
+a child process per active slot. Use a runtime with WebAssembly promise integration (JSPI)
+enabled by default, such as the versions in [mise.toml](../mise.toml). The core currently
+allows [composition](../packages/core/README.md#composition) only on Node. Enabling
+it on [Deno and Bun](https://github.com/restact/restact-js/issues/614) is under discussion.
+
+### Deno
+
+Save `deno.ts` beside [the shared `core.ts`](#serve-the-core-directly). After starting it,
+[check the server](#call-your-server) on port 8789.
+
+```ts
+// deno.ts
+import { core, token } from "./core.ts";
+
+Deno.serve({ hostname: "127.0.0.1", port: 8789 }, (req) => core.fetch(req, {}, null));
+console.log(`TOKEN=${token}`);
+```
+
+The pool needs permission to launch Deno itself. Grant this only to a host app you trust,
+since that app could launch a process with broader permissions. See
+[pool permissions](../packages/runner/README.md#the-pool-on-deno-and-bun).
+
+```sh
+deno run --allow-net=127.0.0.1 --allow-read=../../../packages/runner \
+  --allow-env=JCO_DEBUG --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
+```
+
+### Bun
+
+Save `bun.ts` beside [the shared `core.ts`](#serve-the-core-directly). After starting it,
+[check the server](#call-your-server) on port 8790.
+
+```ts
+// bun.ts
+import { core, token } from "./core.ts";
+
+Bun.serve({ hostname: "127.0.0.1", port: 8790, fetch: (req) => core.fetch(req, {}, null) });
+console.log(`TOKEN=${token}`);
+```
+
+```sh
+bun bun.ts
+```
+
+### Node `http`
+
+Save `node.ts` beside [the shared `core.ts`](#serve-the-core-directly). After starting it,
+[check the server](#call-your-server) on port 8791.
+
+Node supplies an `IncomingMessage`. This local HTTP/1 example converts it to a Fetch
+request, preserves repeated headers and buffers the response. It assumes plain HTTP.
+For HTTPS, derive the scheme from the socket so the cross-site check sees the right
+origin. Fetch rejects `TRACE` here with a `400`. The [Express adapter](../packages/express/README.md)
+handles TLS, streams responses and forwards `TRACE` to the core for a `405`.
+
+```ts
+// node.ts
+import { createServer } from "node:http";
+import { problem } from "@restact/core";
+import { core, token } from "./core.ts";
+
+// Node 22 has ReadableStream.from; the DOM typings do not declare it yet.
+const streamFrom = (
+  ReadableStream as unknown as { from(s: AsyncIterable<unknown>): ReadableStream }
+).from;
+
+createServer(async (req, res) => {
+  const target = req.url ?? "";
+  let response: Response;
+  try {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headersDistinct))
+      for (const v of value ?? []) headers.append(name, v);
+    // An absolute-form target is the URL itself; an origin-form one needs a Host.
+    const url = /^https?:\/\//i.test(target)
+      ? target
+      : req.headers.host
+        ? `http://${req.headers.host}${target}`
+        : "";
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    const request = new Request(url, {
+      method: req.method,
+      headers,
+      body: hasBody ? streamFrom(req) : undefined,
+      duplex: "half",
+    } as RequestInit);
+    response = await core.fetch(request, req, target);
+  } catch {
+    // A URL or method Fetch refuses (TRACE), or a client that went away mid-body.
+    response = problem(400, "invalid-input");
+  }
+  res.writeHead(response.status, [...response.headers].flat());
+  res.end(Buffer.from(await response.arrayBuffer()));
+}).listen(8791, "127.0.0.1");
+console.log(`TOKEN=${token}`);
+```
+
+```sh
+node node.ts
+```
+
+### Call your server
+
+In another terminal paste the printed `TOKEN=...` line, then copy the matching
+assignment for your server.
+
+| Server    | Shell command                        |
+| --------- | ------------------------------------ |
+| Deno      | `BASE=http://127.0.0.1:8789/restact` |
+| Bun       | `BASE=http://127.0.0.1:8790/restact` |
+| Node HTTP | `BASE=http://127.0.0.1:8791/restact` |
+
+Check discovery on that server.
+
+```sh
+curl -sS "$BASE/.well-known/restact"
+```
+
+Keep that `BASE` when you [create the shelf and upload the filter](../README.md#create-the-shelf).
+All three servers should return `["Kites","Night Ferry"]` for five players.

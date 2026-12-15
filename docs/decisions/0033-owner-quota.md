@@ -1,5 +1,7 @@
 # 0033. Owner quota
 
+[Decision records](README.md) · [Owner quota](../../packages/core/README.md#owner-quota)
+
 Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28; one choice they left
 open awaits his ruling). It amends ADRs 0005, 0011, 0013, 0016, 0018, 0027 and 0032.
 

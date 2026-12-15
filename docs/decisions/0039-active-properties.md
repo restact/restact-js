@@ -1,5 +1,7 @@
 # 0039. Active properties
 
+[Decision records](README.md) · [Accessor names](../../packages/core/README.md#accessor-names)
+
 Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.

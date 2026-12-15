@@ -1,8 +1,11 @@
 # Wasm test components
 
-Small components the wasm-verb tests run against. Each `.wasm` here is the build of its source in `src/` with
-the installed jco (`jco parse`, `jco embed`, `jco new`); `node build.ts` rebuilds them in place, and
-`test/wasm-fixtures.test.ts` fails when a committed file differs from a fresh build.
+[Documentation](../../../../../docs/README.md) · [Wasm verbs](../../../README.md#wasm-verbs)
+
+The runner tests use these small WebAssembly components. After [setting up the checkout](../../../../../CONTRIBUTING.md#set-up),
+run `node build.ts` in this directory to rebuild them in place. The [build script](build.ts)
+runs `jco parse`, `jco embed` and `jco new` on the sources in `src/`.
+The [fixture test](../../wasm-fixtures.test.ts) compares each committed file with a fresh build.
 
 `wit/rest-act.wit` holds the `rest-act:plugin@0.1.0` interfaces, copied from restactd's frozen `wit/`. Each
 fixture's world is `src/<world>.wit`. `wit/deps/` holds `wasi:random@0.2.12` and a stand-in

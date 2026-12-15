@@ -102,9 +102,15 @@ export function createEmitter(o: EmitterOptions) {
       if (!PER_CALL.has(p.kind)) return deliver(p, 0);
       const t = o.now();
       const w = windows.get(p.kind);
-      if (!w || (w.timer === undefined && t - w.start >= WINDOW_MS)) {
+      // workerd drops the timers of an ended request, so the clock, not the timer, reopens a window; the new event
+      // then stands in for the held ones, which keeps one delivery per kind per second.
+      if (!w || t - w.start >= WINDOW_MS) {
+        if (w?.timer !== undefined) o.clearTimeout(w.timer);
+        const dropped = w?.held ? w.count : 0;
+        // A stale callback must find nothing to release.
+        if (w) w.held = undefined;
         windows.set(p.kind, { start: t, count: 0 });
-        return deliver(p, 0);
+        return deliver(p, dropped);
       }
       // Inside the window: the newest replaces the held one, and it goes out when the window ends.
       w.held = p;

@@ -212,7 +212,7 @@ test("X1c.10 runnerVersion is package.json's version", async () => {
 const INTEGRITY_SYNC = "../src/node/process/integrity.ts";
 const syncDigest = () => import(INTEGRITY_SYNC) as Promise<Record<string, any>>;
 
-test("X1c.11 integrityDigestSync equals integrityDigestOf for gen/ and for crafted tables", async () => {
+test("X1c.14 integrityDigestSync equals integrityDigestOf for gen/ and for crafted tables", async () => {
   const { integrityDigestOf } = await digest();
   const { integrityDigestSync } = await syncDigest();
   const tables: Record<string, unknown>[] = [
@@ -228,7 +228,7 @@ test("X1c.11 integrityDigestSync equals integrityDigestOf for gen/ and for craft
   assert.equal(integrityDigestSync(gen), (gen as Record<string, unknown>).integrityDigest);
 });
 
-test("X1c.12 integrityDigestSync is synchronous and rejects a malformed table by throwing", async () => {
+test("X1c.15 integrityDigestSync is synchronous and rejects a malformed table by throwing", async () => {
   const { integrityDigestSync } = await syncDigest();
   const d = integrityDigestSync(gen);
   assert.equal(typeof d, "string");
@@ -236,7 +236,7 @@ test("X1c.12 integrityDigestSync is synchronous and rejects a malformed table by
   assert.throws(() => integrityDigestSync({ ...base(), jco: 1 }), TypeError);
 });
 
-test("X1c.13 the start-path digest check starts no thread", {
+test("X1c.16 the start-path digest check starts no thread", {
   skip: process.platform !== "linux" && "reads /proc/self/task",
 }, async () => {
   const script = join(PKG, "test/fixtures/integrity-threads.mjs");

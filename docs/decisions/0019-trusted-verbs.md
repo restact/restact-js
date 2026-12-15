@@ -1,5 +1,7 @@
 # 0019. Trusted verbs and runners that cannot preempt
 
+[Decision records](README.md) · [Trusted verbs](../../packages/core/README.md#trusted-verbs)
+
 Status: Accepted, 2026-11-23, approved by Nathan (#239).
 
 ## Context

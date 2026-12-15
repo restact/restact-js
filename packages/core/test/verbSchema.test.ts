@@ -610,6 +610,68 @@ describe("readVerbSchema refuses a cycle of $ref alone", () => {
   }
 });
 
+// A dependentRequired member name is a property name, as a name under properties is; its values are scanned.
+describe("readVerbSchema reads dependentRequired member names as property names", () => {
+  it("accepts the example with an identifier name beside the property it names", () => {
+    ok({
+      type: "object",
+      properties: { $id: { type: "string" }, a: {} },
+      dependentRequired: { $id: ["a"] },
+    });
+  });
+
+  it("accepts $id, $anchor and $dynamicAnchor as names alongside ordinary ones", () => {
+    ok({
+      properties: { $id: {}, $anchor: {}, $dynamicAnchor: {}, a: {}, b: {} },
+      dependentRequired: {
+        a: ["b"],
+        $id: ["a", "$anchor"],
+        $anchor: ["$dynamicAnchor"],
+        $dynamicAnchor: [],
+      },
+    });
+  });
+
+  it("accepts an identifier name nested in a verb's definitions", () => {
+    ok({ $defs: { X: { properties: { $id: {}, a: {} }, dependentRequired: { $id: ["a"] } } } });
+  });
+
+  const malformed: [string, unknown][] = [
+    ["a member holding a string", { $id: "a" }],
+    ["a member holding an object", { $id: { $id: "x" } }],
+    ["a member holding an array of non-strings", { $id: [1] }],
+    ["a member holding an array with an object", { $id: [{ $id: "x" }] }],
+    ["a member holding a repeated name", { $id: ["a", "a"] }],
+    ["a member holding null", { a: null }],
+  ];
+  for (const [name, v] of malformed) {
+    it(`still refuses ${name}`, () => refusedJ({ dependentRequired: v }, "/dependentRequired"));
+  }
+  it("still refuses a value that is not an object", () => {
+    refusedJ({ dependentRequired: ["a"] }, "/dependentRequired");
+    refusedJ({ dependentRequired: "a" }, "/dependentRequired");
+    refusedJ({ dependentRequired: null }, "/dependentRequired");
+  });
+
+  it("keeps the rule for every other member that is not a keyword", () => {
+    refusedJ({ "x-foo": { $id: "x" }, dependentRequired: { $id: ["a"] } }, "/x-foo/$id");
+  });
+
+  it("skips only the keyword's own names, not any member called dependentRequired", () => {
+    refusedJ({ "x-meta": { dependentRequired: { $id: ["a"] } } }, "/x-meta/dependentRequired/$id");
+    refusedJ(
+      { "x-meta": [{ dependentRequired: { $anchor: ["a"] } }] },
+      "/x-meta/0/dependentRequired/$anchor",
+    );
+    refusedJ(
+      { properties: { dependentRequired: { $id: "x" } } },
+      "/properties/dependentRequired/$id",
+    );
+    ok({ properties: { dependentRequired: { properties: { $id: {} } } } });
+    ok({ const: { dependentRequired: { $id: 1 } } });
+  });
+});
+
 describe("readVerbSchema refuses a keyword value of the wrong shape", () => {
   const oneSchema = [
     "items",

@@ -1,5 +1,7 @@
 # 0027. Object binding
 
+[Decision records](README.md) · [Object binding](../../packages/core/README.md#object-binding)
+
 Status: Accepted by Nathan, 2026-11-29, for #244 (settles #185); implemented in #313. Proposed 2026-11-28. Amended
 2026-11-29 for #291 and #293: sections 5 and 14 describe the seams as current state. It encodes Nathan's rulings of
 2026-11-24 on #244 and #185, Nathan's rulings of 2026-11-28 on each choice below, and two rulings of 2026-11-29 on

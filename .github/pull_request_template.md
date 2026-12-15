@@ -13,7 +13,7 @@ Closes #
 
 ## Sign-off
 
-- [ ] Every commit is signed off (`git commit -s`), the Developer Certificate of Origin; see CONTRIBUTING.md.
+- [ ] I signed off every commit (`git commit -s`) under the [Developer Certificate of Origin](https://github.com/restact/restact-js/blob/main/CONTRIBUTING.md#licence-and-sign-off).
 
 ## Docs touched
 

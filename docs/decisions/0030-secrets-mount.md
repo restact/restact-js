@@ -1,5 +1,7 @@
 # 0030. The mediated secrets mount
 
+[Decision records](README.md) · [Secrets mount](../../packages/core/README.md#secrets-mount)
+
 Status: Accepted by Nathan, 2026-11-29, for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
 Amended 2026-11-30, for #339: section 4 step 6 keeps the minted ref when the store write throws or outlives the deadline,
 and deletes it only on a lost compare-and-set (Nathan's ruling).

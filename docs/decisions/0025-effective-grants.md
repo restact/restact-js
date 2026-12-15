@@ -1,5 +1,7 @@
 # 0025. Effective grants
 
+[Decision records](README.md) · [Grant ceiling](../../packages/core/README.md#grant-ceiling)
+
 Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). Accepted
 by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7. Amended 2026-11-30
 for #296: a failed read is `504`, not `503`, once the request deadline has passed. Amended 2026-11-29 by ADR 0031, for

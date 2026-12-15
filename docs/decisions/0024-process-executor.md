@@ -467,10 +467,10 @@ setpriv --reuid=<uid> --regid=<gid> --clear-groups --bounding-set=-all,+setuid,+
   --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap node server.js
 ```
 
-CI's non-root leg starts its host with this line, `--bounding-set` included, and passed (pull request #686); in the
-measured container, `--cap-drop=all` with the four added back had already cut the bounding set to the four.
-`CAP_SETUID` lets code in the host become uid 0, and an exec as uid 0 gains the whole bounding set (by reading), so the
-set is cut to the four.
+CI's non-root leg starts its host with these `setpriv` options, `--bounding-set` included, and passed (pull request
+#686, 2026-12-15); in the measured container, `--cap-drop=all` with the four added back had already cut the bounding
+set to the four. `CAP_SETUID` lets code in the host become uid 0, and an exec as uid 0 gains the whole bounding set (by
+reading), so the set is cut to the four.
 
 A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and
 `CapabilityBoundingSet=` of the same four is the same start by reading, not measured. Ambient capabilities pass to every
@@ -482,7 +482,7 @@ uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
 Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace outside CI's
 root leg, a non-root host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the
 exec clears the ambient set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host
-started by a systemd unit such as the one above.
+outside a container other than CI's non-root leg, such as one started by the systemd unit above.
 
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random

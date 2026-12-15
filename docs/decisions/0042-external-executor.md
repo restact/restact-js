@@ -1241,7 +1241,10 @@ of the record as proposed on 2026-12-13, cited here as Q1 to Q4. Each line is a 
   child, the server and the front recompute it at load, the front at construction and never at global scope, over an
   injective canonical serialization of the other exports of `gen/integrity.js` (a fixed export order, an unambiguous
   encoding), with one shared function on `crypto.subtle` beside `workerd/digest.ts`; a difference refuses `gen-hash` in
-  the child and the server and `external-pin` at the front (2026-12-14).
+  the child and the server and `external-pin` at the front (2026-12-14). Amended by Nathan Byrd, 2026-12-15: the Node
+  child hashes the same serialization with synchronous `node:crypto` (`integrityDigestSync` in
+  `src/node/process/integrity.ts`), because `crypto.subtle.digest` starts libuv's thread pool (7 to 11 threads,
+  measured) and under the uid preset `RLIMIT_NPROC` counts threads; the front keeps `crypto.subtle`.
 - R11, the connect backoff: this driver's backoff after a failed connect is 1 s doubling to 5 s, not 30 s, reset as
   section 8 has it; a departure from ADR 0023 section 5 for this driver, because a failed connect on a Unix socket costs
   one local system call and the 30 s step added up to 30 s of outage after a restart (2026-12-14).

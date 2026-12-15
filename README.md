@@ -135,6 +135,7 @@ app.use("/restact", restact(core));
 | Direct HTTP handlers | [Shared setup](docs/mounting.md#serve-the-core-directly) · [Deno](docs/mounting.md#deno) · [Bun](docs/mounting.md#bun) · [Node `http`](docs/mounting.md#node-http) |
 | Cloudflare Workers   | [Hono with D1](packages/hono/README.md#cloudflare-workers) · [Dynamic Workers](packages/runner/README.md#hosted-cloudflare)                                        |
 | Persistent storage   | [SQLite](packages/store-sql/README.md#sqlite) · [Postgres](packages/store-sql/README.md#postgres) · [Cloudflare D1](packages/store-sql/README.md#cloudflare-d1)    |
+| Your app’s own data  | [Native verbs or your own store](docs/existing-data.md)                                                                                                            |
 | Agents               | [Find and call a verb over MCP](docs/agents.md) · [Describe inputs and outputs](packages/core/README.md#verb-schemas)                                              |
 
 ## What happens when someone else calls your code?

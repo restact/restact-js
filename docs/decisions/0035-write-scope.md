@@ -1,5 +1,7 @@
 # 0035. Invocation write scope
 
+[Decision records](README.md) · [Write scope](../../packages/core/README.md#write-scope)
+
 Status: Accepted, 2026-12-04, for #323, with the four rulings of section "Rulings". It amends ADRs 0011, 0017, 0018 and
 0029. PR #442 holds 0034; if it lands second, it renumbers.
 

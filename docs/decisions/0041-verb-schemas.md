@@ -1,5 +1,7 @@
 # 0041. Verb input and output schemas
 
+[Decision records](README.md) · [Verb schemas](../../packages/core/README.md#verb-schemas)
+
 Status: Accepted, 2026-12-06, for #545. Nathan Byrd ruled Q1 to Q5 under "Rulings" as recommended. Amended 2026-12-12,
 per restact/restact#282 (which closed restact/restact#265), for #580: the approved draft settles Q1, and sections 2 to 5
 follow its rules. Amended 2026-12-14, per restact/restact#284: section 3's identifier rule does not count the member names

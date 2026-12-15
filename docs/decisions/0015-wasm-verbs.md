@@ -1,5 +1,7 @@
 # 0015. Wasm verbs
 
+[Decision records](README.md) · [WebAssembly components](../../packages/core/README.md#webassembly-components)
+
 Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: the pair from restactd
 `nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a
 component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Nathan), for #239: untrusted wasm verbs

@@ -1,31 +1,53 @@
-# Two principals on the Node pool
+# One verb, two callers
 
-A core on `createPool` from `@restact/runner/node` that is called directly with `core.fetch`, with no HTTP server.
-Two callers, alice and bob, invoke the same verb. The walkthrough in [`src/example.ts`](src/example.ts) shows three
-things:
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
-- **Each caller sees only what its policy admits.** Both seed a note that only its owner may read, and alice also makes
-  one public. The operator deploys one verb that queries `notes/`, and the verb runs as the caller, so alice's answer
-  holds her note and bob's his. The public note is in both: policy, not ownership, decides what the query returns.
-- **The verb's grants sit under the host's ceiling.** The core is built with `grants: { compose: "deny" }`, and
-  discovery lists the verb with the `object` import and no `compose`.
-- **The namespace owner decides which code runs under its objects.** Bob cannot deploy a verb under `notes/alice`
-  (the answer is the one an object he may not read gets) or under her public note (only the owner with write access may
-  bind a verb there), alice can under her own, and bob cannot replace the verb at root scope,
-  where only the operator may deploy.
+Alice and Bob each keep a private note. Alice also shares a note with everyone.
+What should happen when both people ask the very same URL for their notes?
 
-Callers deploy their own code here, so the verbs run on the pool, which ends a verb at its deadline.
+| Caller | GET `/restact/v1/notes:mine`     |
+| ------ | -------------------------------- |
+| Alice  | `["notes/alice","notes/shared"]` |
+| Bob    | `["notes/bob","notes/shared"]`   |
+
+Here’s the entire function from [the example](src/example.ts).
+
+```js
+function invoke() {
+  const page = obj.query({ prefix: "notes/", limit: 100 });
+  return JSON.stringify(page.objects.map((o) => o.path));
+}
+```
+
+The operator installs it once. Each time it runs, `obj.query` returns only the notes
+the caller may read. That’s why the function can leave out a check for Alice or Bob.
 
 ## Run
 
-From the repository root:
+This example calls `core.fetch` directly and signs its own tokens, so you won’t need a
+listening server or a login. [Clone the repository](../../README.md#try-it), then run
+these commands from its root with Node 22.18+ and pnpm 12.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
 pnpm --filter @restact/example-two-principal-node start
-pnpm --filter @restact/example-two-principal-node test
 ```
+
+## What to look for
+
+After the two reads, Bob tries to install code on Alice’s notes. The errors are
+part of the example.
+
+- **409 on the private note.** Bob can’t see the object, so the error is the same one
+  he’d get for a missing path.
+- **403 on the shared note.** He can read it. Only the owner with write access can
+  attach a verb there. Alice’s next request succeeds.
+- **403 on `:mine`.** A verb installed at the root reaches across the site. Only
+  the operator can replace it here.
+
+The discovery line lists `host` and `object`. The app sets `grants: { compose: "deny" }`,
+so this function can’t call another verb, even though it’s running on the Node pool.
 
 ## Output
 
@@ -56,6 +78,7 @@ alice GET  /v1/notes:mine
       200  ["notes/alice","notes/shared"]
 ```
 
-The example signs its own tokens with a key made at start, so it needs no identity provider. See the
-[core README](../../packages/core/README.md) for [object policy](../../packages/core/README.md#object-data-and-policy),
-the [grant ceiling](../../packages/core/README.md#grant-ceiling) and [object binding](../../packages/core/README.md#object-binding).
+Run `pnpm --filter @restact/example-two-principal-node test` to check the outcomes.
+The core reference explains [object policies](../../packages/core/README.md#object-data-and-policy),
+[grant limits](../../packages/core/README.md#grant-ceiling) and
+[who can attach code](../../packages/core/README.md#object-binding).

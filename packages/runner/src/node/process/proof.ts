@@ -460,10 +460,17 @@ const helloPids = (ls: readonly Live[]): number[] =>
   ls.flatMap((l) => (l.hello === undefined ? [] : [l.hello]));
 
 export async function prove(i: ProofInput): Promise<ContainmentProof> {
+  // The proof has no uid steps yet; a uid launcher fails here, before any read or spawn, rather than by a later slot check.
+  if (i.launcher.preset?.k === "uid") {
+    throw new Error(
+      "restact: the proof under the uid preset is not implemented yet (ADR 0024 slice 6c)",
+    );
+  }
   const host = readHostFacts();
   const readings = readStatic();
   const reach: Reach = i.reach;
-  const preset = i.launcher.preset;
+  // Only a bubblewrap launcher has a status stream, an init and an outer; the uid preset runs none of those steps.
+  const preset = i.launcher.preset?.k === "bubblewrap" ? i.launcher.preset : undefined;
   // The preset's statics: the binary's kind, the layout the argv was built from (what is judged is what is bound) and
   // the option probe, run once before any canary. A binary that is not there or not executable makes the probe's run
   // meaningless, so it is left to bwrap-absent.
@@ -582,7 +589,7 @@ async function steps(
   userns: HostUserns | undefined,
 ): Promise<ContainmentProof> {
   const limit = i.memoryLimitBytes;
-  const preset = i.launcher.preset !== undefined;
+  const preset = i.launcher.preset?.k === "bubblewrap";
   const ended = { count: 0, slowestMs: 0 };
 
   const begin = (p: CanaryPlan): Live => {

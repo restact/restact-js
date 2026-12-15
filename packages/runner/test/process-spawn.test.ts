@@ -943,9 +943,9 @@ test("6a.C17 B0: readHostFacts reads the host's own pid, namespace, runner diges
   assert.ok(statSync(f.entry).isFile());
 });
 
-// ---- A contained start under the uid preset is 6c's ---------------------------------------------------------------
-// The bubblewrap preset's half of this todo is 6b.C04 in process-bwrap-start.test.ts.
-
+// ---- A contained start under a preset ------------------------------------------------------------------------------
+// The bubblewrap preset's half of 6a.C04 is 6b.C04 in process-bwrap-start.test.ts; the uid preset's is 6c.C04 in
+// process-uid-start.test.ts (6c.C04, the canary's own report). The host's reads made as the slot are 6c.R08, task 6c.6.
 test.todo(
-  "6a.C04 a canary under the uid preset reaches ready with the report's descriptors and environment matching /proc (slice 6c)",
+  "6c.R08: a canary under the uid preset, with the host's reads of its descriptors and environment made as the slot",
 );

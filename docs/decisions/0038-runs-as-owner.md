@@ -242,7 +242,7 @@ own chain (ADR 0040 section 12), and a frame below it that runs as its owner is 
 0040 carries an amendment line saying so.
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as
-its owner.
+its owner. Amended 2026-12-15 (#614): the pool on Deno and Bun advertises it too (ADR 0010, amendment of 2026-12-15).
 
 Amended 2026-12-12, for #503 (Nathan Byrd): below a switch, a composed verb runs only code its own owner wrote with
 full authority. A frame runs with lent authority when it switched to its owner or any ancestor did. A composed child
@@ -382,6 +382,7 @@ option, the owner's opt-in per verb, and the verb's `execute` policy evaluated a
 The change is core logic in `frameBody`, the deploy path and discovery. It adds no worker thread, no runner import and
 no store method, so it runs the same on Node, Cloudflare Workers, Deno and Bun, with the in-memory store and store-sql.
 A composed switch needs composition, which only the Node pool advertises (ADR 0010); a root switch works everywhere.
+Amended 2026-12-15 (#614): the pool advertises composition on every runtime (ADR 0010, amendment of 2026-12-15).
 The smoke suites (`smoke:deno`, `smoke:bun`, `smoke:workerd`) each gain one root call of an opted-in verb that writes
 an object its caller may not. No new dependency.
 

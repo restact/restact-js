@@ -8,7 +8,9 @@ ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd,
 new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
 agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04. Rulings 34 and 35 by Nathan Byrd, 2026-12-13, on
 #586: see Amendment, 2026-12-13. Ruling 36 by Nathan Byrd, 2026-12-15, on
-[#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15.
+[#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15. Nathan Byrd's ruling on
+[#614](https://github.com/restact/restact-js/issues/614), 2026-12-15, lists composition on the pool on Deno and Bun: see
+the second Amendment, 2026-12-15.
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
 `unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
@@ -1111,6 +1113,30 @@ section 7. The in-process runner with JSPI is not covered ([#647](https://github
 
 It amends section 5's lost-parent sentence (ruling 36) and the Amendment, 2026-12-13's "The victim", which no longer
 meets two queued jobs of one tree. ADR 0040 section 7 and ADR 0036's Consequences are amended to match.
+
+## Amendment, 2026-12-15 (#614)
+
+Nathan Byrd ruled [#614](https://github.com/restact/restact-js/issues/614) on 2026-12-15: the pool on Deno and Bun
+advertises composition, replacing Chris Byrd's Node-only ruling of 2026-11-10 (ADR 0010, amendment of 2026-12-15). The
+text above is kept as decided, except that three statements no longer hold: section 7's "it reports `composes: false`",
+the Composition bullet of the Amendment, 2026-12-09 ("That run is not in CI", and the wait for a ruling), and the Drivers
+note of the Amendment, 2026-12-13 ("still reports `composes: false`"). The Runtimes table's "except the pool on Deno and
+Bun" no longer applies either.
+
+- `createPool` reports `composes: true` on every runtime. The core advertises `composition` there when `asyncImports` and
+  `preempts` are `true`, as on Node. `VerbRunner.composes` stays for a host's own runner.
+- The conformance run of ADR 0008 now includes the composition cells under Deno 2.9.7 and Bun 1.4.4 (`pnpm
+  conformance:deno`, `pnpm conformance:bun`; ADR 0008, amendment of 2026-12-15). The pool's smokes check that a parent
+  composes a leaf.
+- Sizing, from the figures of section 7 and one measurement on 2026-12-15. A slot is 54 to 70 MB idle and 140 to 380 MB
+  used. The deepest tree, 8 frames, holds 8 slots, about 1.1 to 3.0 GB; a chain of 9 frames answers `508`. Section 7's
+  "`n + 1` slots" counts the slot a queued child waits for, so the default `maxWorkers` of 9 is one deepest tree plus
+  one. The 9 slots (1.3 to 3.4 GB) quoted on #614 is that same `depth + 1`. The first wasm call on each new slot costs 50
+  to 90 ms more, so a tree pays it once per new slot; a cold chain of 8 took 830 to 900 ms for its first call, on Deno,
+  Bun and Node alike (one run on one machine).
+- The conformance leg warms that chain to `200` before it starts the binary, since a hosted runner starts processes
+  slower than the machine measured and cold starts under load are #619. Unwarmed, `OPT/COMP-05` took 812 ms on Deno and
+  780 ms on Bun of its 2 s wall.
 
 ## Slices
 

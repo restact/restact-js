@@ -265,7 +265,8 @@ The dispatch step is core logic in a new module of `packages/core/src`, called f
 adapters do not change. It needs no worker thread and no store method, since resolution uses `candidates` as an
 invocation does, so it runs the same on Node, Cloudflare Workers, Deno and Bun, with the in-memory store and store-sql.
 An accessor that composes child accessors needs composition, which only the Node pool advertises. The smoke suites each
-gain one dispatched `GET`. No new dependency.
+gain one dispatched `GET`. No new dependency. Amended 2026-12-15 (#614): the pool advertises composition on Deno and
+Bun too (ADR 0010, amendment of 2026-12-15).
 
 ## Alternatives considered
 

@@ -174,6 +174,10 @@ counts (`EXPECTED_SKIPS`, `HTTPV_SKIPS`, `ACCESSOR_SKIPS`). An unexpected failur
 known failure that now passes or a harness fault also fails the run.
 [The conformance decision](../../docs/decisions/0008-conformance-ci.md) explains why.
 
+The pool on Deno and Bun composes, so CI also runs the composition cells of the three passes under those runtimes.
+With the same binary configuration, `pnpm conformance:deno` and `pnpm conformance:bun` run them from the repository
+root, each on the named runtime, and exit 2 on any other. Each cell is expected as the Node run has it.
+
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
 `RESTACT_CONFORMANCE_SHA256` in [the CI workflow](../../.github/workflows/ci.yml)), a Linux x86_64 binary with the real fixtures. Extract it as

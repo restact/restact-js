@@ -92,8 +92,8 @@ new, empty store. Call `await runner.close()` when the app shuts down.
 - **Deployment options.** The commented lines in the starter are the ones a deployed mount
   usually sets. Uncomment them with your own values. `hosts` defaults to `localhost`,
   `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
-  list it. A list you set replaces the default, so a local request gets `403` unless you list
-  `localhost` too ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
+  list it. A list you set replaces the default, so a local request gets `403` unless you also
+  list the loopback name you use, such as `localhost` ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
   [origins allowed to write cross-site](../packages/core/README.md#cross-site-requests). `operator`
   decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
   and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);

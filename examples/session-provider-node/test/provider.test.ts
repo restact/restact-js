@@ -71,8 +71,8 @@ describe("sessionProvider", () => {
     }
     // Two Cookie header lines reach the provider joined with "; ".
     const split = new Headers();
-    split.append("cookie", "sid=forged");
     split.append("cookie", "sid=sid-user-1");
+    split.append("cookie", "sid=forged");
     assert.deepEqual(
       await provider.authenticate(
         new Request("http://app.example/restact/", { headers: split }),

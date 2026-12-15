@@ -133,10 +133,11 @@ const runtimeProblem = (): string | undefined => {
 // on one 2026-12-15 run (Deno 2.9.7, Bun 1.4.4): the cold chain answers in about 0.8 s on child processes, so the cell
 // passes unwarmed with 1.2 s to spare, but a hosted runner starts processes slower and cold starts under load are #619.
 // The leg therefore calls the depth-8 chain until it answers, so every slot exists when the binary starts; the wall and
-// the pool's size stay as in the Node run. Each attempt's time is printed so a slow runner shows in the log.
+// the pool's size stay as in the Node run. Each attempt's time is printed, and a cold first attempt that is not 200
+// raises a ::warning:: so a slow or broken cold path shows on the run without failing it.
 const warmPool = async (baseUrl: string, token: string): Promise<string | undefined> => {
   const chain = `${Array.from({ length: 7 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`;
-  for (let attempt = 1; attempt <= 10; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     const t = Date.now();
     const res = await fetch(`${baseUrl}/v1/conf:c0`, {
       method: "POST",
@@ -148,7 +149,11 @@ const warmPool = async (baseUrl: string, token: string): Promise<string | undefi
       `conformance: warm-up ${attempt}: ${res.status} in ${Date.now() - t} ms ${res.status === 200 ? "" : text.slice(0, 300)}`,
     );
     if (res.status === 200) return undefined;
-    if (attempt === 10)
+    if (attempt === 1)
+      console.log(
+        `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
+      );
+    if (attempt === 3)
       return `the depth-8 chain never answered 200: ${res.status} ${text.slice(0, 200)}`;
   }
 };

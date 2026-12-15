@@ -111,14 +111,23 @@ describe("main.ts --composition", () => {
   });
 
   test("the selected cells are the ones the Node run passes, so the leg checks composition and not setup", () => {
-    const ids = PASSES.flatMap((p) =>
-      parseOutput(read(p.file)).results.filter((x) => p.only.some((o) => x.id.startsWith(o))),
-    );
-    for (const id of ["OPT/COMP-05", "OPT/HTTPV-COMPOSE", "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED"])
-      assert.ok(
-        ids.some((x) => x.id === id && x.outcome === "PASS"),
-        `${id} is not a selected PASS in the pinned runs`,
+    // Each id is looked up in its own pass: the accessor id is also a core prefix, so a flattened list would hide a
+    // pass that selects nothing.
+    const own: [number, string][] = [
+      [0, "OPT/COMP-05"],
+      [1, "OPT/HTTPV-COMPOSE"],
+      [2, "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED"],
+    ];
+    for (const [i, id] of own) {
+      const p = PASSES[i] as (typeof PASSES)[number];
+      const selected = parseOutput(read(p.file)).results.filter((x) =>
+        p.only.some((o) => x.id.startsWith(o)),
       );
+      assert.ok(
+        selected.some((x) => x.id === id && x.outcome === "PASS"),
+        `${id} is not a selected PASS in ${p.file}`,
+      );
+    }
   });
 
   test("a composition cell that comes out FAIL where the Node run passes is a problem naming it", () => {
@@ -136,6 +145,12 @@ describe("main.ts --composition", () => {
     );
     const { r } = run({ runtime: "node", core });
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /checks (passed|skipped)/);
+    const cells = parseOutput(read("pinned-run.txt")).results.filter((x) =>
+      COMPOSITION_ONLY.core.some((o) => x.id.startsWith(o)),
+    );
+    const passed = cells.filter((x) => x.outcome === "PASS").length;
+    const skipped = cells.filter((x) => x.outcome === "SKIP").length;
+    assert.match(r.stderr, new RegExp(`${passed - 1} checks passed, expected ${passed} `));
+    assert.match(r.stderr, new RegExp(`${skipped + 1} checks skipped, expected ${skipped} `));
   });
 });

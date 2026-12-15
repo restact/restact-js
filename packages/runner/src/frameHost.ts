@@ -1,4 +1,4 @@
-// The transport-neutral frame host (ADR 0042 X2a), extracted from the Dynamic Workers bridge. It checks every
+// The transport-neutral frame host (ADR 0042 X2a), shared by the workerd fronts. It checks every
 // message of one frame through dispatch.ts, serves imports, and re-derives the outcome from the executor's claim,
 // which is hostile input. The caller supplies request ids and the clock. Runtime-neutral: no node: or cloudflare:
 // import, so both workerd fronts and the external front share it.
@@ -64,10 +64,14 @@ export type FrameHost = {
 const HOST: Reply = { k: "host" };
 const LOG_FAILED = "onLog failed in the host";
 
-const isObj = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);
-// An own data property only: the executor's value prototype is never read.
-const own = (o: object, k: string): unknown =>
-  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+export const isObj = (v: unknown): v is object =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+// An own data property's value only: an inherited or missing property, or an accessor, reads as undefined, and no
+// getter ever runs on an executor's or an embedder's object.
+export const own = (o: object, k: string): unknown => {
+  const d = Object.getOwnPropertyDescriptor(o, k);
+  return d && "value" in d ? d.value : undefined;
+};
 
 // The four fields dispatch rebuilt for a compile's envelope (its value type is the run's, so it is read back here).
 const fromFields = (v: unknown) => {
@@ -93,6 +97,7 @@ export function createFrameHost(o: FrameHostOptions): FrameHost {
   let served = false;
   let logFailed = false;
   let pending: ((r: Reply) => void) | undefined;
+  let final: Outcome<unknown> | undefined;
   let resolveOutcome!: (v: Outcome<unknown>) => void;
   const outcome = new Promise<Outcome<unknown>>((r) => {
     resolveOutcome = r;
@@ -103,6 +108,7 @@ export function createFrameHost(o: FrameHostOptions): FrameHost {
   const settle = (out: Outcome<unknown>) => {
     if (settled) return;
     settled = true;
+    final = out;
     const p = pending;
     pending = undefined;
     p?.(HOST);
@@ -135,8 +141,8 @@ export function createFrameHost(o: FrameHostOptions): FrameHost {
   const allowed = (op: "call" | "log" | "poll") =>
     o.kind === "js" || (o.kind === "wr" && op !== "poll");
 
-  // Own-property lookup: a function only on a prototype is unsupported. scheduler.ts reads target[fn] and so serves it;
-  // the host takes the stricter rule so an imports object cannot expose inherited members to a child.
+  // Own data properties only, on the interface object and on the function: an inherited member or an accessor is
+  // unsupported, so an imports object cannot expose inherited members to a child or run a getter.
   const serve = async (iface: string, fn: string, args: unknown[]): Promise<Reply> => {
     const left = o.deadlineAt - o.now();
     if (left <= 0) {
@@ -223,6 +229,8 @@ export function createFrameHost(o: FrameHostOptions): FrameHost {
   };
 
   const deriveDone = async (claim: unknown): Promise<Outcome<unknown> | Breach> => {
+    // Settled already: the claim is never read.
+    if (final) return final;
     const v = d.accept({ t: "done", outcome: claim, stray: false }, true);
     if (v.k === "breach") return v.why;
     if (v.k !== "done") return "bad-outcome";

@@ -5,7 +5,7 @@
 // module loads off cloudflare:workers.
 import { failed } from "../call.ts";
 import { type Breach, type Reply, WORKER_FAILED } from "../dispatch.ts";
-import { createFrameHost, type FrameKind, type HostBreachEvent } from "../frameHost.ts";
+import { createFrameHost, type FrameKind, type HostBreachEvent, isObj, own } from "../frameHost.ts";
 import type { Outcome } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { createPollK } from "./pollk.ts";
@@ -48,11 +48,6 @@ const HOST: Reply = { k: "host" };
 const STOP = { stop: true } as const;
 // The core sends Retry-After: 1 for an unavailable with no delay of its own, so the executor never picks one.
 const UNAVAILABLE = "the executor was unavailable and nothing ran";
-
-const isObj = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);
-// An own data property only: the executor's value prototype is never read.
-const own = (o: object, k: string): unknown =>
-  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
 
 export function createFrameBridge(o: BridgeOptions): FrameBridge {
   // Every kind expects bytes: a js validate drops them, and a cc compile's envelope is decoded by the host.

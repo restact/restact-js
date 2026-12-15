@@ -53,7 +53,7 @@ export function needUid(): number {
   assert.equal(
     judgeUidHost(status),
     undefined,
-    "RESTACT_UID=1 needs a host with the four capabilities in its effective set (a failure here fails, not skips)",
+    "RESTACT_UID=1 needs a host with the four capabilities in its effective set, and in its ambient set when it is not uid 0 (a failure here fails, not skips)",
   );
   assert.ok(existsSync(SETPRIV), "RESTACT_UID=1 needs " + SETPRIV);
   const raw = process.env.RESTACT_UID_BASE ?? "";

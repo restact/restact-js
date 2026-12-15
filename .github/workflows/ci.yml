@@ -193,13 +193,13 @@ jobs:
         timeout-minutes: 5
 
   # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need the four
-  # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. They run twice, as root and as a
-  # non-root host (uid 299000) that holds the four as ambient capabilities, because the preset allows both (ADR 0024
-  # section 7, #671); the file-capability form (setcap on Node) is not run here. They run from root-owned copies of the workspace and of Node under
-  # /restact-ci, so that the slot uids can write neither the package, nor Node, nor any directory above them (the image's
-  # /opt and its tool cache are writable by others, and the reach test refuses them); the copy is not a defence against the runner user, who
-  # has passwordless sudo. They skip in the ci job, which sets no RESTACT_UID. The 6c.N17 test needs
-  # RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
+  # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. They run twice, as root and as
+  # a non-root host (uid 299000) that holds the four as ambient capabilities, because the preset allows both (ADR 0024
+  # section 7, #671); the file-capability form (setcap on Node) is not run here. They run from root-owned copies of the
+  # workspace and of Node under /restact-ci, so that the slot uids can write neither the package, nor Node, nor any
+  # directory above them (the image's /opt and its tool cache are writable by others, and the reach test refuses them);
+  # the copy is not a defence against the runner user, who has passwordless sudo. They skip in the ci job, which sets no
+  # RESTACT_UID. The 6c.N17 test needs RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
   uid:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}

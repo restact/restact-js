@@ -123,9 +123,10 @@ const CAP_NAMES: readonly (readonly [string, bigint])[] = [
   ["CAP_SETPCAP", 0x100n],
 ];
 
-// The host holds the four capabilities in its effective set. A host that is not uid 0 passes only its ambient set to
-// setpriv (a program with no file capabilities, capabilities(7)), so it must hold them there too; a uid 0 host keeps
-// its permitted set across the exec.
+// The host holds the four capabilities in its effective set. Where the host's effective uid is 0 the kernel's root rule
+// gives setpriv the bounding and inheritable sets, and the effective set stands in for them; where it is not 0, setpriv
+// gets the ambient set alone (capabilities(7)), so the four must be there too. A host with real uid 0 and another
+// effective uid is judged by the stricter reading: the ambient set is required.
 export function judgeUidHost(status: Status): Refusal | undefined {
   const ambient = status.uid[1] !== 0;
   const missing = CAP_NAMES.filter(

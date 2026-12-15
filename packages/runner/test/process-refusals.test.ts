@@ -1639,8 +1639,9 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
       "want",
     ]);
   });
-  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs with the host's four capabilities and
-  // the id check runs in skip mode, so the text must say the launcher is what clears the cause.
+  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs with the
+  // host's four capabilities and the id check runs in skip mode, so the text must say the launcher is what clears the
+  // cause.
   for (const code of IDS_CODES) {
     test(code + " offers the launcher opt-out and no other", () => {
       const lines = textOf(code)

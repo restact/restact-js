@@ -184,7 +184,15 @@ describe("6c.A03 judgeUidHost", () => {
   // A process that is not uid 0 passes only its ambient set to setpriv (capabilities(7)), so both sets must hold the four.
   test("uid 1000 with the four in its effective and ambient sets passes", () => {
     assert.equal(
-      judgeUidHost(status({ uid: [1000, 1000, 1000, 1000], capEff: FOUR, capAmb: FOUR })),
+      judgeUidHost(
+        status({
+          uid: [1000, 1000, 1000, 1000],
+          capEff: FOUR,
+          capPrm: FOUR,
+          capInh: FOUR,
+          capAmb: FOUR,
+        }),
+      ),
       undefined,
     );
   });
@@ -275,7 +283,7 @@ describe("6c.A03 judgeUidHost", () => {
     );
   });
   // The effective uid (the second field) is what decides whether the ambient set is required; the other three do not.
-  test("the effective uid decides: real and saved uid 0 do not excuse the ambient set, and uid 0 effective does", () => {
+  test("the effective uid decides: a host whose effective uid is not 0 is judged by the stricter reading", () => {
     assert.equal(judgeUidHost(status({ uid: [1000, 0, 0, 0], capEff: FOUR })), undefined);
     assert.equal(
       judgeUidHost(status({ uid: [0, 1000, 1000, 1000], capEff: FOUR, capAmb: FOUR })),

@@ -123,6 +123,9 @@ const enumOf = (...cases: readonly string[]): FieldType => ({ k: "enum", cases }
 const MAX_VERSION_BYTES = 64;
 const MAX_NOT_CONTAINED = 32;
 const MAX_NOT_CONTAINED_BYTES = 256;
+const ID_PATTERN = /^[\x21-\x7e]+$/;
+// Decoded records have no prototype, so nothing on Object.prototype can stand in for an absent optional field.
+const bare = <T extends object>(o: T): T => Object.assign(Object.create(null) as T, o);
 
 const HELLO_TYPE = record(
   ["wire", U32],
@@ -182,6 +185,14 @@ export const WIRE_SHAPE: Readonly<Record<string, unknown>> = {
   hello: HELLO_TYPE,
   job: JOB_TYPE,
   refused: REFUSED_TYPE,
+  checks: {
+    maxVersionBytes: MAX_VERSION_BYTES,
+    maxNotContained: MAX_NOT_CONTAINED,
+    maxNotContainedBytes: MAX_NOT_CONTAINED_BYTES,
+    maxJobMs: MAX_JOB_MS,
+    maxCorrelationBytes: MAX_CORRELATION_BYTES,
+    idPattern: ID_PATTERN.source,
+  },
 };
 
 const isString = (v: unknown): v is string => typeof v === "string";
@@ -216,12 +227,12 @@ export function encodeExternalJob(j: ExternalJob): Encoded {
 }
 
 export function encodeRefused(reason: RefusedReason): Uint8Array {
+  if (fieldSize(REFUSED_TYPE, reason) === undefined) throw new Error("not a refusal reason");
   const total = HEADER_BYTES + 1;
   const w = writer(total);
   w.view.setUint32(0, total - 4, true);
   w.bytes[4] = TAGS.refused;
   w.pos = HEADER_BYTES;
-  if (fieldSize(REFUSED_TYPE, reason) === undefined) throw new Error("not a refusal reason");
   writeField(w, REFUSED_TYPE, reason);
   return w.bytes;
 }
@@ -256,7 +267,7 @@ function decodeHello(f: RawFrame): FromServer {
     const hello = readField(c, HELLO_TYPE) as ExecutorHello;
     finished(c);
     if (!helloWithinLimits(hello)) return breach("malformed");
-    return { k: "hello", hello };
+    return bare({ k: "hello", hello });
   } catch (e) {
     return breach(whyOf(e));
   }
@@ -268,7 +279,7 @@ function decodeRefused(f: RawFrame): FromServer {
     const c = cursor(f.body, noItemCap);
     const reason = readField(c, REFUSED_TYPE) as RefusedReason;
     finished(c);
-    return { k: "refused", reason };
+    return bare({ k: "refused", reason });
   } catch (e) {
     return breach(whyOf(e));
   }
@@ -306,8 +317,6 @@ export type FromFront =
   | { k: "result"; reply: Reply }
   | { k: "breach"; why: CodecBreach | "over-cap" };
 
-const ID_PATTERN = /^[\x21-\x7e]+$/;
-
 // A job the server must answer bad-job for, whatever its bytes decoded to.
 export function checkJob(j: ExternalJob): boolean {
   try {
@@ -341,8 +350,8 @@ function decodeJob(f: RawFrame): FromFront {
     if (!kase) return { k: "bad-job" };
     const val = readField(c, kase.type) as Record<string, unknown>;
     finished(c);
-    const job = { ...shared, op: { k: kase.tag, ...val } } as ExternalJob;
-    return checkJob(job) ? { k: "job", job } : { k: "bad-job" };
+    const job = bare({ ...shared, op: bare({ k: kase.tag, ...val }) }) as ExternalJob;
+    return checkJob(job) ? bare({ k: "job", job }) : { k: "bad-job" };
   } catch (e) {
     return breach(whyOf(e));
   }

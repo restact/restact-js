@@ -179,8 +179,7 @@ parent identity: composition is serial, so the unsettled frames that started aft
 `GATE_OPEN` stays `false`, and this change is a precondition for opening the gate, since a late grandchild is the one
 way two uploaded invocations of a tree could run at once. A child on a second driver of the same tree and an uploaded
 child below a native frame are not ended early ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
-there through the native frame's held answer (ADR 0040 section 7) and the third rule below. After the tree's root has
-answered, the bridge of a sent descendant stays open ([#648](https://github.com/restact/restact-js/issues/648)).
+there through the native frame's held answer (ADR 0040 section 7) and the third rule below.
 
 ## Context
 
@@ -311,8 +310,8 @@ Three rules hold for each tree token, so that a frame never runs beside a frame 
 - A frame that settles by any route (its answer, its timer, a rejected run, the request's abort or the root's end) ends
   every unsettled frame of the tree that started after it, last first, inside that settle and before its own outcome is
   delivered. A frame already sent ends `timeout` and its token is cancelled. A frame not yet sent ends
-  `unavailable`, nothing ran, and is never sent. The root's end does this through its existing end: it cancels each
-  live frame, then releases and disposes the session.
+  `unavailable`, nothing ran, and is never sent. The root's end does the same: it stops the later frames, last
+  first, like any frame, then cancels each live frame, then releases and disposes the session.
 - A nested frame is refused `unavailable`, nothing ran, while a settled frame of its tree still has its compose import
   running. Such a frame is late, not its parent's next child, and the refusal comes before it reserves a hold or an
   id.

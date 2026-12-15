@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Behaviour,
+  compose,
   type Deferred,
   type Driver,
   deferred,
@@ -18,40 +19,25 @@ import {
   fakeBudgetNamespace,
   grantAsked,
   IN,
+  imports,
   isErr,
   isSettled,
   mk,
+  NOTHING_RAN,
+  nest,
+  never,
   type Outcome,
   okRun,
+  owner,
   type RunRec,
-  SRC,
   sleep,
-  TENANT,
+  TREE,
   until,
   wasmCall,
 } from "./workerd-front-helpers.ts";
 
-const NOTHING_RAN = "the executor was unavailable and nothing ran";
-const TREE = { token: "R", tenant: TENANT };
 type Out = Outcome<unknown>;
 type Script = Record<string, (rec: RunRec) => unknown>;
-
-const never = () => new Promise<never>(() => {});
-const owner = (raw: Driver, o: Record<string, unknown> = {}) =>
-  raw.invoke(SRC, IN, { deadlineMs: 5000, ...o, tree: TREE });
-// What the core does for a composed call: a nested frame of the live tree, through the public driver.
-const nest = (raw: Driver, o: Record<string, unknown> = {}) =>
-  raw.invoke(SRC, IN, { deadlineMs: 5000, ...o, tree: { ...TREE, nested: true } });
-// The compose import the core hands a frame: awaits the route's work (the child's outcome), then answers.
-const imports = (routes: Record<string, () => Promise<unknown>>) => ({
-  compose: {
-    invoke: async (route: string) => {
-      await routes[route]?.();
-      return IN;
-    },
-  },
-});
-const compose = (rec: RunRec, route: string) => rec.bridge.call("compose", "invoke", [route, IN]);
 
 // A scenario that always ends what it started: signals aborted and gates opened, so no timer outlives a failed case.
 function scenario(name: string, fn: (cx: Cx) => Promise<void>) {

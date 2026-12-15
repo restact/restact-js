@@ -438,3 +438,49 @@ export function fakeBudgetNamespace(b: BudgetBehaviour = {}) {
   return { ns, log, leases, gives };
 }
 export type FakeBudget = ReturnType<typeof fakeBudgetNamespace>;
+
+// ---- the composed-tree cases (late-frame, root-end): a tree, a frame of it and the core's compose import ----
+export const NOTHING_RAN = "the executor was unavailable and nothing ran";
+export const TREE = { token: "R", tenant: TENANT };
+
+export const never = () => new Promise<never>(() => {});
+export const owner = (raw: Driver, o: Record<string, unknown> = {}) =>
+  raw.invoke(SRC, IN, { deadlineMs: 5000, ...o, tree: TREE });
+// What the core does for a composed call: a nested frame of the live tree, through the public driver.
+export const nest = (raw: Driver, o: Record<string, unknown> = {}) =>
+  raw.invoke(SRC, IN, { deadlineMs: 5000, ...o, tree: { ...TREE, nested: true } });
+// The compose import the core hands a frame: awaits the route's work (the child's outcome), then answers.
+export const imports = (routes: Record<string, () => Promise<unknown>>) => ({
+  compose: {
+    invoke: async (route: string) => {
+      await routes[route]?.();
+      return IN;
+    },
+  },
+});
+export const compose = (rec: RunRec, route: string) =>
+  rec.bridge.call("compose", "invoke", [route, IN]);
+
+// Timers the front arms with a delay of at least `minMs`, and which of them are still armed.
+export function watchTimers(minMs: number) {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const armed = new Set<unknown>();
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => {
+    const h = realSet(fn, ms, ...a);
+    if ((ms ?? 0) >= minMs) armed.add(h);
+    return h;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((h: Parameters<typeof clearTimeout>[0]) => {
+    armed.delete(h);
+    return realClear(h);
+  }) as typeof clearTimeout;
+  return {
+    armed: () => armed.size,
+    stop() {
+      globalThis.setTimeout = realSet;
+      globalThis.clearTimeout = realClear;
+      for (const h of armed) realClear(h as Parameters<typeof clearTimeout>[0]);
+    },
+  };
+}

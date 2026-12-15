@@ -369,3 +369,23 @@ describe("a class-based VerbStore (methods keep their receiver)", () => {
     ]);
   });
 });
+
+// ADR 0042: a repin writes the record again at the version it read, so it keeps what the record holds about its edges.
+describe("a repin keeps callOwners", () => {
+  it("the pins recorded at deploy are on the record after the driver's new pin is added", async () => {
+    const r = await stale();
+    const PINS = { "a/b:v": "carol" };
+    const [rec] = await stored(r);
+    const planted = await r.innerVerbs.put?.(
+      { ...(rec as object), callOwners: PINS } as never,
+      rec?.version ?? null,
+    );
+    assert.equal(typeof planted, "string", "the fixture write wins");
+    r.sp.puts.length = 0;
+    assert.equal((await send(r)).status, 200);
+    assert.equal(r.sp.puts.length, 1, "the repin wrote the record");
+    const [after] = await stored(r);
+    assert.equal(after?.artifactHashes?.length, 2, "the new pin was added");
+    assert.deepEqual((after as { callOwners?: unknown } | undefined)?.callOwners, PINS);
+  });
+});

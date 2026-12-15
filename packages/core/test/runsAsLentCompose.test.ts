@@ -53,12 +53,15 @@ async function world(
     codeBy: child.codeBy === undefined ? (child.owner ?? "alice") : child.codeBy,
     ...("fullAuthority" in child ? { fullAuthority: child.fullAuthority } : {}),
   });
-  await verbAt(r, "a/r:v", PARENT, { runs: true });
+  // The deploy of each parent recorded the child's owner for the edge, as a real deploy does.
+  const pins = { "a/c:v": child.owner ?? "alice" };
+  await verbAt(r, "a/r:v", PARENT, { runs: true, pins });
   // The same record with the sentinel as its program, so the harness passes the compose error through.
   await putRaw(r, "a/u:v", {
     owner: "alice",
     codeBy: "alice",
     codeFullAuthority: true,
+    callOwners: pins,
     policy: { execute: ["public"] },
     src: LEAKY,
     declarations: {

@@ -1297,6 +1297,10 @@ list a pin by redeploying while read-only replicas run on another one.
   not merge. A store that drops `codeBy` or `declBy` makes `ownedByCaller` read `false` for every owner
   ([ownedByCaller](#ownedbycaller)). A store that drops `codeFullAuthority` makes every composed child below a switch
   `403` `delegation-bound`.
+- A custom `VerbStore` must also keep the member `callOwners` (edge key to owner subject) through `put` and `get`,
+  as it keeps `codeBy`; `list` and `candidates` do not carry it. A store that drops it makes every composed child of
+  another owner below a switch `503` `unavailable`, and saving the caller again does not end it, since the store
+  drops the pins each time ([Runs as owner](#runs-as-owner)).
 - The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
   the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
   [#173](https://github.com/restact/restact-js/issues/173).
@@ -1939,6 +1943,21 @@ the child runs, and its parent gets the refusal as the call's error. The store r
 owner writes the code again. The `403` (`codeFullAuthority`) clears only when the owner writes it with their own
 full-authority credential, by a deploy or a `PUT` of its `:code`. A native verb is exempt from both checks because
 its registry is frozen at construction, but an upload that shadows a native verb is a stored record and is checked.
+
+Below a switch, a composed child that does not switch itself also runs only if its owner is the principal the call is
+made with (the switched owner) or the owner the calling verb's record pinned for that edge. A deploy records, in the
+record's `callOwners`, the owner of the definition each declared edge reached, and a `PUT` of the verb's `:code`
+records them again, so saving a verb is its owner choosing what its edges reach now. A verb that someone else deploys at
+a declared route later, or that answers an edge which reached nothing when the caller was saved, is `503` `unavailable`
+with the detail "a verb in this request would run with lent authority, but the verb it reaches belongs to another
+principal that neither lends this authority nor was chosen by the calling verb's owner", with no `Retry-After`, and
+nothing of it runs; the parent gets the refusal as the call's error. A root that lets it out adds the usual clause that
+the verb may have written. The check comes before the code-writer check above. A pinned library's own `callOwners` apply when it composes in
+turn, so the pins chain through exact edges to its callees. A native verb is exempt from this check as from the other two,
+and a native caller pins no one. A record saved before the member existed
+pins no one, so its foreign callees are refused until its owner saves it again. The member is shown nowhere, and the
+option makes no difference to whether it is recorded
+([ADR 0042](../../docs/decisions/0042-lent-reach.md)).
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can

@@ -8,7 +8,7 @@ import { verb } from "../../runner/test/invoke-helpers.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { expectedPairwise, KEY } from "./identity.helpers.ts";
-import { put, verbProblem } from "./invoke.helpers.ts";
+import { deploy, put, verbProblem } from "./invoke.helpers.ts";
 import { keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 
 keepEvidence();
@@ -79,6 +79,41 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
     }
 
     if (composes) {
+      // ADR 0042 end to end: carol's definition at the exact edge alice's owner-run verb declared is refused, and runs nothing.
+      it("a shadow carol deploys at an owner-run verb's declared edge is 503 unavailable, with the fixed detail and no Retry-After", async () => {
+        const r = await world();
+        await seed(r.inner, "/ws", { owner: "alice", policy: OWNER_WRITE, members: {} });
+        await seed(r.inner, "/ws/1", {
+          owner: "carol",
+          policy: { read: ["public"], write: ["public"] },
+          members: {},
+        });
+        await put(r, "ws/{id}:render", { src: verb("return 'alice'") });
+        await put(r, "a/b:v", {
+          src: verb("return compose('ws/1:render', '')"),
+          query: `${calls("ws/1:render")}&wall_ms=30000&runs_as=owner`,
+        });
+        const before = await run(r, "a/b:v", "bob");
+        assert.deepEqual([before.status, before.out], [200, "alice"]);
+        const shadow = await deploy(r, "ws/1:render", {
+          as: "carol",
+          src: verb("obj.set('ran', 'carol'); return 'carol'"),
+        });
+        assert.equal(shadow.status, 201, await shadow.clone().text());
+        const res = await r.call("POST", "/a/b:v", { as: "bob", body: "x" });
+        assert.equal(res.status, 503, await res.clone().text());
+        const body = (await res.json()) as Record<string, unknown>;
+        assert.equal(body.restact_code, "unavailable");
+        assert.ok(
+          String(body.detail).startsWith(
+            "a verb in this request would run with lent authority, but the verb it reaches belongs to another principal that neither lends this authority nor was chosen by the calling verb's owner",
+          ),
+          String(body.detail),
+        );
+        assert.equal(res.headers.get("retry-after"), null);
+        assert.equal((await members(r, "/ws/1"))?.ran, undefined, "carol's code ran nothing");
+      });
+
       const TREE = (extra: string) => `${calls("a/c:v")}&wall_ms=30000${extra}`;
       it("a child that admits only its owner runs under the switched parent, and is 403 under bob's unswitched one", async () => {
         const r = await world();

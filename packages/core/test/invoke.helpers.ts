@@ -46,6 +46,8 @@ export async function putRaw(
     // ADR 0038 section 6: set when a full-authority principal wrote the code. Typed unknown so a test can store 1,
     // "true" or false, which this core never writes.
     codeFullAuthority?: unknown;
+    // The owner of each exact edge as the deploy recorded it (ADR 0042). Typed unknown so a test can store a malformed one.
+    callOwners?: unknown;
   } = {},
 ) {
   const i = route.lastIndexOf(":");
@@ -59,6 +61,7 @@ export async function putRaw(
       ...(over.codeFullAuthority === undefined
         ? {}
         : { codeFullAuthority: over.codeFullAuthority }),
+      ...(over.callOwners === undefined ? {} : { callOwners: over.callOwners }),
       ...(over.policy ? { policy: over.policy } : {}),
       lang: "text/javascript",
       code: new TextEncoder().encode(over.src ?? "raw"),

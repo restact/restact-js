@@ -91,6 +91,9 @@ export type ArtifactHash = { pin: string; sha256: string };
 export type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array;
+  // ADR 0042: the owner each callGraph edge reached at the last save, by edge key. Typed unknown (a foreign record may
+  // carry anything); a missing or malformed one pins no one.
+  callOwners?: unknown;
   // application/wasm only, oldest first; at most one entry per pin.
   artifactHashes?: readonly ArtifactHash[];
 };

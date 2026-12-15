@@ -10,6 +10,9 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: "the tree's
 "the calling frame's principal". Below a runs-as-owner switch that is the lent owner's attenuated principal, so a native
 handler's `ctx.principal` and its `compose` calls carry it. A native verb never switches, and it is exempt from ADR
 0038 section 6's writer check.
+Amendment by [ADR 0042](0042-lent-reach.md) (2026-12-15), for #634, built with ADR 0042's defaults pending Nathan's ruling: a
+native verb is exempt from the lent-reach check too, and a native frame's records pin no owner, so a verb it composes
+below a switch reaches only the lender's own.
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),

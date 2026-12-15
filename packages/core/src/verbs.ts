@@ -465,6 +465,43 @@ function delegatedOnOwnerRun(
   return problem(403, "delegation-bound", {}, { detail });
 }
 
+// ADR 0042: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
+// calling verb's owner choosing again. A walk is made only where there are edges; one that fails is a failed store read.
+async function edgeOwners(
+  ctx: VerbsCtx,
+  rec: Rec,
+): Promise<{ callOwners?: Record<string, string> } | Response> {
+  const keys: string[] = [];
+  try {
+    const graph = rec.declarations.callGraph;
+    if (Array.isArray(graph)) {
+      for (const e of graph) {
+        if (typeof e?.verb === "string") keys.push(e.verb);
+      }
+    }
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  if (!keys.length) return {};
+  let stored: VerbHeader[];
+  try {
+    stored = await allHeaders(ctx.verbs, undefined, ctx.dl, ctx.native);
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  const heads = [
+    ...stored.filter((h) => routeKey(h) !== routeKey(rec)),
+    rec as unknown as VerbHeader,
+  ];
+  const pins: Record<string, string> = {};
+  for (const verb of keys) {
+    const t = concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
+    const head = t && bestHead(heads, t.pattern, t.name);
+    if (head && typeof head.owner === "string") pins[verb] = head.owner;
+  }
+  return Object.keys(pins).length ? { callOwners: pins } : {};
+}
+
 // Written beside codeBy in the same store write: only a principal with ADR 0027's full-authority mark wrote this code
 // with its subject's whole authority, and a composed verb below a switch runs nothing else (ADR 0038 section 6).
 const fullAuthorityMark = (p: Principal): { codeFullAuthority?: true } =>
@@ -1356,7 +1393,9 @@ async function modules(
   // Runs inside each attempt, after every authority decision, so a caller who may not write never learns a callee's kind
   // and a retry resolves against fresh headers. A source over the cap is refused 413 at the write, so its edges are not
   // resolved.
-  const resolveGraph = async (): Promise<Response | undefined> => {
+  let pins: Record<string, string> = {};
+  const resolveGraph = async (cur: VerbRecord | undefined): Promise<Response | undefined> => {
+    pins = {};
     if (!edges.size || code === null) return undefined;
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
@@ -1366,12 +1405,19 @@ async function modules(
       return unavailable(ctx.dl);
     }
     // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
-    const self = { pattern: route.pattern, name: route.name, declarations: decl } as VerbHeader;
+    const self = {
+      pattern: route.pattern,
+      name: route.name,
+      declarations: decl,
+      owner: cur ? cur.owner : p.sub,
+    } as VerbHeader;
     // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
     const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
     const graph: { verb: string; kind: string }[] = [];
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const head = bestHead(heads, t.pattern, t.name);
+      // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0042).
+      if (head && typeof head.owner === "string") pins[verb] = head.owner;
       const read = head && calleeKind(head, ctx);
       // An unreadable record refuses the deploy as meta answers it, not by guessing its kind.
       if (typeof read === "number") return unread(read, ctx);
@@ -1470,7 +1516,7 @@ async function modules(
         warnings = [...(warnings ?? []), RUNS_AS_WARNING];
       }
     }
-    const refusedGraph = await resolveGraph();
+    const refusedGraph = await resolveGraph(cur);
     if (refusedGraph) return refusedGraph;
     if (code === null) return problem(413, "payload-too-large");
     const rec: Rec = {
@@ -1481,6 +1527,7 @@ async function modules(
       ...(policy ? { policy } : {}),
       ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
       ...fullAuthorityMark(p),
+      ...(Object.keys(pins).length ? { callOwners: pins } : {}),
       lang,
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
@@ -1687,6 +1734,9 @@ async function verbPath(
           const { declBy: _dropped, ...rest } = rec;
           rec = rest;
         }
+        const owned = await edgeOwners(ctx, rec);
+        if (owned instanceof Response) return owned;
+        rec = { ...rec, ...owned };
       } else {
         // A code write carries no kind, so it can only create an action; get and list must be functions.
         if (

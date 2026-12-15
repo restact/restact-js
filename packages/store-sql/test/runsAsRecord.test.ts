@@ -37,6 +37,29 @@ describe("sqliteStore keeps runsAs and runsAsBy in declarations", () => {
   });
 });
 
+// ADR 0042: callOwners is a record member beside the declarations, kept in the extra column with no schema change.
+describe("sqliteStore keeps callOwners", () => {
+  it("round-trips it whole, and a replacement without it reads none", async () => {
+    const verbs = sqliteStore(new DatabaseSync(":memory:")).verbs;
+    const pins = { "ws/1:render": "alice", "lib:fmt": "zed" };
+    const rec = verb({ declarations: DECL, callOwners: pins }) as unknown as Parameters<
+      NonNullable<VerbStore["put"]>
+    >[0];
+    const v1 = await verbs.put?.(rec, null);
+    assert.equal(typeof v1, "string");
+    assert.deepEqual(
+      ((await verbs.get(rec.pattern, rec.name)) as { callOwners?: unknown })?.callOwners,
+      pins,
+    );
+    const bare = verb({ declarations: DECL }) as unknown as typeof rec;
+    assert.equal(typeof (await verbs.put?.(bare, v1 as string)), "string");
+    assert.equal(
+      ((await verbs.get(rec.pattern, rec.name)) as { callOwners?: unknown })?.callOwners,
+      undefined,
+    );
+  });
+});
+
 const URL = process.env.RESTACT_PG_URL;
 if (!URL) {
   if (process.env.CI) {

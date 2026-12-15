@@ -82,9 +82,10 @@ jobs:
           node-version-file: mise.toml
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
-      # The runner has no user session, so the probe's scratch directory goes under a private directory of mode 0700.
+      # CI runs without systemd-run because the runner has no user session; the probe's scratch directory goes under a
+      # private directory of mode 0700 in the runner's temp directory.
       - run: |
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$(mktemp -d -p "$RUNNER_TEMP")"
           chmod 700 "$XDG_RUNTIME_DIR"
           XW_RESULTS="$GITHUB_WORKSPACE/results.json" timeout 300 pnpm exec node packages/runner/test/xw/probe.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -94,3 +95,6 @@ jobs:
           path: results.json
           retention-days: 30
           if-no-files-found: warn
+      # The job fails when a measurement that gates the URL form fails (plan Task 11 runs only when they are ok).
+      - run: |
+          jq -e '[.[] | select(.id | IN("M1","M2","M3","M5a","M6","M10")) | .ok] | length == 6 and all' results.json

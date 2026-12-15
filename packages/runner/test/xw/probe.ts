@@ -4,7 +4,7 @@
 //     pnpm exec node packages/runner/test/xw/probe.ts
 // It prints results.json to stdout and also writes it to $XW_RESULTS when that is set. wrangler and ws are installed
 // only in a scratch directory, never in a package.json of this repository.
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -57,27 +57,33 @@ function start(
   env: NodeJS.ProcessEnv,
 ): ChildProcess {
   const log = createWriteStream(logFile);
-  const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  // A process group of its own, so stopAll reaches wrangler and workerd behind pnpm.
+  const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
   children.push(child);
   return child;
 }
+function signalGroup(c: ChildProcess, sig: NodeJS.Signals): void {
+  try {
+    if (c.pid !== undefined) process.kill(-c.pid, sig);
+  } catch {
+    // The group is already gone.
+  }
+}
 async function stopAll(): Promise<void> {
-  await Promise.all(
-    children.map(
-      (c) =>
-        new Promise<void>((resolve) => {
-          if (c.exitCode !== null || c.signalCode !== null) return resolve();
-          const kill = setTimeout(() => c.kill("SIGKILL"), 5000);
-          c.once("exit", () => {
-            clearTimeout(kill);
-            resolve();
-          });
-          c.kill("SIGTERM");
-        }),
-    ),
-  );
+  for (const c of children) signalGroup(c, "SIGTERM");
+  const t0 = Date.now();
+  const alive = (c: ChildProcess): boolean => {
+    try {
+      if (c.pid !== undefined) process.kill(-c.pid, 0);
+      return c.pid !== undefined;
+    } catch {
+      return false;
+    }
+  };
+  while (children.some(alive) && Date.now() - t0 < 5000) await sleep(100);
+  for (const c of children) signalGroup(c, "SIGKILL");
 }
 
 function freePort(): Promise<number> {
@@ -93,14 +99,34 @@ function freePort(): Promise<number> {
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const MIB = 1024 * 1024;
 
+let scratchDir: string | null = null;
+let cleaned = false;
+async function cleanup(): Promise<void> {
+  if (cleaned) return;
+  cleaned = true;
+  await stopAll();
+  if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
+}
+// One deadline under the 300 s timeout of the run command, and the same cleanup on a signal, so a kill still
+// removes the scratch directory and the children.
+const DEADLINE_MS = 270_000;
+const t0Run = Date.now();
+const left = (): number => Math.max(1000, DEADLINE_MS - (Date.now() - t0Run));
+for (const sig of ["SIGTERM", "SIGINT"] as const)
+  process.on(sig, () => void cleanup().finally(() => process.exit(1)));
+setTimeout(() => {
+  console.error("the probe passed its overall deadline");
+  void cleanup().finally(() => process.exit(1));
+}, DEADLINE_MS);
+
 async function main(): Promise<Result[]> {
   const scratch = mkdtempSync(join(xdg as string, "xw-"));
   chmodSync(scratch, 0o700);
+  scratchDir = scratch;
   try {
     return await run(scratch);
   } finally {
-    await stopAll();
-    rmSync(scratch, { recursive: true, force: true });
+    await cleanup();
   }
 }
 
@@ -122,18 +148,35 @@ async function run(scratch: string): Promise<Result[]> {
     CI: "true",
     WRANGLER_SEND_METRICS: "false",
     XDG_CONFIG_HOME: join(scratch, "cfg"),
+    XDG_CACHE_HOME: join(scratch, "cache"),
+    XDG_DATA_HOME: join(scratch, "data"),
+    XDG_STATE_HOME: join(scratch, "state"),
+    TMPDIR: join(scratch, "tmp"),
     WRANGLER_LOG_PATH: join(scratch, "logs"),
   };
   delete env.NODE_PATH;
+  mkdirSync(join(scratch, "tmp"));
+  // Miniflare writes under os.tmpdir().
+  process.env.TMPDIR = join(scratch, "tmp");
 
-  const install = spawnSync("pnpm", ["install", "--ignore-workspace"], {
-    cwd: scratch,
+  const install = start(
+    "pnpm",
+    ["install", "--ignore-workspace"],
+    scratch,
+    join(scratch, "install.out"),
     env,
-    encoding: "utf8",
-    timeout: 180_000,
+  );
+  const installCode = await new Promise<number | null>((resolve) => {
+    const t = setTimeout(() => resolve(null), Math.min(150_000, left()));
+    install.once("exit", (c) => {
+      clearTimeout(t);
+      resolve(c);
+    });
   });
-  if (install.status !== 0)
-    throw new Error(`scratch install failed: ${install.stdout}${install.stderr}`);
+  if (installCode !== 0)
+    throw new Error(
+      `scratch install failed (${installCode}): ${readFileSync(join(scratch, "install.out"), "utf8").slice(-1500)}`,
+    );
 
   const server = start(
     process.execPath,
@@ -182,7 +225,8 @@ async function run(scratch: string): Promise<Result[]> {
     env,
   );
   let up = false;
-  for (let i = 0; i < 120 && !up && wr.exitCode === null; i++) {
+  const tUp = Date.now();
+  while (!up && wr.exitCode === null && Date.now() - tUp < 60_000) {
     up = await fetch(`http://127.0.0.1:${wport}/`, { signal: AbortSignal.timeout(2000) }).then(
       () => true,
       () => false,
@@ -241,14 +285,25 @@ async function run(scratch: string): Promise<Result[]> {
 
   const results: Result[] = [];
   const w = await common(callWrangler);
-  const w4 = w.up4 as { extensions?: unknown; protocol?: unknown };
   results.push({ id: "M1", ok: is101(w.up4), observed: { target: url4, response: w.up4 } });
   results.push({ id: "M2", ok: is101(w.up6), observed: { target: url6 || null, response: w.up6 } });
-  void w4;
+  // ADR 0042 section 7: Host is the literal address and port, and no Origin, Sec-Fetch-* or Sec-WebSocket-Extensions.
+  const clean = (hs: unknown[], host: string): boolean =>
+    hs.length > 0 &&
+    hs.every((h) => {
+      const hd = h as Record<string, string>;
+      return (
+        hd.host === host &&
+        !("origin" in hd) &&
+        !("sec-websocket-extensions" in hd) &&
+        !Object.keys(hd).some((k) => k.startsWith("sec-fetch-"))
+      );
+    });
   results.push({
     id: "M3",
     ok:
-      (w.headers4 as unknown[]).length > 0 && (url6 === "" || (w.headers6 as unknown[]).length > 0),
+      clean(w.headers4 as unknown[], `127.0.0.1:${ports.v4}`) &&
+      (url6 === "" || clean(w.headers6 as unknown[], `[::1]:${ports.v6}`)),
     observed: { v4: w.headers4, v6: w.headers6 },
   });
 
@@ -270,17 +325,33 @@ async function run(scratch: string): Promise<Result[]> {
 
   await reset();
   const m5r = await callWrangler("/recv", { url: `${url4}?mode=recv` });
+  const m5recvSrv = (await log()).filter(
+    (e) => e.ev === "open" || e.ev === "close" || e.ev === "wserror",
+  );
   await reset();
   const m5s = await callWrangler("/send", { url: `${url4}?mode=send` });
-  const m5srv = (await log()).filter(
+  const m5sendSrv = (await log()).filter(
     (e) => e.ev === "msg" || e.ev === "close" || e.ev === "wserror",
   );
   const rcv = (m5r as { received?: { byteLength: number }[] }).received ?? [];
-  const sent = (m5s as { steps?: { size: number; ack?: unknown }[] }).steps ?? [];
+  const rclosed = (m5r as { closed?: unknown }).closed ?? null;
+  const sent = (m5s as { steps?: { size: number; ack?: unknown; closed?: unknown }[] }).steps ?? [];
+  // M5a gates the URL form: 31 MiB both ways. M5b records the size past 32 MiB: a message either arrives or is refused
+  // with a close; a silent drop is not ok.
   results.push({
-    id: "M5",
+    id: "M5a",
     ok: rcv[0]?.byteLength === 31 * MIB && sent[0]?.ack === `got ${31 * MIB}`,
-    observed: { serverToWorker: m5r, workerToServer: m5s, serverSaw: m5srv },
+    observed: { serverToWorker: rcv[0] ?? null, workerToServer: sent[0] ?? null },
+  });
+  results.push({
+    id: "M5b",
+    ok:
+      (rcv[1]?.byteLength === 33 * MIB || rclosed !== null) &&
+      (sent[1]?.ack === `got ${33 * MIB}` || sent[1]?.closed != null),
+    observed: {
+      serverToWorker: { received: rcv.slice(1), closed: rclosed, serverSaw: m5recvSrv },
+      workerToServer: { step: sent[1] ?? null, serverSaw: m5sendSrv },
+    },
   });
 
   const m6 = {
@@ -298,11 +369,11 @@ async function run(scratch: string): Promise<Result[]> {
   await reset();
   const m7 = (await callWrangler("/many", { url: `${url4}?mode=many` })) as {
     concurrent?: { opened: number };
-    sequential?: { turns: number };
+    sequential?: { kept: number; turns: number };
   };
   results.push({
     id: "M7",
-    ok: m7.concurrent?.opened === 32 && m7.sequential?.turns === 300,
+    ok: m7.concurrent?.opened === 32 && m7.sequential?.kept === 8 && m7.sequential?.turns === 300,
     observed: m7,
   });
 
@@ -335,7 +406,9 @@ async function run(scratch: string): Promise<Result[]> {
           is101(m.up4) &&
           status(m.redirect) === 302 &&
           typeof (m.closed as { threw?: string }).threw === "string" &&
-          (m.headers4 as unknown[]).length > 0,
+          (m.headers4 as unknown[]).length > 0 &&
+          m.redirectRequests === 1 &&
+          m.targetRequestsAfterRedirect === 0,
         observed: m,
       };
     } finally {
@@ -353,7 +426,7 @@ async function run(scratch: string): Promise<Result[]> {
   const out = readFileSync(wlog, "utf8");
   results.push({
     id: "M10",
-    ok: is101(m10) || (status(m10) === 101 && (m10 as { reply?: unknown }).reply !== null),
+    ok: is101(m10) && (m10 as { reply?: unknown }).reply === "hello",
     observed: {
       worker: m10,
       hostSeen: seen.map((e) => e.headers?.host),

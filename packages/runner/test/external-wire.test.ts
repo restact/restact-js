@@ -506,7 +506,9 @@ function canonicalJson(v: unknown): string {
 }
 // Pinned by the implementer from the first run (plan Task 2 Step 3). A change to the wire changes WIRE_SHAPE or the WIT
 // tables, fails this test, and needs a new WIRE number with a new row here.
-const GOLDEN: Record<number, string> = { 1: "" };
+const GOLDEN: Record<number, string> = {
+  1: "60869dc80a6744df0869dd5864d7dc5f155193d39ebbe2b2059833ed19e90e81",
+};
 
 test("X1a.14 the wire's shape digest is the golden for its version", () => {
   const digest = createHash("sha256")

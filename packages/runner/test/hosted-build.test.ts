@@ -611,10 +611,10 @@ test("distFiles applies a LongLink name to the next entry only", async () => {
   assert.equal(await distFiles(tgz), 1);
 });
 
-// A size the header cannot carry must end the scan. A negative size moves the cursor backwards, so a reader that trusts it
-// loops forever; the scan runs in a child process, since a synchronous loop cannot be interrupted from inside the test.
+// A size the header cannot carry must end the scan. A negative size moves the cursor backwards (here onto the bad header itself), so a reader
+// that trusts it loops forever; the scan runs in a child process, since a synchronous loop cannot be interrupted from inside the test.
 for (const [label, sizeField] of [
-  ["a negative octal size", "-0000002000\0"],
+  ["a negative octal size", "-0000001000\0"],
   ["a size that is not octal", "zzzzzzzzzzz\0"],
 ] as const) {
   test("distFiles returns the count so far on " + label, { timeout: 10_000 }, async () => {

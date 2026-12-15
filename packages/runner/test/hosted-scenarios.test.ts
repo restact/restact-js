@@ -106,7 +106,11 @@ async function run(cfg: Cfg) {
   let n = 0;
   const t0 = performance.now();
   const verdict = await composeScenarios["parent-lost"]?.(f.runner, () => "tok-" + ++n);
-  return { verdict: verdict as Verdict, seen: f.seen, wallMs: performance.now() - t0 };
+  return {
+    verdict: verdict as Verdict,
+    seen: f.seen.map((s) => ({ ...s })),
+    wallMs: performance.now() - t0,
+  };
 }
 
 // The runs go side by side so the file costs one scenario's wall time. "tight" reaches the compose import 1000 ms before the
@@ -156,7 +160,7 @@ test("parent-lost fails with the measured milliseconds when the child is called 
   assert.match(late.verdict.message, /\d+ ms/, "no measured milliseconds: " + late.verdict.message);
 });
 
-// 1000 ms is over the old 500 ms floor but under one cold start plus 500 ms, so the child would spin for under 500 ms.
+// 1000 ms is under one cold start plus 500 ms, so the child would spin for under 500 ms.
 test("parent-lost fails a child called 1000 ms before the parent's deadline, which one cold start leaves too little", async () => {
   const [, , , tight] = await all();
   assert.equal(tight.verdict.status, "fail", tight.verdict.message);

@@ -97,6 +97,11 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome check .
+      # The drift test reads only files and imports only node: modules. lint runs on docs-only changes, which skip the
+      # test job, so this is where a change to docs/mounting.md meets it.
+      - name: Check docs/mounting.md against the cookie-session example
+        timeout-minutes: 2
+        run: node --test examples/session-provider-node/test/docs.test.ts
 
   # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because

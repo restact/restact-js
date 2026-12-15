@@ -47,9 +47,9 @@ manifest. Keep the tarballs somewhere stable if you plan to reinstall or share t
 ## Build the core
 
 This Node module assumes you’ve [installed the packages](#use-the-packages-outside-this-checkout)
-and your app already issues JWTs (for cookie sessions, see [Cookie sessions](#cookie-sessions)). Save it as `restact.ts` and
-replace the issuer, audience, signing algorithm and key URL with your provider’s values.
-Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share
+and your app already issues JWTs (for cookie sessions, see [Cookie sessions](#cookie-sessions)).
+Save it as `restact.ts` and replace the issuer, audience, signing algorithm and key URL with your
+provider’s values. Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share
 it across instances using the same store so clients can rely on their entity tags.
 
 ```ts
@@ -73,7 +73,7 @@ export const core = createCore({
   etagKey: process.env.ETAG_KEY,
   // hosts: ["app.example"], // hostnames the mount is served on
   // origins: ["https://app.example"], // cross-origin writes are refused except from these
-  // operator: (principal) => principal.sub === "user-1", // who may deploy a verb at root scope
+  // operator: (p) => p.sub === "user-1", // who may deploy a verb at root scope
   // identity: { pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64") }, // verbs may ask who called
 });
 ```
@@ -96,7 +96,8 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   [origins allowed to write cross-site](../packages/core/README.md#cross-site-requests). `operator`
   decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
   and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
-  its `pairwiseKey` must be at least 32 bytes or `createCore` throws.
+  its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY` to the base64 of at
+  least 32 random bytes and give every instance the same value.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
   connect it through [your own store](../packages/core/README.md#stores) or
@@ -113,7 +114,7 @@ import type { PrincipalProvider } from "@restact/core";
 
 export type Session = { userId: string; roles: string[]; tenant: string };
 
-// No cookie is the anonymous caller. A cookie the app does not know is refused.
+// No sid cookie is the anonymous caller. An unknown sid, or more than one, is refused.
 export function sessionProvider(
   lookup: (id: string) => Promise<Session | undefined>,
 ): PrincipalProvider {
@@ -122,7 +123,10 @@ export function sessionProvider(
     identityFields: ["Cookie"],
     challenge: 'Session realm="app.example"',
     async authenticate(request) {
-      const sid = /(?:^|;\s*)sid=([^;]*)/.exec(request.headers.get("cookie") ?? "")?.[1];
+      const header = request.headers.get("cookie") ?? "";
+      const sids = [...header.matchAll(/(?:^|;\s*)sid=([^;]*)/g)].map((m) => m[1]);
+      if (sids.length > 1) return { refuse: "unauthorized" };
+      const sid = sids[0];
       if (sid === undefined) {
         return { principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() } };
       }
@@ -142,26 +146,41 @@ export function sessionProvider(
 }
 ```
 
-In the starter, replace `bearerProvider(...)` with `sessionProvider(async (id) => findSession(id))`,
-where `findSession` is your own session lookup. A request with no cookie is the anonymous
-principal. A cookie the lookup does not know is refused with `401`. See
+Save the block as `session-provider.ts` next to `restact.ts`. In the starter, import it and use it in place
+of `bearerProvider(...)`:
+
+```ts
+import { sessionProvider } from "./session-provider.ts";
+
+const principal = sessionProvider(async (id) => findSession(id));
+```
+
+Here `findSession` is your own session lookup. A request with no `sid` cookie is the anonymous principal. A
+cookie the lookup does not know, or a request that carries `sid` twice, is refused with `401`. See
 [authentication outcomes](../packages/core/README.md#authentication-outcomes).
 
 A provider returns a `Principal` whose `claims` is a `Map` and whose `sub` is a non-empty string or `null`.
-Its other members tell the core how to treat it:
+The provider's other members tell the core how to treat it:
 
-- `configured: true` says the host identifies callers. The core then keeps one caller's calls apart from another's and
-  limits root-scope verbs to the operator.
-- `identityFields` names the request fields the provider reads. Discovery and function
-  answers that depend on the caller carry `Vary` for them, so a cache does not hand one
-  cookie's answer to another.
-- `challenge` is the `WWW-Authenticate` value on a `401`. `createCore` throws if it is not a non-empty, legal header value.
+- `configured: true` says the provider identifies callers. The anonymous principal may then read what policy
+  admits, but its deploys, verb-property writes and data-plane writes are refused with `401` and the challenge.
+  Object binding defaults to [strict](../packages/core/README.md#object-binding), admission counts each caller
+  separately, and deploying a verb at root scope is for the operator. With `false`, none of these apply.
+- `identityFields` names the request fields the provider reads. Answers that depend on the caller, object
+  reads included, carry `Vary` for them, so a cache does not hand one cookie's answer to another.
+- `challenge` is the `WWW-Authenticate` value on a `401`. `createCore` throws if it is not a non-empty, legal
+  header value.
 
-A browser attaches the cookie on its own, so this is the case where
-[cross-site requests](../packages/core/README.md#cross-site-requests) matter: list your public origin
-in `origins`. Behind a proxy that ends TLS, a same-origin write from a browser that sends no
-`Sec-Fetch-Site` can be refused unless that origin is listed. The tested version of this
-provider and the starter is [examples/session-provider-node](../examples/session-provider-node/README.md).
+A browser attaches the cookie on its own, so the core refuses an unsafe
+[cross-site request](../packages/core/README.md#cross-site-requests) with `403` before it asks the provider.
+`origins` is an exception list: name only origins you control, because each can write as the signed-in user.
+List your own public origin when a proxy ends TLS in front of the app, since a same-origin write from a browser
+that sends no `Sec-Fetch-Site` is otherwise refused. Set the cookie with `Secure`, `HttpOnly` and
+`SameSite=Lax`. A `__Host-` name prefix keeps a sibling subdomain from planting one, and the provider refuses a
+request that carries the cookie twice.
+
+The tested version of this provider and the starter is
+[examples/session-provider-node](../examples/session-provider-node/README.md).
 
 ## Hono
 

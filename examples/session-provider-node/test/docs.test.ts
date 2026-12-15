@@ -63,6 +63,40 @@ describe("docs/mounting.md, Build the core", () => {
     }
   });
 
+  it("keeps each commented option inside the starter's createCore call", () => {
+    const starter = tsFences(section())[0];
+    assert.ok(starter, "no ts fence in the section");
+    const lines = starter.body.split("\n");
+    const open = lines.findIndex((l) => /createCore\(\{\s*$/.test(l));
+    const close = lines.findIndex((l, i) => i > open && /^\}\);\s*$/.test(l));
+    assert.ok(open !== -1 && close > open, "the starter has no createCore({ ... }); call");
+    const commented = lines.flatMap((l, i) => (/^\s*\/\/ \w+:/.test(l) ? [i] : []));
+    assert.ok(commented.length > 0, "the starter has no commented option lines");
+    for (const i of commented) {
+      assert.ok(
+        i > open && i < close,
+        `commented option on starter line ${i + 1} is outside createCore({ ... }): ${lines[i]}`,
+      );
+    }
+  });
+
+  it("links only to headings that exist in the page", () => {
+    const doc = read("../../../docs/mounting.md");
+    // GitHub's slug: lowercase, punctuation dropped, spaces to hyphens.
+    const slug = (h: string) =>
+      h
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N} _-]/gu, "")
+        .replace(/ /g, "-");
+    const slugs = new Set(
+      [...doc.matchAll(/^#{1,6} +(.+?)\s*#*\s*$/gm)].map((m) => slug(m[1] as string)),
+    );
+    assert.ok(slugs.has("build-the-core"), "heading parse found no headings");
+    const anchors = [...section().matchAll(/\]\(#([^)\s]+)\)/g)].map((m) => m[1] as string);
+    assert.ok(anchors.length > 0, "the section has no in-page links");
+    for (const a of anchors) assert.ok(slugs.has(a), `no heading for the link (#${a})`);
+  });
+
   it("uses the example's createPool line", () => {
     const pool = (t: string) =>
       t.split("\n").filter((l) => /^export const runner = createPool\(/.test(l));

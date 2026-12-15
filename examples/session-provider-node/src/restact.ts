@@ -15,6 +15,6 @@ export const core = createCore({
   etagKey: process.env.ETAG_KEY,
   hosts: ["app.example"], // hostnames the mount is served on
   origins: ["https://app.example"], // cross-origin writes are refused except from these
-  operator: (principal) => principal.sub === "user-1", // who may deploy a verb at root scope
+  operator: (p) => p.sub === "user-1", // who may deploy a verb at root scope
   identity: { pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64") }, // verbs may ask who called
 });

@@ -51,6 +51,24 @@ describe("sessionProvider", () => {
     assert.equal(out.principal.sub, "user-2");
   });
 
+  it("refuses a Cookie field that carries sid more than once, in either order", async () => {
+    // Anyone who can set a cookie on the app's domain can plant a second sid; the bearer provider likewise refuses a
+    // repeated Authorization field.
+    for (const cookie of ["sid=forged; sid=sid-user-1", "sid=sid-user-1; sid=forged"]) {
+      assert.deepEqual(
+        await provider.authenticate(req(cookie), {}),
+        { refuse: "unauthorized" },
+        cookie,
+      );
+    }
+  });
+
+  it("treats a cookie whose name only ends in sid as no sid cookie", async () => {
+    const out = await provider.authenticate(req("xsid=sid-user-1"), {});
+    assert.ok("principal" in out, "xsid is another cookie, not a session");
+    assert.equal(out.principal.sub, null);
+  });
+
   it("looks up exactly the id the cookie carries", async () => {
     const seen: string[] = [];
     const p = sessionProvider(async (id) => {
@@ -103,8 +121,8 @@ describe("the starter core", () => {
   };
   const put = (path: string, cookie?: string, extra: Opts = {}) =>
     call(path, { method: "PUT", body: note, type: json, ...(cookie ? { cookie } : {}), ...extra });
-  const deploy = (cookie: string) =>
-    call("/v1/modules?verb=:ping&kind=function", {
+  const deploy = (cookie: string, verb = ":ping") =>
+    call(`/v1/modules?verb=${verb}&kind=function`, {
       method: "POST",
       cookie,
       type: "text/javascript",
@@ -169,8 +187,18 @@ describe("the starter core", () => {
     assert.equal(res.status, 403);
   });
 
+  it("answers a sid planted twice 401, whichever comes first", async () => {
+    for (const cookie of ["sid=forged; sid=sid-user-1", "sid=sid-user-1; sid=forged"]) {
+      assert.equal((await call("/v1/notes/own", { cookie })).status, 401, cookie);
+    }
+  });
+
   it("lets only the operator deploy at root scope", async () => {
     assert.ok([200, 201].includes((await deploy("sid=sid-user-1")).status));
-    assert.equal((await deploy("sid=sid-user-2")).status, 403);
+    // :pong has no owner yet, so a 403 here is the operator check and not a clash with user-1's :ping.
+    const refused = await deploy("sid=sid-user-2", ":pong");
+    assert.equal(refused.status, 403);
+    // The refused deploy left nothing behind: the operator can still define :pong.
+    assert.ok([200, 201].includes((await deploy("sid=sid-user-1", ":pong")).status));
   });
 });

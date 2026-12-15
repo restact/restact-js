@@ -15,6 +15,7 @@ on:
       - packages/runner/test/invoke-helpers.ts
       - packages/runner/test/helpers.ts
       - packages/runner/test/contract.ts
+      - packages/runner/test/xw/**
       - .github/workflows/slow.yml
   schedule:
     - cron: "17 7 * * 1" # Mondays, off the top of the hour, where scheduled runs queue longest
@@ -63,3 +64,33 @@ jobs:
         working-directory: packages/runner
         env:
           RESTACT_SLOW: "1"
+
+  # XW of ADR 0042: measures the URL form of the external executor under wrangler dev. Non-gating, a record of how
+  # the pinned wrangler behaves; the probe installs wrangler and ws in a scratch directory only.
+  wrangler-xw:
+    if: github.repository == 'restact/restact-js'
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # The runner has no user session, so the probe's scratch directory goes under a private directory of mode 0700.
+      - run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          XW_RESULTS="$GITHUB_WORKSPACE/results.json" timeout 300 pnpm exec node packages/runner/test/xw/probe.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: wrangler-xw-results
+          path: results.json
+          retention-days: 30
+          if-no-files-found: warn

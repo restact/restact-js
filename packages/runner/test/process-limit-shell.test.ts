@@ -468,7 +468,7 @@ function assertStarted0(r: Run): void {
 }
 
 // Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
-// 5 host pid, 6 namespace, 7 helper, 8 node, 9 root, 10 count, 11 the one file, 12 the separator.
+// 5 host pid, 6 namespace, 7 helper, 8 slot id (6c.N13), 9 node, 10 root, 11 count, 12 the one file, 13 the separator.
 const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonly string[])?][] = [
   ["version 2", (a) => a.with(1, "2")],
   ["mode other", (a) => a.with(2, "other")],
@@ -486,42 +486,42 @@ const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonl
   ["host pid 12x", (a) => a.with(5, "12x")],
   ["namespace net:[1]", (a) => a.with(6, "net:[1]")],
   ["helper x", (a) => a.with(7, "x")],
-  ["relative node", (a) => a.with(8, "usr/bin/node")],
-  ["relative root", (a) => a.with(9, "srv/pkg")],
-  ["count x", (a) => a.with(10, "x")],
-  ["a count that overruns", (a) => a.with(10, "3")],
-  ["a count that is short", (a) => a.with(10, "0")],
-  ["no separator", (a) => a.toSpliced(12, 1)],
-  ["a file outside the root", (a) => a.with(11, "/elsewhere/x")],
+  ["relative node", (a) => a.with(9, "usr/bin/node")],
+  ["relative root", (a) => a.with(10, "srv/pkg")],
+  ["count x", (a) => a.with(11, "x")],
+  ["a count that overruns", (a) => a.with(11, "3")],
+  ["a count that is short", (a) => a.with(11, "0")],
+  ["no separator", (a) => a.toSpliced(13, 1)],
+  ["a file outside the root", (a) => a.with(12, "/elsewhere/x")],
   // The third element is true to drop the child's argv, so that the separator is last, or the child's argv to use.
   ["nothing after the separator", (a) => a, true],
   ["a child whose first word holds =", (a) => a, ["/usr/bin/a=b", "x"]],
   ["a child whose first word is not absolute", (a) => a, ["sh", REPORTER]],
-  ["a package file with a . component", (a) => a.with(11, SKIP_ROOT + "/./package.json")],
-  ["a package file with a .. component", (a) => a.with(11, SKIP_ROOT + "/dist/../package.json")],
-  ["a package file that ends in ..", (a) => a.with(11, SKIP_ROOT + "/dist/..")],
-  ["a package file that ends in .", (a) => a.with(11, SKIP_ROOT + "/dist/.")],
-  ["a package file with a newline", (a) => a.with(11, SKIP_ROOT + "/a\nb")],
+  ["a package file with a . component", (a) => a.with(12, SKIP_ROOT + "/./package.json")],
+  ["a package file with a .. component", (a) => a.with(12, SKIP_ROOT + "/dist/../package.json")],
+  ["a package file that ends in ..", (a) => a.with(12, SKIP_ROOT + "/dist/..")],
+  ["a package file that ends in .", (a) => a.with(12, SKIP_ROOT + "/dist/.")],
+  ["a package file with a newline", (a) => a.with(12, SKIP_ROOT + "/a\nb")],
   // Reach mode needs a file to test: zero files would pass every package check with nothing read.
-  ["reach mode with no package file", (a) => a.with(2, "reach").with(10, "0").toSpliced(11, 1)],
-  ["Node with a .. component in reach mode", (a) => a.with(2, "reach").with(8, "/usr/../bin/node")],
-  ["Node that ends in . in reach mode", (a) => a.with(2, "reach").with(8, "/usr/bin/.")],
+  ["reach mode with no package file", (a) => a.with(2, "reach").with(11, "0").toSpliced(12, 1)],
+  ["Node with a .. component in reach mode", (a) => a.with(2, "reach").with(9, "/usr/../bin/node")],
+  ["Node that ends in . in reach mode", (a) => a.with(2, "reach").with(9, "/usr/bin/.")],
   // A root with a dot component also makes every file under it carry one, so the file check refuses it too.
   [
     "a root with a . component in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/./pkg").with(11, "/srv/./pkg/package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/./pkg").with(12, "/srv/./pkg/package.json"),
   ],
   [
     "a root that ends in .. in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/pkg/..").with(11, "/srv/pkg/../package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/pkg/..").with(12, "/srv/pkg/../package.json"),
   ],
   [
     "a root with a space in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/my pkg").with(11, "/srv/my pkg/package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/my pkg").with(12, "/srv/my pkg/package.json"),
   ],
   [
     "a root with a backslash in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/my\\pkg").with(11, "/srv/my\\pkg/package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/my\\pkg").with(12, "/srv/my\\pkg/package.json"),
   ],
 ];
 for (const [name, mutate, noChild] of MALFORMED) {
@@ -917,6 +917,138 @@ test(
       [],
       "no package-read refusal for the link",
     );
+  },
+);
+
+// ---- 6c.N10 to 6c.N13: the slot's ids (#557) ----
+// Under the uid preset the host passes the slot's id, and the shell ends at once with the one refusal uid-slot-ids when
+// any of the eight ids of its own /proc/self/status differs. These run as the test's own uid, with no setpriv: the "slot id"
+// is the test's uid (a pass) or that uid + 1 (the refusal setpriv's name-first lookup would cause).
+const NOT_ROOT = UID >= 1 ? LINUX : "a slot id is from 1: the test's uid is 0";
+const IDS_OPTS = { skip: NOT_ROOT, timeout: 30_000 };
+
+// The four ids of a Uid: or Gid: line of this process, as the shell reads and writes them: comma-joined.
+function ownIds(key: "Uid" | "Gid"): string {
+  const l = readFileSync("/proc/self/status", "utf8")
+    .split("\n")
+    .find((x) => x.startsWith(key + ":"));
+  assert.ok(l, "the test's own " + key + ": line");
+  return l.split(/\s+/).slice(1, 5).join(",");
+}
+
+const idsLine = (want: number, uid: string, gid: string): string =>
+  "restact-limit/1 refuse uid-slot-ids want=" + String(want) + " uid=" + uid + " gid=" + gid;
+
+// A run the shell ended at the id check: exactly the refusal and the end line, no reach line before it, no child.
+function assertIdsRefused(r: Run, want: string): void {
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.deepEqual(shellLines(r.stderr), [want, "restact-limit/1 end 1"]);
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+}
+
+for (const mode of ["reach", "skip"] as const) {
+  test(
+    "6c.N10 B1 slot id = the test's uid, " +
+      mode +
+      " mode: refuses only if one of the eight ids differs, and then names it",
+    IDS_OPTS,
+    async () => {
+      const uid = ownIds("Uid");
+      const gid = ownIds("Gid");
+      const same = [...uid.split(","), ...gid.split(",")].every((x) => x === String(UID));
+      const tree = makeTree();
+      const input =
+        mode === "reach" ? reachInput(tree, { slotId: UID }) : skipInput({ slotId: UID });
+      // The input reached the shell's argument list: without this a shell that is never told an id passes the same-ids half.
+      assert.equal(shellArgs(input)[8], String(UID), "the slot id is the 9th argument");
+      const r = await run(argvFor(["/bin/sh"], [], input, CHILD));
+      if (same) {
+        if (mode === "skip") assertStarted(r);
+        else {
+          assert.equal(r.code, 3, r.stderr);
+          const lines = shellLines(r.stderr);
+          assert.equal(
+            lines.some((l) => l.includes(" refuse uid-slot-ids")),
+            false,
+            "the ids are the slot's: " + r.stderr,
+          );
+          assert.ok(lines.length > 2, "the reach test ran after the id check: " + r.stderr);
+        }
+      } else {
+        assertIdsRefused(r, idsLine(UID, uid, gid));
+      }
+    },
+  );
+
+  test(
+    "6c.N11 B1 slot id = the test's uid + 1, " +
+      mode +
+      " mode: the refusal, end 1, exit 3, no reach line, no child",
+    IDS_OPTS,
+    async () => {
+      const want = UID + 1;
+      const tree = makeTree();
+      const input =
+        mode === "reach" ? reachInput(tree, { slotId: want }) : skipInput({ slotId: want });
+      assert.equal(shellArgs(input)[8], String(want), "the slot id is the 9th argument");
+      const r = await run(argvFor(["/bin/sh"], [], input, CHILD));
+      assertIdsRefused(r, idsLine(want, ownIds("Uid"), ownIds("Gid")));
+    },
+  );
+
+  test(
+    "6c.N12 B1 a read that fails, " + mode + " mode: both ids are unreadable and the shell refuses",
+    IDS_OPTS,
+    async () => {
+      const tree = makeTree();
+      const input =
+        mode === "reach" ? reachInput(tree, { slotId: UID }) : skipInput({ slotId: UID });
+      assert.equal(shellArgs(input)[8], String(UID), "the slot id is the 9th argument");
+      const r = await run(spawnArgv([], shimmed("read() { return 1; }"), shellArgs(input), CHILD));
+      assertIdsRefused(
+        r,
+        "restact-limit/1 refuse uid-slot-ids want=" +
+          String(UID) +
+          " uid=unreadable gid=unreadable",
+      );
+    },
+  );
+}
+
+test(
+  "6c.N13 B1 a slot id that is not - or a decimal from 1 with no sign and no leading zero is usage bad-slot-id, exit 2",
+  OPTS,
+  async () => {
+    // One shell a row, six rows; the id is the ninth argument, so a shell that reads Node there refuses another word.
+    const base = [...shellArgs(skipInput({ slotId: 2001 }))];
+    assert.equal(base[8], "2001", "the slot id is the 9th argument");
+    for (const bad of ["0", "01", "-1", "x", "", "1234567890123"]) {
+      const r = await run(["/bin/sh", "-c", script(), ...base.with(8, bad), ...CHILD]);
+      assert.equal(r.timedOut, false, JSON.stringify(bad));
+      assert.deepEqual(
+        shellLines(r.stderr),
+        ["restact-limit/1 usage bad-slot-id"],
+        JSON.stringify(bad),
+      );
+      assert.equal(r.code, 2, JSON.stringify(bad));
+      assert.equal(reporterState(r.stderr).any, false, "the child never started");
+    }
+  },
+);
+
+test(
+  "6c.N13 B1 a list of ten arguments is too few, and - for the slot id still starts",
+  OPTS,
+  async () => {
+    const base = [...shellArgs(skipInput({ slotId: 2001 }))];
+    // $0 and the first ten words: through the root, before the count.
+    const r = await run(["/bin/sh", "-c", script(), ...base.slice(0, 11)]);
+    assert.deepEqual(shellLines(r.stderr), ["restact-limit/1 usage too-few-arguments"]);
+    assert.equal(r.code, 2);
+    // The sentinel the bubblewrap preset and an operator's argv pass checks nothing.
+    assertStarted(await run(["/bin/sh", "-c", script(), ...base.with(8, "-"), ...CHILD]));
   },
 );
 

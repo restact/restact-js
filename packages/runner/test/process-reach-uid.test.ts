@@ -524,6 +524,9 @@ type Run = {
   track?: Tracked[]; // shells to check by pid at the end (inRangeTracked)
   // The ids the shell runs as, when they are not the slot's; with them no probe runs.
   noProbe?: { uid: number; gid: number; who: Who };
+  // The id the shell is told (6c task 8): the slot's by default, the edited id where the edit names another, and null (the
+  // sentinel -) where the shell runs as uid 0, which is never a slot's id.
+  slotId?: number | null;
 };
 
 async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
@@ -581,6 +584,7 @@ async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
     hostPid: r.host.pid,
     hostPidNamespace: r.host.pidNamespace,
     helperPid: r.helperPid,
+    ...(o.slotId === null ? {} : { slotId: o.slotId ?? r.base + o.slot }),
     node: host.node,
     root: host.root,
     packageFiles: host.packageFiles,
@@ -795,6 +799,7 @@ test(
         slot: 0,
         track: seen,
         edit: asId((b) => b + SLOTS),
+        slotId: r.base + SLOTS, // the shell is told the id it runs as: the spare's
         noProbe: {
           uid: r.base + SLOTS,
           gid: r.base + SLOTS,
@@ -838,6 +843,7 @@ test(
         slot: 0,
         track: seen,
         edit: asId(() => 0),
+        slotId: null, // uid 0 is never a slot's id: the sentinel, as bubblewrap and an operator's argv pass
         noProbe: {
           uid: 0,
           gid: 0,
@@ -1151,6 +1157,7 @@ test(
         hostPid: target.pid,
         hostPidNamespace: r.host.pidNamespace,
         helperPid: r.helperPid,
+        slotId: r.base,
         node: r.host.node,
         root: r.host.root,
         packageFiles: r.host.packageFiles,

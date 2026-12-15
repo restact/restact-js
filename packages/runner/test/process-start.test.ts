@@ -120,6 +120,7 @@ test("6a.C02 spawnArgv puts the launcher prefix, /bin/sh -c, the script, the she
     "4242",
     "pid:[1]",
     "-",
+    "-", // the slot id (6c task 8)
     "/n",
     "/r",
     "0",

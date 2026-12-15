@@ -66,6 +66,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { getCompileCacheDir } from "node:module";
 import { tmpdir } from "node:os";
@@ -73,6 +74,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { realProbeIo } from "../src/node/process/bubblewrap.ts";
 import { readStatic } from "../src/node/process/readings.ts";
+import * as uidNode from "../src/node/process/uid.ts";
 import { probeSetpriv, readSetprivBinary, readUidStatics } from "../src/node/process/uid.ts";
 import type { SystemLayout } from "../src/process/bubblewrap.ts";
 import type { Reading, StaticInput, StaticReadings } from "../src/process/preconditions.ts";
@@ -80,6 +82,7 @@ import { evaluateStatic } from "../src/process/preconditions.ts";
 import { parseIdMap, type Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import { refuse } from "../src/process/refusals.ts";
+import * as uidPure from "../src/process/uid.ts";
 import { parseIdFile, SETPRIV, setprivProbeArgv, slotArgv } from "../src/process/uid.ts";
 import { ownCaps, setprivSkip } from "./process-uid-helpers.ts";
 
@@ -153,6 +156,16 @@ const goodStatics = (o: Record<string, unknown> = {}) => ({
   ...o,
 });
 const SETPRIV_VERSION = "setpriv from util-linux 2.42.4";
+const FILE_BITS = 0o100000;
+const DIR_BITS = 0o040000;
+// /usr/bin/setpriv, /usr/bin, /usr and / as lstat reports them (type bits in the mode), all root's and closed (6c task 8).
+const goodChain = (over: Record<string, { uid?: number; mode?: number }> = {}) =>
+  [
+    link(SETPRIV, 0, FILE_BITS | 0o755),
+    link("/usr/bin", 0, DIR_BITS | 0o755),
+    link("/usr", 0, DIR_BITS | 0o755),
+    link("/", 0, DIR_BITS | 0o755),
+  ].map((l) => ({ ...l, ...(over[l.path] ?? {}) }));
 const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): StaticInput =>
   ({
     ...INPUT,
@@ -160,6 +173,7 @@ const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): Stat
       k: "uid",
       statics,
       binary: ok("executable"),
+      chain: ok(goodChain()),
       probe: { ok: true, version: SETPRIV_VERSION },
       ...o,
     },
@@ -264,6 +278,121 @@ test("6c.H01 an unreadable binary reading refuses as an unreadable file and make
       values: { path: SETPRIV, reason: "permission", errno: "EACCES" },
     },
   ]);
+});
+
+// ---- 6c.N06: setpriv's chain in the evaluator (task 8, issue 558) ----------------------------------------------------
+
+test("6c.N06 pure: a chain whose /usr/bin is owned by 1000 is setpriv-writable alone, and the probe is not asked for", () => {
+  // No probe is given: the host runs setpriv as root only after the chain passes, so the evaluator needs no result.
+  const chain = ok(goodChain({ "/usr/bin": { uid: 1000 } }));
+  assert.deepEqual(evaluateStatic(host(), withUid({ chain, probe: undefined })), [
+    {
+      code: "setpriv-writable",
+      values: { path: "/usr/bin", kind: "directory", owner: 1000, mode: "755" },
+    },
+  ]);
+  // A link, a group-writable file and an other-writable root each refuse in the same place.
+  for (const [over, want] of [
+    [{ "/usr": { mode: 0o120777 } }, { path: "/usr", kind: "link", owner: 0, mode: "777" }],
+    [
+      { [SETPRIV]: { mode: FILE_BITS | 0o775 } },
+      { path: SETPRIV, kind: "file", owner: 0, mode: "775" },
+    ],
+    [{ "/": { mode: DIR_BITS | 0o757 } }, { path: "/", kind: "directory", owner: 0, mode: "757" }],
+  ] as const) {
+    assert.deepEqual(
+      evaluateStatic(host(), withUid({ chain: ok(goodChain(over)), probe: undefined })),
+      [{ code: "setpriv-writable", values: want }],
+      want.path,
+    );
+  }
+});
+
+test("6c.N06 pure: setpriv-writable joins the rejection after setpriv-absent and before setpriv-options and uid-range, in catalogue order", () => {
+  const bad = ok(goodChain({ "/usr": { uid: 2001 } }));
+  const statics = goodStatics({
+    uidMap: ok([{ inside: 0, outside: 0, count: 2009 }]), // the spare 2009 is unmapped
+    tmpdir: ok([link("/srv/tmp", 1001, 0o1777), link("/srv"), link("/")]),
+  });
+  const rs = evaluateStatic(
+    host({ status: ok(status(HOST_PID)) }), // uid 1001, no capability
+    withUid(
+      {
+        binary: ok("not-regular"),
+        chain: bad,
+        // A probe refusal given beside a refused chain still sorts by the catalogue.
+        probe: {
+          code: "setpriv-options",
+          values: { status: "exit 1", version: "setpriv from util-linux 2.20" },
+        },
+      },
+      statics,
+    ),
+  );
+  assert.deepEqual(codes(rs), [
+    "uid-capabilities",
+    "setpriv-absent",
+    "setpriv-writable",
+    "setpriv-options",
+    "uid-range",
+    "uid-tmp-writable",
+  ]);
+});
+
+test("6c.N06 pure: a chain that could not be read is host-file-unreadable, and no setpriv-writable is made from it", () => {
+  const chain: Reading<never> = { k: "unreadable", path: "/usr", errno: "EACCES" };
+  assert.deepEqual(evaluateStatic(host(), withUid({ chain, probe: undefined })), [
+    {
+      code: "host-file-unreadable",
+      values: { path: "/usr", reason: "permission", errno: "EACCES" },
+    },
+  ]);
+  // An I/O failure keeps its errno too.
+  const io: Reading<never> = { k: "unreadable", path: SETPRIV, errno: "EIO" };
+  assert.deepEqual(codes(evaluateStatic(host(), withUid({ chain: io, probe: undefined }))), [
+    "host-file-unreadable",
+  ]);
+});
+
+test("6c.N06 pure: the probe's result is required exactly when the binary is executable and the chain passes", () => {
+  assert.throws(
+    () => evaluateStatic(host(), withUid({ chain: ok(goodChain()), probe: undefined })),
+    TypeError,
+    "a passing chain and an executable binary: the option check must not be skipped",
+  );
+  // The chain that refused, or could not be read, leaves no probe to wait for.
+  assert.doesNotThrow(() =>
+    evaluateStatic(
+      host(),
+      withUid({ chain: ok(goodChain({ "/": { uid: 1000 } })), probe: undefined }),
+    ),
+  );
+  assert.doesNotThrow(() =>
+    evaluateStatic(
+      host(),
+      withUid({ chain: { k: "unreadable", path: "/usr", errno: "EACCES" }, probe: undefined }),
+    ),
+  );
+});
+
+test("6c.N06 pure: a bubblewrap preset has no chain, and a root-owned setpriv-less bubblewrap host is judged as before", () => {
+  const nonRoot = host({ status: ok(status(HOST_PID)) });
+  const bwrap = {
+    ...INPUT,
+    preset: {
+      binary: ok("executable"),
+      layout: [
+        { path: "/usr/bin", kind: "dir" },
+        { path: "/usr/lib", kind: "dir" },
+        { path: "/usr/lib64", kind: { link: "lib" } },
+        { path: "/bin", kind: { link: "usr/bin" } },
+        { path: "/lib", kind: { link: "usr/lib" } },
+        { path: "/lib64", kind: { link: "usr/lib" } },
+      ],
+      probe: { ok: true, version: "bubblewrap 0.9.0" },
+    },
+  } as unknown as StaticInput;
+  assert.deepEqual(evaluateStatic(nonRoot, bwrap), []);
 });
 
 test("6c.H01 host pid 1 with a uid preset is host-pid-one alone, as with bubblewrap", () => {
@@ -979,6 +1108,144 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
     ok("not-executable"),
   );
 });
+
+// ---- readSetprivChain (6c.N08, 6c.N09) --------------------------------------------------------------------------------
+
+const S_IFMT = 0o170000;
+const S_IFLNK = 0o120000;
+const chainReader = (): ((
+  io?: never,
+  path?: string,
+) => Reading<readonly { path: string; uid: number; mode: number }[]>) => {
+  const f = (uidNode as Record<string, unknown>).readSetprivChain;
+  assert.equal(typeof f, "function", "src/node/process/uid.ts exports readSetprivChain");
+  return f as never;
+};
+const judgeSetprivChain = (
+  chain: readonly { path: string; uid: number; mode: number }[],
+): Refusal | undefined => {
+  const f = (uidPure as Record<string, unknown>).judgeSetprivChain;
+  assert.equal(typeof f, "function", "src/process/uid.ts exports judgeSetprivChain");
+  return (f as (c: typeof chain) => Refusal | undefined)(chain);
+};
+// An io that answers lstat from this host and nothing else: a realpath would follow a link the chain must not follow.
+function lstatOnlyIo(asked: string[]) {
+  return {
+    platform: "linux",
+    hostPid: process.pid,
+    readText: () => {
+      throw errno("EACCES");
+    },
+    realpath: (p: string) => {
+      throw new Error("readSetprivChain asked realpath of " + p + ": a link would be followed");
+    },
+    lstat: (p: string) => {
+      asked.push(p);
+      return lstatSync(p);
+    },
+    tmpdir: () => "/tmp",
+    compileCacheDir: () => undefined,
+  };
+}
+
+test("6c.N08 B0 readSetprivChain() on this host equals this test's own lstat of the four paths, and the judge agrees with this test's verdict", (t) => {
+  if (!existsSync(SETPRIV)) return t.skip(SETPRIV + " is absent on this host");
+  const paths = [SETPRIV, "/usr/bin", "/usr", "/"];
+  const asked: string[] = [];
+  const got = chainReader()(lstatOnlyIo(asked) as never);
+  assert.deepEqual(asked, paths, "lstat of each path, from the file up, and of nothing else");
+  const want = paths.map((p) => {
+    const s = lstatSync(p);
+    return { path: p, uid: s.uid, mode: s.mode }; // the type bits stay: the judge refuses a link by them
+  });
+  assert.deepEqual(got, ok(want));
+  // The test's own verdict: the first link that is a link, is not root's or has a group or other write bit.
+  const first = want.find(
+    (l) => (l.mode & S_IFMT) === S_IFLNK || l.uid !== 0 || (l.mode & 0o022) !== 0,
+  );
+  const verdict = judgeSetprivChain(want);
+  assert.equal(
+    verdict?.values?.["path"],
+    first?.path,
+    "the judge and this test agree: " + JSON.stringify(verdict),
+  );
+  // The default io is this host's own: the same four links.
+  assert.deepEqual(chainReader()(), ok(want));
+});
+
+test("6c.N08 pure: an lstat that fails is an unreadable reading with its errno, and the read stops there", () => {
+  const asked: string[] = [];
+  const io = lstatOnlyIo(asked);
+  const failing = {
+    ...io,
+    lstat: (p: string) => {
+      asked.push(p);
+      if (p === "/usr") throw errno("EACCES");
+      return { uid: 0, mode: DIR_BITS | 0o755 };
+    },
+  };
+  const r = chainReader()(failing as never);
+  assert.equal(
+    asked.length > 0 && asked.includes("/usr"),
+    true,
+    "the intercept fired: " + asked.join(","),
+  );
+  assert.equal(r.k, "unreadable");
+  assert.equal((r as { errno?: string }).errno, "EACCES");
+  assert.equal(asked.includes("/"), false, "nothing above the failed link is read");
+});
+
+test("6c.N09 B0 a symbolic link at the path is kind link, and a 0775 directory above names this test's uid", (t) => {
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  assert.ok(
+    xdg !== undefined && xdg !== "",
+    "XDG_RUNTIME_DIR is unset: this test needs a directory of the test's own uid",
+  );
+  if (!existsSync(SETPRIV)) return t.skip(SETPRIV + " is absent on this host");
+  const base = mkdtempSync(join(xdg, "restact-uid-n09-"));
+  try {
+    const uid = process.getuid?.() ?? -1;
+    const open = made(join(base, "open"), 0o775);
+    const real = join(open, "setpriv");
+    writeFileSync(real, "not run\n", { mode: 0o644 });
+    const via = join(base, "via-setpriv");
+    symlinkSync(SETPRIV, via);
+
+    const linked = chainReader()(undefined as never, via);
+    assert.equal(linked.k, "ok", JSON.stringify(linked));
+    if (linked.k !== "ok") return;
+    assert.equal(linked.v[0]?.path, via, "the chain starts at the path, not at its target");
+    assert.equal((linked.v[0]?.mode ?? 0) & S_IFMT, S_IFLNK, "lstat: the link itself");
+    assert.deepEqual(plainRefusal(judgeSetprivChain(linked.v)), {
+      code: "setpriv-writable",
+      values: {
+        path: via,
+        kind: "link",
+        owner: uid,
+        mode: ((linked.v[0]?.mode ?? 0) & 0o7777).toString(8),
+      },
+    });
+
+    const dir = chainReader()(undefined as never, real);
+    assert.equal(dir.k, "ok", JSON.stringify(dir));
+    if (dir.k !== "ok") return;
+    const above = dir.v.find((l) => l.path === open);
+    assert.ok(above, "the 0775 directory is in the chain");
+    assert.equal(above?.uid, uid);
+    assert.equal((above?.mode ?? 0) & 0o7777, 0o775);
+    // The file under it is the test's own at 0644; the judge's first refusal is whichever link is first not root's.
+    const verdict = judgeSetprivChain(dir.v.slice(1));
+    assert.deepEqual(plainRefusal(verdict), {
+      code: "setpriv-writable",
+      values: { path: open, kind: "directory", owner: uid, mode: "775" },
+    });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+  assert.equal(existsSync(base), false, "the made tree is removed");
+});
+const plainRefusal = (r: Refusal | undefined) =>
+  r === undefined ? undefined : { code: r.code, values: { ...r.values } };
 
 // ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------
 

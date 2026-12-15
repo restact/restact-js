@@ -1945,6 +1945,92 @@ describe("6c.R02 a mapped-out id, hidepid and a writable tmp directory give one 
   );
 });
 
+describe("6c.N07 the proof reads setpriv's chain after its binary and runs the option probe only on a chain that passes", () => {
+  const owned = (path: string, uid: number, mode: number) => ({ path, uid, mode });
+  test(
+    "a chain with /usr/bin owned by 2001: setpriv-writable alone, the probe never runs, no helper and no spawn",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, SETPRIV_CHAIN_OK } = await loadUidProofHelpers();
+      const chainReads = { n: 0 };
+      const chain = ok(
+        SETPRIV_CHAIN_OK.map((l) => (l.path === "/usr/bin" ? owned(l.path, 2001, l.mode) : l)),
+      );
+      const d = await driveProve({ chain, chainReads });
+      assert.equal(chainReads.n, 1, "the intercept fired: the chain went through the io, once");
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        ["setpriv-writable"],
+      );
+      assert.deepEqual(vals(d.err.refusals[0]), {
+        path: "/usr/bin",
+        kind: "directory",
+        owner: 2001,
+        mode: "755",
+      });
+      // The probe is the first run of setpriv as root: it must not run on a chain a slot could have written.
+      assert.equal(d.log.includes("probe-setpriv"), false, "no probe: " + d.log.join(","));
+      assert.deepEqual(d.log, [], "no helper, no scan, no spawn: " + d.log.join(","));
+      assert.deepEqual(d.calls, [], "spawn was never called");
+    },
+  );
+
+  test(
+    "a chain that could not be read: host-file-unreadable alone, and no probe",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const chainReads = { n: 0 };
+      const d = await driveProve({
+        chain: { k: "unreadable", path: "/usr", errno: "EACCES" },
+        chainReads,
+      });
+      assert.equal(chainReads.n, 1, "the chain went through the io");
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        ["host-file-unreadable"],
+      );
+      assert.equal(d.log.includes("probe-setpriv"), false, "no probe: " + d.log.join(","));
+      assert.deepEqual(d.calls, []);
+    },
+  );
+
+  test(
+    "a chain that passes is read once and the probe runs once; a refused chain sorts before the other statics' refusals",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, link, RANGE, SETPRIV_CHAIN_OK } = await loadUidProofHelpers();
+      const badStatics = {
+        uidMap: ok([{ inside: 0, outside: 0, count: RANGE.uidBase + RANGE.slots }]),
+        tmpdir: ok([link("/srv/tmp", 0, 0o1777), link("/srv"), link("/")]),
+      };
+      const chainReads = { n: 0 };
+      const pass = await driveProve({ statics: badStatics, chainReads });
+      assert.equal(chainReads.n, 1);
+      assert.ok(pass.err instanceof ProcessPoolRefusedError, String(pass.err));
+      assert.deepEqual(
+        pass.err.refusals.map((r) => r.code),
+        ["uid-range", "uid-tmp-writable"],
+      );
+      assert.equal(pass.log.filter((l) => l === "probe-setpriv").length, 1, "the probe ran once");
+
+      const both = await driveProve({
+        statics: badStatics,
+        chain: ok(SETPRIV_CHAIN_OK.map((l) => (l.path === "/" ? owned("/", 1000, l.mode) : l))),
+      });
+      assert.ok(both.err instanceof ProcessPoolRefusedError, String(both.err));
+      assert.deepEqual(
+        both.err.refusals.map((r) => r.code),
+        ["setpriv-writable", "uid-range", "uid-tmp-writable"],
+        "catalogue order",
+      );
+      assert.equal(both.log.includes("probe-setpriv"), false, "no probe on the refused chain");
+    },
+  );
+});
+
 describe("6c.R09 the helper is started with the launcher preset's range, once, before anything else", () => {
   test(
     "the helper's argv ends with the program's words, the preset's uidBase and slots and the options' id",
@@ -2135,13 +2221,14 @@ describe("6c.R12 the pids.max check counts the helper under the uid preset", () 
     root: "/opt/restact",
   };
   const uid = async (): Promise<StaticInput> => {
-    const { goodStatics, SETPRIV_VERSION } = await loadUidProofHelpers();
+    const { goodStatics, SETPRIV_VERSION, SETPRIV_CHAIN_OK } = await loadUidProofHelpers();
     return {
       ...base,
       preset: {
         k: "uid",
         statics: goodStatics({ uidBase: 100000, slots: 3 }),
         binary: ok("executable"),
+        chain: ok(SETPRIV_CHAIN_OK),
         probe: { ok: true, version: SETPRIV_VERSION },
       },
     } as unknown as StaticInput;

@@ -193,8 +193,9 @@ jobs:
         timeout-minutes: 5
 
   # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need uid 0
-  # with the four capabilities, so they run under sudo. They run from a root-owned copy of the workspace so that the slot
-  # uids can write neither the package nor any directory above it; the copy is not a defence against the runner user, who
+  # with the four capabilities, so they run under sudo. They run from root-owned copies of the workspace and of Node under
+  # /restact-ci, so that the slot uids can write neither the package, nor Node, nor any directory above them (the image's
+  # /opt and its tool cache are writable by others, and the reach test refuses them); the copy is not a defence against the runner user, who
   # has passwordless sudo. They skip in the ci job, which sets no RESTACT_UID. The 6c.N17 test needs
   # RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
   uid:
@@ -239,11 +240,13 @@ jobs:
             fi
           done
           sudo install -d -m 0700 /run/restact-tmp
-          sudo cp -a "$GITHUB_WORKSPACE" /opt/restact-ci
-          sudo chown -R root:root /opt/restact-ci
-          sudo chmod -R go-w /opt/restact-ci
-          cd /opt/restact-ci/packages/runner || exit 1
-          N=$(command -v node)
+          sudo install -d -m 0755 /restact-ci
+          sudo cp -a "$GITHUB_WORKSPACE" /restact-ci/work
+          sudo cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" /restact-ci/node
+          sudo chown -R root:root /restact-ci
+          sudo chmod -R go-w /restact-ci
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
           sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp \
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
             timeout -k 10 900 "$N" --test --test-concurrency=1 test/process-uid-helper.test.ts \
@@ -254,8 +257,8 @@ jobs:
       - name: Run the uid proof's live tests as root
         timeout-minutes: 8
         run: |
-          cd /opt/restact-ci/packages/runner || exit 1
-          N=$(command -v node)
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
           sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
             timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \

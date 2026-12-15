@@ -29,6 +29,7 @@ import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
 import { checkChildSupport, createChildFactory } from "./childproc.ts";
+import { checkPackageFiles } from "./located.ts";
 import { nodeSource } from "./source.ts";
 import { createThreadFactory } from "./thread.ts";
 
@@ -179,7 +180,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       );
     checkChildSupport();
     checkDenoRun();
-  }
+  } else checkPackageFiles(undefined, opts.wasm === undefined); // the thread path reads the worker entry, and the default wasm unless one is supplied
   const size = Math.max(1, opts.size ?? 2);
   // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
   // is refused at once: its frames hold every executor and the next one is queued behind them.

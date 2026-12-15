@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { build } from "esbuild";
+
+// A host that bundles its server code. The runner finds its worker and wasm beside its own module, so a bundle that
+// inlines the package must be refused by name at createPool, and a bundle that keeps it external must run a verb.
+// Needs `pnpm build` first: the consumer resolves the built package through a symlink, as an installed one would.
+const repo = join(import.meta.dirname, "..");
+const slow = { timeout: 120_000 };
+
+// The README pool example with a deadline that covers the cold compile of the runner. A construction error is printed, so a refusal and a failed call read differently.
+const consumer = `import { createPool } from "@restact/runner/node";
+async function main() {
+  let pool;
+  try {
+    pool = createPool({ size: 2 });
+  } catch (e) {
+    console.log("CREATE_ERROR " + (e instanceof Error ? e.message : String(e)));
+    return;
+  }
+  try {
+    const r = await pool.invoke(
+      "function invoke() { return caller.subject(); }",
+      new Uint8Array(),
+      { deadlineMs: 30000, imports: { identity: { subject: async () => "alice" } } },
+    );
+    console.log(r.ok ? "RESULT " + new TextDecoder().decode(r.value) : "FAILED " + JSON.stringify(r.error));
+  } finally {
+    await pool.close();
+  }
+}
+main();
+`;
+
+let dir = "";
+const clean = () => {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {}
+};
+
+before(() => {
+  dir = mkdtempSync(join(tmpdir(), "restact-bundle-"));
+  mkdirSync(join(dir, "node_modules", "@restact"), { recursive: true });
+  symlinkSync(
+    join(repo, "packages", "runner"),
+    join(dir, "node_modules", "@restact", "runner"),
+    "dir",
+  );
+  writeFileSync(join(dir, "main.mjs"), consumer);
+  // A signal must not leave the directory behind.
+  process.on("exit", clean);
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(sig, () => process.exit(1));
+});
+after(clean);
+
+async function bundle(format: "esm" | "cjs", external: string[]): Promise<string> {
+  const outfile = join(dir, `out-${format}-${external.length}.${format === "esm" ? "mjs" : "cjs"}`);
+  await build({
+    entryPoints: [join(dir, "main.mjs")],
+    outfile,
+    bundle: true,
+    platform: "node",
+    format,
+    external,
+    logLevel: "silent",
+  });
+  return outfile;
+}
+
+// No ambient environment for the code under test, and a kill when it hangs.
+function run(file: string) {
+  const r = spawnSync(process.execPath, [file], {
+    cwd: dir,
+    env: { PATH: process.env.PATH ?? "" },
+    encoding: "utf8",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(r.error, undefined, `the bundle did not finish: ${String(r.error)}`);
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+test("a bundle that keeps the runner external serves a verb", slow, async () => {
+  const r = run(await bundle("esm", ["@restact/runner"]));
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /RESULT alice/);
+});
+
+test("an ESM bundle that inlines the runner is refused by name at createPool", slow, async () => {
+  const r = run(await bundle("esm", []));
+  assert.match(r.out, /CREATE_ERROR/, r.out);
+  assert.match(r.out, /bundl/i);
+  assert.ok(r.out.includes("external"), r.out);
+  assert.ok(!r.out.includes("unavailable"), `a call answered unavailable: ${r.out}`);
+});
+
+test(
+  "a CJS bundle that inlines the runner gets the same named error, not a TypeError",
+  slow,
+  async () => {
+    const r = run(await bundle("cjs", []));
+    assert.ok(!r.out.includes("TypeError"), r.out);
+    assert.match(r.out, /CREATE_ERROR/, r.out);
+    assert.match(r.out, /bundl/i);
+    assert.ok(r.out.includes("external"), r.out);
+  },
+);

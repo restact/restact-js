@@ -202,8 +202,8 @@ repo's current pin, `ubuntu-26.04`). A `uid` job joins the heavy jobs, from slic
 
 - It runs on `ubuntu-26.04` and needs `classify`, as the other heavy jobs do. Its tests start slot processes under other
   uids by `setpriv`, which needs uid 0 with four capabilities, so it runs them under `sudo` as root of the runner's
-  disposable VM, in a copy of the workspace that root owns, with `GITHUB_ACTIONS=true` passed on the `sudo env` line.
+  disposable VM, in copies of the workspace and of Node that root owns, with `GITHUB_ACTIONS=true` passed on the `sudo env` line.
   The five process-executor test files run in one step bounded by `systemd-run --scope` (512 tasks, 4 GiB, no swap) and
   `timeout`; the proof's live tests, which reach about 2 GiB resident, run in a second step of their own.
-- It is not a required check: the required checks stay `ci`, `test-node24`, `conformance` and `lint`. Whether it
-  becomes one is for Nathan after its first runs.
+- It is a required check from 2026-12-15 (Nathan, after its first green run on #656): the required checks are `ci`,
+  `test-node24`, `conformance`, `lint` and `uid`.

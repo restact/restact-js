@@ -494,12 +494,26 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "launcher",
   },
   "uid-proc-hidden": {
-    cause: (v) =>
-      scalar(v, "option") === "no /proc mount"
-        ? "the host has no proc file system mounted at /proc, and the uid preset reads the status of every process of its range"
-        : "the host's /proc is mounted with " +
-          val(v, "option") +
-          ", and the uid preset reads the status of every process of its range",
+    cause: (v) => {
+      const option = String(scalar(v, "option"));
+      if (option === "no /proc mount") {
+        return "the host has no proc file system mounted at /proc, and the uid preset reads the status of every process of its range";
+      }
+      // The option "<fsType> at /proc" (judgeProcMount); the type is host text, so it goes through the same escape.
+      if (option.endsWith(" at /proc")) {
+        const fsType = escapeAndCut(option.slice(0, -" at /proc".length)).line.slice(1, -1);
+        return (
+          "a " +
+          fsType +
+          " file system is mounted at /proc, and the uid preset reads the status of every process of its range from the proc file system alone"
+        );
+      }
+      return (
+        "the host's /proc is mounted with " +
+        val(v, "option") +
+        ", and the uid preset reads the status of every process of its range"
+      );
+    },
     fix: () =>
       "mount proc at /proc without the hidepid option, so that the host reads every process of the range",
     optOut: "launcher",

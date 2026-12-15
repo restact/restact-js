@@ -57,6 +57,8 @@ export type Mount = {
   fsType: string;
   source: string;
 };
+// A mount with its superblock options (the line's last field): hidepid is one of these, not a per-mount option.
+export type SuperMount = Mount & { superOptions: readonly string[] };
 export type IdRange = { inside: number; outside: number; count: number };
 
 // ---- helpers ------------------------------------------------------------------------------------------------------
@@ -447,7 +449,7 @@ const unescapeMount = (s: string): string | undefined => {
   }
 };
 
-const mountLine = (line: string): Mount | undefined => {
+const mountLine = (line: string): SuperMount | undefined => {
   const t = line.split(" ");
   // Only the source may be empty (`mount -t tmpfs "" dir`); that is checked once the separator is found.
   // The optional fields run from the seventh field up to a lone "-".
@@ -480,19 +482,25 @@ const mountLine = (line: string): Mount | undefined => {
     if (d === undefined) return undefined;
     options.push(d);
   }
-  return { id, parent, device: t[2] ?? "", root, point, options, fsType, source };
+  const superOptions = (t[sep + 3] ?? "").split(",");
+  return { id, parent, device: t[2] ?? "", root, point, options, fsType, source, superOptions };
 };
 
-export function parseMountinfo(text: string): readonly Mount[] | undefined {
+export function parseMountinfoSuper(text: string): readonly SuperMount[] | undefined {
   const ls = linesOf(text);
   if (!ls) return undefined;
-  const out: Mount[] = [];
+  const out: SuperMount[] = [];
   for (const line of ls) {
     const m = mountLine(line);
     if (!m) return undefined;
     out.push(m);
   }
   return out;
+}
+
+export function parseMountinfo(text: string): readonly Mount[] | undefined {
+  // The same line parser, with the superblock options left out of the result.
+  return parseMountinfoSuper(text)?.map(({ superOptions: _s, ...m }) => m);
 }
 
 // ---- id maps ------------------------------------------------------------------------------------------------------

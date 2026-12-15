@@ -10,10 +10,14 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
 import { decode, encode, MAX_LINE_BYTES } from "./childwire.ts";
-import { codeExt, here } from "./located.ts";
+import { bundlerError, codeExt, here } from "./located.ts";
 
-// Resolved on use, not at load: a bundled host must reach createPool's named refusal, not fail on import.
-const entry = (): string => fileURLToPath(new URL(`./childslot${codeExt()}`, here()));
+// Resolved on use, not at load, so a bundled host reaches checkChildSupport's named refusal instead of failing on import.
+// An unknown own location (a CJS bundle) gives an empty path, which checkChildSupport refuses first.
+const entry = (): string => {
+  const base = here();
+  return base === undefined ? "" : fileURLToPath(new URL(`./childslot${codeExt(base)}`, base));
+};
 const root = (): string => fileURLToPath(new URL("../..", here())); // the runner package: its files are all a child reads
 
 export type ChildConfig = { memoryCeiling: number; maxTicks: number | undefined };
@@ -46,12 +50,15 @@ export function childCommand(cfg: ChildConfig, script: string = entry()): [strin
 // In a `deno compile` or `bun build --compile` executable process.execPath is the application, not a runtime, and the
 // package's files are not on disk, so a slot would start a second copy of the host with the slot's arguments. A compiled
 // application can still see the files when they sit outside its compile root, so the executable's name is checked too.
-export function checkChildSupport(
-  file: string = entry(),
-  execPath: string = process.execPath,
-): void {
+export function checkChildSupport(file?: string, execPath: string = process.execPath): void {
   const runtime = /^(deno|bun|node)(\.exe)?$/i.test(basename(execPath.replaceAll("\\", "/")));
-  if (!existsSync(file) || !runtime)
+  // Under a real runtime a missing entry or an unknown own location is a bundler's doing; under an application's own name
+  // it is a compiled executable.
+  if (runtime && file === undefined && here() === undefined)
+    throw bundlerError("the runner's own location is unknown");
+  const entryFile = file ?? entry();
+  if (runtime && !existsSync(entryFile)) throw bundlerError(entryFile);
+  if (!runtime)
     throw new Error(
       `createPool starts its slots from the runner package's files and the host's own runtime (${execPath}); a compiled executable (deno compile, bun build --compile) is not supported`,
     );

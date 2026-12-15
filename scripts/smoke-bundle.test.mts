@@ -36,6 +36,30 @@ async function main() {
 main();
 `;
 
+// The README in-process example. Bundled with the package inlined, createRunner must refuse at construction too.
+const runnerConsumer = `import { createRunner } from "@restact/runner/node";
+async function main() {
+  let runner;
+  try {
+    runner = createRunner();
+  } catch (e) {
+    console.log("CREATE_ERROR " + (e instanceof Error ? e.message : String(e)));
+    return;
+  }
+  try {
+    const r = await runner.invoke(
+      "function invoke(input) { return input.toUpperCase(); }",
+      new TextEncoder().encode("hi"),
+      { deadlineMs: 30000 },
+    );
+    console.log(r.ok ? "RESULT " + new TextDecoder().decode(r.value) : "FAILED " + JSON.stringify(r.error));
+  } finally {
+    await runner.close();
+  }
+}
+main();
+`;
+
 let dir = "";
 const clean = () => {
   try {
@@ -49,9 +73,10 @@ before(() => {
   symlinkSync(
     join(repo, "packages", "runner"),
     join(dir, "node_modules", "@restact", "runner"),
-    "dir",
+    "junction",
   );
   writeFileSync(join(dir, "main.mjs"), consumer);
+  writeFileSync(join(dir, "runner.mjs"), runnerConsumer);
   // A signal must not leave the directory behind.
   process.on("exit", clean);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
@@ -59,10 +84,17 @@ before(() => {
 });
 after(clean);
 
-async function bundle(format: "esm" | "cjs", external: string[]): Promise<string> {
-  const outfile = join(dir, `out-${format}-${external.length}.${format === "esm" ? "mjs" : "cjs"}`);
+async function bundle(
+  format: "esm" | "cjs",
+  external: string[],
+  entry = "main.mjs",
+): Promise<string> {
+  const outfile = join(
+    dir,
+    `out-${entry}-${format}-${external.length}.${format === "esm" ? "mjs" : "cjs"}`,
+  );
   await build({
-    entryPoints: [join(dir, "main.mjs")],
+    entryPoints: [join(dir, entry)],
     outfile,
     bundle: true,
     platform: "node",
@@ -109,5 +141,36 @@ test(
     assert.match(r.out, /CREATE_ERROR/, r.out);
     assert.match(r.out, /bundl/i);
     assert.ok(r.out.includes("external"), r.out);
+  },
+);
+
+test("createRunner from a bundle that keeps the runner external serves a verb", slow, async () => {
+  const r = run(await bundle("esm", ["@restact/runner"], "runner.mjs"));
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /RESULT HI/);
+});
+
+test(
+  "createRunner from an ESM bundle that inlines the runner is refused by name",
+  slow,
+  async () => {
+    const r = run(await bundle("esm", [], "runner.mjs"));
+    assert.match(r.out, /CREATE_ERROR/, r.out);
+    assert.match(r.out, /bundl/i);
+    assert.ok(r.out.includes("external"), r.out);
+    assert.ok(!r.out.includes("unavailable"), `a call answered unavailable: ${r.out}`);
+  },
+);
+
+test(
+  "createRunner from a CJS bundle that inlines the runner is refused by name, not a TypeError",
+  slow,
+  async () => {
+    const r = run(await bundle("cjs", [], "runner.mjs"));
+    assert.ok(!r.out.includes("TypeError"), r.out);
+    assert.match(r.out, /CREATE_ERROR/, r.out);
+    assert.match(r.out, /bundl/i);
+    assert.ok(r.out.includes("external"), r.out);
+    assert.ok(!r.out.includes("unavailable"), `a call answered unavailable: ${r.out}`);
   },
 );

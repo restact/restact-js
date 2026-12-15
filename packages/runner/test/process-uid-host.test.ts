@@ -112,7 +112,10 @@ const status = (pid: number, o: Partial<Status> = {}): Status => ({
   nspid: [pid],
   ...o,
 });
-// The container's root with the four capabilities (CAP_KILL, CAP_SETGID, CAP_SETUID, CAP_SETPCAP): what the preset needs.
+// The four capabilities (CAP_KILL, CAP_SETGID, CAP_SETUID, CAP_SETPCAP) in every set, as a non-root host with them as
+// ambient capabilities holds them.
+const FOUR_HELD = { capInh: 0x1e0n, capPrm: 0x1e0n, capEff: 0x1e0n, capAmb: 0x1e0n };
+// A host with the four capabilities, the container's root here: what the preset needs.
 const rootStatus = (pid: number): Status =>
   status(pid, { uid: [0, 0, 0, 0], gid: [0, 0, 0, 0], capEff: 0x1e0n });
 // A host with no cgroup readings (cgroup v1 alone reads as absent): the file checks refuse nothing.
@@ -150,7 +153,7 @@ const goodStatics = (o: Record<string, unknown> = {}) => ({
     subgid: { k: "absent" },
   },
   procMounts: ok([{ point: "/proc", fsType: "proc", superOptions: ["rw"] }]),
-  // The host's uid is the status's effective uid: the healthy host is root, so root owns every link.
+  // The host's uid is the status's effective uid: the healthy host here is root, so root owns every link.
   tmpdir: ok([link("/srv/tmp", 0, 0o700), link("/srv"), link("/")]),
   compileCache: undefined,
   ...o,
@@ -233,8 +236,9 @@ test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list
   const at = (c: string) => rs.find((x) => x.code === c)?.values;
   assert.deepEqual(at("uid-capabilities"), {
     uid: 1001,
-    missing: "uid 0,CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP",
+    missing: "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP",
     capEff: "0000000000000000",
+    capAmb: "0000000000000000",
   });
   assert.deepEqual(at("setpriv-absent"), { path: "/usr/bin/setpriv", found: "absent" });
   assert.deepEqual(at("uid-range"), { id: 2009, place: "uid_map" });
@@ -249,7 +253,7 @@ test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list
 
 test("6c.H01 a host whose effective uid is 1001 owns its tmp chain and is refused for its capabilities alone", () => {
   // The host's uid is the status's effective uid (the second of the four): a tmp directory owned by it is writable only by
-  // it, so the tmp judge passes; the capability check is what refuses a non-root host. The real uid differs, so reading
+  // it, so the tmp judge passes; the capability check is what refuses a host with none. The real uid differs, so reading
   // the first of the four would make 1001 a stranger to the chain.
   const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
   const rs = evaluateStatic(
@@ -261,6 +265,161 @@ test("6c.H01 a host whose effective uid is 1001 owns its tmp chain and is refuse
     rs.some((r) => r.code === "uid-tmp-writable"),
     false,
   );
+});
+
+// The same host with the four capabilities in its effective and ambient sets is a healthy one: the uid is not what the
+// preset asks for.
+test("6c.H01 a host that is uid 1001 with the four capabilities, owning its tmp chain, refuses nothing", () => {
+  const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
+  const caps = status(HOST_PID, { uid: [1001, 1001, 1001, 1001], ...FOUR_HELD });
+  assert.deepEqual(evaluateStatic(host({ status: ok(caps) }), withUid({}, own)), []);
+});
+
+// Negative: setpriv gets only the host's ambient set when the host is not uid 0, so the effective set alone is no host.
+test("6c.H01 a uid 1001 host with the four effective and none ambient is refused for all four", () => {
+  const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
+  const caps = status(HOST_PID, {
+    uid: [1001, 1001, 1001, 1001],
+    capInh: 0x1e0n,
+    capPrm: 0x1e0n,
+    capEff: 0x1e0n,
+    capAmb: 0n,
+  });
+  assert.deepEqual(evaluateStatic(host({ status: ok(caps) }), withUid({}, own)), [
+    {
+      code: "uid-capabilities",
+      values: {
+        uid: 1001,
+        missing: "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP",
+        capEff: "00000000000001e0",
+        capAmb: "0000000000000000",
+      },
+    },
+  ]);
+});
+
+test("6c.H01 a uid 1001 host with the four effective and three ambient is refused for the one ambient lacks", () => {
+  const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
+  const caps = status(HOST_PID, {
+    uid: [1001, 1001, 1001, 1001],
+    ...FOUR_HELD,
+    capAmb: 0x1a0n,
+  });
+  assert.deepEqual(evaluateStatic(host({ status: ok(caps) }), withUid({}, own)), [
+    {
+      code: "uid-capabilities",
+      values: {
+        uid: 1001,
+        missing: "CAP_SETGID",
+        capEff: "00000000000001e0",
+        capAmb: "00000000000001a0",
+      },
+    },
+  ]);
+});
+
+// A root host is judged on its effective set alone: the same empty ambient set refuses nothing for uid 0.
+test("6c.H01 a root host with the four effective and an empty ambient set refuses nothing", () => {
+  assert.deepEqual(evaluateStatic(host(), withUid({}, goodStatics())), []);
+});
+
+// Negative: a host without the four is refused whatever its uid, and the text never asks for uid 0.
+test("6c.H01 a uid 1001 host with three of the four capabilities is refused naming the one it lacks", () => {
+  const caps = status(HOST_PID, {
+    uid: [1001, 1001, 1001, 1001],
+    ...FOUR_HELD,
+    capEff: 0x1c0n,
+    capAmb: 0x1c0n,
+  });
+  const own = goodStatics({ tmpdir: ok([link("/srv/tmp", 1001, 0o700), link("/srv"), link("/")]) });
+  assert.deepEqual(evaluateStatic(host({ status: ok(caps) }), withUid({}, own)), [
+    {
+      code: "uid-capabilities",
+      values: {
+        uid: 1001,
+        missing: "CAP_KILL",
+        capEff: "00000000000001c0",
+        capAmb: "00000000000001c0",
+      },
+    },
+  ]);
+});
+
+// A range that holds the host's own id is refused from the files and the status alone, before any process is scanned.
+// maxProcesses is the range's slots; 3 slots and the spare are the ids 998 to 1001.
+const nonRoot = (o: Partial<Status> = {}) =>
+  status(HOST_PID, {
+    uid: [1000, 1000, 1000, 1000],
+    gid: [1000, 1000, 1000, 1000],
+    ...FOUR_HELD,
+    ...o,
+  });
+const small = (range: { uidBase: number; slots: number }, statics = {}) =>
+  ({
+    ...withUid(
+      {},
+      goodStatics({
+        range,
+        tmpdir: ok([link("/srv/tmp", 1000, 0o700), link("/srv"), link("/")]),
+        ...statics,
+      }),
+    ),
+    maxProcesses: range.slots,
+  }) as StaticInput;
+
+test("6c.H01 a uid 1000 host with the four capabilities and uidBase 998 is refused for the id 1000 alone", () => {
+  const rs = evaluateStatic(host({ status: ok(nonRoot()) }), small({ uidBase: 998, slots: 3 }));
+  // The id 1000 is both the host's uid and its gid: one refusal, naming the uid.
+  assert.deepEqual(rs, [{ code: "uid-range", values: { id: 1000, place: "the host's own uid" } }]);
+  assert.equal(
+    rs.some((r) => r.code === "uid-capabilities"),
+    false,
+  );
+});
+
+test("6c.H01 the host's own gid refuses too, and a gid that differs from the uid is found by its own id", () => {
+  const rs = evaluateStatic(
+    host({ status: ok(nonRoot({ gid: [1500, 1500, 1500, 1500] })) }),
+    small({ uidBase: 1499, slots: 2 }),
+  );
+  assert.deepEqual(rs, [{ code: "uid-range", values: { id: 1500, place: "the host's own gid" } }]);
+});
+
+// Under a root host nothing changes: the range starts at 1, so ids 0 never meet it.
+test("6c.H01 a root host with a range at 1 refuses nothing for its own ids", () => {
+  assert.deepEqual(
+    evaluateStatic(
+      host(),
+      small(
+        { uidBase: 1, slots: 3 },
+        { tmpdir: ok([link("/srv/tmp", 0, 0o700), link("/srv"), link("/")]) },
+      ),
+    ),
+    [],
+  );
+});
+
+// A judge whose input could not be read is not run: the unreadable status is its own refusal, and the range, which needs
+// the host's ids, is not judged without them.
+test("6c.H01 an unreadable host status refuses once and does not judge the range against missing ids", () => {
+  const unreadable: Reading<Status> = {
+    k: "unreadable",
+    path: "/proc/self/status",
+    errno: "EACCES",
+  };
+  const rs = evaluateStatic(
+    host({ status: unreadable }),
+    small(
+      { uidBase: 998, slots: 3 },
+      { files: { ...goodStatics().files, passwd: ok([{ first: 999, count: 1 }]) } },
+    ),
+  );
+  assert.equal(
+    rs.some((r) => r.code === "uid-range"),
+    false,
+    codes(rs).join(),
+  );
+  assert.ok(rs.length > 0, "the unreadable status is refused");
 });
 
 test("6c.H01 a setpriv that is not a regular file or not executable is setpriv-absent naming what was found", () => {
@@ -284,7 +443,8 @@ test("6c.H01 an unreadable binary reading refuses as an unreadable file and make
 // ---- 6c.N06: setpriv's chain in the evaluator (task 8, issue 558) ----------------------------------------------------
 
 test("6c.N06 pure: a chain whose /usr/bin is owned by 1000 is setpriv-writable alone, and the probe is not asked for", () => {
-  // No probe is given: the host runs setpriv as root only after the chain passes, so the evaluator needs no result.
+  // No probe is given: the host runs setpriv with its four capabilities only after the chain passes, so the evaluator
+  // needs no result.
   const chain = ok(goodChain({ "/usr/bin": { uid: 1000 } }));
   assert.deepEqual(evaluateStatic(host(), withUid({ chain, probe: undefined })), [
     {
@@ -394,7 +554,8 @@ test("6c.N06 pure: the probe's result is required exactly when the binary is exe
 });
 
 // The other direction. The proof runs the probe only on an executable binary and a passing chain, so a result
-// beside anything else is a caller that ran setpriv as root without the check; the message names the probe.
+// beside anything else is a caller that ran setpriv with the host's four capabilities without the check; the message
+// names the probe.
 test("6c.N06 pure: a probe result beside a binary that is not executable, a refused chain or an unreadable chain throws", () => {
   const probe = { ok: true, version: SETPRIV_VERSION };
   const cases: [string, Record<string, unknown>][] = [
@@ -922,21 +1083,24 @@ test("6c.H03 B0 readUidStatics() equals this test's own reads, and the host's ow
     cache === undefined ? undefined : normal(s.compileCache),
     cache === undefined ? undefined : ok(ownChain(cache)),
   );
-  // The host's own status goes through the evaluator: no capability here, so uid-capabilities, with this uid.
+  // The host's own status goes through the evaluator: uid-capabilities when this host lacks the four, with this uid.
   const uid = process.geteuid?.() ?? -1;
   const rs = evaluateStatic(
     readStatic(),
     withUid({}, s as unknown as ReturnType<typeof goodStatics>),
   );
   const hit = rs.find((r) => r.code === "uid-capabilities");
-  if (uid !== 0 || (ownCapEff() & 0x1e0n) !== 0x1e0n) {
+  // A host that is not uid 0 is judged on its ambient set too, the only set a program without file capabilities inherits.
+  const needed = uid === 0 ? ownCapEff() : ownCapEff() & ownCaps("CapAmb");
+  if ((needed & 0x1e0n) !== 0x1e0n) {
     assert.ok(
       hit,
-      "a host that is not root with the four capabilities holds uid-capabilities: " +
+      "a host without the four capabilities where setpriv inherits them holds uid-capabilities: " +
         codes(rs).join(),
     );
     assert.equal(hit.values.uid, uid);
     assert.equal(hit.values.capEff, ownCapEff().toString(16).padStart(16, "0"));
+    assert.equal(hit.values.capAmb, ownCaps("CapAmb").toString(16).padStart(16, "0"));
   } else {
     assert.equal(hit, undefined);
   }

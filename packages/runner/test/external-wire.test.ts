@@ -162,7 +162,10 @@ const JOBS: Record<string, ExternalJob> = {
   "invoke minimal": INVOKE,
   "invoke full": FULL,
   "tree token only": { ...INVOKE, tree: { token: "t" } },
-  "tree tenant, nested false": { ...INVOKE, tree: { token: "t", tenant: "0123456789abcdef", nested: false } },
+  "tree tenant, nested false": {
+    ...INVOKE,
+    tree: { token: "t", tenant: "0123456789abcdef", nested: false },
+  },
   validate: { http: false, log: false, op: { k: "validate", source: "src" } },
   compile: {
     http: false,

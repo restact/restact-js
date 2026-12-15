@@ -2239,9 +2239,7 @@ documentation. The core enforces these limits on a native verb:
 - Every check on `ctx.objects` and `ctx.compose` that a script faces.
 
 The core sets no memory limit and no compute limit on a handler, and the descriptor shows neither. A native verb can keep
-running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once, except that a
-late grandchild can overlap the
-next child for about 1 ms ([#593](https://github.com/restact/restact-js/issues/593)).
+running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once.
 
 ### Rules for handler authors
 

@@ -287,7 +287,8 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   `trustedVerbs: true`, and advertises composition only for a runner with both `asyncImports` and `preempts` true.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
-  shutdown), then terminates the workers.
+  shutdown), then terminates the workers. It waits for each job to end, not for a composed frame's outcome held
+  while its compose import still runs; that outcome is delivered if the import returns.
 
 None of them rejects for a verb's, caller's or import's failure. An `Outcome<T>` is
 `{ ok: true, value: T } | { ok: false, error: { code: string, message: string, minted: boolean } }`.
@@ -359,6 +360,15 @@ belongs to the tenant whose calls hold the most workers, the keyless group count
 the tree that took its first worker last. Its parent receives the refusal as from any composed call and may catch it. A
 tree deeper than `maxWorkers` - 1 frames meets the same refusal on its own ancestors. The pool tells a child from its
 parent by the `tree` token, so calls that carry no `tree` are never refused this way and wait until their deadlines.
+
+A composed child ends with the frame that composed it. When a frame settles by any route, each later frame of its
+`tree` token on the pool ends before the frame's outcome is delivered: a running one is killed and ends `timeout`, and
+a queued one ends `unavailable` with "the frame that composed this call has ended and nothing ran". A composed call made
+after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
+composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
+([ADR 0023](../../docs/decisions/0023-executor-family.md), Amendment, 2026-12-15). The pool on Deno and Bun runs the same
+scheduler. A child on another driver of the same tree and an uploaded child below a native frame are not ended early
+([#646](https://github.com/restact/restact-js/issues/646)).
 
 ### Pool events and counts
 
@@ -883,7 +893,10 @@ A call carries a tree, `{ token, tenant?, nested? }`, which names the call's roo
 carries its root's token with `nested: true` and runs on the root's session, and a nested call with a different tenant
 is `host-error`. A nested call whose token names no live tree answers `unavailable` with nothing run, so a call that
 outlives its root cannot start a new tree
-([#420](https://github.com/restact/restact-js/issues/420)). A root call whose token names a live tree is `host-error`.
+([#420](https://github.com/restact/restact-js/issues/420)). A frame that settles ends every later unsettled frame of its
+tree before its outcome is delivered (a sent one ends `timeout`, one not yet sent `unavailable` with nothing run), a nested
+call is refused the same way while a settled frame's compose import still runs, and a nested frame answers only once its
+own compose import has returned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), section 3). A root call whose token names a live tree is `host-error`.
 `validate` and `wasmVerbs.compile` with an identified tree run in that tenant's own slots, so a busy deployer queues
 only behind itself, and without one in the anonymous bucket. A deploy with a tree uses its own `d`-marked slots
 (`tenant:level:dindex`), never the tenant's invoke slots; a deploy without a tree shares the anonymous invoke slots.

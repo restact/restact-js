@@ -43,6 +43,11 @@ such child `unavailable`, and it gives the pool's last free executor to a queued
 before any root. Section 4's executors bullet and the Consequences sizing bullet say what holds. The rulings are
 unchanged.
 
+Amended 2026-12-15, for [#593](https://github.com/restact/restact-js/issues/593), with ruling 36 of ADR 0023 (its
+Amendment, 2026-12-15): a late grandchild no longer runs past the key's share. The scheduler ends a job's later jobs of
+the same token when it settles and refuses a nested job composed after that, so the Consequences line for the window is
+removed. The rulings of this record are unchanged.
+
 ## Context
 
 #248 asks for global and per-tenant limits on retained bytes and outstanding work, reserved before a large buffer is
@@ -616,8 +621,6 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   - A cold component build runs outside the share.
   - A request with a native root opens several trees in turn (ADR 0040 section 7), and each tree is counted as its own
     call against the key's share.
-  - A late grandchild can run past the key's share for about 1 ms, in the window where it joins the live tree below an
-    uploaded frame (ADR 0040 section 7, restact/restact-js#593).
   - A key new to the scheduler can start ahead of a key that holds a tree, for a while; a nested frame of a tree
     rooted on another scheduler never waits on the cap; and with `admission: false` capped roots can hold queue places.
     ADR 0023's Amendment, 2026-12-04, Residual risk has the rest.

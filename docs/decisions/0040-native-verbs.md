@@ -10,6 +10,12 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: "the tree's
 "the calling frame's principal". Below a runs-as-owner switch that is the lent owner's attenuated principal, so a native
 handler's `ctx.principal` and its `compose` calls carry it. A native verb never switches, and it is exempt from ADR
 0038 section 6's writer check.
+Amended 2026-12-15, for [#593](https://github.com/restact/restact-js/issues/593), with ruling 36 of ADR 0023 (Nathan
+Byrd, 2026-12-15): section 7 no longer says a late grandchild can start on the pool in the gap between two timers or
+join a live tree on workerd. Both drivers end a frame's descendants with it and refuse a frame composed after its
+composer's end, and a child ends no later than its parent's end, lost or otherwise. A child on a second driver and an
+uploaded child below a native frame are not ended early by the change
+([#646](https://github.com/restact/restact-js/issues/646)).
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
@@ -579,32 +585,39 @@ workerd it would take the anonymous tenant's slots. A caller could then run past
 that compose, and spend the anonymous bucket's slots on a signed-in tree. With `nested` derived from the depth, the
 same child would be nested in a tree no driver counts. The scheduler never holds a nested call to its key's cap, so the
 share would not apply, and the workerd front answers a nested call whose token names no live tree `unavailable`
-(front.ts:421-427), so no native root could compose an uploaded verb there.
+(front.ts:547-552), so no native root could compose an uploaded verb there.
 
-No token opens two driver trees. The workerd front's refusal of a late frame rests on it: the front answers a nested
-call whose token names no live tree `unavailable` with nothing run, and keeps no memory of settled tokens (ADR 0026,
-amendment of 2026-12-06; front.ts:421-427). An uploaded child of a native frame can end early, by the loss of its
-session, a CPU kill or the front's timer firing about 1 ms before the core's, while its own compose call to an uploaded
-grandchild is still in the core. The native frame's queue then moves on, and its next uploaded child opens a new driver
-tree. The late grandchild carries the ended child's token, whose tree has ended, so on workerd the front refuses it and
-it never runs beside the next child (P2 l.1494-1497). On the pool the scheduler refuses no late nested call, since a
-nested call's root may be on another scheduler (scheduler.ts:433-434). There an uploaded frame waiting on its child ends
-at its wall timer, which fires no earlier than its end, or with the request, and its child's end is no later than its
-own (`remainingMs`), so a late grandchild can start only in the gap between two timers set for one instant. It holds its
-own token, not the next child's, so the next child waits on its key's share as a root does, and the late grandchild
-counts against that share as a tree of its own (scheduler.ts:435-441).
+No token opens two driver trees. The workerd front keeps no memory of settled tokens: it answers a nested call whose
+token names no live tree `unavailable` with nothing run (ADR 0026, amendment of 2026-12-06; front.ts:547-552). An
+uploaded child of a native frame can end early, by the loss of its session, a CPU kill or its driver's timer firing
+about 1 ms before the core's, while its own compose call to an uploaded grandchild is still in the core. The native
+frame's queue then moves on, and its next uploaded child opens a new driver tree. The late grandchild carries the ended
+child's token, so it is never taken into the next child's tree, and it never runs beside the next child (P2
+l.1494-1497).
 
-Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits, so a late grandchild there
-meets the rules of a tree of uploaded frames (ADR 0010 section 4, ADR 0026 section 3), as when an uploaded parent
-composes its children in turn. For about 1 ms a late grandchild joins that live tree and can run past the key's share
-([restact/restact-js#593](https://github.com/restact/restact-js/issues/593)).
+Both drivers also end a frame's descendants with it (ADR 0023 ruling 36; ADR 0023 and ADR 0026, Amendments, 2026-12-15).
+When an uploaded child settles, the grandchild frames of its token that started after it end inside that settle, before
+the child's outcome is delivered. A nested frame is refused `unavailable`, nothing ran, while a settled frame of its
+token still has its compose import running, and a nested frame's outcome is held until its own import has returned. On
+workerd the live-root check and the refusal apply to the token's session; on the pool the scheduler applies them to the
+token's jobs it holds. A late grandchild is so ended or refused, never admitted beside the next child and never counted
+against the key's share as a tree of its own.
+
+Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits. A frame composed after one
+of its ancestors has settled meets the same rules, as when an uploaded parent composes its children in turn (ADR 0010
+section 4, ADR 0026 section 3). A child on a second driver of the same tree, and an uploaded child below a native frame,
+are not ended with the frame that composed them ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
+there through the held outcome above and the native frame's own held `504` below.
 
 No driver call waits on a share its own request holds. A call that opens a driver tree has only native frames above
 it, which hold no executor and no slot, and their earlier children have answered: a native frame runs one context call
 at a time, and no child starts after its answer is decided (section 2). The only place of its key that its own request
-can hold while it waits is a late grandchild's, which waits on nothing in the request and ends at its own end. A call
-below an uploaded frame is nested and never waits on its key's share (scheduler.ts:433-441), so a native frame between
-an uploaded parent and an uploaded grandchild never leaves the grandchild waiting on the place its own ancestor holds.
+can hold while it waits is that of a late grandchild on a second driver of the tree
+([#646](https://github.com/restact/restact-js/issues/646)), which waits on nothing in the request and ends at its own
+end. On one driver a late grandchild ends inside its composer's settle or is refused (ADR 0023 rules E and R), so it
+holds no place. A call below an uploaded frame is nested and never waits on its key's share (scheduler.ts:433-441), so a
+native frame between an uploaded parent and an uploaded grandchild never leaves the grandchild waiting on the place its
+own ancestor holds.
 
 Cost: an uploaded child of a native root waits on its key's share as a root call does, up to one run (the wall limit,
 at most 30 s) while the key's other trees hold the share, and the wait is time from the native frame's deadline. A
@@ -623,12 +636,14 @@ What the core keeps is that no two invocations of uploaded code in one tree run 
 child. A native frame starts one context call at a time and reads its handler's outcome only once that queue has drained
 (section 2), so it answers only after its running child has answered. At the frame's end its running child's deadline
 has passed too, since `remainingMs` keeps it no later than the native frame's end, but the child may not have answered
-yet: its driver ends it on a timer of its own, which on the pool is `expire` (packages/runner/src/scheduler.ts:647-656),
+yet: its driver ends it on a timer of its own, which on the pool is `expire` (packages/runner/src/scheduler.ts:955-965),
 terminating the worker. A native frame that is a child therefore hands its `504` to its parent only once its running
 `ctx.compose` call has settled, so an uploaded parent cannot resume while an uploaded grandchild still runs. A native
-grandchild answers by the same rule. The wait is the gap between two timers set for one instant. A running `ctx.objects`
-call does not hold the `504`, since it runs no invocation, and a root answers at once, since no parent waits to resume.
-Each invocation of uploaded code still runs under its own cap, and the tree's one deadline still binds every frame.
+grandchild answers by the same rule. The wait is the gap between two timers set for one instant and, while an uploaded
+child's outcome is held for its compose import (ADR 0023 rule H), the time until that import returns. A running
+`ctx.objects` call does not hold the `504`, since it runs no invocation, and a root answers at once, since no parent
+waits to resume. Each invocation of uploaded code still runs under its own cap, and the tree's one deadline still binds
+every frame.
 
 The draft allows the native part. A server that uses rule 3's per-invocation cap does not count a server-provided verb
 in that option's conditions: such a verb may keep running while a verb it composed runs, provided the server never runs
@@ -1457,7 +1472,7 @@ Slice 2, composition (`nativeCompose.test.ts`, on the pool and on a stub driver)
 - A native root whose tenant digest fails, through a `crypto.subtle.digest` that rejects and a subject new to the memo:
   with an edge, `500` `internal`, its handler is not called, and the cap check passes afterwards. With no `calls`,
   and on a stub driver that reports `composes: false`, the handler runs and answers `200`.
-- On a stub driver that applies the workerd front's tree rule (front.ts:421-427): a native root that composes two
+- On a stub driver that applies the workerd front's tree rule (front.ts:547-552): a native root that composes two
   uploaded functions in sequence gets both children's bytes, and each child is admitted under the root caller's tenant.
   The stub also remembers every token that opened a tree and fails the test if one opens a second.
 - A late grandchild, on the same stub, which records each call's `tree`: a native root composes uploaded C1 and then,

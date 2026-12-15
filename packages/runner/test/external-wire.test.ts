@@ -511,7 +511,6 @@ function canonicalJson(v: unknown): string {
 }
 // Pinned by the implementer from the first run (plan Task 2 Step 3). A change to the wire changes WIRE_SHAPE or the WIT
 // tables, fails this test, and needs a new WIRE number with a new row here.
-// Empty again: WIRE_SHAPE gains the record-check constants, so the implementer re-pins it from the printed digest.
 const GOLDEN: Record<number, string> = {
   1: "bdff42e4527952216578c476fd4af43a174a0d7d2d73ab8d4a6dab44f3a5b670",
 };
@@ -606,6 +605,26 @@ test("X1a.19 selector rejections: a nonzero id, the wrong expectation, a frame o
     ["job", sized(0xc1, CAP.job, 1), (x: RawFrame) => selectFromFront(x, { k: "job" })],
   ] as const)
     assert.deepEqual(plain(pick(frame)), { k: "breach", why: "over-cap" }, name);
+});
+
+// The caps are inclusive: a frame of exactly the cap passes the size check, so a > to >= change fails here. The hello
+// body is filler, so it may breach on content, but never as over-cap; the job is a real invoke padded to the cap.
+test("X1a.19b a hello and a job exactly at their caps are not over-cap", () => {
+  const hello = selectFromServer({ type: 0x41, id: 0, body: new Uint8Array(CAP.hello - 9) });
+  assert.notEqual((hello as { why?: string }).why, "over-cap");
+  const probe = okBytes(
+    encodeExternalJob({ ...INVOKE, op: { ...INVOKE_OP, input: new Uint8Array(0) } }),
+  );
+  const input = new Uint8Array(CAP.job - probe.length);
+  const at = okBytes(encodeExternalJob({ ...INVOKE, op: { ...INVOKE_OP, input } }));
+  assert.equal(at.length, CAP.job);
+  const got = plain(selectFromFront(unframe(at), { k: "job" })) as { k: string };
+  assert.equal(got.k, "job");
+  const over = selectFromFront(
+    { type: 0xc1, id: 0, body: new Uint8Array(CAP.job - 9 + 1) },
+    { k: "job" },
+  );
+  assert.deepEqual(plain(over), { k: "breach", why: "over-cap" });
 });
 
 test("X1a.20 the pinned facts also compare auth", () => {

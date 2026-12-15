@@ -173,13 +173,13 @@ Required checks on `main`, with no change to what the jobs test.
   gives "false". So does a pull request whose base is not `main`: changing a pull request's base starts no new run, so
   checks classified against another base would follow it to main. Git runs with `core.quotePath=false`, so a non-ASCII
   path is classified by its real name.
-- `ci`, `test-node24`, `restactd-asset` and `conformance` need `classify` and run unless it says "true", also when it
-  failed or an earlier job failed (`!cancelled()`). A skipped required job reports as passing, so a skip must come only
-  from a docs-only answer. `conformance` also needs `restactd-asset`; if that one fails, `conformance` fails at the
+- `ci`, `uid`, `test-node24`, `restactd-asset` and `conformance` need `classify` and run unless it says "true", also
+  when it failed or an earlier job failed (`!cancelled()`). A skipped required job reports as passing, so a skip must come
+  only from a docs-only answer. `conformance` also needs `restactd-asset`; if that one fails, `conformance` fails at the
   artifact download instead of being skipped.
 - A `lint` job runs `biome check .` on every pull request and push, docs included. `ci` still runs `pnpm lint`, which
   adds the shell lint, so Biome runs twice on a code change at a cost of seconds.
-- A push to `main` is classified against the previous head of `main`: a docs-only push skips the four heavy jobs and
+- A push to `main` is classified against the previous head of `main`: a docs-only push skips the five heavy jobs and
   runs `classify` and `lint`. `slow.yml` has its own path filter, a weekly schedule and no required check, so it is
   unchanged.
 - The required checks are the job names `ci`, `test-node24`, `conformance` and `lint`, set in the `main` ruleset after
@@ -194,3 +194,16 @@ synchronous build for Bun. Bun 1.4 has `WebAssembly.Suspending` and `WebAssembly
 Revisit when Node 22 reaches end of life: the floor moves to 24 and JSPI becomes the Node default, while the
 synchronous build stays for `asyncImports: false`. Revisit the synchronous build itself when no supported runtime
 lacks JSPI.
+
+## Amendment, 2026-12-15 (#247)
+
+Accepted by Nathan Byrd 2026-12-05 (ruling R33: the `RESTACT_UID` gate and a CI job under `sudo`; the runner image is the
+repo's current pin, `ubuntu-26.04`). A `uid` job joins the heavy jobs, from slice 6c of ADR 0024.
+
+- It runs on `ubuntu-26.04` and needs `classify`, as the other heavy jobs do. Its tests start slot processes under other
+  uids by `setpriv`, which needs uid 0 with four capabilities, so it runs them under `sudo` as root of the runner's
+  disposable VM, in copies of the workspace and of Node that root owns, with `GITHUB_ACTIONS=true` passed on the `sudo env` line.
+  The five process-executor test files run in one step bounded by `systemd-run --scope` (512 tasks, 4 GiB, no swap) and
+  `timeout`; the proof's live tests, which reach about 2 GiB resident, run in a second step of their own.
+- It is a required check from 2026-12-15 (Nathan, after its first green run on #656): the required checks are `ci`,
+  `test-node24`, `conformance`, `lint` and `uid`.

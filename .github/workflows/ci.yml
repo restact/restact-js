@@ -1,7 +1,7 @@
 name: CI
 
-# There is no paths filter on the triggers: ci, test-node24, conformance and lint are required checks on main (ADR
-# 0001), and a workflow that never starts would leave them pending on a docs-only change. The classify job decides
+# There is no paths filter on the triggers: ci, test-node24, conformance, lint and uid are required checks on main
+# (ADR 0001), and a workflow that never starts would leave them pending on a docs-only change. The classify job decides
 # instead, and the heavy jobs skip when it says docs-only; a skipped job reports as passing. lint runs on every
 # change, since Biome checks Markdown too (#326).
 on:
@@ -98,7 +98,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome check .
 
-  # The four jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
+  # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
   # restactd-asset failed: it then fails at the download, which is red.
   ci:
@@ -191,6 +191,78 @@ jobs:
         timeout-minutes: 10
       - run: pnpm -r smoke:workerd
         timeout-minutes: 5
+
+  # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need uid 0
+  # with the four capabilities, so they run under sudo. They run from root-owned copies of the workspace and of Node under
+  # /restact-ci, so that the slot uids can write neither the package, nor Node, nor any directory above them (the image's
+  # /opt and its tool cache are writable by others, and the reach test refuses them); the copy is not a defence against the runner user, who
+  # has passwordless sudo. They skip in the ci job, which sets no RESTACT_UID. The 6c.N17 test needs
+  # RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
+  uid:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
+    # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
+    runs-on: ubuntu-26.04
+    # Stops a hang once the job runs; the two test steps are bounded below by their own timeouts (about 15 and 6 minutes
+    # of tests), and the rest is setup and install.
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # The tests import src/ and gen/ only, so no build: gen/ is what ensure-gen transpiles from the pinned runner.
+      - run: node scripts/ensure-gen.ts
+        working-directory: packages/runner
+      # needUid refuses an identity uid_map unless GITHUB_ACTIONS is "true" (the helper's kill(-1) would reach every
+      # process of a real root): the runner VM is disposable, and sudo resets the environment, so it is passed on the
+      # line. The five files share one uid range (300000 to 300004), so they run one at a time. systemd-run --scope and
+      # timeout bound the tree: 512 tasks, 4G with no swap, 16 minutes by the scope and 15 by timeout (the files' own
+      # budgets sum to about 10). TMPDIR is a root-only directory, so no other user can plant files in the tests' temp
+      # paths.
+      - name: Run the uid preset's K tests as root
+        timeout-minutes: 18
+        run: |
+          # The image gives packer and runner subordinate spans from 100000 to 231071, so the range starts above them.
+          # Checks that ids 300000 to 300016 are in no subordinate span (/etc/subuid, /etc/subgid; a missing file is
+          # fine): fail here with the reason, not inside a test.
+          /usr/bin/setpriv --version || { echo "::error::/usr/bin/setpriv is absent on this image"; exit 1; }
+          cat /etc/subuid /etc/subgid 2>/dev/null || true
+          for f in /etc/subuid /etc/subgid; do
+            if [ -r "$f" ] && awk -F: '$2 + 0 <= 300016 && $2 + $3 - 1 >= 300000 { found = 1 } END { exit !found }' "$f"; then
+              echo "::error::ids 300000 to 300016 fall in a subordinate span of $f"
+              exit 1
+            fi
+          done
+          sudo install -d -m 0700 /run/restact-tmp
+          sudo install -d -m 0755 /restact-ci
+          sudo cp -a "$GITHUB_WORKSPACE" /restact-ci/work
+          sudo cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" /restact-ci/node
+          sudo chown -R root:root /restact-ci
+          sudo chmod -R go-w /restact-ci
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            timeout -k 10 900 "$N" --test --test-concurrency=1 test/process-uid-helper.test.ts \
+            test/process-uid-start.test.ts test/process-uid-end.test.ts test/process-reach-uid.test.ts \
+            test/process-uid-proof.test.ts
+      # The proof's live tests (6c.R15 to 6c.R17) grow canaries to 896 MiB and reach about 2 GiB resident, inside the 4G
+      # scope; as in the ci job they need RESTACT_PROOF_LIVE=1, and they run apart so that peak stands alone.
+      - name: Run the uid proof's live tests as root
+        timeout-minutes: 8
+        run: |
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
+            timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \
+            test/process-uid-proof.test.ts
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
   # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).

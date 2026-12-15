@@ -7,7 +7,7 @@ import { describe, it, mock } from "node:test";
 import type { VerbStore } from "../src/index.ts";
 import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
-import { until } from "./deadline.helpers.ts";
+import { flush, until } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { BASE, keepStrict, outErr, outOk } from "./helpers.ts";
 import { put, putRaw, who } from "./invoke.helpers.ts";
@@ -592,12 +592,15 @@ function holdingVerbs(route: string) {
 }
 
 describe("a child that arrives after its root settled", () => {
-  it("still names the root's token with nested: true, so the front can refuse it", async () => {
+  // The root's answer ends the request's signal, so the core refuses the child before its driver call; the runner's
+  // own refusal of a late nested token is pinned by the runner's tests.
+  it("never reaches the driver, and its compose call settles without its held read", async () => {
     const hold = holdingVerbs("c");
     const r = treeRig({ verbs: hold.wrap });
     await ok(r, "c:v");
     await put(r, "p:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
     const late: Promise<unknown>[] = [];
+    let settled = false;
     r.stub.handler = (c) => {
       if (!c.source.includes('"call"')) return outOk("leaf");
       // The parent starts a compose call it does not wait for, then fails: the root settles while the child's
@@ -609,7 +612,10 @@ describe("a child that arrives after its root settled", () => {
       late.push(
         imports.compose
           .invoke("c:v", new Uint8Array(), { remainingMs: c.opts.deadlineMs })
-          .catch(() => {}),
+          .catch(() => {})
+          .finally(() => {
+            settled = true;
+          }),
       );
       return Promise.resolve(outErr("host-error", "lost", true));
     };
@@ -618,12 +624,10 @@ describe("a child that arrives after its root settled", () => {
     assert.equal(res.status, 500, "the root settled host-error");
     assert.equal(late.length, 1, "the parent's compose call was made (the intercept fired)");
     await until(() => hold.reads > 0, "the child's verb read, held");
-    assert.equal(r.stub.calls.length, 1, "the child has not reached the driver yet");
+    await until(() => settled, "the late compose call settled while its read is still held");
     hold.release();
-    await until(() => r.stub.calls.length === 2, "the late child's driver call", 5000);
-    const [root, child] = take(r, 2);
-    assert.equal(child.token, root.token);
-    assert.equal(child.nested, true);
     await Promise.all(late);
+    await flush();
+    assert.equal(r.stub.calls.length, 1, "the late child never reached the driver");
   });
 });

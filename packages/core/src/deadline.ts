@@ -84,5 +84,11 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
       });
     },
   };
-  return { dl, done: () => clearTimeout(timer) };
+  // The request's end aborts what is still in flight for it (an import a verb started and did not wait for), so no
+  // store call or driver outlives the answer; not a TimeoutError, since the deadline did not pass.
+  const done = () => {
+    clearTimeout(timer);
+    ctl.abort(new DOMException("the request ended", "AbortError"));
+  };
+  return { dl, done };
 }

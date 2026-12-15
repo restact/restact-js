@@ -429,7 +429,7 @@ test("6c.N06 pure: a chain beside a binary that is not executable throws, naming
   ] as const) {
     assert.throws(
       () => evaluateStatic(host(), withUid({ binary, chain: ok(goodChain()), probe: undefined })),
-      (e: unknown) => e instanceof TypeError && /chain/i.test(e.message),
+      (e: unknown) => e instanceof TypeError && /has a chain of setpriv/.test(e.message),
       what,
     );
   }

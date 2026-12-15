@@ -369,7 +369,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       const runnable = b.k === "ok" && b.v === "executable";
       if (!runnable && p.chain !== undefined) {
         throw new TypeError(
-          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, so none was read",
+          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads no chain for one that is not",
         );
       }
       if (runnable && p.chain === undefined) {

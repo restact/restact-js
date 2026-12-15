@@ -54,6 +54,12 @@ const quietly = (fn: () => void): void => {
   }
 };
 
+// workerd throws on close() of a socket that was never accepted, so a refused socket is accepted, then closed.
+function discard(socket: SocketLike): void {
+  quietly(() => socket.accept());
+  quietly(() => socket.close(1000));
+}
+
 // Cut on a character boundary so the text stays valid UTF-8.
 function cutText(s: string): string {
   const bytes = new TextEncoder().encode(s);
@@ -77,7 +83,7 @@ function rejection(e: unknown): UpgradeResult {
   return out;
 }
 
-// Reads the answer and takes the socket only when every check passes, so a refused socket is never accepted for use.
+// Reads the answer and hands the socket on only when every check passes.
 function judge(res: unknown): UpgradeResult {
   try {
     if (typeof res !== "object" || res === null) return { k: "failed", why: "status" };
@@ -94,17 +100,26 @@ function judge(res: unknown): UpgradeResult {
         : { k: "failed", why: "status" };
     const socket = r.webSocket;
     if (!socket) return { k: "failed", why: "no-socket" };
-    const ext = r.headers?.get("Sec-WebSocket-Extensions");
-    const proto = r.headers?.get("Sec-WebSocket-Protocol");
-    if (ext || proto) {
-      quietly(() => socket.close(1000));
+    // Unreadable headers fail closed: the socket in hand is refused, never used.
+    let clean = false;
+    try {
+      const get = r.headers?.get;
+      if (typeof get === "function")
+        clean =
+          !get.call(r.headers, "Sec-WebSocket-Extensions") &&
+          !get.call(r.headers, "Sec-WebSocket-Protocol");
+    } catch {
+      clean = false;
+    }
+    if (!clean) {
+      discard(socket);
       return { k: "failed", why: "extension" };
     }
     try {
       socket.accept();
       socket.binaryType = "arraybuffer";
     } catch {
-      quietly(() => socket.close(1000));
+      discard(socket);
       return { k: "failed", why: "no-socket" };
     }
     return { k: "socket", socket };

@@ -1997,7 +1997,7 @@ describe("6c.N07 the proof reads setpriv's chain after its binary and runs the o
     },
   );
 
-  // R1-01: setpriv is read for its chain only when the binary reads executable; a missing file would otherwise be
+  // setpriv is read for its chain only when the binary reads executable; a missing file would otherwise be
   // reported twice (setpriv-absent and an unreadable /usr/bin/setpriv), and the probe would run what is not there.
   for (const [name, binary] of [
     ["absent", { k: "absent" }],

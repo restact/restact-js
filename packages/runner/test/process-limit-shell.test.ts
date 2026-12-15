@@ -1073,7 +1073,7 @@ test(
   },
 );
 
-// 6c.N18 (R1-03): a read shim that serves a made-up /proc/self/status, so that every one of the eight ids is shown to be
+// 6c.N18: a read shim that serves a made-up /proc/self/status, so that every one of the eight ids is shown to be
 // compared and a line that cannot be read is shown to be unreadable. The real ids cannot be varied one at a time without
 // setpriv. The shim sets the loop's variables itself (the loop is `read -r ik i1 i2 i3 i4 _`) and ends after the last line.
 function statusShim(lines: readonly string[]): string {
@@ -1084,10 +1084,15 @@ function statusShim(lines: readonly string[]): string {
     '  [ -n "$FS_REST" ] || return 1',
     '  fs_l=${FS_REST%%"' + NL + '"*}',
     '  FS_REST=${FS_REST#*"' + NL + '"}',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
     '  ik=${fs_l%% *}; fs_l=${fs_l#"$ik"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
     '  i1=${fs_l%% *}; fs_l=${fs_l#"$i1"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
     '  i2=${fs_l%% *}; fs_l=${fs_l#"$i2"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
     '  i3=${fs_l%% *}; fs_l=${fs_l#"$i3"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
     "  i4=${fs_l%% *}",
     "  return 0",
     "}",

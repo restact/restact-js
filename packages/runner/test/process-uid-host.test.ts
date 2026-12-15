@@ -350,7 +350,7 @@ test("6c.N06 pure: setpriv-absent, setpriv-writable and setpriv-options each joi
 });
 
 test("6c.N06 pure: an absent setpriv is setpriv-absent alone: no chain and no probe come with it, and none is read from it", () => {
-  // R1-01: the chain's read through a missing binary would add a host-file-unreadable for the same missing file.
+  // The chain's read through a missing binary would add a host-file-unreadable for the same missing file.
   const input = withUid({ binary: { k: "absent" } });
   assert.deepEqual(evaluateStatic(host(), input), [
     { code: "setpriv-absent", values: { path: SETPRIV, found: "absent" } },
@@ -393,7 +393,7 @@ test("6c.N06 pure: the probe's result is required exactly when the binary is exe
   );
 });
 
-// R1-06: the other direction. The proof runs the probe only on an executable binary and a passing chain, so a result
+// The other direction. The proof runs the probe only on an executable binary and a passing chain, so a result
 // beside anything else is a caller that ran setpriv as root without the check; the message names the probe.
 test("6c.N06 pure: a probe result beside a binary that is not executable, a refused chain or an unreadable chain throws", () => {
   const probe = { ok: true, version: SETPRIV_VERSION };
@@ -408,11 +408,31 @@ test("6c.N06 pure: a probe result beside a binary that is not executable, a refu
   }
 });
 
-test("6c.N06 pure: an executable binary with no chain throws, naming the chain", () => {
-  assert.throws(
-    () => evaluateStatic(host(), withUid({ chain: undefined })),
-    (e: unknown) => e instanceof TypeError && /chain/i.test(e.message),
-  );
+test("6c.N06 pure: an executable binary with no chain throws, naming the chain, with or without a probe beside it", () => {
+  // With no probe given, the probe guards stay silent, so only the chain guard can throw: deleting it turns this red.
+  for (const o of [{ chain: undefined, probe: undefined }, { chain: undefined }]) {
+    assert.throws(
+      () => evaluateStatic(host(), withUid(o)),
+      (e: unknown) => e instanceof TypeError && /chain of setpriv is required/.test(e.message),
+      JSON.stringify(Object.keys(o)),
+    );
+  }
+});
+
+test("6c.N06 pure: a chain beside a binary that is not executable throws, naming the chain", () => {
+  const unreadable = { k: "unreadable", path: SETPRIV, errno: "EACCES" };
+  for (const [what, binary] of [
+    ["absent", { k: "absent" }],
+    ["not-regular", ok("not-regular")],
+    ["not-executable", ok("not-executable")],
+    ["unreadable", unreadable],
+  ] as const) {
+    assert.throws(
+      () => evaluateStatic(host(), withUid({ binary, chain: ok(goodChain()), probe: undefined })),
+      (e: unknown) => e instanceof TypeError && /chain/i.test(e.message),
+      what,
+    );
+  }
 });
 
 test("6c.N06 pure: a bubblewrap preset has no chain, and a root-owned setpriv-less bubblewrap host is judged as before", () => {
@@ -1232,7 +1252,7 @@ test("6c.N08 pure: an lstat that fails is an unreadable reading with its errno, 
   );
   assert.equal(r.k, "unreadable");
   assert.equal((r as { errno?: string }).errno, "EACCES");
-  // R1-01: the link that failed, not the path the read started from (a refusal naming the setpriv file would be a lie).
+  // The link that failed, not the path the read started from (a refusal naming the setpriv file would be a lie).
   assert.equal((r as { path?: string }).path, "/usr");
   assert.equal(asked.includes("/"), false, "nothing above the failed link is read");
 });

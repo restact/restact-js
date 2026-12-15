@@ -52,6 +52,9 @@ export type FrontDeps = {
 const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
+// One record per driver call, in order, with the core scenario's notes between them.
+const MAX_CALLS = 150;
+const MAX_NOTE = 240;
 const SLOTS = 2;
 // One object for every probe call: the heavy-call count is per object.
 const PROBE_OBJECT = "w8-probe";
@@ -202,6 +205,13 @@ export function createFrontApp(deps: FrontDeps) {
     ]);
 
     const events: { kind: unknown; classification: unknown }[] = [];
+    // The driver's scrubbed call records (the diagnostics option, #621 and #622): fixed words and numbers, so they go out as they are.
+    const calls: Json[] = [];
+    const record = (d: unknown) => {
+      if (calls.length < MAX_CALLS && typeof d === "object" && d !== null) calls.push(d as Json);
+    };
+    // The core scenario says which deploy answered what, so a call record can be matched to it.
+    const note = (text: string) => record({ note: text.slice(0, MAX_NOTE) });
     let n = 0;
     const token = () => `w8-${++n}`;
     let advanced: { reason: string | null } | undefined;
@@ -220,6 +230,7 @@ export function createFrontApp(deps: FrontDeps) {
           if (events.length < MAX_EVENTS)
             events.push({ kind: ev?.kind, classification: ev?.classification });
         },
+        diagnostics: record,
       });
       built++;
       const frozen = d.preempts === true || d.preemptsReason === GATE_TEXT;
@@ -239,7 +250,7 @@ export function createFrontApp(deps: FrontDeps) {
       const ms = () => Math.round(performance.now() - started);
       const answer = (status: string, message: string, data: unknown) => {
         const clock = clockHeader();
-        return new Response(JSON.stringify({ id: route, status, message, ms: ms(), data }), {
+        return new Response(JSON.stringify({ id: route, status, message, ms: ms(), data, calls }), {
           status: 200,
           headers: {
             "content-type": "application/json",
@@ -301,7 +312,7 @@ export function createFrontApp(deps: FrontDeps) {
                   d as unknown as Runner,
                   token,
                 )
-              : await coreDepth8(d, deps.core);
+              : await coreDepth8(d, deps.core, note);
           verdict = { id: route, ...v, ms: Math.round(performance.now() - started) };
         } finally {
           await Promise.resolve(d.close()).catch(() => {});
@@ -335,6 +346,7 @@ export function createFrontApp(deps: FrontDeps) {
         ms: out.ms,
         reason: out.reason,
         events,
+        calls,
       }),
       {
         status: 200,

@@ -755,8 +755,9 @@ export async function endUid(
  * Ends a pool's range: the helper kills each slot in the order given and is closed, then each spawned process still
  * unreaped gets its group SIGKILL, then the range (the slots and the spare) is read for holders for at most END_WAIT_MS.
  * No kill is asked after the first refusal, whose reason, or the close's, is reported as the helper gave it; with none, a
- * holder left after the wait is proof-end naming its pid. A close that had to fall back to SIGKILL (no exit within its own bound, the
- * reply wait plus 10 ms a slot) is refused by the close itself as helper-start (step close); the proof adds no limit of its own.
+ * holder left after the wait is proof-end naming its pid. The close's own bound (the reply wait plus 10 ms a slot) is
+ * the only time limit on end of file to exit: a close that had to fall back to SIGKILL is refused by the close itself as
+ * helper-start (step close), and the proof adds no limit of its own.
  *
  * With end "abandon" (a proof that found another pool's processes in its range) no kill line is sent: a helper kill
  * reaches every process of the slot's uid and of the spare, which may be another pool's. The helper is abandoned instead

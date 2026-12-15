@@ -1,5 +1,5 @@
 // Fakes for the external front's tests (ADR 0042 slice X2b): a WebSocket as workerd hands it over, and a service
-// binding that records every fetch. Task X2c adds the scripted server to this file.
+// binding that records every fetch.
 import { flush } from "./scheduler-helpers.ts";
 
 type Listener = (ev: { data?: unknown }) => void;
@@ -7,6 +7,7 @@ type Listener = (ev: { data?: unknown }) => void;
 export class FakeSocket {
   binaryType = "blob";
   acceptCalls = 0;
+  accepted = false;
   sent: Uint8Array[] = [];
   closes: { code?: number; reason?: string }[] = [];
   sendThrows = false;
@@ -16,6 +17,7 @@ export class FakeSocket {
   accept(): void {
     if (this.acceptThrows) throw new Error("accept failed");
     this.acceptCalls++;
+    this.accepted = true;
   }
   send(data: Uint8Array): void {
     if (this.#closed) throw new Error("send after close");
@@ -23,6 +25,9 @@ export class FakeSocket {
     this.sent.push(data);
   }
   close(code?: number, reason?: string): void {
+    // workerd refuses close() on a socket that was never accepted, so a front must accept before it closes.
+    if (!this.accepted)
+      throw new Error("You must call one of accept() or addEventListener() before close()");
     this.#closed = true;
     this.closes.push({ code, reason });
   }

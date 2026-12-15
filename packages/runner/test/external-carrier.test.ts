@@ -36,7 +36,7 @@ type Mod = {
   wireSocket(s: FakeSocket, on: (e: Event) => void): Carrier;
 };
 
-// A variable specifier: the module does not exist yet, and a literal path would fail typecheck, not the test.
+// A variable specifier: a literal path would fail typecheck while the module is absent, and the load failure names the file.
 async function load(): Promise<Mod> {
   const path = "../src/external/carrier.ts";
   try {
@@ -47,6 +47,12 @@ async function load(): Promise<Mod> {
 }
 
 const first = (b: { calls: FetchCall[] }): FetchCall => b.calls[0] as FetchCall;
+
+const acceptedSocket = (): FakeSocket => {
+  const s = new FakeSocket();
+  s.accept();
+  return s;
+};
 
 async function run(
   answer: Parameters<typeof fakeBinding>[0],
@@ -99,7 +105,11 @@ test("X2b.03 a 101 without a socket, or naming an extension or subprotocol, is a
       ["failed", "extension"],
       JSON.stringify(h),
     );
-    assert.equal(socket.acceptCalls, 0, "a socket the front refuses is never accepted for use");
+    assert.equal(socket.acceptCalls, 1, "workerd only closes an accepted socket");
+    assert.deepEqual(
+      socket.closes.map((c) => c.code),
+      [1000],
+    );
   }
 });
 
@@ -129,6 +139,11 @@ test("X2b.05 a rejection carries its message, a reference id, and a message cut 
   const long = await (await run(() => Promise.reject(new Error("a".repeat(600))))).result;
   const msg = (long as { message?: string }).message ?? "";
   assert.equal(Buffer.byteLength(msg), 256);
+
+  // A 3-byte character covers bytes 255 to 257, so the cut falls inside it and must drop the whole character.
+  const euro = await (await run(() => Promise.reject(new Error("a".repeat(255) + "€ tail"))))
+    .result;
+  assert.equal((euro as { message?: string }).message, "a".repeat(255));
 });
 
 test("X2b.06 an upgrade that never answers fails at the 5 s bound and aborts the binding's signal", async () => {
@@ -178,7 +193,7 @@ test("X2b.08 a socket that arrives after the result is accepted and closed with 
 
 test("X2b.09 messages arrive in order, a text message is a breach, a close is one end, and close() silences it", async () => {
   const m = await load();
-  const socket = new FakeSocket();
+  const socket = acceptedSocket();
   const seen: Event[] = [];
   m.wireSocket(socket, (e) => seen.push(e));
   await socket.message(Uint8Array.of(1));
@@ -197,7 +212,7 @@ test("X2b.09 messages arrive in order, a text message is a breach, a close is on
   await socket.remoteClose();
   assert.equal(seen.length, n, "nothing is delivered after the end");
 
-  const s2 = new FakeSocket();
+  const s2 = acceptedSocket();
   const seen2: Event[] = [];
   const c2 = m.wireSocket(s2, (e) => seen2.push(e));
   c2.close();
@@ -207,9 +222,19 @@ test("X2b.09 messages arrive in order, a text message is a breach, a close is on
   assert.deepEqual(seen2, [], "nothing is delivered after close()");
 });
 
+test("X2b.09b an error event then a close gives exactly one end", async () => {
+  const m = await load();
+  const socket = acceptedSocket();
+  const seen: Event[] = [];
+  m.wireSocket(socket, (e) => seen.push(e));
+  await socket.deliver("error");
+  await socket.remoteClose();
+  assert.equal(seen.filter((e) => e.k === "end").length, 1);
+});
+
 test("X2b.10 send cuts at 1 MiB, and a throwing socket makes send return false", async () => {
   const m = await load();
-  const socket = new FakeSocket();
+  const socket = acceptedSocket();
   const carrier = m.wireSocket(socket, () => {});
   assert.equal(carrier.send(new Uint8Array(2_621_440)), true);
   assert.deepEqual(
@@ -217,14 +242,14 @@ test("X2b.10 send cuts at 1 MiB, and a throwing socket makes send return false",
     [1_048_576, 1_048_576, 524_288],
   );
 
-  const bad = new FakeSocket();
+  const bad = acceptedSocket();
   bad.sendThrows = true;
   assert.equal(m.wireSocket(bad, () => {}).send(Uint8Array.of(1)), false);
 });
 
 test("X2b.11 close() twice closes the socket once, with code 1000", async () => {
   const m = await load();
-  const socket = new FakeSocket();
+  const socket = acceptedSocket();
   const carrier = m.wireSocket(socket, () => {});
   carrier.close();
   carrier.close();
@@ -271,5 +296,37 @@ test("X2b.12 a hostile or broken binding gives failed and never a rejection", as
       (e) => assert.fail(name + ": upgrade rejected: " + e),
     );
     assert.equal(r.k, "failed", name);
+  }
+  assert.deepEqual(
+    badBinaryType.closes.map((c) => c.code),
+    [1000],
+    "a socket whose binaryType cannot be set is closed",
+  );
+});
+
+test("X2b.13 a 101 whose headers cannot be read fails closed and closes the socket it holds", async () => {
+  const hostile: [string, unknown][] = [
+    [
+      "headers.get throws",
+      {
+        get() {
+          throw new Error("get");
+        },
+      },
+    ],
+    ["no headers", undefined],
+    ["get is not callable", { get: 1 }],
+  ];
+  for (const [name, headers] of hostile) {
+    const socket = new FakeSocket();
+    const { result } = await run(() => ({ status: 101, webSocket: socket, headers }));
+    const r = await result;
+    assert.equal(r.k, "failed", name);
+    assert.equal(socket.acceptCalls, 1, name);
+    assert.deepEqual(
+      socket.closes.map((c) => c.code),
+      [1000],
+      name,
+    );
   }
 });

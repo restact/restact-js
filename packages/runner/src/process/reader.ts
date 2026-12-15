@@ -9,7 +9,7 @@ export type RawFrame = { readonly type: number; readonly id: number; readonly bo
 export type ReadResult =
   | { k: "frame"; frame: RawFrame }
   | { k: "more" }
-  | { k: "over-cap"; declared: number }
+  | { k: "over-cap"; declared: number; type?: number }
   | { k: "breach"; why: "bad-frame" };
 export type FrameReader = {
   // Copies the chunk's bytes into memory the reader owns and keeps no reference to the chunk or its ArrayBuffer, so
@@ -40,10 +40,13 @@ const MIN_TAIL = 16;
 // Holds no bytes, so sharing it is safe; a frame body is never this object.
 const EMPTY = new Uint8Array(0);
 
-export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameReader {
+export function createFrameReader(
+  l: { maxFrameBytes?: number; capOf?: (type: number) => number } = {},
+): FrameReader {
   const checked = checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
   const maxFrame = checked.maxFrameBytes ?? MAX_FRAME_BYTES;
   const maxLength = maxFrame - LENGTH_BYTES;
+  const capOf = l.capOf;
   let hdr = new Uint8Array(HEADER);
   let hn = 0; // header bytes collected
   let bodyLen = 0; // the declared body length, once the header is in
@@ -104,6 +107,14 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
           }
         }
         if (hn < HEADER) continue;
+        if (capOf !== undefined) {
+          // The type byte is in, so a per-tag cap refuses here, before any body buffer exists.
+          const type = hdr[4] as number;
+          if (u32(0) + LENGTH_BYTES > capOf(type)) {
+            stop({ k: "over-cap", declared: u32(0), type });
+            return n;
+          }
+        }
         bodyLen = u32(0) - MIN_LENGTH;
         if (bodyLen === 0) {
           complete(new Uint8Array(0)); // its own buffer: a consumer may transfer it
@@ -159,7 +170,9 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
   const push = (chunk: Uint8Array): void => {
     const n = chunk.length; // a detached view has length 0
     if (final !== undefined || n === 0) return;
-    if (pending !== undefined) {
+    // With capOf set, bytes behind a returned frame stay unparsed until the next next(), so the caller can change what
+    // the next header is checked against (the phase) after it has taken a frame.
+    if (pending !== undefined || tailEnd > tailStart) {
       append(chunk);
       return;
     }
@@ -167,21 +180,24 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
     if (final === undefined && p < n) append(chunk.subarray(p));
   };
 
+  const pumpTail = (): void => {
+    const at = feed(tail, tailStart, tailEnd);
+    // A fault inside feed already released the reader; assigning offsets after it would make the counts negative.
+    if (final === undefined) {
+      tailStart = at;
+      if (tailStart === tailEnd) {
+        tail = EMPTY;
+        tailStart = tailEnd = 0;
+      }
+    }
+  };
+
   const next = (): ReadResult => {
+    if (pending === undefined && tailEnd > tailStart && final === undefined) pumpTail();
     const frame = pending;
     if (frame === undefined) return final ?? { k: "more" };
     pending = undefined;
-    if (tailEnd > tailStart) {
-      const at = feed(tail, tailStart, tailEnd);
-      // A fault inside feed already released the reader; assigning offsets after it would make the counts negative.
-      if (final === undefined) {
-        tailStart = at;
-        if (tailStart === tailEnd) {
-          tail = EMPTY;
-          tailStart = tailEnd = 0;
-        }
-      }
-    }
+    if (capOf === undefined && tailEnd > tailStart) pumpTail();
     return { k: "frame", frame };
   };
 

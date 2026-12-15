@@ -1165,7 +1165,7 @@ test("6c.N08 B0 readSetprivChain() on this host equals this test's own lstat of 
   );
   const verdict = judgeSetprivChain(want);
   assert.equal(
-    verdict?.values?.["path"],
+    (verdict?.values as Record<string, unknown> | undefined)?.["path"],
     first?.path,
     "the judge and this test agree: " + JSON.stringify(verdict),
   );

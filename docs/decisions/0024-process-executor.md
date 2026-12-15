@@ -27,10 +27,11 @@ limit shell's check of a slot's ids and the startup check of setpriv's path, iss
 points were ruled by Nathan, 2026-12-15, issue #247: `launcher` is the only opt-out of the uid preset's refusals
 (section 7); and the startup proof's helper close has one bound (work #674, section 8). A third was ruled the same day
 on issue #671: a host that is not uid 0 is allowed if it holds the four capabilities, and the ambient form is the
-supported one (section 7). One point is decided in the work and open to Nathan's ruling: the file-capability form is
-refused at startup (section 7). What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635
-(section 4). The other details of the uid preset stay proposed
-(Proposals). The slice's measured runs of 2026-12-06 and its CI job are under Evidence.
+supported one (section 7). One point is decided in the work and open to Nathan's ruling: a host that is not uid 0 must
+hold the four capabilities in its ambient set as well, and with it the file-capability form is refused at startup
+(section 7). What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
+other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
+under Evidence.
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -466,9 +467,9 @@ setpriv --reuid=<uid> --regid=<gid> --clear-groups --bounding-set=-all,+setuid,+
   --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap node server.js
 ```
 
-The `--bounding-set` option is by reading until CI's non-root leg runs, which uses it; in the measured container
-the container's `--cap-drop=all` and the four had already cut it. `CAP_SETUID` lets code in the host become uid 0, and
-an exec as uid 0 gains the whole bounding set (by reading), so the set is cut to the four.
+The `--bounding-set` option is by reading until CI's non-root leg runs, which uses it; in the measured container,
+`--cap-drop=all` with the four added back had already cut the bounding set to the four. `CAP_SETUID` lets code in the
+host become uid 0, and an exec as uid 0 gains the whole bounding set (by reading), so the set is cut to the four.
 
 A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and
 `CapabilityBoundingSet=` of the same four is the same start by reading, not measured. Ambient capabilities pass to every

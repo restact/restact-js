@@ -170,7 +170,7 @@ cd / 2>&- || {
 { true 3>/dev/null && { [ "$mode" = skip ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 
 # The slot's ids: the preset's setpriv gives the slot id as uid and gid, and a name lookup can map the number to another
-# account, so the shell compares all eight ids (real, effective, saved, file-system) before anything else runs. A line
+# account, so the shell compares all eight ids (real, effective, saved, file-system) before the reach test and the child. A line
 # that cannot be read refuses too.
 if [ "$slot" != - ]; then
   ids_u=

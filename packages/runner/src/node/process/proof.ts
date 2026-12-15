@@ -809,15 +809,12 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   if (uidPreset !== undefined) {
     const { range } = uidPreset;
     const binary = io.readSetprivBinary();
-    const chain = io.readSetprivChain();
+    // Chain and probe are a read and a run of the file; a binary that is not there to run has neither.
+    const chain =
+      binary.k === "ok" && binary.v === "executable" ? io.readSetprivChain() : undefined;
     let probe: NonNullable<StaticInput["preset"]>["probe"];
     // The probe is the first run of setpriv as root, so it waits for a chain that only root can write.
-    if (
-      binary.k === "ok" &&
-      binary.v === "executable" &&
-      chain.k === "ok" &&
-      judgeSetprivChain(chain.v) === undefined
-    ) {
+    if (chain !== undefined && chain.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
       probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots));
       if ("ok" in probe) version = probe.version;
     }
@@ -825,7 +822,7 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       k: "uid",
       statics: io.readUidStatics(range),
       binary,
-      chain,
+      ...(chain === undefined ? {} : { chain }),
       ...(probe === undefined ? {} : { probe }),
     };
   }

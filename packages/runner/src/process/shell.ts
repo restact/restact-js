@@ -6,6 +6,10 @@ import type { Refusal } from "./refusals.ts";
 export const SHELL_NAME = "restact-limit";
 export const SHELL_CONTRACT = 1;
 
+// The kernel's invalid id is 2^32 - 1, so the last id a slot or the helper may hold is one below it. Here, not in uid.ts,
+// because the child loads this file and must not load that one.
+export const MAX_SLOT_ID = 4294967294;
+
 const PREFIX = SHELL_NAME + "/" + String(SHELL_CONTRACT) + " ";
 
 // The value keys of each id's line, in the order the shell writes them (path last). The ids are the reach spec's, in
@@ -98,7 +102,7 @@ function positive(n: number, what: string): string {
 
 // The shell takes 1 to 4294967294: 0 is root and 4294967295 is no id.
 function slotId(n: number): string {
-  if (n > 4294967294) {
+  if (n > MAX_SLOT_ID) {
     throw new Error("restact: internal error: the limit shell's slot id is not a valid uid");
   }
   return positive(n, "slot id");

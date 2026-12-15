@@ -93,7 +93,8 @@ export type StaticInput = Readonly<{
         statics: UidStatics;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
         // /usr/bin/setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
-        chain: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
+        // Present exactly when binary reads executable; a binary that is not there to run has no chain read.
+        chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
     | undefined;
@@ -332,7 +333,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     if (bad) out.push(bad);
     if (i.preset.k === "uid") {
       out.push(...uidFileRefusals(i.preset.statics));
-      push(out, unusable(i.preset.chain));
+      if (i.preset.chain !== undefined) push(out, unusable(i.preset.chain));
     }
     // pid 1 as the host's own status reports it: the sandbox's init and the outer would not be told apart from the host.
     if (
@@ -359,19 +360,26 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     const b = p.binary;
     // A chain that refuses is judged before the option probe: the probe is the first run of setpriv as root.
     const chainRefusal =
-      p.k === "uid" && p.chain.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
+      p.k === "uid" && p.chain?.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
     if (p.k === "uid") {
-      // An executable binary with no probe result would skip the option check, and the pool would start unchecked; a
-      // chain that refused or could not be read has no probe to wait for.
-      if (
-        b.k === "ok" &&
-        b.v === "executable" &&
-        p.chain.k === "ok" &&
-        chainRefusal === undefined &&
-        p.probe === undefined
-      ) {
+      // The proof reads the chain and runs the probe only for an executable binary, and runs the probe only on a chain
+      // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
+      // setpriv was run as root without the check.
+      const runnable = b.k === "ok" && b.v === "executable";
+      if (runnable && p.chain === undefined) {
         throw new TypeError(
-          "restact: the uid preset's setpriv reads executable, so the option probe's result is required",
+          "restact: the uid preset's setpriv reads executable, so the chain of setpriv is required",
+        );
+      }
+      const probeDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      if (probeDue && p.probe === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's setpriv reads executable and its chain passes, so the option probe's result is required",
+        );
+      }
+      if (!probeDue && p.probe !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has an option probe's result, but its setpriv is not executable or its chain was refused or unreadable",
         );
       }
       // The range check covers statics.range; a range that is not maxProcesses leaves slot ids unchecked.

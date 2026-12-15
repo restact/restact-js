@@ -3,8 +3,8 @@
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
 // skips unless RESTACT_UID=1, and with it set calls needUid() first, which FAILS where a kill(-1) is not contained. The
-// ungated run never sets RESTACT_UID. The K tests run by the orchestrator only, by the lines of the design note's
-// section 5 (pattern '^6c\.C0[46] ' for C04 and C06, '^6c\.C0[57] ' for C05 and C07).
+// ungated run never sets RESTACT_UID. The K tests run by the orchestrator, by the lines of the design note's
+// section 5 (pattern '^6c\.C0[46] ' for C04 and C06, '^6c\.C0[57] ' for C05 and C07), and in CI's uid job (sudo, ubuntu-26.04).
 //
 // Ungated (6c.C01 to 6c.C03, pure): no process starts. These tests replace node:child_process's spawn for their own
 // duration (mock.method on the module's default export, then syncBuiltinESMExports so spawn.ts's import sees it) and read

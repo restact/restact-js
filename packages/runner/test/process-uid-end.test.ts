@@ -4,8 +4,8 @@
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
 // skips unless RESTACT_UID=1, and with it set calls needUid() first (inside inRange), which FAILS where a kill(-1) is not
-// contained. The ungated run never sets RESTACT_UID. The K tests run by the orchestrator only, by the lines of the design
-// note's section 5 (pattern '^6c\.E0[3-7] ').
+// contained. The ungated run never sets RESTACT_UID. The K tests run by the orchestrator, by the lines of the design
+// note's section 5 (pattern '^6c\.E0[3-7] '), and in CI's uid job (sudo, ubuntu-26.04).
 //
 // The signatures under test (illustrative in the note; settled here, an implementer follows them or changes the test with
 // a reason):

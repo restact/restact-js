@@ -6,8 +6,8 @@
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
 // skips unless RESTACT_UID=1, and with it set calls needUid() first, which FAILS where a kill(-1) is not contained. The
 // ungated run never sets RESTACT_UID. 6c.R15 to 6c.R17 also need RESTACT_PROOF_LIVE=1 (growers at 896 MiB). The K tests run
-// by the orchestrator only, by the lines of the design note's section 5 (patterns '^6c\.R0[4-8] ', '^6c\.R1[56] ',
-// '^6c\.R17 '). Nobody else sets either variable.
+// by the orchestrator, by the lines of the design note's section 5 (patterns '^6c\.R0[4-8] ', '^6c\.R1[56] ',
+// '^6c\.R17 '), and in CI's uid job (sudo, ubuntu-26.04). Nobody else sets either variable.
 //
 // 6c.R03 is class B1 and ungated: it calls prove with { launcher: "uid", uidBase: 65000 } as this machine's own user. The
 // static checks reject (uid-capabilities) before the helper starts, so no helper and no canary spawns; the only process

@@ -853,9 +853,16 @@ test(
       });
       assert.ok(has(o, "host-signal", String(r.host.pid)), "host-signal names the host: " + o.why);
       assert.equal(has(o, "host-environ"), false, "the host's environ is unreadable: " + o.why);
-      // Named, not only in the set: real root with the identity uid map (CI's job) opens core_pattern to append, and a
-      // set that lost the refusal on both sides would still agree with itself.
-      if (opensCorePattern(0, 0)) {
+      // Named, not only in the set: the expected set comes from opensCorePattern, so a refusal that both sides lost would
+      // still agree. Gated on the host's own facts, read here: the identity uid map, /proc/sys not a read-only mount, and
+      // core_pattern owned by uid 0 with its owner write bit (real root, as in CI's job, then opens it to append).
+      const cp = statSync(CORE_PATTERN);
+      if (
+        isIdentityMap(readFileSync("/proc/self/uid_map", "utf8")) &&
+        !onReadOnly(CORE_PATTERN) &&
+        cp.uid === 0 &&
+        (cp.mode & 0o200) !== 0
+      ) {
         assert.ok(has(o, "core-pattern"), "core-pattern is refused for uid 0: " + o.why);
       }
       assert.equal(has(o, "cap-prm"), false, "no permitted capability: " + o.why);

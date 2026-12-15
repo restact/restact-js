@@ -9,7 +9,7 @@
 //  - 6c.P03's startHelper cases pass a fake HelperIo, so no process starts. The real spawn wrapper is run once, with the
 //    path /nonexistent/restact-6c3, which does not exist; helperChild is run over a fake process and a counting kill.
 //  - The K2 cases (6c.P04 to P09) skip unless RESTACT_UID=1; with it set they FAIL, not skip, where needUid() in
-//    process-uid-helpers.ts finds a place where kill(-1) is not contained. They run by the orchestrator only, by the
+//    process-uid-helpers.ts finds a place where kill(-1) is not contained. They run by the orchestrator, by the
 //    lines of the design note's section 5.
 //
 // Ungated: P01 and P02 (pure), P03 (B2, fakes only). Gated: P04 to P09 (K2): at most 1 helper (one Node, about 50 MiB)
@@ -59,7 +59,7 @@
 //    "uid-state" with the failing check, because setpriv ignores a failure of its ambient-capability step (note
 //    section 9). An unreadable status is "helper-start". Either way the helper gets no kill line and is ended by SIGKILL.
 //
-// The K2 cases run by the orchestrator only, by the lines of the design note's section 5.
+// The K2 cases run by the orchestrator, by the lines of the design note's section 5, and in CI's uid job (sudo, ubuntu-26.04).
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";

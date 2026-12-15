@@ -152,8 +152,8 @@ export async function probeSetpriv(
   argv: readonly string[],
   io: ProbeIo = realProbeIo,
 ): Promise<{ ok: true; version: string } | Refusal> {
-  // The probe runs as root. Setpriv runs the command after its options, so an argv that ends in anything but
-  // --version, or holds a word that is not an option, would run that command with the ids the options set.
+  // The probe runs with the host's four capabilities. Setpriv runs the command after its options, so an argv that ends in
+  // anything but --version, or holds a word that is not an option, would run that command with the ids the options set.
   const last = argv.length - 1;
   if (
     argv[0] !== SETPRIV ||

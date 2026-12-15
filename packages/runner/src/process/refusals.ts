@@ -132,7 +132,7 @@ type ValuesByCode = {
   "bwrap-absent": { path: Scalar; found: Scalar };
   "bwrap-options": { status: Scalar; version: Scalar };
   "bwrap-layout": { path: Scalar; found: Scalar };
-  "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar };
+  "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar; capAmb: Scalar };
   "setpriv-absent": { path: Scalar; found: Scalar };
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
@@ -458,14 +458,16 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "uid-capabilities": {
     cause: (v) =>
-      "the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set; the host's uid is " +
+      "the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host's uid is " +
       val(v, "uid") +
       ", it lacks " +
       val(v, "missing") +
-      ", and its CapEff reads " +
-      val(v, "capEff"),
+      ", its CapEff reads " +
+      val(v, "capEff") +
+      " and its CapAmb reads " +
+      val(v, "capAmb"),
     fix: () =>
-      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root or as another user that holds them as ambient capabilities, or use the bubblewrap preset",
+      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-absent": {
@@ -489,7 +491,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       (scalar(v, "kind") === "link"
         ? "to be no link, owned by root, with no group or other write bit"
         : "owned by root with no group or other write bit") +
-      ": the host runs /usr/bin/setpriv as root for every slot start and for the helper",
+      ": the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper",
     fix: () =>
       "make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
     optOut: "launcher",

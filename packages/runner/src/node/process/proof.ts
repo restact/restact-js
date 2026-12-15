@@ -813,7 +813,8 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     const chain =
       binary.k === "ok" && binary.v === "executable" ? io.readSetprivChain() : undefined;
     let probe: NonNullable<StaticInput["preset"]>["probe"];
-    // The probe is the first run of setpriv as root, so it waits for a chain that only root can write.
+    // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain that only root
+    // can write.
     if (chain !== undefined && chain.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
       probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots));
       if ("ok" in probe) version = probe.version;

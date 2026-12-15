@@ -123,14 +123,23 @@ const CAP_NAMES: readonly (readonly [string, bigint])[] = [
   ["CAP_SETPCAP", 0x100n],
 ];
 
-// The host holds the four capabilities in its effective set, whatever its uid: setpriv changes the ids and drops the
-// sets with them.
+// The host holds the four capabilities in its effective set. A host that is not uid 0 passes only its ambient set to
+// setpriv (a program with no file capabilities, capabilities(7)), so it must hold them there too; a uid 0 host keeps
+// its permitted set across the exec.
 export function judgeUidHost(status: Status): Refusal | undefined {
-  const missing = CAP_NAMES.filter(([, bit]) => (status.capEff & bit) === 0n).map(([n]) => n);
+  const ambient = status.uid[1] !== 0;
+  const missing = CAP_NAMES.filter(
+    ([, bit]) => (status.capEff & bit) === 0n || (ambient && (status.capAmb & bit) === 0n),
+  ).map(([n]) => n);
   if (missing.length === 0) return undefined;
   return {
     code: "uid-capabilities",
-    values: { uid: status.uid[1], missing: missing.join(","), capEff: hex16(status.capEff) },
+    values: {
+      uid: status.uid[1],
+      missing: missing.join(","),
+      capEff: hex16(status.capEff),
+      capAmb: hex16(status.capAmb),
+    },
   };
 }
 
@@ -148,8 +157,9 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
   spans.some((s) => id >= s.first && id < s.first + s.count);
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
-// maps, be none of the host's own ids (a slot sharing one would be signalled as the host), and be named by no account
-// file and no subordinate span. The loop runs slots + 1 times; 1024 bounds it.
+// maps, be none of the host's own ids (a slot holding the host's uid could signal it, and the helper's kill(-1) for that
+// slot would reach it; one holding its gid gets its group's files), and be named by no account file and no subordinate
+// span. The loop runs slots + 1 times; 1024 bounds it.
 export const MAX_RANGE_SLOTS = 1024;
 
 export function judgeRange(
@@ -268,10 +278,10 @@ const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
 
-// The host runs setpriv as root for every start, so a slot that could replace it or a directory above it would run its
-// own code as root: each link must be no symbolic link (a link's target is not judged), owned by uid 0 alone (an
-// overflow owner is not root), and have no group or other write bit. The chain is read as judgeSlotWritable's is; the
-// first fault ends the walk, and a chain that is not whole up to / throws.
+// The host runs setpriv with its four capabilities for every start, so a slot that could replace it or a directory above
+// it would run its own code as any uid: each link must be no symbolic link (a link's target is not judged), owned by
+// uid 0 alone (an overflow owner is not root), and have no group or other write bit. The chain is read as
+// judgeSlotWritable's is; the first fault ends the walk, and a chain that is not whole up to / throws.
 export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefined {
   return judgeChain(chain, "the chain of setpriv", "link", (l) => {
     const type = l.mode & S_IFMT;

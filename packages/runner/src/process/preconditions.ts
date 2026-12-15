@@ -359,13 +359,14 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     const p = i.preset;
     const uid = p.k === "uid";
     const b = p.binary;
-    // A chain that refuses is judged before the option probe: the probe is the first run of setpriv as root.
+    // A chain that refuses is judged before the option probe: the probe is the first run of setpriv with the host's
+    // four capabilities.
     const chainRefusal =
       p.k === "uid" && p.chain?.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
     if (p.k === "uid") {
       // The proof reads the chain and runs the probe only for an executable binary, and runs the probe only on a chain
       // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
-      // setpriv was run as root without the check.
+      // setpriv was run with the host's four capabilities without the check.
       const runnable = b.k === "ok" && b.v === "executable";
       if (!runnable && p.chain !== undefined) {
         throw new TypeError(

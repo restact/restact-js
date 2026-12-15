@@ -66,7 +66,12 @@
 //        3_600_001 (cannot fit: the reply is "spent" with leftMs), lease { needMs: 1000, wantMs: 1000 }, stub.abort() (its
 //        rejection is expected and ignored), the first lease again, give({ v: 1, day, ms: 1000 }); every lease has figureMs
 //        3_600_000 and v 1. give runs even when abort rejects. data = { leftBefore, leftAfter, survived } with survived
-//        true when leftAfter === leftBefore - 1000.
+//        true when leftAfter === leftBefore - 1000. A stub is broken once its abort() ran, so the second read and the give
+//        use a new stub from ns.get(id) with the same id (idFromName is called once).
+//        A failed measure answers status "failed", data null and message "the measure did not run at <step>" when the thrown
+//        error carries a step from the closed list read-before, grant, read-after, give-back (m5 sets them: the first
+//        lease, the grant, the second read, the give), and "the measure did not run" otherwise. No thrown text and no step
+//        outside the list reaches the response. A give that fails after a measured result is a failure at give-back.
 //   m6a: driver on slots { anonymous: 1 }; starts one invoke of a fixed hung verb, does not await it, waits until the
 //        executor admits that call (or 1500 ms pass), answers data = { started, admitted }, and does not close the driver.
 //        m6b: a new driver on the same key and slots; one invoke with deadlineMs of at most 10000, then
@@ -1007,6 +1012,135 @@ for (const [label, o, survived] of [
     assert.deepEqual(e.touched, [], "m5 read " + e.touched.join(","));
   });
 }
+
+// A budget whose stubs break for good once abort() ran on them, as a Durable Object stub does on Cloudflare. Every stub
+// from get() shares one object state, so a new stub sees what the grant left.
+function breakableBudget(
+  o: { failLease?: number; failGive?: boolean; deny?: boolean; leak?: string } = {},
+) {
+  const day = "2026-12-13";
+  let granted = 0;
+  let leases = 0;
+  let gets = 0;
+  let aborts = 0;
+  const calls: string[] = [];
+  const stubFor = () => {
+    let broken = false;
+    const live = () => {
+      if (broken) throw new Error("this stub was reset by abort()" + (o.leak ?? ""));
+    };
+    return {
+      async lease(req: Json) {
+        live();
+        calls.push("lease");
+        leases++;
+        if (leases === o.failLease) throw new Error("lease failed " + (o.leak ?? ""));
+        const left = (req.figureMs as number) - granted;
+        if (left < (req.needMs as number))
+          return { status: "spent", leftMs: Math.max(0, left), day, endsAt: 0 };
+        if (o.deny) return { status: "denied", day };
+        granted += req.wantMs as number;
+        return { status: "granted", grantedMs: req.wantMs, day, endsAt: 0 };
+      },
+      async give(req: Json) {
+        live();
+        calls.push("give");
+        if (o.failGive) throw new Error("give failed " + (o.leak ?? ""));
+        granted = Math.max(0, granted - (req.ms as number));
+        return {};
+      },
+      async abort() {
+        calls.push("abort");
+        aborts++;
+        broken = true;
+        throw new Error("the Durable Object was reset");
+      },
+    };
+  };
+  const ns = {
+    idFromName: (n: string) => ({ n }),
+    get: () => {
+      gets++;
+      return stubFor();
+    },
+  };
+  return { ns, calls, granted: () => granted, gets: () => gets, aborts: () => aborts };
+}
+
+async function sendM5(b: { ns: unknown }) {
+  const r = await frontRig();
+  const e = guardedEnv({ BUDGET: b.ns, EXECUTOR: plainNs() });
+  return r.send("/w8/measure/m5", e.env);
+}
+
+test("m5: a stub that rejects every call after abort() is replaced by a new stub for the read and the give-back", async () => {
+  const b = breakableBudget();
+  const res = await sendM5(b);
+  assert.equal(res.status, 200, res.text);
+  const body = res.json();
+  assert.equal(body.status, "recorded", res.text);
+  assert.equal(b.aborts(), 1, "abort() must be called, or this test proves nothing");
+  const data = j(body.data);
+  assert.equal(data.survived, true);
+  assert.equal(data.leftBefore, 3_600_000);
+  assert.equal(data.leftAfter, 3_599_000);
+  assert.ok(b.gets() >= 2, "the read after the abort reused the broken stub");
+  assert.equal(b.granted(), 0, "the give-back did not reach the object");
+});
+
+for (const [label, o, step] of [
+  ["the first read", { failLease: 1 }, "read-before"],
+  ["the grant", { deny: true }, "grant"],
+  ["the read after the abort", { failLease: 3 }, "read-after"],
+  ["the give-back after a measured result", { failGive: true }, "give-back"],
+] as const) {
+  test(
+    "m5: a failure at " + label + " answers the step " + step + " and nothing it threw",
+    async () => {
+      const secret = " secret-" + ACCOUNT;
+      const b = breakableBudget({ ...o, leak: secret });
+      const res = await sendM5(b);
+      assert.equal(res.status, 200, res.text);
+      const body = res.json();
+      assert.equal(body.status, "failed", res.text);
+      assert.equal(body.message, "the measure did not run at " + step);
+      assert.equal(body.data, null);
+      assert.equal(res.text.includes(ACCOUNT), false, "a thrown text reached the response");
+      assert.equal(res.text.includes("reset"), false, "a thrown text reached the response");
+    },
+  );
+}
+
+test("m5: a step an error carries outside the closed list never reaches the response", async () => {
+  const hostile = "evil-" + ACCOUNT;
+  const ns = {
+    idFromName: (n: string) => ({ n }),
+    get: () => ({
+      async lease() {
+        throw Object.assign(new Error(hostile), { step: hostile });
+      },
+      async give() {},
+      async abort() {},
+    }),
+  };
+  const res = await sendM5({ ns });
+  const body = res.json();
+  assert.equal(body.status, "failed", res.text);
+  assert.match(
+    String(body.message),
+    /^the measure did not run( at (read-before|grant|read-after|give-back))?$/,
+  );
+  assert.equal(res.text.includes("evil"), false);
+  assert.equal(res.text.includes(ACCOUNT), false);
+});
+
+test("a measure that throws without a step answers the fixed line", async () => {
+  const r = await frontRig({ component: null });
+  const res = await r.send("/w8/measure/m2", guardedEnv({ EXECUTOR: plainNs() }).env);
+  const body = res.json();
+  assert.equal(body.status, "failed", res.text);
+  assert.equal(body.message, "the measure did not run");
+});
 
 // M6
 test("m6a leaves a hung root on a one-slot key and answers without closing; m6b asks the same key", async () => {

@@ -123,40 +123,70 @@ async function m2(ctx: MeasureCtx) {
   }
 }
 
+// The steps a measure can fail at, as the front may name them. A closed list: an error's own step is only used when it is here.
+export const MEASURE_STEPS = ["read-before", "grant", "read-after", "give-back"] as const;
+export type MeasureStep = (typeof MEASURE_STEPS)[number];
+
+export class MeasureError extends Error {
+  readonly step: MeasureStep;
+  constructor(step: MeasureStep) {
+    super("the measure did not run at " + step);
+    this.step = step;
+  }
+}
+
 async function m5(ctx: MeasureCtx) {
   const ns = ctx.budget as { idFromName: Fn; get: Fn };
-  const stub = ns.get(ns.idFromName(BUDGET_NAME)) as {
-    lease: Fn;
-    give: Fn;
-    abort: Fn;
-  };
+  type Stub = { lease: Fn; give: Fn; abort: Fn };
+  const id = ns.idFromName(BUDGET_NAME);
+  const stub = ns.get(id) as Stub;
   // Needs one ms more than the figure, so it never fits and only reads what is left.
   const read = { v: 1, needMs: FIGURE_MS + 1, wantMs: FIGURE_MS + 1, figureMs: FIGURE_MS };
-  const left = (r: unknown) => {
+  const left = (r: unknown, step: MeasureStep) => {
     const a = r as { status?: unknown; leftMs?: unknown; day?: unknown };
     if (a.status !== "spent" || typeof a.leftMs !== "number" || typeof a.day !== "string")
-      throw new Error("the budget did not answer a read");
+      throw new MeasureError(step);
     return { leftMs: a.leftMs, day: a.day };
   };
-  const before = left(await stub.lease(read));
+  const at = async <T>(step: MeasureStep, f: () => Promise<T> | T): Promise<T> => {
+    try {
+      return await f();
+    } catch {
+      throw new MeasureError(step);
+    }
+  };
+  const before = left(await at("read-before", () => stub.lease(read)), "read-before");
   let granted = false;
+  let result: { leftBefore: number; leftAfter: number; survived: boolean } | undefined;
+  let failure: MeasureError | undefined;
   try {
-    const g = (await stub.lease({ v: 1, needMs: 1000, wantMs: 1000, figureMs: FIGURE_MS })) as {
-      status?: unknown;
-    };
-    if (g.status !== "granted") throw new Error("the budget did not grant");
+    const g = (await at("grant", () =>
+      stub.lease({ v: 1, needMs: 1000, wantMs: 1000, figureMs: FIGURE_MS }),
+    )) as { status?: unknown };
+    if (g.status !== "granted") throw new MeasureError("grant");
     granted = true;
     // A real abort rejects the call that triggered it; what matters is what the object holds afterwards.
     await Promise.resolve(stub.abort()).catch(() => {});
-    const after = left(await stub.lease(read));
-    return {
+    // The aborted object's stub rejects every later call, so the read and the give-back use a new one.
+    const fresh = ns.get(id) as Stub;
+    const after = left(await at("read-after", () => fresh.lease(read)), "read-after");
+    result = {
       leftBefore: before.leftMs,
       leftAfter: after.leftMs,
       survived: after.leftMs === before.leftMs - 1000,
     };
-  } finally {
-    if (granted) await stub.give({ v: 1, day: before.day, ms: 1000 });
+  } catch (e) {
+    failure = e instanceof MeasureError ? e : new MeasureError("read-after");
   }
+  if (granted) {
+    try {
+      await ((ns.get(id) as Stub).give({ v: 1, day: before.day, ms: 1000 }) as Promise<unknown>);
+    } catch {
+      failure = new MeasureError("give-back");
+    }
+  }
+  if (failure !== undefined) throw failure;
+  return result;
 }
 
 // A hung root holds the key's only slot; the request ends without closing the driver, so nothing here disposes the session.

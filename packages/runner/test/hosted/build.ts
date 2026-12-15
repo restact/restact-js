@@ -13,6 +13,7 @@ import {
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 
 type Json = Record<string, unknown>;
 export type Config = Json;
@@ -90,6 +91,40 @@ function mainFor(name: (typeof NAMES)[number]): string {
   );
 }
 
+// The number of regular files under package/dist/ in a packed tarball. A tarball without them installs, then fails at the
+// first import, so the build refuses it. Reads ustar headers and the path of a pax extended header; no dependency.
+export function distFiles(tgz: Uint8Array): number {
+  const tar = gunzipSync(tgz);
+  const text = (from: number, len: number) => {
+    const end = tar.indexOf(0, from);
+    return Buffer.from(tar.subarray(from, end < 0 || end > from + len ? from + len : end)).toString(
+      "utf8",
+    );
+  };
+  let count = 0;
+  let paxPath: string | undefined;
+  for (let at = 0; at + 512 <= tar.length; ) {
+    if (tar[at] === 0) break;
+    const size = parseInt(text(at + 124, 12).trim() || "0", 8);
+    const type = String.fromCharCode(tar[at + 156] as number);
+    const prefix = text(at + 345, 155);
+    const own = text(at, 100);
+    const name = paxPath ?? (prefix === "" ? own : prefix + "/" + own);
+    const body = at + 512;
+    if (type === "x") {
+      const m = /\d+ path=([^\n]*)\n/.exec(
+        Buffer.from(tar.subarray(body, body + size)).toString("utf8"),
+      );
+      paxPath = m?.[1];
+    } else {
+      paxPath = undefined;
+      if ((type === "0" || type === "\0") && name.startsWith("package/dist/")) count++;
+    }
+    at = body + Math.ceil(size / 512) * 512;
+  }
+  return count;
+}
+
 export async function buildScratch(o: {
   out: string;
   runDate: string;
@@ -102,6 +137,9 @@ export async function buildScratch(o: {
   mkdirSync(tarDir, { recursive: true });
   const runner = await o.steps.pack(join(o.repoRoot, "packages", "runner"), tarDir);
   const core = await o.steps.pack(join(o.repoRoot, "packages", "core"), tarDir);
+  const files = { runner: distFiles(readFileSync(runner)), core: distFiles(readFileSync(core)) };
+  for (const [n, c] of Object.entries(files))
+    if (c === 0) throw new Error("the packed " + n + " tarball holds no file under package/dist/");
   const dep = (p: string) => "file:" + relative(out, p);
   writeFileSync(
     join(out, "package.json"),
@@ -139,8 +177,8 @@ export async function buildScratch(o: {
     until,
     npmFlags: [...NPM_FLAGS],
     tarballs: {
-      runner: { sha256: sha256(readFileSync(runner)) },
-      core: { sha256: sha256(readFileSync(core)) },
+      runner: { sha256: sha256(readFileSync(runner)), distFiles: files.runner },
+      core: { sha256: sha256(readFileSync(core)), distFiles: files.core },
     },
     lockfileSha256: sha256(readFileSync(lock)),
     component: { source, sha256: sha256(readFileSync(source)), path: COMPONENT },

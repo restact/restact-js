@@ -15,8 +15,12 @@
 //   export async function buildScratch(o: { out: string; runDate: string; repoRoot: string; steps: Steps }): Promise<Record>;
 //     // Order: pack runner, pack core (from <repoRoot>/packages/runner and /core, into a directory under out), write
 //     // <out>/package.json, install in out, then write the three configs. It returns, and writes as <out>/build-record.json,
-//     // { wrangler, tarballs: { runner: { sha256 }, core: { sha256 } }, lockfileSha256, component: { source, sha256 } }.
-//     // A missing package-lock.json after install is an error.
+//     // { wrangler, tarballs: { runner: { sha256, distFiles }, core: { sha256, distFiles } }, lockfileSha256, component: { source, sha256 } }.
+//     // distFiles is the number of regular files under package/dist/ in that tarball (gzip and tar read with node:zlib).
+//     // A missing package-lock.json after install is an error, and so is a tarball with no file under package/dist/: the
+//     // Error message names the package (runner or core) and is thrown before install runs.
+//   packages/core/package.json has a prepack script that builds dist, as the runner's does, so pnpm pack never ships a
+//   package without dist/. packages/runner/test/hosted/w8.sh is executable (git mode 100755 and the owner execute bit).
 //
 //   Scratch contents. <out>/wrangler.executor.jsonc, wrangler.probe.jsonc and wrangler.front.jsonc: the repo's three files with
 //   "main" pointing at a file that exists in <out> (copy or generate it), and the front's vars filled with W8_RUN (a string
@@ -28,8 +32,11 @@
 //   test/hosted/executor-main.ts is the README's executor script (README lines 719 to 729) and is the main of
 //   wrangler.executor.jsonc. The configs are test/hosted/wrangler.{executor,probe,front}.jsonc (JSONC).
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -42,6 +49,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
+import { gzipSync } from "node:zlib";
 
 type Json = Record<string, unknown>;
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
@@ -271,11 +279,46 @@ test("untilFor is 00:00 UTC two days after the run date and refuses a bad date",
 
 // ---- the build, with its two steps faked ----
 
-const RUNNER_TGZ = Buffer.from("runner tarball bytes");
-const CORE_TGZ = Buffer.from("core tarball bytes");
+// A real .tgz: one 512-byte ustar header per entry, padded content, two zero blocks, gzip. type "0" is a file, "5" a directory.
+function makeTgz(entries: { name: string; body?: string; type?: "0" | "5" }[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const e of entries) {
+    const body = Buffer.from(e.body ?? "");
+    const h = Buffer.alloc(512);
+    h.write(e.name, 0, "utf8");
+    h.write("0000644\0", 100);
+    h.write("0000000\0", 108);
+    h.write("0000000\0", 116);
+    h.write(body.length.toString(8).padStart(11, "0") + "\0", 124);
+    h.write("00000000000\0", 136);
+    h.write("        ", 148);
+    h.write(e.type ?? "0", 156);
+    h.write("ustar\0" + "00", 257);
+    let sum = 0;
+    for (const x of h) sum += x;
+    h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    blocks.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+const pkgFiles = (dist: string[]) => [
+  { name: "package/package.json", body: "{}" },
+  { name: "package/dist/", type: "5" as const },
+  ...dist.map((n) => ({ name: "package/dist/" + n, body: "export {};" })),
+];
+// Names that look like dist but are not under package/dist/ must not count.
+const DECOYS = [
+  { name: "package/distant/x.js", body: "x" },
+  { name: "package/dist.js", body: "x" },
+  { name: "package/src/dist/y.js", body: "x" },
+];
+const RUNNER_TGZ = makeTgz([...pkgFiles(["index.js", "a.js", "b.js"]), ...DECOYS]);
+const CORE_TGZ = makeTgz(pkgFiles(["index.js", "c.js"]));
+const NO_DIST_TGZ = makeTgz([{ name: "package/package.json", body: "{}" }, ...DECOYS]);
 const LOCK = '{"name":"scratch","lockfileVersion":3}';
 
-async function build(o: { lock?: boolean } = {}) {
+async function build(o: { lock?: boolean; runnerTgz?: Buffer; coreTgz?: Buffer } = {}) {
   const { buildScratch, NPM_FLAGS } = await load();
   const out = tmp();
   const log: string[] = [];
@@ -290,7 +333,8 @@ async function build(o: { lock?: boolean } = {}) {
         dest,
         pkgDir.endsWith("core") ? "restact-core-0.0.0.tgz" : "restact-runner-0.0.0.tgz",
       );
-      writeFileSync(p, pkgDir.endsWith("core") ? CORE_TGZ : RUNNER_TGZ);
+      const core = pkgDir.endsWith("core");
+      writeFileSync(p, core ? (o.coreTgz ?? CORE_TGZ) : (o.runnerTgz ?? RUNNER_TGZ));
       return p;
     },
     install: async (args: string[], cwd: string) => {
@@ -375,6 +419,9 @@ test("the record holds the digests of both tarballs and of the lockfile, and is 
   assert.equal(r.wrangler, "4.172.1");
   assert.equal(r.tarballs.runner?.sha256, sha(RUNNER_TGZ));
   assert.equal(r.tarballs.core?.sha256, sha(CORE_TGZ));
+  const dist = r.tarballs as Record<string, { distFiles?: unknown }>;
+  assert.equal(dist.runner?.distFiles, 3, "runner distFiles counts files under package/dist/ only");
+  assert.equal(dist.core?.distFiles, 2, "core distFiles counts files under package/dist/ only");
   assert.equal(r.lockfileSha256, sha(LOCK));
   assert.deepEqual(JSON.parse(readFileSync(join(b.out, "build-record.json"), "utf8")), b.result);
 });
@@ -438,4 +485,65 @@ test("the scratch carries no credential names", async () => {
     for (const s of ["CLOUDFLARE_API_TOKEN", "W8_GATE", "W8_TENANT_ROOT"])
       assert.ok(!t.includes(s), s + " appears in " + dirname(f) + "/" + f.split("/").at(-1));
   }
+});
+
+for (const which of ["runner", "core"] as const) {
+  test(
+    "buildScratch throws naming " +
+      which +
+      " when its tarball holds no file under package/dist/, before install",
+    async () => {
+      const o = which === "core" ? { coreTgz: NO_DIST_TGZ } : { runnerTgz: NO_DIST_TGZ };
+      const installs: string[] = [];
+      const { buildScratch } = await load();
+      const out = tmp();
+      const steps = {
+        pack: async (pkgDir: string, dest: string) => {
+          mkdirSync(dest, { recursive: true });
+          const isCore = pkgDir.endsWith("core");
+          const p = join(dest, isCore ? "core.tgz" : "runner.tgz");
+          const bad = isCore ? o.coreTgz : o.runnerTgz;
+          writeFileSync(p, bad ?? (isCore ? CORE_TGZ : RUNNER_TGZ));
+          return p;
+        },
+        install: async () => {
+          installs.push("install");
+        },
+      };
+      await assert.rejects(
+        buildScratch({ out, runDate: "2026-12-13", repoRoot: ROOT, steps }),
+        (e: Error) =>
+          e instanceof Error && new RegExp(which).test(e.message) && /dist/.test(e.message),
+      );
+      assert.deepEqual(installs, [], "install ran with a tarball that has no dist/");
+    },
+  );
+}
+
+test("a tarball holding only a dist directory entry counts as no dist", async () => {
+  const empty = makeTgz([
+    { name: "package/package.json", body: "{}" },
+    { name: "package/dist/", type: "5" },
+  ]);
+  await assert.rejects(build({ coreTgz: empty }), /core/);
+});
+
+test("packages/core has a prepack script that builds dist, as the runner does", () => {
+  const scripts = (p: string) =>
+    (
+      JSON.parse(readFileSync(join(ROOT, "packages", p, "package.json"), "utf8")) as {
+        scripts?: Record<string, string>;
+      }
+    ).scripts ?? {};
+  assert.ok(scripts("runner").prepack, "the runner's own prepack is the reference");
+  const prepack = scripts("core").prepack;
+  assert.equal(typeof prepack, "string", "packages/core/package.json has no prepack script");
+  assert.match(prepack as string, /tsc|build/, "the core prepack does not build");
+});
+
+test("w8.sh is committed executable (mode 100755) and executable on disk", () => {
+  const rel = "packages/runner/test/hosted/w8.sh";
+  const entry = execFileSync("git", ["ls-files", "-s", "--", rel], { cwd: ROOT, encoding: "utf8" });
+  assert.match(entry, /^100755 /, "git index mode: " + entry.trim());
+  assert.doesNotThrow(() => accessSync(join(ROOT, rel), constants.X_OK), "no execute bit on disk");
 });

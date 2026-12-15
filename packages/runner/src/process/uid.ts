@@ -149,7 +149,7 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
 // maps and named by no account file and no subordinate span. The loop runs slots + 1 times; 1024 bounds it.
-const MAX_RANGE_SLOTS = 1024;
+export const MAX_RANGE_SLOTS = 1024;
 
 export function judgeRange(
   range: { uidBase: number; slots: number },
@@ -316,4 +316,72 @@ export function judgeIdState(
   if (status.noNewPrivs !== 1) return bad("no-new-privs", "1", String(status.noNewPrivs));
   if (status.ppid !== want.ppid) return bad("ppid", String(want.ppid), String(status.ppid));
   return undefined;
+}
+
+// ---- the helper's wire (ADR 0024 section 8) ---------------------------------------------------------------------------
+// Each line is at most 128 bytes of 0x20 to 0x7e. A number is a canonical decimal below 2^31.
+
+export type HelperLine =
+  | { k: "hello" }
+  | { k: "killed"; slot: number }
+  | { k: "refuse"; why: string }
+  | { k: "end" };
+
+const MAX_LINE_BYTES = 128;
+const MAX_SLOT = 2 ** 31 - 1;
+const PRINTABLE = /^[\x20-\x7e]*$/;
+const CANONICAL = /^(?:0|[1-9][0-9]{0,9})$/;
+
+function canonicalSlot(text: string): number | undefined {
+  if (!CANONICAL.test(text)) return undefined;
+  const n = Number(text);
+  return n <= MAX_SLOT ? n : undefined;
+}
+
+/** The helper's one input: a slot as a canonical decimal below 2^31, else undefined. */
+export function parseSlotLine(line: string): number | undefined {
+  if (line.length > MAX_LINE_BYTES || !PRINTABLE.test(line)) return undefined;
+  return canonicalSlot(line);
+}
+
+/** One line the helper wrote, without its "\n"; undefined is malformed. */
+export function parseHelperLine(line: string): HelperLine | undefined {
+  if (line.length > MAX_LINE_BYTES || !PRINTABLE.test(line)) return undefined;
+  if (line === "hello") return { k: "hello" };
+  if (line === "end") return { k: "end" };
+  const words = line.split(" ");
+  const [head, ...rest] = words;
+  if (head === "killed" && rest.length === 1) {
+    const slot = canonicalSlot(rest[0] ?? "");
+    return slot === undefined ? undefined : { k: "killed", slot };
+  }
+  if (head === "refuse" && rest.length >= 1 && rest.length <= 3 && rest.every((w) => w !== "")) {
+    return { k: "refuse", why: rest.join(" ") };
+  }
+  return undefined;
+}
+
+export type KillPlan =
+  | { k: "kill"; target: number }
+  | { k: "refuse"; why: "slot" | "root" | "real" | "euid" };
+
+/**
+ * Whether the helper may call kill(-1) now: the slot is below slots, the target (uidBase + slot) is not root and not the
+ * helper's own real uid, and the effective uid read back after seteuid is the target. kill(-1) reaches every process the
+ * euid may signal, so it must never run under any other euid.
+ */
+export function planKill(o: {
+  slot: number;
+  slots: number;
+  uidBase: number;
+  real: number;
+  euid: number;
+}): KillPlan {
+  if (!Number.isInteger(o.slot) || o.slot < 0 || o.slot >= o.slots)
+    return { k: "refuse", why: "slot" };
+  const target = o.uidBase + o.slot;
+  if (target === 0) return { k: "refuse", why: "root" };
+  if (target === o.real) return { k: "refuse", why: "real" };
+  if (o.euid !== target) return { k: "refuse", why: "euid" };
+  return { k: "kill", target };
 }

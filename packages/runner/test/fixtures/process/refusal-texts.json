@@ -157,10 +157,10 @@
   "helper-start": {
     "values": {
       "status": "exit 1",
-      "step": "self-check"
+      "step": "hello"
     },
-    "raw": "restact-helper: euid reads 0, wanted 2003",
-    "text": "restact: the process pool did not start (helper-start).\nCause: the uid preset's helper did not start: it ended with \"exit 1\" at the step \"self-check\".\nFix: read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#helper-start\nRaw: \"restact-helper: euid reads 0, wanted 2003\""
+    "raw": "setpriv: setresuid failed: Operation not permitted",
+    "text": "restact: the process pool did not start (helper-start).\nCause: the uid preset's helper did not start: it ended with \"exit 1\" at the step \"hello\".\nFix: read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#helper-start\nRaw: \"setpriv: setresuid failed: Operation not permitted\""
   },
   "uid-range-busy": {
     "values": {

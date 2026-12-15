@@ -1414,7 +1414,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
   });
   // The keys are what the judges put in values; a rename shows here.
   const KEYS: Record<string, string[]> = {
-    "uid-capabilities": ["capEff", "missing", "uid"],
+    "uid-capabilities": ["capAmb", "capEff", "missing", "uid"],
     "setpriv-absent": ["found", "path"],
     "setpriv-options": ["status", "version"],
     "uid-range": ["id", "place"],
@@ -1501,18 +1501,19 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     assert.ok(cause("uid-range-busy").includes("4711"));
     assert.ok(cause("uid-range-busy").includes("4712"));
   });
-  // Negative: the text must not ask for uid 0; a host that is another user with the four capabilities is allowed.
-  test("uid-capabilities asks for the four capabilities in the effective set, never for root", () => {
+  // The text asks no host for uid 0: another user that holds the four capabilities as ambient ones is allowed.
+  test("uid-capabilities asks for the effective set and, off uid 0, the ambient set, never for a root host", () => {
     const lines = textOf("uid-capabilities").split("\n");
     assert.equal(
       lines[1],
-      'Cause: the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set; the host\'s uid is 1000, it lacks "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP", and its CapEff reads "0000000000000000".',
+      'Cause: the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host\'s uid is 1000, it lacks "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP", its CapEff reads "0000000000000000" and its CapAmb reads "0000000000000000".',
     );
     assert.equal(
       lines[2],
-      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root or as another user that holds them as ambient capabilities, or use the bubblewrap preset.",
+      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.",
     );
-    assert.doesNotMatch(lines[1] as string, /root|uid 0/);
+    assert.doesNotMatch(lines[1] as string, /root|needs uid 0|be uid 0/);
+    assert.match(lines[1] as string, /where it is not uid 0, in its ambient set/);
     assert.match(lines[2] as string, /ambient capabilities/);
   });
   test("uid-proc-hidden's Cause for no proc mount says the host has none, and the Fix mounts proc", () => {

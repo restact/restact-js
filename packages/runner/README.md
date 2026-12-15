@@ -358,7 +358,7 @@ deadline. The pool then refuses one queued child at once with `unavailable`, the
 every executor waits on a composed call" and no `retryAfterMs`, and emits `compose-stalled`. The child it refuses
 belongs to the tenant whose calls hold the most workers, the keyless group counting as one tenant, and among equals to
 the tree that took its first worker last. Its parent receives the refusal as from any composed call and may catch it. A
-tree deeper than `maxWorkers` - 1 frames meets the same refusal on its own ancestors. The pool tells a child from its
+tree of more than `maxWorkers` frames meets the same refusal on its own ancestors. The pool tells a child from its
 parent by the `tree` token, so calls that carry no `tree` are never refused this way and wait until their deadlines.
 
 A composed child ends with the frame that composed it. When a frame settles by any route, each later frame of its
@@ -737,7 +737,7 @@ What differs from the thread pool:
   for a call that needs one, so that memory is paid under real concurrency. A composition tree holds one slot for each
   frame that is running or waiting on a child, so the deepest tree the core allows, 8 frames, holds 8 slots: about 1.1 to
   3.0 GB once they have served calls (8 x 140 to 380 MB). Concurrent trees each hold their own. Lower `maxWorkers` on a
-  small host, but a tree deeper than `maxWorkers` - 1 frames is refused (see [The pool and its
+  small host, but a tree of more than `maxWorkers` frames is refused (see [The pool and its
   queue](#the-pool-and-its-queue)).
 - **Composition is advertised.** `createPool` reports `composes: true` on every runtime, so `createCore` lists the
   `composition` token and a script's compose call runs a child. CI runs the conformance suite's composition cells against

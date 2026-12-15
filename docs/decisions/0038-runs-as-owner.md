@@ -381,7 +381,8 @@ option, the owner's opt-in per verb, and the verb's `execute` policy evaluated a
 
 The change is core logic in `frameBody`, the deploy path and discovery. It adds no worker thread, no runner import and
 no store method, so it runs the same on Node, Cloudflare Workers, Deno and Bun, with the in-memory store and store-sql.
-A composed switch needs composition, which the pool advertises on every runtime (ADR 0010, amendment of 2026-12-15); a root switch works everywhere.
+A composed switch needs composition, which only the Node pool advertises (ADR 0010); a root switch works everywhere.
+Amended 2026-12-15 (#614): the pool advertises composition on every runtime (ADR 0010, amendment of 2026-12-15).
 The smoke suites (`smoke:deno`, `smoke:bun`, `smoke:workerd`) each gain one root call of an opted-in verb that writes
 an object its caller may not. No new dependency.
 

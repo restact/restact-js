@@ -1,5 +1,7 @@
 # 0003. Runner drivers and bounds
 
+[Decision records](README.md) · [Runtime matrix](../../packages/runner/README.md#runtime-matrix)
+
 Status: Accepted, 2026-11-08, approved by Chris.
 
 Amended by ADR 0022 (2026-11-25): a request deadline caps a root's tree deadline; see the note under "Composition and

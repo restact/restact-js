@@ -1,10 +1,29 @@
-# Contributing
+# Contributing to restact-js
 
-Bug reports, fixes, examples and documentation changes are welcome.
+[Documentation](docs/README.md) · [Project overview](README.md)
+
+If you tried to give a site a new verb, we’d like to hear how it went. A small example
+that shows where you got stuck makes a useful issue. Fixes, tests and clearer docs
+are welcome too. [Report security problems privately](SECURITY.md#report-a-vulnerability).
+
+## Find your way around
+
+- Start with [one verb and two callers](examples/two-principal-node/README.md) to see
+  how the core decides what someone can read. The example includes a test.
+- For request handling, follow the [Hono](packages/hono/src/index.ts) or
+  [Express](packages/express/src/index.ts) adapter into [the core](packages/core/src/core.ts).
+- For how code runs, see the [runner](packages/runner/README.md). For persistence,
+  see [the SQL stores](packages/store-sql/README.md).
+- The [decision records](docs/decisions/README.md) explain why the pieces fit together
+  this way. Propose protocol changes in [restact/restact](https://github.com/restact/restact).
 
 ## Set up
 
-The toolchain is pinned in `mise.toml` (Node, pnpm, Deno, Bun and ShellCheck; Deno and Bun run the runner smokes, ShellCheck lints the limit shell). With [mise](https://mise.jdx.dev/) installed, `mise install` fetches all five. Then, from the repository root:
+[The toolchain file](mise.toml) pins Node, pnpm, Deno, Bun and ShellCheck.
+Deno and Bun run the runtime smoke tests. ShellCheck checks the script that applies
+process limits. If you use [mise](https://mise.jdx.dev/), `mise install` fetches all five.
+
+Run these commands from the repository root before asking for review.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -14,9 +33,31 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) checks what each package's tarball holds; the runner's `prepack` rebuilds its own `dist`, so a runner pass does not prove the build was complete. `pnpm smoke:pack` (after `pnpm build`) packs the five packages, installs the tarballs in a fresh Hono and a fresh Express project outside the workspace, imports every `exports` entry, starts each example server, and deploys and calls a verb. It fails on a `workspace:` range, an undeclared dependency, or a missing JavaScript or wasm file that the packages load. It does not check type declarations, LICENSE or README; `check:pack` checks LICENSE, README and the files that `main`, `types` and `exports` name. It needs the npm registry and ports 8787 and 8788 free; [ADR 0020](docs/decisions/0020-tarball-smoke.md) gives the stages. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
+### Additional checks
+
+| Command              | What it checks                                                                                                                          |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm test:coverage` | Runs the suite with a coverage table per package, as CI does on Node 22. There’s no coverage threshold.                                 |
+| `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`.                            |
+| `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app.       |
+| `pnpm conformance`   | Runs the REST:ACT conformance suite through Hono. [Choose the pinned binary or a local build](packages/hono/README.md#conformance-run). |
+
+Run `pnpm build` before either packaging check. The runner rebuilds its own `dist`
+during packing, so a passing pack check alone can miss an incomplete build.
+The smoke test needs registry access and ports 8787 and 8788 free. It catches
+unresolved `workspace:` references, undeclared dependencies and missing JavaScript
+or WebAssembly at runtime. Use `check:pack` for declarations, licence and README.
+See [the smoke test design](docs/decisions/0020-tarball-smoke.md) for details.
+
+For runner changes, see the [driver contract suite](packages/runner/README.md#driver-contract-suite)
+and [how to rebuild the Wasm fixtures](packages/runner/test/fixtures/wasm/README.md).
+The [Cloudflare test kit](packages/runner/test/hosted/README.md) separates local checks
+from runs that need a paid Workers account.
 
 ## Pull requests
+
+Use the [pull request template](.github/pull_request_template.md) to describe the
+change, how you tested it and which docs you updated.
 
 - Open an issue before a large change, and describe the problem before the solution.
 - Keep a pull request to one concern, with its tests and docs. Name the issue it touches (`Closes #N` or `Part of #N`).
@@ -38,16 +79,18 @@ Say why, in a line or two, where the code can't show it. Leave out history ("pre
 
 ## Releasing
 
-Nothing is published yet: every package stays `"private": true` at version `0.0.0` until the first release. Publishing from CI with trusted publishing is #3.
+Until the first release, each package stays at `0.0.0` with `"private": true`.
+[Issue #3](https://github.com/restact/restact-js/issues/3) tracks trusted publishing from CI.
 
-A release will:
+For each release, follow these steps.
 
 1. Set the new version in the `package.json` of all five packages.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
 4. Run `pnpm build`, `pnpm check:pack` and `pnpm smoke:pack`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them.
 
-The first release also removes `"private": true` from each published package and the "Private and pre-release" and "not on npm" notes from the READMEs.
+For the first release, remove `"private": true` from each published package and update
+the checkout and local tarball instructions in the READMEs and [mounting guide](docs/mounting.md).
 
 ### Version rule
 

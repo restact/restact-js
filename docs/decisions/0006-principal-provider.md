@@ -1,5 +1,7 @@
 # 0006. Principal provider and fail-closed policy
 
+[Decision records](README.md) · [Authentication](../../packages/core/README.md#authentication-outcomes)
+
 Status: Accepted, 2026-11-10. Amended 2026-11-23, for #246 (the `act` claim). Amended 2026-11-30 by ADR 0028: the `identity`
 imports read the frame's own frozen view, derived from the frozen copy.
 

@@ -1,7 +1,16 @@
 // Shared by the limit-shell test (6a.L16 and the reach tests) and the spawn test (6a.C11): what the shell has to refuse
 // for a host of the test's own uid, computed in JavaScript from the test's own state, and the shell's lines read back.
 import assert from "node:assert/strict";
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 export const UID = process.getuid?.() ?? -1;
@@ -69,6 +78,31 @@ export type Pair = [string, string];
 export const byPair = (a: Pair, b: Pair): number =>
   a[0] + "\0" + a[1] < b[0] + "\0" + b[1] ? -1 : 1;
 
+// The shell's owned-mount rule for a path the uid owns (ADR 0024): it passes only when the mount holding the path is
+// read-only and no writable mount of the same device is listed. A mount id that cannot be read or found is a refusal.
+export function ownedMountRefused(p: string): boolean {
+  if (statSync(p).uid !== UID) return false;
+  let id: string | undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(p, "r");
+    id = /^mnt_id:[ \t]*(\S+)/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
+  } catch {
+    return true;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  // mountinfo fields: id, parent, major:minor, root, mount point, per-mount options.
+  const rows = readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .map((l) => l.split(" "));
+  const mine = rows.find((f) => f[0] === id);
+  if (!mine) return true;
+  const mode = (f: string[]): string => (f[5] ?? "").split(",")[0] ?? "";
+  const writableTwin = rows.some((f) => f[2] === mine[2] && mode(f) === "rw");
+  return mode(mine) !== "ro" || writableTwin;
+}
+
 // What the shell has to refuse for a same-uid host, computed in JavaScript from the test's own state: the id and
 // its detail (a path, a file index or a pid; "*" where only presence is pinned).
 export function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: number }): Pair[] {
@@ -91,7 +125,7 @@ export function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: num
   const others = [...new Set([t.root, t.node, ...holders, ...above(t.root), ...above(t.node)])];
   for (const p of [...t.files, ...others]) {
     if (lstatSync(p).isSymbolicLink()) out.push(["path-symlink", p]);
-    if (statSync(p).uid === UID) out.push(["owned-mount", p]);
+    if (ownedMountRefused(p)) out.push(["owned-mount", p]);
   }
   for (const p of others) if (can(p, constants.W_OK)) out.push(["path-writable", p]);
   for (const p of secretFiles()) out.push(["secret-readable", p]);

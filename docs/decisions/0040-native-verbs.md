@@ -1,5 +1,7 @@
 # 0040. Native verbs
 
+[Decision records](README.md) · [Native verbs](../../packages/core/README.md#native-verbs)
+
 Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" records his rulings on its three
 choices. The review of #535 limited ruling C3's `Retry-After` to native functions, and he confirmed the review's rulings
 by merging #535 on 2026-12-07 (recorded on #530). The draft covers native verbs as server-provided verbs since

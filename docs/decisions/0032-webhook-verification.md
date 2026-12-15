@@ -1,5 +1,7 @@
 # 0032. Webhook verification
 
+[Decision records](README.md) · [Webhook verification](../../packages/core/README.md#webhook-verification)
+
 Status: Accepted by Nathan, 2026-11-29, for #76, with the ten rulings of 2026-12-04 in section "Rulings". It encodes
 Nathan's rulings D8 and D10 of 2026-11-29 (comments on #76 and #265): the replay guard uses ADR 0029's request ledger,
 and the `secret-*` deployment codes live here, not in the secrets mount of ADR 0030. It completes ADR 0011 section 12,

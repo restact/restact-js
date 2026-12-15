@@ -1,5 +1,7 @@
 # 0016. SQL store
 
+[Decision records](README.md) · [SQL storage](../../packages/store-sql/README.md)
+
 Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended 2026-11-21,
 for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
 Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Consequences' D1 limits bullet record a run

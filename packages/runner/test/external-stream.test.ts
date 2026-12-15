@@ -18,7 +18,7 @@ import {
   encodeServerHello,
 } from "../src/external/wire.ts";
 import { encodeCall, encodeDone, encodeLog, encodeResult } from "../src/process/frames.ts";
-import { cat, hex, u32h } from "./process-helpers.ts";
+import { cat, hex, toHex, u32h, unframe } from "./process-helpers.ts";
 
 const MiB = 1_048_576;
 const okBytes = (e: { ok: boolean; bytes?: Uint8Array }): Uint8Array => {
@@ -99,6 +99,48 @@ test("X1b.04 messageBytes classifies every non-ArrayBuffer as not-binary and nev
   ];
   for (const [name, v] of cases)
     assert.deepEqual(messageBytes(v), { k: "breach", why: "not-binary" }, name);
+});
+
+// A Proxy passes instanceof, so a size read through it can be forged; only a real ArrayBuffer is binary.
+test("X1b.04b a Proxy around an ArrayBuffer is refused, not copied", () => {
+  const real = new ArrayBuffer(10);
+  let sliced = false;
+  const forged = new Proxy(real, {
+    get(t, p) {
+      if (p === "byteLength") return 10;
+      if (p === "slice")
+        return () => {
+          sliced = true;
+          return new ArrayBuffer(64 * MiB);
+        };
+      return Reflect.get(t, p, t);
+    },
+  });
+  assert.ok(
+    forged instanceof ArrayBuffer,
+    "the forgery must pass instanceof for this test to bite",
+  );
+  // Compared by field so a failure does not try to print a 64 MiB buffer.
+  const got = messageBytes(forged);
+  assert.equal(got.k, "breach", "the proxy was copied");
+  assert.equal((got as { why: string }).why, "not-binary");
+  assert.equal(sliced, false, "the proxy's slice must never run");
+});
+
+test("X1b.06b cap tables do not inherit from Object.prototype", () => {
+  const had = Object.getOwnPropertyDescriptor(Object.prototype, 3);
+  (Object.prototype as unknown as Record<number, number>)[3] = 1_000_000;
+  try {
+    assert.equal(capFor("front-hello")(3), 0);
+    assert.deepEqual(readOne("front-hello", frameOf(0x03, 9)), {
+      k: "breach",
+      why: "bad-frame-type",
+      type: 3,
+    });
+  } finally {
+    if (had) Object.defineProperty(Object.prototype, 3, had);
+    else delete (Object.prototype as unknown as Record<number, number>)[3];
+  }
 });
 
 test("X1b.05 cutMessages cuts at 1 MiB", () => {
@@ -190,10 +232,13 @@ test("X1b.08 a hello declaring 64 MiB is refused from the first message, with no
 });
 
 // A sequence cut at every offset must give the frames the whole push gives.
-function drain(s: ReturnType<typeof createStreamReader>, onFrame: (t: number) => void): number[] {
-  const types: number[] = [];
+// Each frame as "type:id:body hex", so a test compares the bytes and not only the tags.
+const describeFrame = (f: { type: number; id: number; body: Uint8Array }): string =>
+  `${f.type}:${f.id}:${toHex(f.body)}`;
+function drain(s: ReturnType<typeof createStreamReader>, onFrame: (t: number) => void): string[] {
+  const types: string[] = [];
   for (let k = s.next(); k.k === "frame"; k = s.next()) {
-    types.push(k.frame.type);
+    types.push(describeFrame(k.frame));
     onFrame(k.frame.type);
   }
   return types;
@@ -203,15 +248,17 @@ test("X1b.09 a frame sequence cut at every byte offset comes out unchanged", () 
   const log = okBytes(encodeLog({ stream: "log", line: "hello" }));
   const call = okBytes(encodeCall(1, "identity", "roles", []));
   const done = okBytes(encodeDone({ ok: true, value: new Uint8Array([1]) }, "bytes"));
-  const toFront = cat(okBytes(encodeServerHello(HELLO)), log, call, done);
+  const hello = okBytes(encodeServerHello(HELLO));
+  const toFront = cat(hello, log, call, done);
+  const wantFront = [hello, log, call, done].map((b) => describeFrame(unframe(b)));
   for (let cut = 1; cut < toFront.length; cut++) {
     const s = createStreamReader("front-hello");
-    const got: number[] = [];
+    const got: string[] = [];
     for (const part of [toFront.subarray(0, cut), toFront.subarray(cut)]) {
       s.push(part.slice());
       got.push(...drain(s, (t) => t === 0x41 && s.setPhase("front-call")));
     }
-    assert.deepEqual(got, [0x41, 0x04, 0x03, 0x05], "cut at " + cut);
+    assert.deepEqual(got, wantFront, "cut at " + cut);
   }
   // Several frames in one push come out one per next().
   const one = createStreamReader("front-hello");
@@ -221,7 +268,7 @@ test("X1b.09 a frame sequence cut at every byte offset comes out unchanged", () 
   one.setPhase("front-call");
   assert.deepEqual(
     drain(one, () => {}),
-    [0x04, 0x03, 0x05],
+    wantFront.slice(1),
   );
 
   // The server's side: a job, then two results.
@@ -232,11 +279,15 @@ test("X1b.09 a frame sequence cut at every byte offset comes out unchanged", () 
   const toServer = cat(job, result, result);
   for (let cut = 1; cut < toServer.length; cut++) {
     const s = createStreamReader("server-job");
-    const got: number[] = [];
+    const got: string[] = [];
     for (const part of [toServer.subarray(0, cut), toServer.subarray(cut)]) {
       s.push(part.slice());
       got.push(...drain(s, (t) => t === 0xc1 && s.setPhase("server-result")));
     }
-    assert.deepEqual(got, [0xc1, 0x82, 0x82], "server cut at " + cut);
+    assert.deepEqual(
+      got,
+      [job, result, result].map((b) => describeFrame(unframe(b))),
+      "server cut at " + cut,
+    );
   }
 });

@@ -16,6 +16,7 @@ import {
   selectFromServer,
 } from "../src/external/wire.ts";
 import { encodeCall, encodeDone, encodeLog, encodeResult } from "../src/process/frames.ts";
+import type { RawFrame } from "../src/process/reader.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
 import {
   cat,
@@ -219,6 +220,12 @@ for (const seed of SEEDS) {
           assert.equal(got.k, at === 0 ? "job" : "result", label + " frame " + at);
           if (at === 0)
             assert.deepEqual(plain((got as { job: unknown }).job), plain(job), label + " job");
+          else
+            assert.deepEqual(
+              plain((got as { reply: unknown }).reply),
+              plain({ k: "ok", v: (results[at - 1] as { v: unknown }).v }),
+              label + " result value",
+            );
         }
         if (at === 0) s.setPhase("server-result");
         at++;
@@ -236,3 +243,61 @@ for (const seed of SEEDS) {
     }
   });
 }
+
+// The 500-case tests above stay under 64 KiB, so cutMessages never cuts there. These few cases carry frames over 1 MiB,
+// pushed in chunks that themselves exceed 1 MiB, and keep the run short by being few.
+test("X1b.12 frames over 1 MiB come out of chunks over 1 MiB byte for byte (seed 12, 3 cases)", {
+  timeout: 60_000,
+}, () => {
+  const r = prng(12);
+  for (let n = 0; n < 3; n++) {
+    const size = 1_500_000 + r.int(2_000_000);
+    const body = new Uint8Array(size);
+    for (let i = 0; i < size; i += 7) body[i] = r.int(256);
+    const done = okBytes(encodeDone({ ok: true, value: body }, "bytes"));
+    const hello = okBytes(encodeServerHello(helloOf(r)));
+    const stream = cat(hello, done);
+    const chunks = splitRandom(stream, r, 3_000_000);
+    const messages = chunks.flatMap((c) => cutMessages(c));
+    assert.ok(messages.length > chunks.length, "case " + n + ": cutMessages must have cut a chunk");
+    const s = createStreamReader("front-hello");
+    const got: StreamRead[] = [];
+    for (const m of messages) {
+      s.push(m);
+      for (let k = s.next(); k.k === "frame"; k = s.next()) {
+        got.push(k);
+        if (got.length === 1) s.setPhase("front-call");
+      }
+    }
+    assert.equal(got.length, 2, "case " + n);
+    const frames = got.map((k) => (k as { frame: { body: Uint8Array } }).frame);
+    assert.deepEqual(
+      plain(selectFromServer(frames[1] as never)),
+      plain(selectFromServer(unframe(done))),
+      "case " + n,
+    );
+    assert.deepEqual(
+      Buffer.from((frames[1] as { body: Uint8Array }).body),
+      Buffer.from(unframe(done).body),
+      "case " + n + " bytes",
+    );
+  }
+
+  // The front's direction: a job with a large input, split the same way.
+  for (let n = 0; n < 2; n++) {
+    const job = jobOf(r);
+    (job.op as { input: Uint8Array }).input = new Uint8Array(1_200_000 + r.int(1_000_000)).fill(
+      n + 1,
+    );
+    const bytes = okBytes(encodeExternalJob(job));
+    const chunks = splitRandom(bytes, r, 3_000_000);
+    const messages = chunks.flatMap((c) => cutMessages(c));
+    assert.ok(messages.length > chunks.length, "job " + n + ": cutMessages must have cut a chunk");
+    const s = createStreamReader("server-job");
+    for (const m of messages) s.push(m);
+    const k = s.next();
+    assert.equal(k.k, "frame", "job " + n);
+    const got = selectFromFront((k as unknown as { frame: RawFrame }).frame, { k: "job" });
+    assert.deepEqual(plain((got as { job: unknown }).job), plain(job), "job " + n);
+  }
+});

@@ -280,8 +280,8 @@ Chris, 2026-11-25, on #240, each as recommended:
 
 ## Amendment, 2026-12-15 (#657)
 
-Proposed, pending a maintainer's ruling. It narrows ruling 4 ("The signal follows the deadline only") and the signal
-promise of section 8.
+Ruling (Chris, 2026-12-15): the request's end also aborts the signal, narrowing ruling 4 ("The signal follows the deadline
+only") and the signal promise of section 8. Nathan's confirmation, as the restact-js design owner, is pending.
 
 The request's end also aborts the signal. When `fetch` or `core.invoke` returns, the core clears the timer and aborts
 the signal with an `AbortError`. A store call that an orphaned import has in flight, such as a compose import or an

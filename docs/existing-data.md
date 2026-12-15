@@ -153,7 +153,8 @@ With the anchors in place, alice's `PUT /v1/loans` and her deploy of `loans:all`
 cannot be deleted while the native verbs are registered. See
 [Discovery and writes](../packages/core/README.md#discovery-and-writes).
 
-An anchor covers its own path and the patterns under it, such as `members/{id}`. It does not reserve the paths below it:
+An anchor covers its own path and [the patterns anchored at it](../packages/core/README.md#the-anchor), those whose first
+`{id}` comes right after it, such as `members/{id}`. It does not reserve the paths below it:
 alice's `PUT /v1/members/alice` answers `201`, and so would her `PUT /v1/members/bob`, because the first caller to
 create a path owns it. A host that needs `members/<sub>` tied to its member creates that object for them.
 

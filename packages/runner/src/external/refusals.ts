@@ -72,6 +72,10 @@ function upgradeDetail(status: number, v: Values): string {
   return "";
 }
 
+// The front's own recomputed digest is a build fault of the front, so it has its own text, not the server's.
+const OWN_DIGEST = "this front's own integrityDigest, recomputed at construction";
+const isOwnDigest = (v: Values): boolean => bare(v, "field") === OWN_DIGEST;
+
 const ENTRIES: Record<ExternalCode, Entry> = {
   "external-unreachable": {
     cause: (v) =>
@@ -125,11 +129,16 @@ const ENTRIES: Record<ExternalCode, Entry> = {
   },
   "external-pin": {
     cause: (v) =>
-      "the executor server's " +
-      bare(v, "field") +
-      " differs from this front's, so the two run different runner bytes",
-    fix: () =>
-      "build the Worker bundle and start the server from one @restact/runner install, then restart both",
+      isOwnDigest(v)
+        ? OWN_DIGEST +
+          ", differs from the one its build wrote, so this front's runner files changed after the build"
+        : "the executor server's " +
+          bare(v, "field") +
+          " differs from this front's, so the two run different runner bytes",
+    fix: (v) =>
+      isOwnDigest(v)
+        ? "Rebuild the front from one restact-js release and deploy it again"
+        : "build the Worker bundle and start the server from one @restact/runner install, then restart both",
     optOut: "none",
   },
   "external-loopback": {
@@ -207,10 +216,10 @@ export class ExternalExecutorRefusedError extends Error {
 
 // The error holds its own frozen copy, so a later write to the caller's values cannot change what it reports.
 export function refuseExternal(r: ExternalRefusal): ExternalExecutorRefusedError {
-  const message = externalRefusalText(r);
   const copy: ExternalRefusal = Object.freeze({
     ...r,
     values: Object.freeze({ ...r.values }),
   });
+  const message = externalRefusalText(copy);
   return new ExternalExecutorRefusedError(copy, message);
 }

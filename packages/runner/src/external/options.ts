@@ -39,6 +39,16 @@ const REFUSED: readonly (readonly [string, string])[] = [
   ["slots", DYNAMIC_SIDE],
 ];
 
+const ORDER = [
+  "binding",
+  "url",
+  "trustedLocalUsers",
+  "uncontained",
+  "tenantKey",
+  "onEvent",
+  ...REFUSED.map(([n]) => n),
+];
+
 const isBinding = (v: unknown): v is NonNullable<ExternalDriverOptions["binding"]> => {
   try {
     return (
@@ -117,6 +127,13 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
   }
 
   for (const [name, message] of REFUSED) if (read(name) !== ABSENT) bad(name, message);
+
+  // A getter that threw is noted when read, so the list is put back in the fixed order here.
+  const rank = (p: Problem): number => {
+    const i = ORDER.indexOf(p.option);
+    return i < 0 ? ORDER.length : i;
+  };
+  problems.sort((a, b) => rank(a) - rank(b));
 
   if (problems.length > 0 || open === undefined || tenantKey === undefined) {
     throw new TypeError(

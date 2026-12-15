@@ -85,8 +85,7 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   when choosing how many calls your app should handle at once.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
-  connect it through [your own store](../packages/core/README.md#stores) or
-  [host-written verbs](../packages/core/README.md#native-verbs).
+  [connect it](existing-data.md) through host-written verbs or a store of your own.
 
 ## Hono
 

@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Typecheck runs before build in CI, so workspace types come from source, not dist.
+    "paths": {
+      "@restact/core": ["../../packages/core/src/index.ts"],
+      "@restact/core/bearer": ["../../packages/core/src/bearer.ts"],
+      "@restact/runner/node": ["../../packages/runner/src/node/index.ts"]
+    }
+  },
+  "include": ["src", "test"]
+}

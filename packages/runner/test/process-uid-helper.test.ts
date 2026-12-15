@@ -69,8 +69,8 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseStat, parseStatus, type Status } from "../src/process/procfs.ts";
-import { HELPER_CAPS, helperArgv, judgeIdState, MAX_RANGE_SLOTS } from "../src/process/uid.ts";
 import { END_WAIT_MS } from "../src/process/proof.ts";
+import { HELPER_CAPS, helperArgv, judgeIdState, MAX_RANGE_SLOTS } from "../src/process/uid.ts";
 import { show, sleep } from "./process-proof-helpers.ts";
 import {
   holdersOfRange,
@@ -1668,7 +1668,11 @@ test(
         assert.deepEqual(result, { ok: true }, "the sweep and the exit were clean");
         assert.ok(took <= bound, "the close came within its bound of " + bound + " ms: " + took);
         const exit = await Promise.race([h.exited, sleep(bound).then(() => undefined)]);
-        assert.deepEqual(exit, { code: 0, signal: null }, "the helper exits 0 within the close's bound");
+        assert.deepEqual(
+          exit,
+          { code: 0, signal: null },
+          "the helper exits 0 within the close's bound",
+        );
         assert.ok(Date.now() - t0 < bound + 500);
         await until(noneOf(base, 2), 1000, "neither slot has a process, zombies included");
       },

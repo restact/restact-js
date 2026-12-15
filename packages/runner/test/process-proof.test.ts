@@ -2751,21 +2751,17 @@ describe("6c.R20 paths of the proof's end and identity that the fakes reach", ()
 describe("6c.R21 #674 the helper's end of file to exit has one bound: the close's own (replyMs + 10 ms a slot)", () => {
   // The close itself decides: a slow exit inside its bound passes, and only a close that had to fall back to SIGKILL
   // fails, as the helper's own close refusal.
-  test(
-    "a close that answers ok after 1.2 s adds no refusal",
-    UNGATED_6C,
-    async () => {
-      const { driveProve } = await loadUidProofHelpers();
-      const d = await driveProve({ helperCloseDelayMs: 1_200 });
-      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
-      assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
-      assert.deepEqual(
-        d.err.refusals.filter((r) => r.code === "helper-start"),
-        [],
-        "no helper-start: " + d.err.refusals.map((r) => r.code).join(","),
-      );
-    },
-  );
+  test("a close that answers ok after 1.2 s adds no refusal", UNGATED_6C, async () => {
+    const { driveProve } = await loadUidProofHelpers();
+    const d = await driveProve({ helperCloseDelayMs: 1_200 });
+    assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+    assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
+    assert.deepEqual(
+      d.err.refusals.filter((r) => r.code === "helper-start"),
+      [],
+      "no helper-start: " + d.err.refusals.map((r) => r.code).join(","),
+    );
+  });
 
   test(
     "a close that refused at step close rejects the proof with helper-start at step close",

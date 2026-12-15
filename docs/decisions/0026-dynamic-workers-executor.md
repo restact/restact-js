@@ -838,7 +838,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   front's wiring and the docs).
 - W8: the hosted contract job (#318), a one-time run by ruling of 2026-12-13. Run on 2026-12-14: G1, G2 and G3 failed, G4
   and G5 passed, and the gate stays closed (amendment 2026-12-15). The flip to `preempts: true` waits for the fix of
-  [#621](https://github.com/restact/restact-js/issues/621) and a second hosted run that passes, which needs Nathan's approval, and for S2 to be accepted.
+  [#621](https://github.com/restact/restact-js/issues/621) and a second hosted run that passes, which needs Nathan's approval. S2 is accepted
+  ([restact/restact#247](https://github.com/restact/restact/pull/247)).
 - W9: runner README driver row, Cloudflare quickstart, cost section, refusal texts and CHANGELOG (docs-keeper).
 
 ## Issues

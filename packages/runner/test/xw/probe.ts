@@ -62,6 +62,7 @@ function start(
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
   children.push(child);
+  console.error(`probe child ${child.pid}: ${cmd}`);
   return child;
 }
 function signalGroup(c: ChildProcess, sig: NodeJS.Signals): void {
@@ -100,12 +101,14 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const MIB = 1024 * 1024;
 
 let scratchDir: string | null = null;
-let cleaned = false;
-async function cleanup(): Promise<void> {
-  if (cleaned) return;
-  cleaned = true;
-  await stopAll();
-  if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
+let cleaning: Promise<void> | null = null;
+// One promise for every caller, so an exit after a signal waits for the kill and the removal.
+function cleanup(): Promise<void> {
+  cleaning ??= (async () => {
+    await stopAll();
+    if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
+  })();
+  return cleaning;
 }
 // One deadline under the 300 s timeout of the run command, and the same cleanup on a signal, so a kill still
 // removes the scratch directory and the children.
@@ -152,6 +155,8 @@ async function run(scratch: string): Promise<Result[]> {
     XDG_DATA_HOME: join(scratch, "data"),
     XDG_STATE_HOME: join(scratch, "state"),
     TMPDIR: join(scratch, "tmp"),
+    // PNPM_HOME, set by pnpm/action-setup in CI, would otherwise hold the store.
+    npm_config_store_dir: join(scratch, "pnpm-store"),
     WRANGLER_LOG_PATH: join(scratch, "logs"),
   };
   delete env.NODE_PATH;
@@ -161,7 +166,7 @@ async function run(scratch: string): Promise<Result[]> {
 
   const install = start(
     "pnpm",
-    ["install", "--ignore-workspace"],
+    ["install", "--ignore-workspace", "--store-dir", join(scratch, "pnpm-store")],
     scratch,
     join(scratch, "install.out"),
     env,
@@ -208,6 +213,8 @@ async function run(scratch: string): Promise<Result[]> {
     "pnpm",
     [
       "dlx",
+      "--store-dir",
+      join(scratch, "pnpm-store"),
       "--package",
       WRANGLER,
       "--package",

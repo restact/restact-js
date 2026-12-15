@@ -220,20 +220,21 @@ jobs:
         working-directory: packages/runner
       # needUid refuses an identity uid_map unless GITHUB_ACTIONS is "true" (the helper's kill(-1) would reach every
       # process of a real root): the runner VM is disposable, and sudo resets the environment, so it is passed on the
-      # line. The five files share one uid range (200000 to 200004), so they run one at a time. systemd-run --scope and
+      # line. The five files share one uid range (300000 to 300004), so they run one at a time. systemd-run --scope and
       # timeout bound the tree: 512 tasks, 4G with no swap, 16 minutes by the scope and 15 by timeout (the files' own
       # budgets sum to about 10). TMPDIR is a root-only directory, so no other user can plant files in the tests' temp
       # paths.
       - name: Run the uid preset's K tests as root
         timeout-minutes: 18
         run: |
-          # Checks that ids 200000 to 200016 are in no subordinate span (/etc/subuid, /etc/subgid; a missing file is
+          # The image gives packer and runner subordinate spans from 100000 to 231071, so the range starts above them.
+          # Checks that ids 300000 to 300016 are in no subordinate span (/etc/subuid, /etc/subgid; a missing file is
           # fine): fail here with the reason, not inside a test.
           /usr/bin/setpriv --version || { echo "::error::/usr/bin/setpriv is absent on this image"; exit 1; }
           cat /etc/subuid /etc/subgid 2>/dev/null || true
           for f in /etc/subuid /etc/subgid; do
-            if [ -r "$f" ] && awk -F: '$2 + 0 <= 200016 && $2 + $3 - 1 >= 200000 { found = 1 } END { exit !found }' "$f"; then
-              echo "::error::ids 200000 to 200016 fall in a subordinate span of $f"
+            if [ -r "$f" ] && awk -F: '$2 + 0 <= 300016 && $2 + $3 - 1 >= 300000 { found = 1 } END { exit !found }' "$f"; then
+              echo "::error::ids 300000 to 300016 fall in a subordinate span of $f"
               exit 1
             fi
           done
@@ -243,7 +244,7 @@ jobs:
           sudo chmod -R go-w /opt/restact-ci
           cd /opt/restact-ci/packages/runner || exit 1
           N=$(command -v node)
-          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=200000 TMPDIR=/run/restact-tmp \
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp \
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
             timeout -k 10 900 "$N" --test --test-concurrency=1 test/process-uid-helper.test.ts \
             test/process-uid-start.test.ts test/process-uid-end.test.ts test/process-reach-uid.test.ts \
@@ -255,7 +256,7 @@ jobs:
         run: |
           cd /opt/restact-ci/packages/runner || exit 1
           N=$(command -v node)
-          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=200000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
             timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \
             test/process-uid-proof.test.ts

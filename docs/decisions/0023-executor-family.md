@@ -680,6 +680,9 @@ template, and the change claims only the pool's row in the Runtimes table.
   with JSPI only from a flag passes the check and its slots fail to start; callers get `unavailable`.
 - **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
   `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
+  Note, 2026-12-15 ([#676](https://github.com/restact/restact-js/issues/676)): `createPool` and `createRunner` also refuse a
+  bundled copy of the package at construction (on Deno and Bun, a missing child entry under a runtime's name counts), with an error that names the missing file and says to keep `@restact/runner`
+  external. A per-call `unavailable` hid the cause. CI's `pnpm smoke:bundle` bundles a consumer with esbuild and holds it.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary
   frame. The smokes run on Linux only. A custom `wasm` source on the pool does not reach the child, which loads the
   package's own `gen/` files.

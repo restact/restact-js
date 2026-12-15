@@ -85,11 +85,17 @@ In a server, share the pool across requests and close it at shutdown. Imports ru
 main thread and may be asynchronous. The [core](../core/README.md#caller-identity)
 can supply the caller’s identity from your app’s authentication provider.
 
+If you bundle your server, keep `@restact/runner` external. The pool reads its worker
+entry and `gen/*.wasm` beside its own module, and `createPool` throws an error naming the
+missing path when a bundler has inlined the package. [Bundle the server](../../docs/mounting.md#bundle-the-server)
+has the setting for esbuild, tsup, Vite and Next.js.
+
 ## Node, in process
 
 For your own scripts, `createRunner` runs on the calling thread. A long native operation
 can hold that thread past its deadline. The core requires [`trustedVerbs: true`](../core/README.md#trusted-verbs)
-for this runner. The Node entry point loads files from `gen/` using the filesystem.
+for this runner. The Node entry point loads files from `gen/` using the filesystem, so `createRunner` also refuses a bundled copy of
+the package, as [the pool does](../../docs/mounting.md#bundle-the-server).
 
 ```ts
 import { createRunner } from "@restact/runner/node";
@@ -768,7 +774,8 @@ What differs from the thread pool:
 - **A compiled executable is not supported.** Under `deno compile` or `bun build --compile`, `process.execPath` is the
   application itself and the package's files are not on disk, so `createPool` throws an error that says so instead of
   starting a second copy of the host for every slot. It also throws when the executable's name is not `deno`, `bun` or
-  `node`, which catches a compiled application that can still see the package's files.
+  `node`, which catches a compiled application that can still see the package's files. A bundled copy of the package
+  gets the bundler error, which names the fix, not this one.
 - **A host that dies leaves no child behind.** Each child runs a watchdog thread that polls its parent's pid every 100 ms
   and kills the whole process when the parent is gone, even while a verb spins the child's main thread. A child also exits
   when its pipe closes. On Linux the child could instead ask the kernel for a death signal, but that needs another binary

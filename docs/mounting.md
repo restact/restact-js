@@ -9,7 +9,8 @@ looks up the object or verb, and gives your app a Fetch `Response` to send back.
 For a running app with local credentials, start with [Hono](../examples/hono-node/README.md)
 or [Express](../examples/express-node/README.md). For your own Node app, install the
 packages below, [build the core](#build-the-core), then choose [Hono](#hono) or
-[Express](#express) and [check the mount](#check-the-mount).
+[Express](#express) and [check the mount](#check-the-mount). If you bundle your server code,
+[keep the runner external](#bundle-the-server).
 
 For [Deno, Bun or Node HTTP](#serve-the-core-directly), skip to the shared local
 setup. On Cloudflare Workers, follow the [D1 guide](../packages/hono/README.md#cloudflare-workers).
@@ -136,6 +137,54 @@ your app’s `BASE`.
 Before going beyond loopback, set [`hosts`](../packages/core/README.md#host-allowlist)
 to the names the server receives. Behind a proxy, check [public URLs](../packages/core/README.md#base-path)
 and [browser origins](../packages/core/README.md#cross-site-requests) separately.
+
+## Bundle the server
+
+Keep `@restact/runner` out of the bundle. The Node pool reads its worker entry and its
+`gen/*.wasm` files beside its own module, so a bundle that inlines the package leaves
+them behind. Install the package in the deployed server's `node_modules` and ship that
+directory with the server.
+
+```js
+// build.mjs
+import { build } from "esbuild";
+
+await build({
+  entryPoints: ["server.ts"],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: "dist/server.mjs",
+  external: ["@restact/runner"],
+});
+```
+
+The same setting in the other tools:
+
+| Tool     | Setting                                                                              | Needed                                                                                      |
+| -------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| esbuild  | `external: ["@restact/runner"]`, or `--external:@restact/runner` on the command line | By default, since esbuild bundles dependencies                                              |
+| tsup     | `external: ["@restact/runner"]`                                                      | Only if `noExternal` names the package; tsup leaves `dependencies` external                 |
+| Vite SSR | `ssr: { external: ["@restact/runner"] }`                                             | Only if `ssr.noExternal` names the package; `vite build --ssr` leaves dependencies external |
+| Next.js  | `serverExternalPackages: ["@restact/runner"]` in `next.config`                       | Set it; Next.js bundles route handlers                                                      |
+
+When the package's files are not found, `createPool` and `createRunner` from
+`@restact/runner/node` throw at construction. `createRunner` checks only the wasm, since
+it needs no worker. On Deno and Bun, `createPool` checks the child entry instead of a
+worker. The error reads:
+
+```text
+the runner package's files were not found: <path>. A bundler probably inlined @restact/runner,
+which reads its worker and wasm beside its own module. Keep the package external: esbuild and
+tsup `external: ["@restact/runner"]`, Vite `ssr.external: ["@restact/runner"]`, Next.js
+`serverExternalPackages: ["@restact/runner"]`.
+```
+
+`<path>` is a missing file, the bundle file ("this module was bundled into ...") or, for a
+CommonJS bundle where `import.meta.url` is not defined, "the runner's own location is
+unknown". On Node, CI checks an external, an inlined ESM and an inlined CommonJS bundle
+with `pnpm smoke:bundle`. The compiled-executable limit on Deno and Bun is in the
+[runner README](../packages/runner/README.md#the-pool-on-deno-and-bun).
 
 ## Serve the core directly
 

@@ -281,15 +281,16 @@ test("every cause of an unavailable deploy answers with a different cause", asyn
     "a budget wire mismatch": "budget-wire-mismatch",
   });
   // A hold the ledger refuses for a reason of its own (a need it cannot price) is neither "unreachable" nor a known one.
+  const all: Record<string, string> = { ...causes };
   for (const [reason, cause] of [
     ["bad-need", "budget-bad-need"],
     ["something-new", "budget-refused"],
   ] as const) {
     assert.equal(budgetCause(reason), cause);
     assert.ok(!Object.values(causes).includes(cause));
-    causes[reason] = cause;
+    all[reason] = cause;
   }
-  assert.equal(new Set(Object.values(causes)).size, Object.keys(causes).length);
+  assert.equal(new Set(Object.values(all)).size, Object.keys(all).length);
 });
 
 test("an entry check that already knows the day is spent records its cause before any executor call", async () => {

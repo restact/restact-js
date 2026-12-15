@@ -13,6 +13,9 @@ and shutdown" and "Minted codes".
 Amended 2026-11-29 for #15 (accepted by Nathan): the in-process driver's JSPI mode, its cap on suspended calls and its memory.
 See the amendment at the end.
 
+Amended 2026-12-15 for [#593](https://github.com/restact/restact-js/issues/593) (Nathan Byrd): a composed child ends no
+later than the frame that composed it. See Amendment, 2026-12-15 (#593) at the end.
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -241,8 +244,9 @@ backoff is raised by the pool and is minted. `RunnerError` gains an optional `re
 A verb can burn CPU until the deadline (in process, the deadline at the next tick), fill 24 MiB of heap, recurse
 into a trap, crash a worker, and call the imports wired for its caller with data it chose. Its forged codes carry
 `minted: false`, its hash seeds are random, and nothing survives into the next call. The caller's input is
-capped before framing, and a child never outlives its parent's deadline. The worst either gets is lost
-availability, never authority.
+capped before framing, and a child never outlives its parent's frame on the same driver: it ends at that frame's end or
+its deadline, whichever comes first. A child on a second driver of its tree runs to its own deadline
+([#646](https://github.com/restact/restact-js/issues/646)). The worst either gets is lost availability, never authority.
 
 ## Alternatives considered
 
@@ -355,3 +359,13 @@ any change to `Call`, `runOnAsync` or the import adapter, since its later slices
 
 Consequences: the revisit "the runner supports JSPI" is met for the in-process driver. The revisit on in-process
 composition stands with ADR 0023's Runtimes table (ADR 0010, amendment of 2026-11-29).
+
+## Amendment, 2026-12-15 (#593)
+
+Nathan Byrd ruled [#593](https://github.com/restact/restact-js/issues/593) on 2026-12-15: a composed child ends no later
+than the frame that composed it, at that frame's end and not only at its deadline. The sentence under Threat model, "a
+child never outlives its parent's deadline", is brought in line with it. The pool and the workerd front end a frame's
+later frames of the same tree when the frame settles (ADR 0023 ruling 36; ADR 0026, Amendment, 2026-12-15). A child on a
+second driver of the tree is not ended early ([#646](https://github.com/restact/restact-js/issues/646)). The in-process
+runner with JSPI does not end a child with its parent's frame
+([#647](https://github.com/restact/restact-js/issues/647)).

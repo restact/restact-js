@@ -229,6 +229,15 @@ function dropSession(s: Session): void {
 
 const GONE = Symbol("gone");
 
+/** One started, unsettled frame of a tree, in start order. */
+type Frame = {
+  /** Compose imports of this frame still running. */
+  composes: number;
+  /** Ends the frame because a frame that started before it has ended. */
+  stop(): void;
+  idle?: () => void;
+};
+
 type Root = {
   tenant: string;
   /** Why admission failed, when the front has a more specific text than NOTHING_RAN. */
@@ -238,6 +247,10 @@ type Root = {
   live: Set<string>;
   n: number;
   ended: boolean;
+  /** Unsettled frames in start order: a frame's end ends every later one, which can only be its descendants. */
+  frames: Frame[];
+  /** Compose imports still running that belong to frames already settled. */
+  orphans: number;
 };
 
 type Req = {
@@ -533,12 +546,16 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     // A root never takes a live token.
     if (tree?.nested === true && root === undefined)
       return Promise.resolve(failed("unavailable", NOTHING_RAN));
+    // A settled frame's import still runs and may start frames: composition is serial, so such a frame is late, not
+    // its parent's next child. Refused before it reserves or sends anything.
+    if (tree?.nested === true && root !== undefined && root.orphans > 0)
+      return Promise.resolve(failed("unavailable", NOTHING_RAN));
     if (tree?.nested !== true && root !== undefined)
       return Promise.resolve(failed("host-error", "tree.token names a live tree"));
     if (root !== undefined && root.tenant !== tenant)
       return Promise.resolve(failed("host-error", "tree.tenant differs from the tree's root"));
     const owner = root === undefined;
-    const r: Root = root ?? { tenant, live: new Set(), n: 0, ended: false };
+    const r: Root = root ?? { tenant, live: new Set(), n: 0, ended: false, frames: [], orphans: 0 };
     root = r;
     if (owner && tree !== undefined) roots.set(tree.token, r);
     const token = `f${++r.n}`;
@@ -553,6 +570,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     // Reserved before admission, so a lease runs beside it; the frame is sent only once the time is held.
     const hold: Hold | undefined = ledger?.reserve(req.needMs, gone);
     let dispatched = false;
+    // Lazy on the bridge: a frame sent may have run and ends timeout; one never sent ends unavailable, nothing ran.
+    const rec: Frame = {
+      composes: 0,
+      stop: () => (dispatched ? bridge.expire() : void bridge.refuse(NOTHING_RAN)),
+    };
+    r.frames.push(rec);
 
     const cancelFrame = (t: string) => {
       const s = r.session;
@@ -586,10 +609,34 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         resolveGone();
         // A frame never sent returns its hold whole. A sent one whose run has not answered is charged R: the front
         // cannot tell when the child ends, so the hold is never left outstanding.
-        if (dispatched) hold?.settle("rejected");
-        else hold?.release();
-        cancelFrame(token);
-        if (owner) endRoot();
+        try {
+          if (dispatched) hold?.settle("rejected");
+          else hold?.release();
+        } finally {
+          // In finally so a throw from the ledger cannot skip the end of the descendants or the orphan count.
+          cancelFrame(token);
+          // Every later unsettled frame descends from this one and ends inside this settle, last first, before this
+          // outcome is delivered. The owner's end cancels each live frame and drops the session; a frame not yet sent
+          // finishes unavailable at its next await, or at its own timer if its lease never answers.
+          // Counted first, so nothing composed during the ends below is admitted.
+          r.orphans += rec.composes;
+          const at = r.frames.indexOf(rec);
+          if (at >= 0) {
+            const later = r.frames.slice(at + 1);
+            r.frames.splice(at, 1);
+            if (!owner) for (let i = later.length - 1; i >= 0; i--) later[i]?.stop();
+          }
+          if (owner) endRoot();
+        }
+      },
+      onCompose: (open) => {
+        if (open) {
+          rec.composes++;
+          return;
+        }
+        rec.composes--;
+        if (settled) r.orphans--;
+        if (rec.composes === 0) rec.idle?.();
       },
     });
     timer = setTimeout(
@@ -692,7 +739,16 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       }
     })();
 
-    return bridge.outcome;
+    if (owner) return bridge.outcome;
+    // A composed frame answers its caller only once its own compose import has returned, so the caller stays
+    // suspended while anything the frame started could still run.
+    return bridge.outcome.then(async (o) => {
+      while (rec.composes > 0)
+        await new Promise<void>((res) => {
+          rec.idle = res;
+        });
+      return o;
+    });
   }
 
   // The core passes a tree on every call, so a missing one is a host that bypassed it; a composed frame admitted as a

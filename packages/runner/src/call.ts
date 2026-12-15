@@ -73,6 +73,9 @@ export const isOverflow = (e: unknown) =>
 export const ABORTED = { code: "timeout", message: "deadline exceeded" } as const;
 export const aborted = () => failed(ABORTED.code, ABORTED.message);
 
+// What a composed frame gets when the frame that composed it has already ended (ADR 0023, #593).
+export const PARENT_ENDED = "the frame that composed this call has ended and nothing ran";
+
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
 export const isU8 = (x: unknown): x is Uint8Array =>
   ArrayBuffer.isView(x) && Object.prototype.toString.call(x) === "[object Uint8Array]";

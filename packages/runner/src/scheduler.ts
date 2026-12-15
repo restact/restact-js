@@ -3,6 +3,7 @@
 // call, the counts and the operator events. It talks to an executor through the
 // seam below and owns no thread, so it has no node: import and runs on a fake executor and a fake clock in tests.
 
+import { PARENT_ENDED } from "./call.ts";
 import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
 import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
@@ -154,7 +155,16 @@ type Tenant = {
   held: Map<string, { jobs: number; first: number }>;
 };
 
+// The run jobs of one tree token on this scheduler, in submit order, and the settled jobs whose compose import is still
+// running. A frame's descendants are the jobs after it: composition is serial and a nested outcome is held until its own
+// import returns (#593), so no other frame of the tree can start while it is live. Validate jobs are never listed.
+type TreeJobs = { jobs: Job[]; orphans: number };
+
 type Job = SchedulerJob & {
+  rec?: TreeJobs; // set for a listed run job
+  composing: number; // compose imports of this job still running on the host
+  deliver?: () => void; // resolves the job's promise; held while a nested job's compose import runs
+  expire?: (outcome?: Outcome<never>) => void;
   tenant: Tenant;
   holds: boolean; // counted in tenant.active and, with a tree, tenant.held
   deadlineAt: number;
@@ -209,6 +219,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const remembered = new Map<string | undefined, number>();
   const rememberMax = Number.isFinite(maxQueue) ? maxQueue + maxWorkers : 1024;
   let watermark = -1;
+  const trees = new Map<string, TreeJobs>();
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
   let wantWarm = false; // a kill left fewer than `size` executors: replace them when a place is free
@@ -734,7 +745,15 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         } else {
           // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
           const args = m.iface === "compose" ? [...m.args, { remainingMs: left }] : m.args;
-          const v: unknown = await f.apply(target, args);
+          // Counted so a nested job's outcome waits for its import, and a frame composed meanwhile is refused (#593).
+          const composing = m.iface === "compose";
+          if (composing) job.composing++;
+          let v: unknown;
+          try {
+            v = await f.apply(target, args);
+          } finally {
+            if (composing) importReturned(job);
+          }
           // Only the view's own bytes cross, never its parent buffer.
           r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
         }
@@ -751,6 +770,49 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.blocked = false;
     slot.compose = false;
     reply(slot, m.id, r, m.iface, m.fn);
+  };
+
+  // A compose import of `job` has returned. If the job settled meanwhile, its count leaves the tree's orphans, and a
+  // held outcome goes out with the last one.
+  const importReturned = (job: Job) => {
+    job.composing--;
+    if (!job.done) return;
+    const rec = job.rec;
+    if (rec) {
+      rec.orphans--;
+      pruneTree(job);
+    }
+    if (job.composing === 0) job.deliver?.();
+  };
+  const pruneTree = (job: Job) => {
+    const rec = job.rec;
+    if (
+      rec &&
+      rec.jobs.length === 0 &&
+      rec.orphans <= 0 &&
+      job.tree &&
+      trees.get(job.tree.token) === rec
+    )
+      trees.delete(job.tree.token);
+  };
+  // Ends every listed job that started after `job`, last first: a queued one never ran, a sent one is killed. Runs
+  // inside the settle of `job`, before its outcome is delivered, so the ends are issued before its composer resumes.
+  const endDescendants = (job: Job) => {
+    const rec = job.rec;
+    if (!rec) return;
+    const i = rec.jobs.indexOf(job);
+    if (i < 0) return;
+    const later = rec.jobs.splice(i);
+    later.shift();
+    for (let k = later.length - 1; k >= 0; k--) {
+      const d = later[k];
+      if (!d || d.done) continue;
+      // A queued one whose own deadline has come ends timeout, as its own timer would end it at that instant.
+      d.expire?.(
+        queue.includes(d) && now() < d.deadlineAt ? failed("unavailable", PARENT_ENDED) : undefined,
+      );
+    }
+    pruneTree(job);
   };
 
   const wouldWait = (tree?: Tree) => {
@@ -822,6 +884,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (closed) return refuse(failed("unavailable", "the pool is closed"));
     // #240: an aborted request never takes a queue slot or an executor.
     if (isAborted(signal)) return refuse(aborted());
+    // #593: a frame composed while a settled frame of its tree still has its import running is a late frame.
+    if (
+      spec.kind === "run" &&
+      spec.tree?.nested === true &&
+      (trees.get(spec.tree.token)?.orphans ?? 0) > 0
+    )
+      return refuse(failed("unavailable", PARENT_ENDED));
     // With every slot lost no call can be served until the operator acts.
     if (lostCount() === maxWorkers) return refuse(failed("unavailable", ALL_LOST_MESSAGE));
     // A job that took no reservation on the way in takes its bytes now, before it is queued.
@@ -840,12 +909,23 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       deadlineAt: now() + ms,
       done: false,
       logFailed: false,
+      composing: 0,
       settle: () => {},
     };
+    // Settles when the job ends, not when a held nested outcome is delivered: close() must not wait on the core's import.
+    let ended!: () => void;
+    const endedP = new Promise<void>((r) => (ended = r));
     const p = new Promise<Outcome<Uint8Array>>((resolve) => {
       job.settle = (out) => {
         if (job.done) return;
         job.done = true;
+        ended();
+        // Its running imports count as orphans before anything else runs, on every route, so no frame composed by one is
+        // admitted while an ancestor's end is still being issued.
+        if (job.rec) job.rec.orphans += job.composing;
+        // Fixed here; a nested job's delivery may come later.
+        const final = now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : out;
+        endDescendants(job);
         handedOver(job);
         if (job.holds) {
           job.holds = false;
@@ -858,8 +938,17 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         }
         clearT(timer);
         unlisten();
-        // A result handled after the deadline is a timeout, not a late success.
-        resolve(now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : out);
+        // A result handled after the deadline is a timeout, not a late success. A nested frame answers once its own
+        // compose import has returned, so its composer stays suspended while anything it started may still run.
+        job.deliver = () => {
+          job.deliver = undefined;
+          resolve(final);
+        };
+        // No timer: a release before the import returns could resume the composer beside a descendant this scheduler
+        // cannot see (another pool, a native frame). The hold is not bounded here, so close() does not wait for it; the
+        // outcome is still delivered if the import returns later.
+        if (job.rec && job.tree?.nested === true && job.composing > 0) return;
+        job.deliver();
       };
       // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the
       // request's abort end it the same way.
@@ -877,6 +966,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       // The listener goes first and cannot throw, so no timer is armed before a step that can still fail (#240).
       const unlisten = listenAbort(signal, () => expire(aborted()));
       const timer = setT(() => expire(), Math.min(ms, MAX_TIMER_MS));
+      job.expire = expire;
+      if (job.kind === "run" && job.tree) {
+        const rec = trees.get(job.tree.token) ?? { jobs: [], orphans: 0 };
+        trees.set(job.tree.token, rec);
+        job.rec = rec;
+        rec.jobs.push(job);
+      }
       queue.push(job);
       pump();
       // Still waiting with the queue (and the reserved calls that will wait) over its bound: refuse this one, whatever
@@ -886,8 +982,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         job.settle(failed("unavailable", "the pool is at capacity"));
       }
     });
-    inflight.add(p);
-    void p.finally(() => inflight.delete(p)).catch(() => {});
+    inflight.add(endedP);
+    void endedP.finally(() => inflight.delete(endedP));
     return p;
   };
 
@@ -912,7 +1008,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
           leaveQueue(j);
           j.settle(failed("unavailable", "the pool is closed"));
         }
-        await Promise.allSettled([...inflight]); // each ends at its own deadline
+        await Promise.allSettled([...inflight]); // each job ends at its own deadline; a held nested outcome is not awaited
         const waits: Promise<void>[] = [];
         for (const s of occupied()) {
           if (s.state === "live") retire(s, null, true);

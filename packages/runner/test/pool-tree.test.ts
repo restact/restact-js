@@ -277,3 +277,48 @@ test("pool tree: validate, compile and wasm invoke pass the tree, so a tenant's 
     await p.close();
   }
 });
+
+// On the real pool (#593): close() waits for the job's executor to end, not for a held nested outcome whose
+// compose import (the core's store call) never returns. The test releases the import in finally so a red run ends.
+test("pool tree: close() resolves while a nested call's compose import never returns, and the outcome is still held", {
+  timeout: 60_000,
+}, async () => {
+  const p = await makePool({ size: 1, maxWorkers: 1 });
+  let release!: () => void;
+  const never = new Promise<void>((r) => (release = r));
+  let out: Awaited<ReturnType<Pool["invoke"]>> | undefined;
+  let closed = false;
+  let entered!: () => void;
+  const inImport = new Promise<void>((r) => (entered = r));
+  const DEADLINE_MS = 5000; // room for a slow worker start: the import must be running when the deadline comes
+  try {
+    const started = performance.now();
+    const call = p.invoke(verb("return compose('v', '')"), bytes(""), {
+      deadlineMs: DEADLINE_MS,
+      tree: { token: "held-close", tenant: HEX_A, nested: true },
+      imports: {
+        compose: {
+          invoke: async () => {
+            entered();
+            await never;
+            return bytes("v");
+          },
+        },
+      },
+    } as never);
+    void call.then((o) => (out = o));
+    await Promise.race([inImport, call]);
+    assert.equal(out, undefined, "setup: the call ended before it reached its compose import");
+    // past the call's own deadline: it is killed, its outcome held
+    await new Promise((r) =>
+      setTimeout(r, Math.max(0, DEADLINE_MS + 700 - (performance.now() - started))),
+    );
+    void p.close().then(() => (closed = true));
+    await new Promise((r) => setTimeout(r, 7000)); // past the executors' end bound
+    assert.equal(closed, true, "close() is still pending while the held import runs");
+    assert.equal(out, undefined, "close() delivered the held outcome before its import returned");
+  } finally {
+    release();
+    await p.close();
+  }
+});

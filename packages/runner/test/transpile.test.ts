@@ -132,6 +132,7 @@ test("--out equal to the package dir is refused, nothing deleted", (t) => {
   // PKG derives from the script's location. The whole scripts dir and src/ come along: transpile.ts imports its siblings
   // and builds the child bundle from src/, and the refusal under test must be the --out check, not a missing module.
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   writeFileSync(join(pkg, "sentinel.txt"), "keep");
   const r = spawnSync(

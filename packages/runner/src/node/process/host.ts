@@ -1,18 +1,17 @@
 // The host's own facts for a spawn (ADR 0024 sections 2 and 4, slice 6a): its pid and pid namespace, the pinned runner's
-// pin and the digest of gen/integrity.js, the real paths of Node and the package, and the package files the limit shell
+// pin and integrityDigest from gen/integrity.js, the real paths of Node and the package, and the package files the limit shell
 // tests. Read once per pool start from the host's own /proc and package tree, never from a child.
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pin } from "../../../gen/integrity.js";
+import { integrityDigest, pin } from "../../../gen/integrity.js";
 import { selectPackageFiles } from "../../process/shell.ts";
 
 export type HostFacts = Readonly<{
   pid: number;
   pidNamespace: string; // readlink /proc/self/ns/pid
   pin: string; // gen/integrity.js's pin
-  integrity: string; // the lowercase hex SHA-256 of gen/integrity.js's bytes
+  integrity: string; // gen/integrity.js's integrityDigest (lowercase hex SHA-256 of its other exports)
   node: string; // realpath of process.execPath
   root: string; // realpath of the package root
   entry: string; // the child entry under root
@@ -63,16 +62,13 @@ export function readHostFacts(): HostFacts {
   const root = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
   const code = import.meta.url.endsWith(".ts") ? "src" : "dist";
   const ext = code === "src" ? ".ts" : ".js";
-  const integrity = createHash("sha256")
-    .update(readFileSync(join(root, "gen", "integrity.js")))
-    .digest("hex");
   const map = readFileSync("/proc/self/uid_map", "utf8").trim().split(/\s+/);
   const identity = map.length === 3 && map[0] === "0" && map[1] === "0" && map[2] === "4294967295";
   return {
     pid: process.pid,
     pidNamespace: readlinkSync("/proc/self/ns/pid"),
     pin,
-    integrity,
+    integrity: integrityDigest,
     node: realpathSync(process.execPath),
     root,
     entry: join(root, code, "node", "process", "child" + ext),

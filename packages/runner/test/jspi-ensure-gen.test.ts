@@ -23,6 +23,7 @@ function fixture(t: TestContext) {
   const pkg = mkdtempSync(join(tmpdir(), "jspi-ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   // transpile.ts builds the child bundle from src/, so a temp root needs it.
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));

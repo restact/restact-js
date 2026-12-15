@@ -62,6 +62,15 @@ The bytes are checked twice:
   module names are exactly those in `gen/integrity.js` and throws `RunnerIntegrityError` otherwise, and the byte
   check is the one transpile ran on the files the deployer bundled from `gen/`.
 
+`gen/integrity.js` also exports `integrityDigest` (added 2026-12-14, [ADR 0042](0042-external-executor.md) R10): the
+SHA-256 over an injective, tagged serialization of the file's other exports (`integrityText` in
+`src/workerd/digest.ts`, no `node:` import). `scripts/transpile.ts` and the child bundle step write it last, after the
+child entries; the process executor's child recomputes it at start and refuses with the `integrity` start error on a
+difference, and the external server recomputes it as `gen-hash` (ADR 0042). `gen/version.js` carries `runnerVersion`,
+the package's `version` (1 to 64 bytes of printable ASCII), which `ensure-gen` rewrites from `package.json` without a
+jco rebuild. It is a separate file so `pin` and `integrityDigest` stay equal across releases with identical runner
+bytes.
+
 The load check catches bytes that came from somewhere other than this package: a bundler or CDN serving a stale or
 different file, or an embedder's `bytes()` returning the wrong module. It does not protect an installed package
 from someone who can rewrite it, since they can rewrite `gen/integrity.js` too.

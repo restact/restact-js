@@ -1,20 +1,22 @@
 // The process executor's child entry (ADR 0024 sections 2, 3 and 8, slice 6a). The limit shell starts it through
 // env -i under Node's permission flags. In this slice it is a canary only: it answers the host's probes and executes no
 // guest code. Its import closure is pinned by test 6a.C16, so it never loads the refusal text, the options or the proof.
-import { createHash, pbkdf2 } from "node:crypto";
+import { pbkdf2 } from "node:crypto";
 import { closeSync, fstatSync, readFileSync, readSync, writeSync } from "node:fs";
-import { pin } from "../../../gen/integrity.js";
+import * as gen from "../../../gen/integrity.js";
 import { createChildChannel, type FromHost } from "../../process/channel.ts";
 import {
   CANARY_FINAL_BYTES,
   CANARY_STEP_BYTES,
   encodeHello,
   encodeReport,
+  encodeStartError,
   PROTOCOL_VERSION,
   type Probe,
   type Report,
 } from "../../process/frames.ts";
 import { parseChildArgs } from "../../process/shell.ts";
+import { integrityDigestSync } from "./integrity.ts";
 
 function fail(code: number, line: string): never {
   try {
@@ -165,10 +167,27 @@ async function main(): Promise<void> {
       if (errno(e) !== "EBADF") fail(1, "close-failed");
     }
   }
-  const integrity = createHash("sha256")
-    .update(readFileSync(new URL("../../../gen/integrity.js", import.meta.url)))
-    .digest("hex");
-  writeAll(encodeHello({ version: PROTOCOL_VERSION, pid: process.pid, pin, integrity }));
+  // The recorded digest must be the digest of the exports as loaded: a gen/ edited after the generator ran is refused
+  // before the host sees a hello.
+  // A malformed gen/ makes the serializer throw; that is the same refusal.
+  let current: string | undefined;
+  try {
+    current = integrityDigestSync(gen);
+  } catch {
+    current = undefined;
+  }
+  if (current === undefined || current !== gen.integrityDigest) {
+    writeAll(encodeStartError("integrity"));
+    process.exit(1);
+  }
+  writeAll(
+    encodeHello({
+      version: PROTOCOL_VERSION,
+      pid: process.pid,
+      pin: gen.pin,
+      integrity: gen.integrityDigest,
+    }),
+  );
 
   const channel = createChildChannel();
   let expect: { k: "first" } | { k: "probe" } = { k: "first" };

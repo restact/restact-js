@@ -187,7 +187,7 @@ const START_ERRORS: FieldType = { k: "enum", cases: ["integrity", "setup"] };
 type Part = readonly [FieldType, unknown];
 
 // One frame from its parts. The cap is checked on the sizes, before any byte is allocated.
-function build(type: number, id: number, parts: readonly Part[], l: Limits = {}): Encoded {
+export function build(type: number, id: number, parts: readonly Part[], l: Limits = {}): Encoded {
   // Sizing reads the caller's value, and a getter or a revoked proxy in it throws, so it is inside the try.
   try {
     if (fieldSize(U32, id) === undefined) return { ok: false, why: "type" };

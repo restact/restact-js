@@ -37,6 +37,7 @@ function fixture(t: TestContext) {
   const pkg = mkdtempSync(join(tmpdir(), "ship-ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
@@ -81,7 +82,8 @@ async function integrityOf(gen: string): Promise<Record<string, unknown>> {
   )) as Record<string, unknown>;
 }
 const withoutChild = (i: Record<string, unknown>) => {
-  const { jsChild: _a, childBuild: _b, wrChild: _c, ccChild: _d, ...rest } = i;
+  // integrityDigest covers the child digests, so it moves with them (ADR 0042 R10).
+  const { jsChild: _a, childBuild: _b, wrChild: _c, ccChild: _d, integrityDigest: _e, ...rest } = i;
   return rest;
 };
 
@@ -116,6 +118,7 @@ test("a comment added to src/frame.ts rewrites the bundle, jsChild and childBuil
     withoutChild(i0),
     "a child edit changed an integrity value that is not the child's",
   );
+  assert.notEqual(i1.integrityDigest, i0.integrityDigest);
   const after = snapshot(gen);
   for (const dir of ["js_runner_jspi/", "wasm_compiler/", "wasm_runner/", "js_runner."])
     assert.deepEqual(under(after, dir), under(before, dir), `${dir} was touched`);

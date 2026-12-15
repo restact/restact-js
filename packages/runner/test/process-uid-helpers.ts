@@ -26,7 +26,7 @@ export const KSKIP =
     ? LINUX
     : ON
       ? false
-      : "set RESTACT_UID=1: this test starts the uid preset's helper, whose program calls kill(-1); it runs only in the container lines of the design note's section 5, by the orchestrator";
+      : "set RESTACT_UID=1: this test starts the uid preset's helper, whose program calls kill(-1); it runs in the container lines of the design note's section 5 (by the orchestrator) and in CI's uid job (under sudo, ubuntu-26.04, GITHUB_ACTIONS=true)";
 // K2: the helper alone or with at most 4 slot shells; every wait inside is at most 10 s.
 export const K2 = { skip: KSKIP, timeout: 20_000 };
 // K1: the helper and at most 4 slot shells, no canary, each under 16 MiB; every wait inside is at most 10 s.

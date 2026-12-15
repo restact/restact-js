@@ -307,3 +307,101 @@ test("X2a: the module imports nothing from node: or cloudflare: and sits outside
   assert.doesNotMatch(text, /from\s+["'](node|cloudflare):/);
   assert.doesNotMatch(text, /import\(\s*["'](node|cloudflare):/);
 });
+
+// An own accessor is not a data property: reading it would run host-visible code on the executor's say-so.
+test("X2a.09 an own getter for a function is unsupported, never called, and its pair counts as handed", async () => {
+  let calls = 0;
+  const iface = {};
+  Object.defineProperty(iface, "get", {
+    enumerable: true,
+    get() {
+      calls++;
+      return () => 1;
+    },
+  });
+  const { host } = mk({ imports: { object: iface } });
+  assert.deepEqual(await host.call(1, "object", "get", ["k"]), { k: "unsupported" });
+  assert.equal(calls, 0, "the getter never ran");
+  assert.equal(host.served, false);
+  const r: any = await host.deriveDone({
+    ok: false,
+    error: { code: "unsupported-feature", message: "object.get is not supplied", minted: true },
+  });
+  assert.equal(r.error?.minted, true);
+});
+
+test("X2a.09 an interface object that is an own getter on imports is unsupported and never called", async () => {
+  let calls = 0;
+  const imports = {};
+  Object.defineProperty(imports, "object", {
+    enumerable: true,
+    get() {
+      calls++;
+      return { get: () => 1 };
+    },
+  });
+  const { host } = mk({ imports });
+  assert.deepEqual(await host.call(1, "object", "get", ["k"]), { k: "unsupported" });
+  assert.equal(calls, 0, "the getter never ran");
+  assert.equal(host.served, false);
+  const r: any = await host.deriveDone({
+    ok: false,
+    error: { code: "unsupported-feature", message: "object.get is not supplied", minted: true },
+  });
+  assert.equal(r.error?.minted, true);
+});
+
+test("X2a.10 deriveDone after settle reads nothing from the claim and returns the settled outcome", async () => {
+  const { host } = mk();
+  host.expire();
+  let reads = 0;
+  const claim = {};
+  for (const k of ["ok", "value", "error"])
+    Object.defineProperty(claim, k, {
+      get() {
+        reads++;
+        return undefined;
+      },
+    });
+  const r = await host.deriveDone(claim);
+  assert.equal(reads, 0, "the claim was not read");
+  assert.deepEqual(r, aborted());
+  assert.deepEqual(await host.outcome, aborted());
+});
+
+test("X2a.11 onCompose reports true before the import runs and false after it returns", async () => {
+  const order: string[] = [];
+  const { host } = mk({
+    onCompose: (open) => order.push(open ? "open" : "close"),
+    imports: {
+      compose: {
+        invoke: () => {
+          order.push("import");
+          return new Uint8Array(0);
+        },
+      },
+    },
+  });
+  await host.call(1, "compose", "invoke", ["a", new Uint8Array(0)]);
+  assert.deepEqual(order, ["open", "import", "close"]);
+});
+
+test("X2a.11 onCompose still reports false when the frame settled while the import ran", async () => {
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<unknown>((r) => {
+    release = () => r(new Uint8Array(0));
+  });
+  const { host } = mk({
+    onCompose: (open) => order.push(open ? "open" : "close"),
+    imports: { compose: { invoke: () => gate } },
+  });
+  const reply = host.call(1, "compose", "invoke", ["a", new Uint8Array(0)]);
+  await new Promise((r) => setImmediate(r));
+  host.expire();
+  assert.deepEqual(await reply, { k: "host" });
+  assert.deepEqual(order, ["open"], "still open while the import runs");
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ["open", "close"]);
+});

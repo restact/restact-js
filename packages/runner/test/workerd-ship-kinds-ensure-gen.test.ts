@@ -34,6 +34,7 @@ function fixture(t: TestContext) {
   const pkg = mkdtempSync(join(tmpdir(), "kinds-ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
@@ -77,7 +78,8 @@ async function integrityOf(gen: string): Promise<Record<string, unknown>> {
   )) as Record<string, unknown>;
 }
 const jcoOnly = (i: Record<string, unknown>) => {
-  const { jsChild: _a, wrChild: _b, ccChild: _c, childBuild: _d, ...rest } = i;
+  // integrityDigest covers the child digests, so it moves with them (ADR 0042 R10).
+  const { jsChild: _a, wrChild: _b, ccChild: _c, childBuild: _d, integrityDigest: _e, ...rest } = i;
   return rest;
 };
 
@@ -110,6 +112,7 @@ test("a comment added to src/frame.ts rewrites every bundle that ships it, all c
     assert.notEqual(i1[DIGEST[k]], i0[DIGEST[k]], DIGEST[k]);
   }
   assert.notEqual(i1.childBuild, i0.childBuild);
+  assert.notEqual(i1.integrityDigest, i0.integrityDigest);
   assert.deepEqual(
     jcoOnly(i1),
     jcoOnly(i0),
@@ -146,6 +149,7 @@ for (const [file, kind] of [
     const i1 = await integrityOf(gen);
     assert.notEqual(i1[DIGEST[kind]], i0[DIGEST[kind]]);
     assert.notEqual(i1.childBuild, i0.childBuild);
+    assert.notEqual(i1.integrityDigest, i0.integrityDigest);
     for (const other of (["js", "wr", "cc"] as Kind[]).filter((k) => k !== kind)) {
       assert.equal(i1[DIGEST[other]], i0[DIGEST[other]], `${DIGEST[other]} moved`);
       assert.deepEqual(

@@ -31,6 +31,8 @@ export function buildPristine(): string {
     cpSync(join(pkg, "scripts"), join(root, "scripts"), { recursive: true });
     // transpile.ts builds the child bundle from src/, so a temp root needs it.
     cpSync(join(pkg, "src"), join(root, "src"), { recursive: true });
+    // The generator reads the version from package.json.
+    cpSync(join(pkg, "package.json"), join(root, "package.json"));
     symlinkSync(join(pkg, "vendor"), join(root, "vendor"));
     symlinkSync(join(pkg, "node_modules"), join(root, "node_modules"));
     const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {

@@ -143,8 +143,9 @@ WebSocket is `ws` 8 (R1), from 8.23.2 (section 10), with `noServer: true`, `perM
 WebSocket message is binary and carries the next bytes of the stream. Message boundaries mean nothing: a frame may span
 messages and a message may hold several frames. A sender cuts its messages at 1 MiB; a receiver ends the connection on a
 text message or a message over 1 MiB. The front sets `binaryType = "arraybuffer"`, because at compatibility date
-2026-10-01 workerd otherwise delivers binary messages as `Blob` (measured). workerd refuses an incoming message over 32
-MiB with close code 1009 (measured), so without the cut a 64 MiB outcome could not reach the front.
+2026-10-01 workerd otherwise delivers binary messages as `Blob` (measured). Through the binding on workerd 1.20261029.1, workerd refuses an
+incoming message over 32 MiB with close code 1009 (measured); under wrangler 4.173.1's global `fetch` such a message is
+not delivered at all (Evidence). Without the cut a 64 MiB outcome could not reach the front.
 
 | Direction       | Tag  | Frame   | Fields                                                                                                                                          | Cap                                                                    |
 | --------------- | ---- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -484,6 +485,11 @@ only a literal loopback address (section 10).
 | The front's timer or the signal                                                                                                                                                                                                                                                                        | `timeout`                                                                                                                                                                     | 504; the socket closes and the pool kills the child                                                                                                                                                                      |
 | `close()`                                                                                                                                                                                                                                                                                              | calls not yet sent `unavailable`; calls in flight run to their own deadline, as the pool's `close` does                                                                       | 503 for the first                                                                                                                                                                                                        |
 
+A message over 32 MiB from the server never reaches the front under `wrangler dev`'s global `fetch` (Evidence), and the
+front sees no close or error for it. Section 9's 1 MiB cap keeps a conforming server from sending one, so this is a
+server that breaks it. The call ends at its deadline as the front's own `timeout`, the row for the front's timer, not as
+a lost executor.
+
 Nothing ran when the job frame was not sent. A `refused` frame that comes before any call or log frame gets the same
 answer on the front's own observation, not on the server's word: the front served no import for that call, so no store
 write and no other effect that passes through an import landed. An effect outside the front's view needs an escape,
@@ -522,7 +528,9 @@ event classified `refused-<reason>`, a fixed word that never carries the server'
   a done are capped at 64 MiB each (ruling 3), a log frame at about 4.1 KiB. `maxOutputBytes` is 67,108,850, the process
   executor's, so discovery advertises the same component `maxOutputBytes` on both (ADR 0024 section 3). A `compose`
   input over 12 MiB is cut by the child (ADR 0024 section 3) and answered `413` by the core.
-- Messages: 1 MiB each, both ways, so workerd's 32 MiB message limit is never reached. `ws`'s `maxPayload` bounds a
+- Messages: 1 MiB each, both ways. This cap alone keeps a message below workerd's 32 MiB limit; section 9 relies on no
+  refusal from workerd. A message over 32 MiB from the server is not delivered under wrangler's global `fetch` (Evidence),
+  and section 8 gives the call's outcome. `ws`'s `maxPayload` bounds a
   message's reassembled size at the frame header (by reading `ws` 8.23.0's source, with a probe, research B1.3).
 - Lockstep: per call the front sends one job, then one result for each call frame; the server sends one hello, at most
   one call frame at a time, at most 64 log lines, and one done or refused. Bytes in flight on a socket are therefore
@@ -663,11 +671,12 @@ miniflare 4.20260730.0's `internet` service allows `public`, `private` and `240.
 loopback, so its global `fetch` may reach 127.0.0.1; workerd's own default allows `public` only, so a `workerd serve`
 config uses the binding form. Measured under `wrangler dev --local` 4.173.1 and under miniflare 4.20260730.0: the global
 `fetch` upgrade to a Node `ws` server on 127.0.0.1 resolved 101, with `Host` the literal address and port and a
-`CF-Worker` header added (research A5, A8). The rest of the URL form under `wrangler dev` is unmeasured: slice XW
-measures it before anything is built on it.
+`CF-Worker` header added (research A5, A8). Slice XW measured the rest of the URL form under `wrangler dev` 4.173.1 (Evidence, 2026-12-15): the upgrade, the
+headers, binary messages, 31 MiB messages, an unfollowed 302, 32 sockets at once and 300 in turn, and the error when
+nothing listens. The URL form is measured, so Task 11 may start.
 
-If XW reproduces the plugin binding, it is a third development path, and it leads the `wrangler dev` docs while XW's job
-passes at the wrangler version the docs pin; the URL form is documented right after it as the fallback, and while the
+XW reproduced the plugin binding (Evidence, M10), so it is the third development path, and it leads the `wrangler dev`
+docs while job `wrangler-xw` passes at the wrangler version the docs pin, 4.173.1; the URL form is documented right after it as the fallback, and while the
 job is red the docs put the URL form first (R13). The plugin binding needs no loopback and no `trustedLocalUsers`, at
 the cost of an interface wrangler labels unsafe, which may change without notice (open question 1). R2 (a) stands either
 way: the URL form is built and documented.
@@ -686,7 +695,7 @@ Verified by reading, `workerd.capnp` at 1.20261029.1: `ExternalServer.address` t
 `HttpOptions.injectRequestHeaders` adds configured headers to every request.
 
 Measured with the pinned workerd binary and no wrangler: the upgrade through a Unix-socket external service, binary
-messages both ways, messages of 8 and 31 MiB intact, the refusal over 32 MiB, and a rejected `fetch` when the socket
+messages both ways, messages of 8 and 31 MiB intact, the refusal over 32 MiB (close 1009, on that binary only), and a rejected `fetch` when the socket
 file is missing (Evidence).
 
 Where the front cannot reach a socket the server listens on, for example a server in a Linux virtual machine and a front
@@ -856,7 +865,31 @@ unless stated), miniflare 4.20260730.0 from npm, not this repository's patched b
   127.0.0.1 resolved 101. By reading, the plugin interface carries no stability tag and takes Miniflare's internal
   option types, and wrangler prints that "unsafe" fields are experimental.
 
-Measured by the same research on Node 22.23.4 and 24.22.3 and Linux 7.2.15, from `ws` 8.23.0 and 8.23.2 tarballs:
+Measured on 2026-12-15 by `packages/runner/test/xw/probe.ts` at commit 41c99de2, slice XW, on one Linux x64 machine, with
+wrangler 4.173.1 through `pnpm dlx --package wrangler@4.173.1 --package file:<scratch>/plugin wrangler dev` (the plugin
+is a second `--package`, so miniflare resolves it from the dlx install, with no `NODE_PATH`) against a Node `ws` server,
+and with the miniflare launcher at compatibility date 2026-07-01 on miniflare 4.20260730.0. The results file does not
+record the miniflare or workerd version wrangler ran, so none is stated here:
+
+- M1, M2: the global `fetch` upgrade to `http://127.0.0.1:<port>/restact-executor` and to `http://[::1]:<port>/...`
+  resolved 101 with a `webSocket`.
+- M3: the server saw `Host` exactly `127.0.0.1:<port>` and `[::1]:<port>`, a `cf-worker` header, and no `Origin`,
+  `Sec-Fetch-*` or `Sec-WebSocket-Extensions`.
+- M4: binary messages of 1, 1000 and 65,536 bytes arrived as `ArrayBuffer` both ways.
+- M5a: a 31 MiB message was delivered both ways. M5b: a 33 MiB message from the server was never delivered to the Worker
+  and was not refused, and the server saw close 1006; a 33 MiB message from the Worker reached the server and was acked.
+  The close 1009 above holds for the binding on workerd 1.20261029.1 only.
+- M6: a 302 with `Location: /restact-executor` resolved as the 302 under `redirect: "manual"`, with 1 request to
+  `/redirect` and 0 follow-ups.
+- M7: 32 sockets opened at once from one request, none failed (44 ms); then 8 kept and 300 opened in turn, about 7 s, no
+  failure.
+- M8: with nothing listening, `fetch` threw "Network connection lost."
+- M9: the miniflare launcher's global `fetch` gave the same 101 on both addresses, the same headers, the same 302 counts
+  and the same "Network connection lost.".
+- M10: the plugin binding gave 101 and a reply "hello"; the server saw `Host: restact-executor`; wrangler printed its
+  line that "unsafe" fields are experimental and may change or break at any time.
+
+Measured by the research of 2026-12-14 on Node 22.23.4 and 24.22.3 and Linux 7.2.15, from `ws` 8.23.0 and 8.23.2 tarballs:
 
 - B1, `ws` 8.23.0. The server's `perMessageDeflate` is off by default; `maxPayload` (100 MiB by default) bounds a
   fragmented message's reassembled size and its inflated size at the frame header (B1.3). A 503 written with
@@ -897,7 +930,7 @@ By reading, from the same research:
   `startServer`.
 
 Not measured: anything with a real pool (slice 7 is not built); a 12 MiB job's transit; a tree's concurrent sockets and
-the rest of the URL form under `wrangler dev` (XW); workerd's connection behaviour across version bumps, which X6's rows
+the URL form's behaviour under any wrangler other than 4.173.1; workerd's connection behaviour across version bumps, which X6's rows
 guard; arm64, until the `ubuntu-24.04-arm` leg is green; the macOS virtual machine path; and the container layouts,
 which were read, not run.
 
@@ -1144,7 +1177,8 @@ Beyond ADR 0023's and ADR 0024's:
 
 ## Amendments
 
-Each takes effect with the slice named, once this record is accepted.
+Each takes effect with the slice named, once this record is accepted. The ADR 0024 `integrityDigest` amendment and the
+ADR 0002 entry took effect with X1c on 2026-12-15.
 
 - ADR 0023 (X7): the Runtimes table gains a row, "External executor, self-hosted workerd": runtimes workerd with the
   server on Node on Linux; stops runaway code yes, the server's pool kills the child; limits process memory yes, each
@@ -1240,7 +1274,10 @@ of the record as proposed on 2026-12-13, cited here as Q1 to Q4. Each line is a 
   child, the server and the front recompute it at load, the front at construction and never at global scope, over an
   injective canonical serialization of the other exports of `gen/integrity.js` (a fixed export order, an unambiguous
   encoding), with one shared function on `crypto.subtle` beside `workerd/digest.ts`; a difference refuses `gen-hash` in
-  the child and the server and `external-pin` at the front (2026-12-14).
+  the child and the server and `external-pin` at the front (2026-12-14). Amended by Nathan Byrd, 2026-12-15: the Node
+  child hashes the same serialization with synchronous `node:crypto` (`integrityDigestSync` in
+  `src/node/process/integrity.ts`), because `crypto.subtle.digest` starts libuv's thread pool (7 to 11 threads,
+  measured) and under the uid preset `RLIMIT_NPROC` counts threads; the front keeps `crypto.subtle`.
 - R11, the connect backoff: this driver's backoff after a failed connect is 1 s doubling to 5 s, not 30 s, reset as
   section 8 has it; a departure from ADR 0023 section 5 for this driver, because a failed connect on a Unix socket costs
   one local system call and the 30 s step added up to 30 s of outage after a restart (2026-12-14).
@@ -1256,10 +1293,10 @@ of the record as proposed on 2026-12-13, cited here as Q1 to Q4. Each line is a 
 1. A Miniflare plugin under `wrangler dev`. In wrangler 4.173.1 an `unsafe.bindings` entry may carry `dev.plugin`, a
    package whose `plugins` export wrangler loads into Miniflare in local development (section 11), so that field is not
    upload metadata alone. Research A8 measured such a plugin declaring the external service: `wrangler dev` bound the
-   Unix socket as `workerd serve` does, with no loopback and no `trustedLocalUsers`. XW reproduces it with the plugin
-   installed by pnpm and runs it as a non-gating `slow.yml` job (Slices). R2 (a) stands either way; a working plugin is
+   Unix socket as `workerd serve` does, with no loopback and no `trustedLocalUsers`. XW reproduced it (Evidence, M10) with the plugin
+   as a second `--package` of the `pnpm dlx` call and runs it as the non-gating `slow.yml` job `wrangler-xw` (Slices). R2 (a) stands either way; a working plugin is
    a third development path, at the cost of building on an interface wrangler calls unsafe, which may change without
-   notice and takes Miniflare's internal types. If it reproduces, it leads the `wrangler dev` docs while XW's job passes
+   notice and takes Miniflare's internal types. It reproduced, so it leads the `wrangler dev` docs while job `wrangler-xw` passes
    at the wrangler version the docs pin, with the URL form right after it as the fallback, and the docs swap the order
    while the job is red (R13). The alternative leaves the binding to #612.
 

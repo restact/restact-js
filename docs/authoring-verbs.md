@@ -6,12 +6,12 @@ Write a plain JavaScript file with a function named `invoke`. The server runs it
 a fresh QuickJS sandbox on every call. There’s no build step for the file. You get a
 string as input and a few extra globals, including `obj` for the object at the URL.
 
-| If you want to…        | Use                                                         | Example                                                               |
-| ---------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------- |
-| Answer a question      | A **function** called with GET                              | [Find games for five players](../README.md#try-it)                    |
-| Change something       | An **action** called with POST                              | [Remember the last game](getting-started.md#remember-what-you-played) |
-| Reuse another verb     | [`compose`](#compose-calling-another-verb) on the Node pool | [Give an agent a named input](agents.md#describe-the-question)        |
-| Set a status or header | An [HTTP verb](#http-verbs) on a host that enables them     | Return a `201` with a `Location`                                      |
+| If you want to…        | Use                                                     | Example                                                               |
+| ---------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
+| Answer a question      | A **function** called with GET                          | [Find games for five players](../README.md#try-it)                    |
+| Change something       | An **action** called with POST                          | [Remember the last game](getting-started.md#remember-what-you-played) |
+| Reuse another verb     | [`compose`](#compose-calling-another-verb) on the pool  | [Give an agent a named input](agents.md#describe-the-question)        |
+| Set a status or header | An [HTTP verb](#http-verbs) on a host that enables them | Return a `201` with a `Location`                                      |
 
 For autocomplete and type checking, add the [editor declarations](../packages/core/README.md#editor-types-for-javascript-verbs)
 to your project. Upload JavaScript today. [Direct TypeScript uploads](https://github.com/restact/restact-js/issues/22)
@@ -217,9 +217,9 @@ undeclared route throws `not-declared`. A `function` can call only functions. Th
 call's deadline, is at most 8 calls deep and makes at most 16 calls from one frame; past either it throws
 `composition-cycle`.
 
-The core currently advertises `composition` only on the Node worker pool. Other runners
-reject the `calls` parameter and `compose` throws `unsupported-feature`. The Deno and Bun pools pass the driver tests, and
-[enabling composition there](https://github.com/restact/restact-js/issues/614) is under discussion.
+The core advertises `composition` on the pool of `@restact/runner/node`, on Node, Deno and Bun. Other runners
+reject the `calls` parameter and `compose` throws `unsupported-feature`. On Deno and Bun each frame of a tree holds a
+child process, so a tree costs memory (see [the pool's sizing](../packages/runner/README.md#the-pool-on-deno-and-bun)).
 See [composition](../packages/core/README.md#composition) for the full rules.
 
 ### `caller`: who is calling
@@ -407,7 +407,7 @@ When moving a script between hosts, check what each host makes available.
   (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).
-- **Optional parts.** Composition needs the Node pool, `caller` needs `createCore({identity})`, `obj.query` needs a
+- **Optional parts.** Composition needs the pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its
   [configuration](https://github.com/restact/restactd/blob/main/docs/configuration.md) lists them.

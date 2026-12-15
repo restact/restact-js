@@ -7,7 +7,7 @@ asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtur
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
 (#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225), and 2026-12-06 for the third pass over the accessor
-checks (#532).
+checks (#532), and 2026-12-15 for the composition cells under Deno and Bun (#614).
 
 Amended by ADR 0001 (2026-12-08), for #567: the branch rule requires `conformance` alone, which the
 `!cancelled()` condition makes safe.
@@ -580,3 +580,20 @@ Amendment line, 2026-12-14 (#532): the asset job pins release `nightly-20261214`
 `7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf`. The first pass is 134 PASS, 0 FAIL, 1 WARN and 65
 SKIP (`OPT/VERB-SCHEMAS-03` is new); the third is 12 PASS, 0 FAIL and 0 SKIP, since `OPT/ACCESSOR-GET` and
 `OPT/ACCESSOR-LIST` pass; the second is unchanged at 26 PASS and 2 SKIP.
+
+## Amendment, 2026-12-15: composition under Deno and Bun (#614)
+
+Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over
+child processes (ADR 0010, amendment of 2026-12-15), so the run no longer stops at Node. "The harness" above says it runs
+on Node only and that Deno, Bun and workerd are not under the run; that holds now for workerd alone.
+
+- `pnpm conformance:deno` and `pnpm conformance:bun` run `packages/hono/test/conformance/main.ts` with `--composition
+  --runtime deno|bun` on the named runtime, with the binary and fixtures configured as for `pnpm conformance`. Each of
+  the three passes is narrowed to its composition cells, and each cell is expected as the Node pass's pinned table has it,
+  counts and reds derived from the pinned files. The run exits 2 when the process is not on the named runtime.
+- It warms a chain of 8 verbs to `200` before it starts the binary, so the first call to each new child process (50 to 90
+  ms) and the process starts do not fall inside a cell's 2 s wall. No cell is skipped.
+- The `conformance` job in `ci.yml` sets up Deno 2.9.7 and Bun 1.4.4 and runs both after the Node passes, 8 minutes
+  each; the job timeout goes from 15 to 30 minutes. Measured on a development machine: core 12 passed and 1 skipped, HTTP
+  verbs 1, accessors 1, each as the Node pass has it. The hosted runner's timings are not measured yet.
+- No cell has a Deno or Bun exemption. Bun's known failure in the pool smoke (#80) is not in these cells.

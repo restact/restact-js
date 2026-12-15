@@ -40,15 +40,15 @@ export async function preemptsSmoke(): Promise<string[]> {
   const log: string[] = [];
   const check = (name: string, pass: boolean, detail: unknown) =>
     log.push(`${pass ? "ok" : "FAIL"} pool ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
-  const pool = createPool({ size: 1, maxWorkers: 1 });
+  const pool = createPool({ size: 1, maxWorkers: 2 }); // a parent and its leaf each hold a slot
   const inproc = createRunner();
   try {
     check("reports preempts true", (pool as { preempts?: unknown }).preempts === true, {
       preempts: (pool as { preempts?: unknown }).preempts,
     });
     check(
-      "reports composes false, so the core advertises no composition there",
-      (pool as { composes?: unknown }).composes === false,
+      "reports composes true, so the core advertises composition there",
+      (pool as { composes?: unknown }).composes === true,
       {
         composes: (pool as { composes?: unknown }).composes,
       },
@@ -97,8 +97,8 @@ export async function preemptsSmoke(): Promise<string[]> {
       const features =
         ((await disc.json()) as { service?: { features?: string[] } }).service?.features ?? [];
       check(
-        "discovery lists no composition token",
-        disc.status === 200 && !features.includes("composition"),
+        "discovery lists the composition token",
+        disc.status === 200 && features.includes("composition"),
         {
           status: disc.status,
           features,
@@ -108,6 +108,44 @@ export async function preemptsSmoke(): Promise<string[]> {
         "an untrusted verb runs through a core built without trustedVerbs",
         dep.status === 201 && inv.status === 200 && text.includes("up"),
         { dep: dep.status, inv: inv.status, text },
+      );
+      // The parent's compose goes to a leaf that runs in another slot; a 501 here means the core refused to compose.
+      const deploy = (q: string, code: string) =>
+        core.fetch(
+          new Request(`http://localhost/restact/v1/modules?verb=${q}&kind=action`, {
+            method: "POST",
+            headers: { "content-type": "text/javascript" },
+            body: body(code),
+          }),
+          {},
+          null,
+        );
+      const leaf = await deploy("smoke%2Fp%3Aleaf", "return 'leaf:' + input");
+      await leaf.text();
+      const parent = await deploy(
+        "smoke%2Fp%3Aparent&calls=smoke%2Fp%3Aleaf",
+        "return 'parent>' + compose('smoke/p:leaf', input)",
+      );
+      const parentText = parent.status === 201 ? "" : await parent.text();
+      const composed = await core.fetch(
+        new Request("http://localhost/restact/v1/smoke/p:parent", { method: "POST", body: "{}" }),
+        {},
+        null,
+      );
+      const composedText = await composed.text();
+      check(
+        "a parent verb composes a leaf and answers 200 with the leaf's value",
+        leaf.status === 201 &&
+          parent.status === 201 &&
+          composed.status === 200 &&
+          composedText.includes("parent>leaf:"),
+        {
+          leaf: leaf.status,
+          parent: parent.status,
+          status: composed.status,
+          parentText,
+          text: composedText,
+        },
       );
     }
   } finally {

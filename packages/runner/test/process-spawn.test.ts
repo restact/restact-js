@@ -27,7 +27,6 @@
 //
 // host.ts, spawn.ts and start.ts are loaded inside each test, so a missing module fails that test and not the file.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -920,14 +919,14 @@ test("6a.C17 B0: readHostFacts reads the host's own pid, namespace, runner diges
 }, async () => {
   const f = await hostFacts();
   const pkg = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
-  const integrity = createHash("sha256")
-    .update(readFileSync(join(pkg, "gen", "integrity.js")))
-    .digest("hex");
-  const gen = (await import("../gen/integrity.js")) as { pin: string };
+  const gen = (await import("../gen/integrity.js")) as unknown as {
+    pin: string;
+    integrityDigest: string;
+  };
   assert.equal(f.pid, process.pid);
   assert.equal(f.pidNamespace, readlinkSync("/proc/self/ns/pid"));
   assert.equal(f.pin, gen.pin);
-  assert.equal(f.integrity, integrity);
+  assert.equal(f.integrity, gen.integrityDigest);
   assert.equal(f.node, realpathSync(process.execPath));
   assert.equal(f.root, realpathSync(pkg));
   assert.equal(f.code, "src", "a source checkout runs the child from src/");

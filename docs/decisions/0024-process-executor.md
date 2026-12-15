@@ -23,9 +23,13 @@ the slice's design note: the slot's reads in step 4, the `pids.max` count and th
 2026-12-13 (the helper's answer never passes an end, and the proof's end after `uid-range-busy`, sections 6 and 8; the
 limit shell's check of a slot's ids and the startup check of setpriv's path, issues #557 and #558, sections 2 and 7) and
 2026-12-14 (the `proof-canary-lost` text of step 5, sections 6 and 8; the design of the two codes `uid-slot-ids` and
-`setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7) and
-2026-12-15 (a host that is not uid 0 is allowed if it holds the four capabilities, issue #671, section 7). One point is
-decided in the work and open to Nathan's ruling: the startup proof holds the helper's close to 1 s (section 8). What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The other details of the uid preset stay proposed
+`setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7). Two
+points were ruled by Nathan, 2026-12-15, issue #247: `launcher` is the only opt-out of the uid preset's refusals
+(section 7); and the startup proof's helper close has one bound (work #674, section 8). A third was ruled the same day
+on issue #671: a host that is not uid 0 is allowed if it holds the four capabilities, and the ambient form is the
+supported one (section 7). One point is decided in the work and open to Nathan's ruling: the file-capability form is
+refused at startup (section 7). What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635
+(section 4). The other details of the uid preset stay proposed
 (Proposals). The slice's measured runs of 2026-12-06 and its CI job are under Evidence.
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
@@ -93,9 +97,10 @@ for every child, whatever the host sets (ruling, Nathan, 2026-12-04, issue #247)
 640 MiB at start against 600 MiB at 8 MiB, and the proof at the 896 MiB floor refused. With one stack limit the memory a
 child counts at start does not depend on the host's setting. A hard stack limit under 8 MiB fails the start
 (`shell-ulimit`), and a real child's main thread stack is capped at 8 MiB. A shell without these limits (POSIX 2017
-requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `gen/integrity.js` digest and
+requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `integrityDigest` (the digest `gen/integrity.js` exports, [ADR 0042](0042-external-executor.md) R6 amendment) and
 protocol version; one of the last three that differs from the host's fails the start, so the core never records one
-compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself.
+compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself, and recomputes `integrityDigest` through `src/workerd/digest.ts`, which
+it imports, refusing with the `integrity` start error before its hello when the recomputation differs.
 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
@@ -402,14 +407,18 @@ setpriv looks `--reuid` and `--regid` up as account names before it parses a num
 ambient-capability step. The range check therefore also refuses a decimal account name inside the range, and the host
 reads the helper's ids and capability sets before its first kill (section 8). The host holds the four capabilities in
 its effective set and need not be uid 0 (ruling, Nathan, 2026-12-15, issue #671). The ambient form is the supported one:
-the host is started with the four capabilities inheritable and ambient, so that they survive the exec of Node and the host's later exec of `setpriv`; `setpriv` keeps its permitted set across its own change of uid by `PR_SET_KEEPCAPS`. The
-file-capability form (`setcap` on Node) is refused at startup with `uid-capabilities` (by reading; the approved container
-cannot build this host, since `setcap` needs `CAP_SETFCAP`): an exec of a file with file capabilities clears the ambient
-set, so such a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
+the host is started with the four capabilities inheritable and ambient, so that they survive the exec of Node and the
+host's later exec of `setpriv` (by reading). The launching `setpriv` keeps its permitted set across its change from uid 0
+by `PR_SET_KEEPCAPS` (by reading). The file-capability form (`setcap` on Node) is refused at startup with
+`uid-capabilities` (decided in the work and open to Nathan's ruling; by reading, since the approved container cannot
+build this host: `setcap` needs `CAP_SETFCAP`). An exec of a file with file capabilities clears the ambient set, so such
+a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset
+code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
 `uid-proc-hidden`, `uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its
 opt-out, and `uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a
-row of section 4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14; decided in the work
-for the others).
+row of section 4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14, and for all
+eleven, 2026-12-15, issue #247). Usability is kept by making refusals rarer and their fixes exact (#673), never by
+loosening a check.
 
 It starts where bubblewrap's reference form does not, a default rootless podman container (#247 has its error, and the
 flags under which it does). #247 has what was measured there with the host as the container's root, one run each, by a
@@ -538,9 +547,12 @@ The host's close writes the end of file and then waits for the helper's `end` li
 the reply wait plus 10 ms for each slot; past that it sends `SIGKILL` to the helper's group, and the slots not yet swept
 keep their processes until a new helper clears the range or the container ends. A helper that refuses a kill line ends
 at once with no sweep, and a close after that returns the same refusal: a fresh helper, closed, sweeps the range, or the
-range is not used again. No kill is asked after the first refusal or after a close. At startup the reply wait is 1 s, and
-the proof also fails a close that took longer than 1 s from the end of file to the helper's exit, as `helper-start`
-(step `close`): the proof's constant, not a window of the helper, and decided in the work, open to Nathan's ruling.
+range is not used again. No kill is asked after the first refusal or after a close. At startup the reply wait is 1 s.
+The close's bound, the reply wait plus 10 ms for each slot, is the proof's only time limit on the time from end of file to
+the helper's exit; a close that had to fall back to `SIGKILL` fails as `helper-start` (step `close`). The close's other
+refusals (a refuse line, a non-zero exit inside the bound, no `end` line, a bad reply) still fail the proof. Ruled by
+Nathan, 2026-12-15, issue #247 (work #674). The `uid` job's TAP output shows the measured time of a real close
+(`helper close ms`).
 
 A proof that holds `uid-range-busy` found processes it did not start, and kills nothing it did not start: it sends the
 helper no kill line, not even for the slots it used, since a helper kill reaches every process of those uids and of the

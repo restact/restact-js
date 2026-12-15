@@ -1,0 +1,15 @@
+name = "restact-xw"
+main = "worker.ts"
+compatibility_date = "2026-10-01"
+
+# Research A8's plugin binding: the Worker reaches the Node server over a Unix socket through a Miniflare plugin.
+[[unsafe.bindings]]
+name = "EXT"
+type = "restact-ext"
+
+[unsafe.bindings.dev.plugin]
+package = "restact-ext-plugin"
+name = "restact-ext"
+
+[unsafe.bindings.dev.options]
+socket = "__SOCKET__"

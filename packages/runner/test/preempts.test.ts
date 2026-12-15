@@ -24,12 +24,12 @@ test("the Node pool composes", async () => {
 });
 
 // The seam needs JSPI (#599), so Node 22 skips it.
-test("the pool over child processes does not compose (the Deno and Bun case, through the seam)", {
+test("the pool over child processes composes (the Deno and Bun case, through the seam)", {
   skip: !jspiAvailable() && "child slots need JSPI (#599)",
 }, async () => {
   const children = createPool({ wasm: source(), __childSlots: true } as never);
   try {
-    assert.equal((children as unknown as { composes?: boolean }).composes, false);
+    assert.equal((children as unknown as { composes?: boolean }).composes, true);
   } finally {
     await children.close();
   }

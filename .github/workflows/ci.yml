@@ -276,8 +276,9 @@ jobs:
     needs: [classify, restactd-asset]
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
-    # The harness kills the binary at 5 minutes per pass, so a hung check fails there first.
-    timeout-minutes: 15
+    # The harness kills the binary at 5 minutes per pass, so a hung check fails there first. The Deno and Bun legs add two
+    # steps of at most 8 minutes each.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -295,6 +296,25 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm conformance
+        env:
+          RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
+          RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures
+      # The composition cells again with the harness hosted by Deno and by Bun, whose pool slots are child processes
+      # (#614). Each cell is expected as the Node run has it; the leg exits 2 if it did not run on that runtime.
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: 2.9.7 # matches mise.toml
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4 # matches mise.toml
+          no-cache: true
+      - run: pnpm conformance:deno
+        timeout-minutes: 8
+        env:
+          RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
+          RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures
+      - run: pnpm conformance:bun
+        timeout-minutes: 8
         env:
           RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
           RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures

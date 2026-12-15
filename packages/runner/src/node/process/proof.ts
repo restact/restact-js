@@ -62,6 +62,7 @@ import {
   shellInputOf,
   spawnChild,
 } from "./spawn.ts";
+import { endUid, type Helper, reapUid } from "./uid.ts";
 
 export type LiveCanary = Readonly<{ spawned: Spawned; started: Started }>;
 
@@ -75,6 +76,8 @@ export type ProofInput = Readonly<{
   launcher: Launcher;
   // Called once per canary right after its spawn: a test's view of every process the proof starts.
   onSpawn?: (s: Spawned) => void;
+  // The uid preset's helper, started by the pool; every end under that preset goes through it.
+  helper?: Helper;
 }>;
 
 export type Answer =
@@ -387,7 +390,16 @@ async function endTimed(
   c: LiveCanary,
   found: { pid: number; startTime: bigint },
   init?: { pid: number; startTime: bigint },
+  uid?: { slot: number; id: number; helper: Helper | undefined },
 ): Promise<{ refusal: Refusal | undefined; ms: number }> {
+  // The uid preset's end is the helper's: it is never the group kill first.
+  if (uid !== undefined) {
+    if (uid.helper === undefined) {
+      throw new Error("restact: internal error: a uid canary reached its end without its helper");
+    }
+    const e = await endUid(c, { node: found, slot: uid.slot, uid: uid.id, helper: uid.helper });
+    return { refusal: e.refusal, ms: e.ms };
+  }
   // A preset launcher's canary has an identified init: the end starts there, not with the group.
   if (init !== undefined) {
     const e = await endBubblewrap(c, { node: found, init });
@@ -436,6 +448,8 @@ type Live = {
   found?: { pid: number; startTime: bigint };
   // A preset canary's init, verified by judgeInit; every end of a preset canary goes through it.
   init?: { pid: number; startTime: bigint };
+  // Under the uid preset, the slot's index (its id is the range's base plus it).
+  slot?: number;
   held: number;
   // The event count when the loop probe was sent; set only for a looping canary.
   loopFrom?: number;
@@ -461,7 +475,9 @@ const helloPids = (ls: readonly Live[]): number[] =>
 
 export async function prove(i: ProofInput): Promise<ContainmentProof> {
   // The proof has no uid steps yet; a uid launcher fails here, before any read or spawn, rather than by a later slot check.
-  if (i.launcher.preset?.k === "uid") {
+  // The kind is read as a plain string so that the checks further down still see both kinds.
+  const kind: string | undefined = i.launcher.preset?.k;
+  if (kind === "uid") {
     throw new Error(
       "restact: the proof under the uid preset is not implemented yet (ADR 0024 slice 6c)",
     );
@@ -516,7 +532,12 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       ? proof
       : { ...proof, preset: { name: "bubblewrap", version: version ?? "unknown" } };
   } finally {
-    await reapAll(lives);
+    await reapAll(
+      lives,
+      i.launcher.preset?.k === "uid"
+        ? { helper: i.helper, range: i.launcher.preset.range }
+        : undefined,
+    );
   }
 }
 
@@ -535,9 +556,32 @@ const killIfSame = (pid: number, startTime: bigint): void => {
 // signals only what it verified, and the group only after 1 s); every other canary has the group kill and a signal to
 // the process found for it when its start time still matches. A canary that said hello but was never identified is
 // looked for by its spawned argv, which carries its random id.
-async function reapAll(lives: readonly Live[]): Promise<void> {
+// Under the uid preset the result is reapUid's: a refusal or a holder left in the range means the proof rejects and the
+// range is not reused (the caller's part, task 6c.6).
+async function reapAll(
+  lives: readonly Live[],
+  uid?: { helper: Helper | undefined; range: { uidBase: number; slots: number } },
+): Promise<{ refusal?: Refusal; holders: readonly number[] } | undefined> {
   const viaInit: Promise<unknown>[] = [];
-  for (const l of lives) {
+  let reaped: { refusal?: Refusal; holders: readonly number[] } | undefined;
+  let missingHelper = false;
+  if (uid !== undefined) {
+    // Under the uid preset the helper kills each slot and is closed; no process is signalled by a pid read from /proc, and
+    // the group kill of each spawned process is reapUid's. Without a helper the group kill is all that is left.
+    for (const l of lives) l.c.spawned.closeStdin();
+    const spawned = lives.map((l) => l.c.spawned);
+    if (uid.helper === undefined) {
+      for (const s of spawned) if (!s.reaped()) s.killGroup();
+      missingHelper = true;
+    } else {
+      const slots = lives.flatMap((l) => (l.slot === undefined ? [] : [l.slot]));
+      reaped = await reapUid({ helper: uid.helper, slots, range: uid.range, spawned }).catch(() => {
+        for (const s of spawned) if (!s.reaped()) s.killGroup();
+        return undefined;
+      });
+    }
+  }
+  for (const l of uid === undefined ? lives : []) {
     l.c.spawned.closeStdin();
     if (l.found !== undefined && l.init !== undefined) {
       // An end that fails leaves the group kill as the only signal left.
@@ -549,7 +593,9 @@ async function reapAll(lives: readonly Live[]): Promise<void> {
     l.c.spawned.killGroup();
     if (l.found !== undefined) killIfSame(l.found.pid, l.found.startTime);
   }
-  const unidentified = lives.filter((l) => l.found === undefined && l.hello !== undefined);
+  const unidentified = (uid === undefined ? lives : []).filter(
+    (l) => l.found === undefined && l.hello !== undefined,
+  );
   if (unidentified.length > 0) {
     try {
       const entries = readProcEntries(unidentified.map((l) => l.hello ?? 0));
@@ -577,6 +623,10 @@ async function reapAll(lives: readonly Live[]): Promise<void> {
       await Promise.all([exited, gone]);
     }),
   );
+  if (missingHelper) {
+    throw new Error("restact: internal error: a uid canary reached its reap without its helper");
+  }
+  return reaped;
 }
 
 async function steps(
@@ -743,6 +793,17 @@ async function steps(
   const endOf = (l: Live, f: { pid: number; startTime: bigint }): ReturnType<typeof endTimed> => {
     if (preset && l.init === undefined) {
       throw new Error("restact: internal error: a preset canary reached its end without its init");
+    }
+    const p = i.launcher.preset;
+    if (p?.k === "uid") {
+      if (l.slot === undefined) {
+        throw new Error("restact: internal error: a uid canary reached its end without its slot");
+      }
+      return endTimed(l.c, f, undefined, {
+        slot: l.slot,
+        id: p.range.uidBase + l.slot,
+        helper: i.helper,
+      });
     }
     return endTimed(l.c, f, l.init);
   };

@@ -972,15 +972,23 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "proof-end": {
     cause: (v) =>
-      "the process " +
-      val(v, "pid") +
-      " was not ended within " +
-      val(v, "waitMs") +
-      " ms: the check " +
-      val(v, "check") +
-      " failed",
-    fix: () =>
-      "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
+      v.check === "uid" && String(v.pid) === "0"
+        ? "the host could not list /proc, so it cannot show that no process holds the slot's id"
+        : v.check === "uid" && String(v.pid) === "none"
+          ? "the helper did not confirm its kill of the slot, so the host cannot show that no process holds the slot's id"
+          : "the process " +
+            val(v, "pid") +
+            " was not ended within " +
+            val(v, "waitMs") +
+            " ms: the check " +
+            val(v, "check") +
+            " failed",
+    fix: (v) =>
+      v.check === "uid" && String(v.pid) === "0"
+        ? "run the host where it can list /proc and read every /proc/<pid>/status in it"
+        : v.check === "uid" && String(v.pid) === "none"
+          ? "check the helper's refusal above this one, and start the host again"
+          : "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
     optOut: "none",
   },
   "proof-reap": {

@@ -1,13 +1,21 @@
-// Shared by the K tests of process-uid-helper.test.ts and process-uid-start.test.ts: the gate, the test's own reads of /proc and its own end.
+// Shared by the K tests of process-uid-helper.test.ts, process-uid-start.test.ts and process-uid-end.test.ts: the gate, the test's own reads of /proc and its own end.
 // The leftover check uses no code under test (its own /proc scan, read through parseStatus), so a broken helper cannot
 // hide a leftover process. Nothing here starts a process unless RESTACT_UID=1 is set, and no function here is ever
 // called outside a test that called needUid() first.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import type { HostFacts } from "../src/node/process/host.ts";
+import type { SpawnSpec } from "../src/node/process/spawn.ts";
+import type { Helper } from "../src/node/process/uid.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 import { parseIdMap, parseStatus } from "../src/process/procfs.ts";
+import { findChild } from "../src/process/proof.ts";
 import { judgeUidHost, SETPRIV, slotArgv } from "../src/process/uid.ts";
-import { LINUX, show, sleep } from "./process-proof-helpers.ts";
+import { type Live, loadLaunchers, loadSpawn, type scan } from "./process-bwrap-helpers.ts";
+import { CANARY_DATA } from "./process-canary-limit.ts";
+import { hostFacts, LINUX, show, sleep } from "./process-proof-helpers.ts";
 
 export const loadUid = () => import("../src/node/process/uid.ts");
 
@@ -156,3 +164,136 @@ export function killGroup(pid: number | undefined): void {
 
 export const settled = async (p: Promise<unknown>, ms: number): Promise<boolean> =>
   Promise.race([p.then(() => true), sleep(ms).then(() => false)]);
+
+export const SLOTS = 4;
+// A usr-merged host's layout is not read under uid; the argument keeps launcherFor's three-argument form.
+export const NO_LAYOUT: never[] = [];
+export const UID_BASE = 100000;
+// The test's own effective capability set, read from /proc/self/status.
+export const ownCapEff = (): bigint => {
+  const m = /^CapEff:\t([0-9a-f]+)$/m.exec(readFileSync("/proc/self/status", "utf8"));
+  assert.ok(m?.[1], "/proc/self/status has a CapEff line");
+  return BigInt("0x" + m[1]);
+};
+export const uidOptions = (extra: Record<string, unknown> = {}) =>
+  checkProcessOptions({ launcher: "uid", uidBase: UID_BASE, ...extra });
+
+// ---- the helper and the range (K tests) ---------------------------------------------------------------------------------
+
+export type Ctx = {
+  // The helper the range runs; a test that ends a slot passes it to endUid.
+  helper: Helper;
+  base: number;
+  host: HostFacts;
+  helperPid: number;
+  checked: ReturnType<typeof checkProcessOptions>;
+  start(
+    slot: number,
+    o?: {
+      taskLimit?: number;
+      mode?: "test" | "skip";
+      helloMs?: number;
+      // Replaces the argv before "/bin/sh" (6c.E06 puts a fixture between setpriv and the shell).
+      slotPrefix?: (uid: number) => readonly string[];
+    },
+  ): Promise<Live & { slot: number }>;
+  // A child this test spawned itself, in a group of its own, running as slot's uid.
+  raw(child: ChildProcess, slot: number): ChildProcess;
+  killSlot(slot: number): Promise<void>;
+};
+
+// Starts the helper over the range of 4 slots and the spare, runs body, and ends as the header says. The test's own scan
+// uses no code under test, so a broken end cannot hide a process of the range.
+export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
+  const base = needUid();
+  const { startHelper } = await loadUid();
+  const { launcherFor } = await loadLaunchers();
+  const { spawnChild, awaitStart } = await loadSpawn();
+  const host = await hostFacts();
+  const checked = uidOptions({ uidBase: base });
+  const launcher = launcherFor(checked, host, NO_LAYOUT, SLOTS);
+  const live: Live[] = [];
+  const raws: ChildProcess[] = [];
+  const used = new Set<number>();
+  let helper: Awaited<ReturnType<typeof startHelper>> | undefined;
+  let ok = false;
+  try {
+    helper = await startHelper({
+      node: host.node,
+      root: host.root,
+      range: { uidBase: base, slots: SLOTS },
+      id: randomBytes(16).toString("hex"),
+    });
+    assert.ok(!("code" in helper), "the helper starts: " + show(helper));
+    const h = helper;
+    if ("code" in h) return;
+    const killSlot = async (slot: number): Promise<void> => {
+      const r = await h.kill(slot);
+      assert.ok("ok" in r, "the helper kills slot " + String(slot) + ": " + show(r));
+    };
+    await body({
+      base,
+      host,
+      helper: h,
+      helperPid: h.pid,
+      checked,
+      raw: (c, slot) => {
+        used.add(slot);
+        raws.push(c);
+        return c;
+      },
+      killSlot,
+      async start(slot, o = {}) {
+        used.add(slot);
+        const spec: SpawnSpec = {
+          launcher:
+            o.slotPrefix === undefined
+              ? launcher
+              : ({
+                  ...launcher,
+                  preset: { ...launcher.preset, slotPrefix: o.slotPrefix },
+                } as typeof launcher),
+          host,
+          mode: o.mode ?? "test",
+          dataBytes: CANARY_DATA,
+          taskLimit: o.taskLimit ?? (checked.taskLimit as number),
+          helperPid: h.pid,
+          slot,
+          extraDescriptor: true,
+        };
+        const spawned = spawnChild(spec);
+        const started = awaitStart(
+          spawned,
+          host,
+          o.helloMs === undefined ? {} : { windowMs: o.helloMs },
+        );
+        const c = { spawned, started, host, spec, taken: 0, slot };
+        live.push(c);
+        return c;
+      },
+    });
+    ok = true;
+  } finally {
+    if (helper !== undefined && !("code" in helper)) {
+      for (const slot of used) await helper.kill(slot).catch(() => undefined);
+      await helper.close().catch(() => undefined);
+    }
+    for (const c of live) c.spawned.killGroup();
+    for (const c of raws) if (c.exitCode === null && c.signalCode === null) killGroup(c.pid);
+    await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear").catch(() => undefined);
+    const left = holdersOfRange(base, SLOTS + 1);
+    if (ok) assert.deepEqual(left, [], "processes of the range outlived the end by more than 1 s");
+    else if (left.length > 0) console.error("left in the range after the end:", left);
+  }
+}
+
+export const statusOf = (pid: number) =>
+  parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8"));
+
+// The canary found once by command line and NSpid, as 6a finds it.
+export async function found(c: Live, hello: number, entries: Awaited<ReturnType<typeof scan>>) {
+  const node = findChild(entries, c.spawned.argv, hello);
+  assert.equal(node.k, "one", "the canary is found once: " + show(node));
+  if (node.k !== "one") throw new Error("unreachable");
+  return node;
+}

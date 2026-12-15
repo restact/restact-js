@@ -38,10 +38,16 @@ import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
   clientAnswer,
+  LENT_CHILD_DELEGATED,
+  LENT_CHILD_NOT_OWNER,
   MAY_HAVE_WRITTEN,
   NATIVE_FULL,
   NOT_STARTED,
   NOTHING_RAN,
+  OWNER_RUN_OUTSIDE_SCOPE,
+  RUNS_AS_CANNOT,
+  RUNS_AS_HELD,
+  RUNS_AS_TOKEN,
   retryAfterSeconds,
   withClause,
 } from "./texts.ts";
@@ -198,12 +204,17 @@ export async function resolve(
 
 // Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
 // `ids` is the tree's cache of pairwise subjects by verb owner (ADR 0028 section 4). `own` is true while every verb
-// from the root down to the frame that made this place is owned by the caller (section 8); the root's empty chain is own.
+// from the root down to the frame that made this place ran as its own owner (section 8); the root's empty chain is own.
 type Place = {
   depth: number;
   ancestors: readonly string[];
   ids: PairwiseCache;
   own: boolean;
+  // True when this frame's verb or any ancestor's switched to its owner. Set only by the host from the record's
+  // opt-in, so no verb can set it; a composed child that does not switch itself is checked against it.
+  lent: boolean;
+  // The request's subject, which no switch changes: the executor context names it at every frame (ADR 0038 section 10).
+  by: string | null;
   // Store writes started in the tree, and native actions called (ADR 0040 section 6): the root sends a handler's
   // Retry-After only while it is 0.
   writes: { n: number };
@@ -325,6 +336,8 @@ function composeImport(
           ancestors: [...at.ancestors, key],
           ids: at.ids,
           own: at.own,
+          lent: at.lent,
+          by: at.by,
           writes: at.writes,
           ...(at.cell ? { cell: at.cell } : {}),
           ...(at.tree ? { tree: at.tree } : {}),
@@ -541,6 +554,16 @@ async function runFrame(
   }
 }
 
+// The attenuated principal a verb that runs as its owner holds (ADR 0038 section 5). It carries no full-authority mark.
+const ownerPrincipal = (sub: string): Principal =>
+  Object.freeze({
+    sub,
+    roles: Object.freeze([]),
+    groups: Object.freeze([]),
+    scopes: Object.freeze([]),
+    claims: new Map<string, string>(),
+  });
+
 async function frameBody(
   ctx: VerbsCtx,
   route: Route,
@@ -549,8 +572,10 @@ async function frameBody(
   st: Progress,
   hold: { slot?: Slot },
 ): Promise<Done> {
-  // The caller until a verified delivery is accepted; then the anonymous principal (step 9).
+  // The caller; the owner's attenuated principal for an opted-in verb; the anonymous principal for a verified delivery.
   let p = caller;
+  // True while the frame runs as its owner, so the executor context records runsAs only for a frame that does.
+  let asOwner = false;
   const rec = await resolve(ctx, route.pattern, route.name, route.head);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
@@ -613,11 +638,26 @@ async function frameBody(
   // The first reads of the declarations, httpVerb included, sit in the try: a getter that throws is a failed store read
   // and is classified before the HTTP and verify holds, which would otherwise read a throw as gated.
   let decls: Record<string, unknown>;
+  let optedIn: boolean;
+  let runsAs: unknown;
+  let runsAsBy: unknown;
+  let codeBy: unknown;
+  let codeFullAuthority: unknown;
+  // A composed child below a switch that does not switch itself runs with the owner's lent authority, so it must be
+  // code that owner wrote with full authority (ADR 0038 section 6).
+  const lentBelow = o.at?.lent === true;
   try {
     const d: unknown = rec.declarations;
     if (typeof d !== "object" || d === null || Array.isArray(d)) return problem(500, "internal");
     decls = d as Record<string, unknown>;
     void decls.httpVerb;
+    runsAs = decls.runsAs;
+    optedIn = runsAs !== undefined;
+    if (optedIn) runsAsBy = decls.runsAsBy;
+    if (optedIn || lentBelow) {
+      codeBy = rec.codeBy;
+      codeFullAuthority = rec.codeFullAuthority;
+    }
   } catch {
     return unavailable(ctx.dl);
   }
@@ -638,6 +678,36 @@ async function frameBody(
       {},
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
+  }
+  // A record that carries the opt-in is held where the token is not advertised, after the execute check so a caller who
+  // may not run the verb learns nothing of it (ADR 0038 section 1).
+  if (optedIn && !ctx.features.includes(RUNS_AS_TOKEN)) {
+    return problem(501, "unsupported-feature", {}, { detail: RUNS_AS_HELD });
+  }
+  // A record this core did not write, or one another writer changed so its owner is not who opted in or who wrote its
+  // current code, never runs as that owner (ADR 0038 section 3).
+  if (optedIn) {
+    if (runsAs !== "owner") return problem(500, "internal");
+    if (typeof rec.owner !== "string" || runsAsBy !== rec.owner || codeBy !== rec.owner) {
+      return problem(503, "unavailable", {}, { detail: RUNS_AS_CANNOT });
+    }
+  }
+  // After the execute check and before anything of the child runs. A child that switches to its owner is held to
+  // section 3's rule above instead. A native verb is exempt because its registry is frozen at construction; the
+  // registry decides this, never a stored field, so an upload shadowing a native verb is still checked.
+  if (lentBelow && !optedIn && !nat) {
+    if (typeof rec.owner !== "string" || codeBy !== rec.owner) {
+      return problem(503, "unavailable", {}, { detail: LENT_CHILD_NOT_OWNER });
+    }
+    if (codeFullAuthority !== true) {
+      return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
+    }
+  }
+  // Before admission, the identity computation and the body read, and reading nothing at a write target: under a
+  // scope a verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038
+  // section 7). A verify-gated root's delivery preflight (413, route 403, body read) has already run.
+  if (optedIn && ctx.writeScope && rec.owner !== ctx.writeScope.by) {
+    return problem(403, "forbidden", {}, { detail: OWNER_RUN_OUTSIDE_SCOPE });
   }
   // The entry gate: a composed call and core.invoke are no delivery (ADR 0032 section 8).
   if (gated && !o.hook) return problem(403, "forbidden", {}, { detail: WRONG_ROUTE });
@@ -718,7 +788,15 @@ async function frameBody(
     }
     slot = hold.slot = s;
   }
-  // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run as anonymous on the
+  // The execute check above already ran against the incoming principal. A verified delivery switches at step 9 below,
+  // after its signature and claim.
+  const delivery = wh !== undefined && gated && o.hook !== undefined && pre !== undefined;
+  // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
+  if (optedIn && !delivery) {
+    p = ownerPrincipal(rec.owner as string);
+    asOwner = true;
+  }
+  // Steps 4 to 9 of a delivery: the signature, then the claim and the charge, then the run on the
   // verified bytes. The MCP facet carries no request, so its call stops at step 4 with the fields it lacks.
   let verified: Uint8Array | undefined;
   if (wh && gated && o.hook && pre) {
@@ -747,7 +825,14 @@ async function frameBody(
     }
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
-    p = ANONYMOUS;
+    // The verb's owner when it opted in, else anonymous. The caller-tree tenant stays anonymous either way.
+    if (optedIn) {
+      p = ownerPrincipal(rec.owner as string);
+      asOwner = true;
+    } else {
+      p = ANONYMOUS;
+      asOwner = false;
+    }
     verified = v.body;
   }
   const key = routeKey(route);
@@ -756,13 +841,14 @@ async function frameBody(
     ancestors: [key],
     ids: new Map(),
     own: true,
+    lent: false,
+    by: caller.sub,
     writes: { n: 0 },
     ...(cell ? { cell } : {}),
   };
-  // Every frame runs as the caller, so a frame runs as its verb's owner exactly when the caller owns that verb. A
-  // child of another owner breaks the chain for itself and everything below it.
-  // A native frame never counts as owned by the caller, whatever its owner, so the chain breaks at it (ADR 0040
-  // section 12).
+  // The frame's principal is the caller, the owner for an opted-in verb, or anonymous for a delivery. The chain stays
+  // own only while that principal is its verb's owner; a child of another owner breaks it for itself and below.
+  // A native frame never counts as owned, whatever its owner, so the chain breaks at it (ADR 0040 section 12).
   const ownChain = !nat && at.own && p.sub !== null && p.sub === rec.owner;
   // Never for a native frame: its handler holds the real principal, so a view would be work with no reader.
   // After admit, so a refused frame pays no HMAC, and before the deadline is measured, so the computation counts
@@ -796,8 +882,16 @@ async function frameBody(
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
   // every frame but the HTTP root never reach it, so a key there is ignored.
-  if (o.idem && ctx.idempotency && o.request && !gated && p.sub !== null) {
-    const c = await claimKey(ctx.idempotency, ctx.dl, p.sub, routeKey(route), o.request, input);
+  // Scoped to the request's principal: the owner's subject would replay one caller's result to another (P l.809-821).
+  if (o.idem && ctx.idempotency && o.request && !gated && caller.sub !== null) {
+    const c = await claimKey(
+      ctx.idempotency,
+      ctx.dl,
+      caller.sub,
+      routeKey(route),
+      o.request,
+      input,
+    );
     if (c !== undefined) {
       if ("held" in c) o.idem.held = c.held;
       else {
@@ -827,7 +921,9 @@ async function frameBody(
     decls.callGraph.length > 0;
   if (!o.at && (!nat || canCompose)) {
     try {
-      tenant = await tenantOf(ctx.keyed, p.sub);
+      // The request's principal, not the run-as one: authority switches to the owner, cost does not (ADR 0038). A verified
+      // delivery has no requester left, so it takes the anonymous bucket whoever sent it.
+      tenant = await tenantOf(ctx.keyed, verified !== undefined ? null : caller.sub);
     } catch {
       tenantFailed = true;
     }
@@ -839,7 +935,12 @@ async function frameBody(
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
-  const place: Place = { ...at, own: ownChain, ...(tenant === undefined ? {} : { tenant }) };
+  const place: Place = {
+    ...at,
+    own: ownChain,
+    lent: at.lent || asOwner,
+    ...(tenant === undefined ? {} : { tenant }),
+  };
   if (nat) {
     // A failed digest ends like a driver-side fault, before the cap is taken or the handler called.
     if (tenantFailed) {
@@ -984,7 +1085,8 @@ async function frameBody(
       route: frame.route,
       depth: at.depth,
       owner: rec.owner,
-      caller: p.sub,
+      caller: at.by,
+      ...(asOwner ? { runsAs: "owner" as const } : {}),
     });
     // A frame with no uploaded frame above it opens a driver tree: its token is its own call id and its tenant the
     // root's. A webhook run is anonymous once verified, so its tenant is the anonymous bucket (admission still charges

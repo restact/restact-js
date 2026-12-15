@@ -41,6 +41,8 @@ const files = [
   join(runner, "src", "node", "process", "limit.sh"),
   ...shellFiles(join(runner, "test", "fixtures", "process")),
 ];
+// The phase script of the hosted run is bash, so it is checked as bash.
+const bashFiles = shellFiles(join(runner, "test", "hosted"));
 // require-double-brackets is for bash only, and require-variable-braces is noise.
 const optional = [
   "add-default-case",
@@ -50,9 +52,19 @@ const optional = [
   "quote-safe-variables",
   "deprecate-which",
 ];
-const run = spawnSync(
-  "shellcheck",
-  ["-s", "sh", "-S", "style", "--norc", "--enable=" + optional.join(","), ...files],
-  { encoding: "utf8", stdio: ["ignore", "inherit", "inherit"] },
-);
-process.exit(run.status ?? 1);
+const check = (shell: string, extra: string[], list: string[]) =>
+  spawnSync(
+    "shellcheck",
+    [
+      "-s",
+      shell,
+      "-S",
+      "style",
+      "--norc",
+      "--enable=" + [...optional, ...extra].join(","),
+      ...list,
+    ],
+    { encoding: "utf8", stdio: ["ignore", "inherit", "inherit"] },
+  ).status ?? 1;
+const failed = check("sh", [], files) + check("bash", ["require-double-brackets"], bashFiles);
+process.exit(failed === 0 ? 0 : 1);

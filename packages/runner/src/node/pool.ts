@@ -24,6 +24,7 @@ import {
 } from "../scheduler.ts";
 import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
+import { jspiAvailable } from "../suspend.ts";
 import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
@@ -42,7 +43,8 @@ export type PoolOptions = {
   maxQueuedBytes?: number;
   // Most trees of one tenant (a call's `tree.tenant`) that hold a worker at once: an integer from 1 to `size`, else a
   // RangeError. Default size - 1, at least 1, so a second tenant's call always finds a place; `size` turns the share off.
-  // A free place goes to the tenant whose last call started longest ago. Calls with no `tree` are one group with no share.
+  // A free place goes to the tenant whose last call started longest ago; the last free place goes first to a call of a
+  // tree that already holds a worker. Calls with no `tree` are one group with no share.
   maxRunningPerKey?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
@@ -169,12 +171,18 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const children =
     usesChildProcesses() || (opts as { __childSlots?: unknown }).__childSlots === true;
   if (children) {
+    // A child awaits each host import over the bridge, so without JSPI none of its slots would start. Refused here, before
+    // checkDenoRun can prompt for a permission that would not be used.
+    if (!jspiAvailable())
+      throw new Error(
+        "createPool child slots need JSPI (WebAssembly.Suspending and WebAssembly.promising) and this engine lacks it",
+      );
     checkChildSupport();
     checkDenoRun();
   }
   const size = Math.max(1, opts.size ?? 2);
-  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A deeper tree than maxWorkers - 1
-  // stalls until its deadline, as every call does that waits for a slot its own ancestors hold.
+  // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
+  // is refused at once: its frames hold every executor and the next one is queued behind them.
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
   const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);

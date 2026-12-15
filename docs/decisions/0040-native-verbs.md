@@ -1,9 +1,15 @@
 # 0040. Native verbs
 
+[Decision records](README.md) · [Native verbs](../../packages/core/README.md#native-verbs)
+
 Status: Accepted, 2026-12-05, approved by Nathan Byrd (#530). Section "Rulings" records his rulings on its three
 choices. The review of #535 limited ruling C3's `Retry-After` to native functions, and he confirmed the review's rulings
 by merging #535 on 2026-12-07 (recorded on #530). The draft covers native verbs as server-provided verbs since
 restact/restact#280 merged on 2026-12-09 (section "Server-provided verbs in the draft").
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: "the tree's principal" in sections 2 and 6 reads
+"the calling frame's principal". Below a runs-as-owner switch that is the lent owner's attenuated principal, so a native
+handler's `ctx.principal` and its `compose` calls carry it. A native verb never switches, and it is exempt from ADR
+0038 section 6's writer check.
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
@@ -633,8 +639,9 @@ Native composition follows the `composition` feature and has no condition of its
 where the host grant is `compose: "full"`, which `hostGrants` derives from a runner whose `asyncImports` and `preempts`
 are true and whose `composes` is not `false` (grants.ts, ADR 0025 section 2). The Node pool advertises it. The pool on
 Deno and Bun preempts with child-process slots, so untrusted verbs run there without `trustedVerbs`, but it reports
-`composes: false` until a ruling and restact/restact-js#586 (ADR 0023, amendment of 2026-12-09); once it advertises
-composition, this section applies there unchanged. Where composition is advertised:
+`composes: false` until a maintainer ruling lists composition there
+([#614](https://github.com/restact/restact-js/issues/614); ADR 0023, amendments of 2026-12-09 and 2026-12-13); once it
+advertises composition, this section applies there unchanged. Where composition is advertised:
 
 - An uploaded verb composes a native verb. Its call reaches the main thread, the core resolves the native verb and runs
   steps 2 to 18 of section 4 for the child, and the parent's worker waits. The child's refusal reaches the parent as any
@@ -983,9 +990,10 @@ Bun with the pool or in process, and workerd, the Dynamic Workers driver include
 - Every section holds on every runtime. Section 7 follows the `composition` feature with no condition of its own, so
   `ctx.compose` composes where the core advertises composition and answers `501` elsewhere.
 - The Node pool advertises composition. The pool on Deno and Bun preempts with child-process slots, so untrusted verbs
-  run there without `trustedVerbs`, but it reports `composes: false` until a ruling and restact/restact-js#586 (ADR
-  0023, amendment of 2026-12-09), and in process no runtime advertises composition (ADR 0010). Where a driver advertises
-  it later (ADR 0023's Runtimes table), section 7 applies there unchanged.
+  run there without `trustedVerbs`, but it reports `composes: false` until a maintainer ruling lists composition there
+  ([#614](https://github.com/restact/restact-js/issues/614); ADR 0023, amendments of 2026-12-09 and 2026-12-13), and in
+  process no runtime advertises composition (ADR 0010). Where a driver advertises it later (ADR 0023's Runtimes table),
+  section 7 applies there unchanged.
 - workerd: a handler that blocks synchronously is ended only by the platform's CPU limit, which ends the request with no
   `504` (ADR 0019).
 - The caller tree of section 7 reaches a driver only where composition is advertised: the Node pool's scheduler, and

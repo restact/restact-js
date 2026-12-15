@@ -1,31 +1,47 @@
 # @restact/store-sql
 
-An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
-The package has the shared store, the SQLite backend, the Postgres backend and the Cloudflare D1 backend. Every
-object and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows
-it changed. The one exception is `verbs.putBound` on SQLite and D1, which runs two statements as one atomic batch (see
-[Object binding](#object-binding)).
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
+
+Keep the verbs people install as well as the data they work on. Replace `memoryStore()`
+in [your core](../../docs/mounting.md#build-the-core) with one of the stores below.
+Each supplies `objects`, `verbs` and `artifacts` (compiled WebAssembly). Your HTTP routes
+and the code inside your verbs stay the same.
+
+| Database                        | Good fit                                 | First step                                                          |
+| ------------------------------- | ---------------------------------------- | ------------------------------------------------------------------- |
+| [SQLite](#sqlite)               | One machine, including local development | Open a file. The store creates the tables.                          |
+| [Postgres](#postgres)           | Several app instances sharing a database | Run `postgresSchema()` in one migration and connect to the primary. |
+| [Cloudflare D1](#cloudflare-d1) | Workers with a D1 binding                | Apply `d1Schema()` and pass the binding to `d1Store`.               |
+
+Use the same secret `etagKey` on every instance serving one database. It must be at
+least 32 bytes. Without it the core generates a fresh key, so clients’ entity tags
+stop matching after a restart.
+
+## SQLite
+
+[Install the local packages](../../docs/mounting.md#use-the-packages-outside-this-checkout),
+including `@restact/store-sql`. In the Node module from the [mounting guide](../../docs/mounting.md#build-the-core),
+keep your existing `principal` and `runner`. Replace the memory store as follows.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
-import { createCore } from "@restact/core";
 import { sqliteStore } from "@restact/store-sql/sqlite";
 
-// `runner` and `principal` as in the root README.
-const { objects, verbs, artifacts } = sqliteStore(new DatabaseSync("restact.db"));
-const core = createCore({
+const db = new DatabaseSync("restact.db");
+export const core = createCore({
   basePath: "/restact",
   runner,
-  objects,
-  verbs,
-  artifacts,
   principal,
-  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one database
+  ...sqliteStore(db),
+  etagKey: process.env.ETAG_KEY,
 });
 ```
 
-Set `etagKey`. Without it the core makes a new key on each start, so entity tags change on restart and differ
-across instances.
+[Check the mount](../../docs/mounting.md#check-the-mount) and set `BASE` and `TOKEN` for your app.
+[Create the shelf and its filter](../../README.md#create-the-shelf), restart the app from
+the same directory and call `GET /restact/v1/shelf:fits?input=5`. You should get the same two
+games without uploading the function again. Close the database with `db.close()` after
+the app finishes serving requests.
 
 `sqliteStore` creates its tables when it is called. It accepts anything with `prepare(sql).all(...params)` and
 `prepare(sql).run(...params)`, and imports none of `node:sqlite`, `better-sqlite3` or `bun:sqlite`.
@@ -33,7 +49,9 @@ Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. 
 `readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
 file, use WAL and a busy timeout. One file serves one machine.
 
-Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
+## Artifact cleanup
+
+This section applies to all three databases. Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
 artifact stays until it is put again, so a sweep deletes both ([#173](https://github.com/restact/restact-js/issues/173)):
 
 - Orphan chunk rows: rows of a generation no head names, once their `put_at` is older than `orphanAfterMs` (default 1
@@ -104,6 +122,8 @@ bound parameters, and a call sends at most `maxStatements` statements, so a D1 i
 reached by the sweep alone. Postgres and SQLite run the same statements. A `get` that races a head's delete reads
 nothing, never partial bytes.
 
+## Request deadlines
+
 Every method of the three stores takes the trailing `{ signal }` that `@restact/core` passes for its request deadline.
 A call checks the signal before each statement it issues, so one that has not reached the database stops, and an
 artifact `put` stops between its chunk inserts, before the head swap and before the drop of the replaced generation.
@@ -114,6 +134,10 @@ The driver's own query gets no signal, so a statement already running at the dat
 
 ## Postgres
 
+[Install the local packages](../../docs/mounting.md#use-the-packages-outside-this-checkout)
+including `@restact/store-sql`. This example uses the `pg` driver (`pnpm add pg`).
+Read [Running the schema](#running-the-schema) before upgrading an existing database.
+
 `postgresStore(query, opts)` from `@restact/store-sql/postgres` takes a query function, so the package imports no
 driver. The function takes the SQL and a parameter array (`$1` placeholders) and resolves to `{ rows, rowCount }`.
 
@@ -122,10 +146,14 @@ import pg from "pg";
 import { postgresSchema, postgresStore } from "@restact/store-sql/postgres";
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, statement_timeout: 10_000 });
+// Run once in your migration process before serving requests.
+for (const sql of postgresSchema()) await pool.query(sql);
+
+// In the app, pass these three stores to createCore in place of memoryStore().
 const { objects, verbs, artifacts } = postgresStore((sql, params) => pool.query(sql, params));
 ```
 
-With postgres.js:
+With postgres.js, keep the same migration and replace the app’s query adapter.
 
 ```ts
 import postgres from "postgres";
@@ -165,7 +193,8 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 
 ## Cloudflare D1
 
-Run the schema as a migration, then pass the database binding to `d1Store`:
+For the Worker that uses this store, see [Hono on Cloudflare Workers](../hono/README.md#cloudflare-workers).
+[Run the schema](#running-the-schema) as a migration, then pass the database binding to `d1Store`.
 
 ```ts
 import { createCore } from "@restact/core";
@@ -178,11 +207,13 @@ export async function migrate(env: Env) {
   for (const sql of d1Schema()) await env.DB.prepare(sql).bind().run();
 }
 
-// `runner` is the in-process runner from the runner README's "Any runtime" section; `principal` as in the root README.
+// Supply your Worker’s runner and principal as in the Hono guide.
 export function buildCore(env: Env) {
   const { objects, verbs, artifacts } = d1Store(env.DB);
   return createCore({
     basePath: "/restact",
+    hosts: ["club.example"], // replace with your Worker’s hostname
+    maxObjectBytes: 960 * 1024,
     runner,
     // The in-process runner cannot preempt; the verbs in this table are the operator's own.
     trustedVerbs: true,
@@ -202,15 +233,15 @@ export function buildCore(env: Env) {
 ```
 
 The [runner README](../runner/README.md#any-runtime) shows the in-process runner on workerd. The
-[Hono README](../hono/README.md) shows the secret binding and building the core once per isolate.
+[Hono README](../hono/README.md#cloudflare-workers) shows the secret binding and building the core once per isolate.
 
-- Verbs reach the table through a writable `d1Store` over the same database, held by a deployment that only trusted
-  deployers can reach. `trustedVerbs: true` asserts that, and the operator must control who writes the table, from
-  another host too. A Worker never preempts: its clock does not advance during a run, so `wall_ms` does not end a script
-  there, and the platform's CPU limit ends a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel,
-  which bounds a run; only the platform's CPU limit ends a compile or an escaped verb. A hosted Cloudflare driver that
-  preempts is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), #314); it is not available
-  yet. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
+- Only trusted deployers should have access to a writable verb store on this database.
+  The in-process runner used here can’t interrupt a script on Workers. The platform’s CPU
+  limit can end the request without a `504`. For WebAssembly, `wall_ms` caps fuel during
+  execution, but the platform limit still governs compilation and escaped code.
+- User uploads on hosted Workers are [planned through Dynamic Workers](../runner/README.md#untrusted-verbs-on-workerd).
+  That driver still reports `preempts: false`. Keep [`trustedVerbs: true`](../core/README.md#trusted-verbs)
+  and restrict who can write verbs until you have a runner that can stop untrusted code.
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
@@ -301,7 +332,7 @@ type) and four fragments the route lookup uses. `segments` is one `?` bound to a
 `(i, s)` in the key collation; on Postgres the parameter is cast through text. `empty` is the empty prefix, in the
 key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
 rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields every column of the exported `HEADER_COLS`,
-`extra` included. A header reads the verb's `codeBy` and `declBy` writers from `extra`. A fragment that does not yield
+`extra` included. A header reads the verb's `codeBy`, `declBy` and `codeFullAuthority` mark from `extra`. A fragment that does not yield
 `extra` fails every route lookup (the store selects `x.extra`), so candidates fail and invocations in that namespace
 answer `503` ([ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md)).
 It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
@@ -312,6 +343,10 @@ writes `col = v AND col >= v AND col <= v`. A custom dialect must supply all fou
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
 ## Object binding
+
+Each object or verb operation normally runs as one autocommit statement. For a conditional
+write, the number of rows changed tells the store whether it won. The exception is
+`verbs.putBound` on SQLite and D1, which runs two statements in one atomic batch.
 
 Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
 (`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own.
@@ -500,16 +535,15 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 
 ### Planned for after the first release
 
-- Durable Object SQL ([#161](https://github.com/restact/restact-js/issues/161)).
-- MySQL ([#159](https://github.com/restact/restact-js/issues/159)).
-- Redis ([#160](https://github.com/restact/restact-js/issues/160)).
-- An ETag key kept in the store ([#165](https://github.com/restact/restact-js/issues/165)).
+- A [Durable Object SQL adapter](https://github.com/restact/restact-js/issues/161) for Workers.
+- [Storing the ETag key in the database](https://github.com/restact/restact-js/issues/165).
+- [Ordered queries in the store](https://github.com/restact/restact-js/issues/345) so the core can avoid scanning and sorting the results itself.
 
-### Waiting on other work
+### Under consideration
 
-- `query`, which the store interface does not have yet.
-- A cache in front of the artifact store, and the artifact key format ([#27](https://github.com/restact/restact-js/issues/27)).
-- Publishing to npm, which is blocked on restact/restactd#476.
+[MySQL](https://github.com/restact/restact-js/issues/159) and
+[Redis](https://github.com/restact/restact-js/issues/160) are planned investigations.
+Use SQLite, Postgres or D1 today.
 
 ### Not planned
 

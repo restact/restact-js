@@ -94,7 +94,7 @@ export class FakeClock {
 }
 
 export class FakeExec {
-  readonly reusable = true;
+  readonly reusable: boolean;
   sent: unknown[] = [];
   replies: { id: number; r: unknown }[] = [];
   endCalls = 0;
@@ -108,7 +108,8 @@ export class FakeExec {
   finished = 0; // jobs answered with done()
   readonly slot: number;
   readonly auto: boolean;
-  constructor(slot: number, auto: boolean, autoReady: boolean) {
+  constructor(slot: number, auto: boolean, autoReady: boolean, reusable = true) {
+    this.reusable = reusable;
     this.slot = slot;
     this.auto = auto;
     this.ready = new Promise((r) => {
@@ -153,14 +154,16 @@ export class FakeExec {
     this.finished++;
     this.post({ t: "done", outcome, stray: false });
   }
-  bridge(id = 1) {
-    this.post({
-      t: "bridge",
-      id,
-      iface: "compose",
-      fn: "invoke",
-      args: ["verb", new Uint8Array(0)],
-    });
+  // A request on the named import. The function and arguments are ones the dispatch module accepts for that interface, so
+  // a slot can block on an import other than compose.
+  bridge(id = 1, iface = "compose") {
+    const call: Record<string, { fn: string; args: unknown[] }> = {
+      compose: { fn: "invoke", args: ["verb", new Uint8Array(0)] },
+      event: { fn: "publish", args: ["topic", "kind", "{}"] },
+    };
+    const c = call[iface];
+    assert.ok(c, "bridge(): no request shape for the interface " + iface);
+    this.post({ t: "bridge", id, iface, fn: c.fn, args: c.args });
   }
   // An end nobody asked for: the exit is observed, so the end is too.
   crash(cause: "exit" | "error" | "messageerror" = "exit", message?: string) {
@@ -173,6 +176,7 @@ export class FakeExec {
 export type FactoryOpts = {
   endMode?: "auto" | "manual"; // auto: end() settles ended at once
   autoReady?: boolean; // default true
+  reusable?: boolean; // default true: an executor that is not reusable ends after one job
 };
 export function fakeFactory(o: FactoryOpts = {}) {
   const execs: FakeExec[] = [];
@@ -196,7 +200,12 @@ export function fakeFactory(o: FactoryOpts = {}) {
         occupied.delete(slot);
         throw err;
       }
-      const e = new FakeExec(slot, (o.endMode ?? "auto") === "auto", f.autoReady);
+      const e = new FakeExec(
+        slot,
+        (o.endMode ?? "auto") === "auto",
+        f.autoReady,
+        o.reusable ?? true,
+      );
       occupied.set(slot, e);
       execs.push(e);
       return e;

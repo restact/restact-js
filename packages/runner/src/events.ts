@@ -8,7 +8,8 @@ export type PoolEventKind =
   | "slot-lost"
   | "slot-recovered"
   | "protocol-breach"
-  | "all-slots-lost";
+  | "all-slots-lost"
+  | "compose-stalled";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;
@@ -36,7 +37,12 @@ export type PendingEvent = Omit<ExecutorEvent, "dropped">;
 
 const WINDOW_MS = 1000;
 // One event of these kinds a second: a call-driven storm must not become a log storm.
-const PER_CALL: ReadonlySet<string> = new Set(["start-failed", "executor-lost", "protocol-breach"]);
+const PER_CALL: ReadonlySet<string> = new Set([
+  "start-failed",
+  "executor-lost",
+  "protocol-breach",
+  "compose-stalled",
+]);
 
 // The default sink's one line (ruling 20).
 export function formatEvent(e: ExecutorEvent): string {
@@ -96,9 +102,15 @@ export function createEmitter(o: EmitterOptions) {
       if (!PER_CALL.has(p.kind)) return deliver(p, 0);
       const t = o.now();
       const w = windows.get(p.kind);
-      if (!w || (w.timer === undefined && t - w.start >= WINDOW_MS)) {
+      // workerd drops the timers of an ended request, so the clock, not the timer, reopens a window; the new event
+      // then stands in for the held ones, which keeps one delivery per kind per second.
+      if (!w || t - w.start >= WINDOW_MS) {
+        if (w?.timer !== undefined) o.clearTimeout(w.timer);
+        const dropped = w?.held ? w.count : 0;
+        // A stale callback must find nothing to release.
+        if (w) w.held = undefined;
         windows.set(p.kind, { start: t, count: 0 });
-        return deliver(p, 0);
+        return deliver(p, dropped);
       }
       // Inside the window: the newest replaces the held one, and it goes out when the window ends.
       w.held = p;

@@ -1,51 +1,114 @@
 # @restact/runner
 
-Hosts restactd's `js_runner.wasm` (QuickJS) through jco and runs REST:ACT verbs in it. Private and pre-release; it
-is not on npm. Design records: [ADR 0002](../../docs/decisions/0002-runner-provenance.md) (provenance and
-integrity) and [ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md) (drivers and bounds). `@restact/core`
-builds on it. It also hosts uploaded wasm components ([wasm verbs](#wasm-verbs)). Where the engine has JSPI the
-in-process runner lets an import return a promise ([async imports in process](#async-imports-in-process)).
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
-## Node, in process
+The runner takes a program, input bytes and a deadline. It returns either output bytes
+or an error you can inspect. JavaScript runs in QuickJS compiled to WebAssembly.
+The runner can also [compile and run WebAssembly components](#wasm-verbs).
 
-On Node import from `@restact/runner/node`. Its `createRunner` reads the runner files from `gen/` over fs.
+If you’re building a server, pass a pool to [`createCore`](../core/README.md#creating-a-core).
+The core handles HTTP, permissions and storage. If you’re writing the code that runs
+inside the sandbox, start with [Authoring JavaScript verbs](../../docs/authoring-verbs.md).
 
-```ts
-import { createRunner } from "@restact/runner/node";
+## Choose a runner
 
-const runner = createRunner();
-const verb = `function invoke(input) { return input.toUpperCase(); }`;
+| Who supplies the code?          | Use                                                                                                                                                                           |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Users or their agents           | [Node worker pool](#node-worker-pool) or [Deno and Bun process pool](#the-pool-on-deno-and-bun)                                                                               |
+| Only your own team              | A pool, or [in-process execution](#node-in-process) if an overrun can’t harm other requests                                                                                   |
+| Your team on Cloudflare Workers | [Precompiled modules](#any-runtime) or [Dynamic Workers](#hosted-cloudflare) for trusted verbs today. Support for user uploads is [in progress](#untrusted-verbs-on-workerd). |
 
-console.log(await runner.validate(verb)); // { ok: true, value: undefined }
-const out = await runner.invoke(verb, new TextEncoder().encode("hi"), { deadlineMs: 2000 });
-if (out.ok)
-  console.log(new TextDecoder().decode(out.value)); // HI
-else console.log(out.error); // { code, message, minted }
-await runner.close();
-```
+The [runtime matrix](#runtime-matrix) gives the limits and test coverage. For the embedding
+API, see [options and methods](#api), [errors](#error-codes) and [memory limits](#limits-and-memory).
+
+## Isolation for shared hosts
+
+A pool can stop a verb that runs past its deadline. If several customers share your
+server, you also need to know what happens to the others when one customer uploads
+a program that takes a lot of memory to compile.
+
+The Node pool runs workers in the app’s process. Deno and Bun use child processes.
+For sites that host mutually untrusted tenants, a separate
+[Linux process executor](../../docs/decisions/0024-process-executor.md) is
+[in development for the first release](https://github.com/restact/restact-js/issues/247).
+It’s designed to enforce OS limits during JavaScript validation, WebAssembly
+compilation and execution. Its public `createProcessPool` API isn’t available yet.
+
+The [release tests](https://github.com/restact/restact-js/issues/249) will check
+that the host can still serve a second tenant when the first hits a limit.
+To see how the core already keeps each caller’s private data separate, run the
+[two-caller example](../../examples/two-principal-node/README.md).
+
+### Untrusted verbs on workerd
+
+The [first-release plan](../../docs/decisions/0023-executor-family.md#context) covers
+two ways to run code uploaded by users on workerd.
+
+- **Hosted Cloudflare Workers.** The [Dynamic Workers driver](#hosted-cloudflare) is
+  available for trusted code. The [hosted tests](https://github.com/restact/restact-js/issues/318)
+  found problems with [first calls on a fresh executor](https://github.com/restact/restact-js/issues/621)
+  and [deploying a chain of verbs](https://github.com/restact/restact-js/issues/622).
+  Untrusted execution depends on fixes and a passing run on Cloudflare.
+- **Self-hosted workerd.** The plan is to send work to a
+  [separate process on the same machine](https://github.com/restact/restact-js/issues/319).
+  An executor on [another machine](https://github.com/restact/restact-js/issues/607)
+  is a question for after the first release.
+
+Until those paths are ready, use only trusted verbs on workerd, including under
+`wrangler dev`. The in-process runner will still require trusted code. Changing
+`trustedVerbs` can’t add isolation or make a runner interruptible.
 
 ## Node, worker pool
+
+Start here for a site where people upload verbs. The pool can stop a busy worker at its
+deadline. This example supplies one host function, so the script can ask who’s calling.
 
 ```ts
 import { createPool } from "@restact/runner/node";
 
 const pool = createPool({ size: 2 });
-const out = await pool.invoke(
-  `function invoke(input) { return caller.subject(); }`,
-  new Uint8Array(),
-  { deadlineMs: 2000, imports: { identity: { subject: async () => "alice" } } },
-);
-await pool.close();
+try {
+  const result = await pool.invoke(
+    "function invoke() { return caller.subject(); }",
+    new Uint8Array(),
+    { deadlineMs: 2000, imports: { identity: { subject: async () => "alice" } } },
+  );
+  if (result.ok)
+    console.log(new TextDecoder().decode(result.value)); // alice
+  else console.error(result.error);
+} finally {
+  await pool.close();
+}
 ```
 
-Same `{validate, invoke, close}` and the same outcomes. Imports may be async because they run on the main thread.
+In a server, share the pool across requests and close it at shutdown. Imports run on the
+main thread and may be asynchronous. The [core](../core/README.md#caller-identity)
+can supply the caller’s identity from your app’s authentication provider.
+
+## Node, in process
+
+For your own scripts, `createRunner` runs on the calling thread. A long native operation
+can hold that thread past its deadline. The core requires [`trustedVerbs: true`](../core/README.md#trusted-verbs)
+for this runner. The Node entry point loads files from `gen/` using the filesystem.
+
+```ts
+import { createRunner } from "@restact/runner/node";
+
+const runner = createRunner();
+const verb = "function invoke(input) { return input.toUpperCase(); }";
+console.log(await runner.validate(verb)); // { ok: true, value: undefined }
+const out = await runner.invoke(verb, new TextEncoder().encode("hi"), { deadlineMs: 2000 });
+if (out.ok)
+  console.log(new TextDecoder().decode(out.value)); // HI
+else console.error(out.error);
+await runner.close();
+```
 
 ## Any runtime
 
 `@restact/runner` has no `node:` imports. Its default source fetches the files in `gen/` next to the module. Pass
-bytes or precompiled modules to choose how they load:
-
-Both forms, as a sketch (the URL and `modules` are yours to supply):
+bytes or precompiled modules to control how they load. In these examples, supply your own
+URL or module map.
 
 ```ts
 import { createRunner } from "@restact/runner";
@@ -74,7 +137,8 @@ gen-relative path. A map that holds only the synchronous build's modules there f
 ## Wasm verbs
 
 Both drivers carry an optional `wasmVerbs` member that compiles a component and runs it. A core with an
-`ArtifactStore` uses it to accept `application/wasm` (see the [core README](../core/README.md)).
+`ArtifactStore` uses it to accept `application/wasm` (see [WebAssembly components](../core/README.md#webassembly-components)).
+For small working examples, see the [Wasm test components](test/fixtures/wasm/README.md).
 
 Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 
@@ -285,7 +349,16 @@ call over either ceiling resolves `unavailable` with the message "the pool is at
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. `validate` on the pool is limited to 10 s.
 
-Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. When only one worker is free or can be started, it goes to a later frame of a tree that already runs before any other call, in the same order among such frames, so a freed worker serves a waiting composition before a new call can fill the pool again. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+
+A composed child is also refused when no worker can free. When every one of `maxWorkers` workers is held by a call
+blocked in its `compose` import with a queued job of its tree, or by a lost slot, no queued call can start before a
+deadline. The pool then refuses one queued child at once with `unavailable`, the message "the pool is at capacity:
+every executor waits on a composed call" and no `retryAfterMs`, and emits `compose-stalled`. The child it refuses
+belongs to the tenant whose calls hold the most workers, the keyless group counting as one tenant, and among equals to
+the tree that took its first worker last. Its parent receives the refusal as from any composed call and may catch it. A
+tree deeper than `maxWorkers` - 1 frames meets the same refusal on its own ancestors. The pool tells a child from its
+parent by the `tree` token, so calls that carry no `tree` are never refused this way and wait until their deadlines.
 
 ### Pool events and counts
 
@@ -300,8 +373,9 @@ await pool.invoke(source, input, { deadlineMs: 5000, correlationId: "req-7f3a" }
 console.log(pool.executors); // { live: 1, spare: 1, lost: 0, backingOff: 0 }
 ```
 
-`onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill. A throw or a rejection from
-it touches no call. It must be a function, else `createPool` throws a `TypeError`. An event is
+`onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill, and when the pool refuses
+a composed child because no worker can free. A throw or a rejection from it touches no call. It must be a function,
+else `createPool` throws a `TypeError`. An event is
 `{ kind, slot, correlationId, classification, security, dropped, fix?, untrustedHead? }`: `slot` is the 0-based
 worker slot, or `null` for the whole pool; `correlationId` is the id of the call it concerns, or `null`;
 `classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`;
@@ -318,6 +392,7 @@ a worker lost by `error`. It reaches `onEvent` only and is never printed.
 | `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                                                                     |
 | `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                                                                          |
 | `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.                                                       |
+| `compose-stalled` | `every-slot-waiting`                                                                                                              | Every worker waits on a composed call queued behind it; the pool refused one queued child (above). `fix` says to raise `maxWorkers`.   |
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
 in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
@@ -331,9 +406,10 @@ written; an `unavailable` the verb wrote itself stays `minted: false`. Any other
 4,096 UTF-8 bytes, on a character boundary and not escaped (a minted `trap` or `invalid-verb-response` detail is escaped and cut as
 above); in process a verb's message is passed whole. A `protocol-breach` is always printed, with or without `onEvent`.
 
-`start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
+`start-failed`, `executor-lost`, `protocol-breach` and `compose-stalled` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
-set to the number held less one. The other kinds go out once per change.
+set to the number held less one. Where a timer cannot fire (workerd, after the request that armed it ends), the next event
+of the kind after the window goes out carrying the count of those held. The other kinds go out once per change.
 
 With no `onEvent`, each event is one `console.warn` line, and a security event is printed even with one:
 
@@ -342,7 +418,7 @@ restact: executor-lost slot=3 correlation=0f8c2d6e-1c4b-4a8e-9d2f-6b3a7c1e5f90 c
 ```
 
 A line has `slot=-` and `correlation=-` where the event has none, then ` dropped=<n>` when `n` is above 0, then `: <fix>`
-for `all-slots-lost`.
+for `all-slots-lost` and `compose-stalled`.
 
 `correlationId` is a call option on `validate`, `invoke`, `wasmVerbs.compile` and `wasmVerbs.invoke`: 1 to 128
 printable ASCII characters (`/^[\x21-\x7e]{1,128}$/`), else the call is `host-error` before a worker starts.
@@ -423,6 +499,9 @@ more instance. At the default that is nine instances on one thread, over 200 MiB
 128 MB isolate lower `maxSuspended`, or each call's `heapBytes`, to fit.
 
 ## Driver contract suite
+
+To test the Cloudflare driver, follow the [hosted test kit](test/hosted/README.md).
+For a local driver, start here.
 
 `@restact/runner/contract` is the suite a driver with `preempts: true` must pass ([ADR 0023](../../docs/decisions/0023-executor-family.md)
 sections 1 and 2). It imports nothing from `node:`, so it loads on Node, Deno, Bun and workerd, and it needs no test
@@ -583,7 +662,9 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted: #318 |
 | browser                 | deadline at interrupt ticks            | with JSPI               | yes                                    | no                                |
 
-Deno, Bun and browsers use the same clock stubs, so the deadline bounds them too; it is unmeasured there.
+The in-process runner uses the same clock stubs on Deno, Bun and browsers. A dedicated
+[browser host with Web Workers](https://github.com/restact/restact-js/issues/155) is
+under review for after the first release. A browser can already [call verbs over HTTP](../../docs/getting-started.md#put-the-filter-on-a-page).
 
 Each instance has a 24 MiB QuickJS heap (workerd also has its isolate limit). The pool adds a worker per
 nested level; the in-process runner keeps every level in one thread, so a nested tree multiplies the heap there
@@ -616,8 +697,8 @@ instructions at worst, about 10 ms measured on Node. On workerd `performance.now
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request with
 no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
-requires `trustedVerbs: true` for an in-process runner. The hosted Cloudflare driver keeps promise 2 once the hosted
-contract job passes; it is described under [Hosted Cloudflare](#hosted-cloudflare). Across a composition tree in
+requires `trustedVerbs: true` for an in-process runner. See [untrusted verbs on workerd](#untrusted-verbs-on-workerd)
+for the hosted and self-hosted plans. Across a composition tree in
 process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
@@ -647,16 +728,21 @@ What differs from the thread pool:
 - **Composition is not advertised on these pools.** `createPool` reports `composes: false` there, so `createCore` lists
   no `composition` token and a script's compose call answers `501` `unsupported-feature`, as in process. The driver itself
   composes: it passes the contract suite's composition checks and the conformance suite's composition cells, run against
-  a Deno host and a Bun host. Two things hold the advertisement back. A maintainer ruling (ADR 0010, 2026-11-10) names the
-  Node pool for it. And composition has a concurrency limit as well as a depth limit: each frame holds its slot while its
-  children run, so a tree `n` frames deep holds `n + 1` slots, and concurrent composing calls can fill the pool with
-  parents, after which none of their children can start and every one ends as `timeout` (nine concurrent calls that each
-  compose once, at the default of 9). The scheduler does this on Node too; it is not particular to child processes, and
-  [#586](https://github.com/restact/restact-js/issues/586) tracks the scheduler change that would end it.
+  a Deno host and a Bun host. A maintainer ruling (ADR 0010, 2026-11-10) names the Node pool for the advertisement, and
+  listing composition here waits on a ruling of its own ([#614](https://github.com/restact/restact-js/issues/614)). The
+  limits are the thread pool's: each frame holds its slot while its children run, so a tree `n` frames deep holds `n +
+  1` slots, and when concurrent composing calls fill the pool with parents the pool refuses one queued child
+  `unavailable` at once rather than let every call wait out its deadline ([The pool and its
+  queue](#the-pool-and-its-queue)).
 - **The first wasm call on a new slot costs 50 to 90 ms more**, since compiled modules cannot be shared between
   processes. A replacement after a kill pays it again.
 - **The child loads the runner from the package's `gen/` files.** A `wasm` option on the pool only decides when the host's
   own load of the modules finishes; it cannot reach the child.
+- **The engine needs JSPI** (`WebAssembly.Suspending` and `WebAssembly.promising`): Bun 1.4 or later, or a Deno with JSPI
+  on by default (Deno 2.9.7 has it). A slot awaits each host import over the bridge, so on an engine without JSPI
+  `createPool` throws at construction: "createPool child slots need JSPI (WebAssembly.Suspending and WebAssembly.promising)
+  and this engine lacks it". A V8 flag given to the host does not reach the slots, so a host that has JSPI only through a
+  flag passes that check and its slots fail to start. The Node worker-thread pool does not need JSPI.
 - **Deno needs `--allow-run=<the Deno binary>`** (`Deno.execPath()`), and `createPool` throws an error that names the
   flag when the permission is denied. Granting it lets any code in the host run `deno run -A`, which is Deno's own
   warning about `--allow-run`: the host's Deno sandbox no longer confines the host itself, so grant it only to a host
@@ -686,14 +772,17 @@ watchdog's parent check and the smoke's `ps` counts are untested there.
 
 ## Hosted Cloudflare
 
+**Today, use this driver only for code you control.** Running untrusted verbs on
+Dynamic Workers is [planned for the first release](#untrusted-verbs-on-workerd).
+The in-process Worker setup uses a different runner and will remain trusted-only.
+
 `@restact/runner/workerd` exports `createWorkerdDriver`, the front half of the Dynamic Workers driver
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
 [#314](https://github.com/restact/restact-js/issues/314)). `@restact/runner/workerd/executor` exports
 `defineExecutor`, the Durable Object class of the executor script, and
 `@restact/runner/workerd/js-child`, `wr-child` and `cc-child` are the child bundles it loads. Two scripts deploy from
-one installed version, the executor first, because the front's binding names its class. The examples below are
-illustrative. The hosted contract job ([#318](https://github.com/restact/restact-js/issues/318)) confirms them on a
-real deploy.
+one installed version, the executor first, because the front's binding names its class. The examples below illustrate that deployment. Follow
+[the hosted test results](https://github.com/restact/restact-js/issues/318) for the current status.
 
 Executor script:
 
@@ -738,18 +827,24 @@ Front Worker:
   "compatibility_date": "2026-10-01",
   "durable_objects": {
     "bindings": [
-      { "name": "EXECUTOR", "class_name": "Executor", "script_name": "restact-executor" }
+      { "name": "EXECUTOR", "class_name": "Executor", "script_name": "restact-executor" },
+      { "name": "BUDGET", "class_name": "Budget" }
     ]
   },
+  // Older wrangler: "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Budget"] }].
+  "exports": { "Budget": { "type": "durable-object", "storage": "sqlite" } },
   "d1_databases": [{ "binding": "DB", "database_name": "restact", "database_id": "..." }]
 }
 ```
 
 ```ts
 // src/worker.ts, illustrative: the Hono README's D1 example with the driver as its runner
-import { RpcTarget } from "cloudflare:workers";
-import { createWorkerdDriver } from "@restact/runner/workerd";
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { createWorkerdDriver, defineBudget } from "@restact/runner/workerd";
 // ... Hono, createCore, restact, d1Store as in packages/hono/README.md
+
+// The daily child-time counter; wrangler finds the class by this export.
+export const Budget = defineBudget({ DurableObject });
 app.all("/restact/*", (c) => {
   handler ??= restact(
     createCore({
@@ -760,7 +855,7 @@ app.all("/restact/*", (c) => {
         RpcTarget,
         externallyContained: true,
         tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
-        budget: { childSecondsPerDay: 3600 }, // validated now; counted once the budget breaker lands (#317)
+        budget: { childSecondsPerDay: 86_400, namespace: c.env.BUDGET }, // see the sizing rule below
       }),
       trustedVerbs: true, // required until the hosted contract job passes
       // objects, verbs, artifacts, principal, etagKey as in the Hono README
@@ -772,10 +867,7 @@ app.all("/restact/*", (c) => {
 
 The driver reports `preempts: false` with `preemptsReason` "the hosted contract job has not passed yet (ADR 0026
 section 11)". `createCore` refuses it unless `trustedVerbs: true`, which asserts that every verb the store can return
-is your own. Untrusted verbs on hosted Cloudflare arrive with the hosted contract job
-([#318](https://github.com/restact/restact-js/issues/318)); that is a release item, not a limit of the driver.
-Self-hosted workerd and `wrangler dev` have no untrusted path until
-[#319](https://github.com/restact/restact-js/issues/319) (a release item).
+is your own. See [the workerd release plan](#untrusted-verbs-on-workerd) for what still needs to pass.
 
 `tenantKey` is a string or `Uint8Array` of at least 32 bytes, required with `externallyContained: true` and optional
 with `uncontained: true`. Keep it in a Workers secret, one key per deployment. The front names a tenant's slots by an
@@ -812,20 +904,52 @@ classified `kill-rate` for each slot it skips. When every slot is backing off, t
 call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
 [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
+`budget` is required: `{ childSecondsPerDay, namespace }`, or `false` to run without the breaker. `childSecondsPerDay`
+is a positive integer up to 2147483647, and `namespace` is the namespace bound to the `Budget` class, with `idFromName`
+and `get`. Construction touches no namespace; the `BUDGET` object is first reached by the first call that needs time. The
+object is one Durable Object per deployment, named `restact-budget`, so the figure covers every tenant. It counts in
+milliseconds per UTC day and rolls at 00:00 UTC.
+
+Every call, including a deploy, reserves its largest possible child time before the front sends it: `cpuMs` plus 3 s,
+or 13 s for `validate` and `compile`. When the front's isolate holds too little, it leases more from the `BUDGET` object
+(one lease in flight, bounded at 5 s) and spends from that local balance; the object counts each grant before it
+answers. A frame that was sent is charged its wall time from the send to the executor's answer, at most the reservation
+and at least 1 ms. A frame that was sent and never answered, because its `run` rejected or the request ended first, is
+charged the whole reservation. A frame never sent is charged nothing. Wall time includes queueing, cold loads and time
+suspended in imports, and a composed frame is charged on top of its suspended ancestors, so the count runs above the
+CPU a call bills. Size the figure for that.
+
+What a caller sees: when the day's remainder cannot cover a call, or the object cannot be reached, the call answers
+`unavailable` with nothing run, which the core sends as 503 with `Retry-After` between 1 and 30 s. A spent day counts
+down to 00:00 UTC; an unreachable object counts down its backoff, 1 s doubling to 30 s. The front fails closed: frames its
+balance covers still run, the rest are refused, and no trusted or untrusted call is exempt. `budget: false` is the
+named opt-out. Operators see `start-failed` events classified `budget-spent`, `budget-unreachable` or
+`budget-wire-mismatch`, and `backoff-entered` and `backoff-left` events classified `budget-spent`,
+`budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole, from one `@restact/runner` version.
+
+Sizing. Each isolate the platform evicts strands its last balance, about one call's limit plus 3 s plus one lease unit
+(a thousandth of the figure, held between 10 s and 300 s). Count the evictions in a day and add
+`evictions x (longest call limit + 3 s + unit)` to the expected spend. Add the slots too: a tenant that keeps its
+slots computing all day spends one day per slot, 2 x 86,400 child-seconds for an identified tenant and 4 x 86,400 for
+the anonymous bucket by default. A figure below that lets one tenant, or anyone through the anonymous bucket, trip the
+breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
+
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
 
 What refuses a wrong setup:
 
-| Mistake                                                    | What happens                                                                           |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `defineExecutor` without the bases, or a bad `bundles` map | `TypeError` at the executor's module scope; the deploy fails to start                  |
-| A variable, secret or other binding on the executor        | the constructor throws; the front answers `unavailable` with a `start-failed` event    |
-| A bundle that is not this version's                        | `verify()` rejects; every admit answers `unavailable`                                  |
-| Front and executor from different wire versions            | `unavailable` with `wire-mismatch` and the fix text                                    |
-| Neither or both containment statements, or no `budget`     | `TypeError` from `createWorkerdDriver`                                                 |
-| `externallyContained` without a `tenantKey` of 32 bytes    | `TypeError` from `createWorkerdDriver` naming `tenantKey`                              |
-| `createCore` without `trustedVerbs: true`                  | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)) |
+| Mistake                                                                  | What happens                                                                             |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `defineExecutor` without the bases, or a bad `bundles` map               | `TypeError` at the executor's module scope; the deploy fails to start                    |
+| A variable, secret or other binding on the executor                      | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
+| A bundle that is not this version's                                      | `verify()` rejects; every admit answers `unavailable`                                    |
+| Front and executor from different wire versions                          | `unavailable` with `wire-mismatch` and the fix text                                      |
+| Neither or both containment statements, or no `budget`                   | `TypeError` from `createWorkerdDriver`                                                   |
+| `budget` without `namespace`, or a figure that is not a positive integer | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
+| The `BUDGET` object unreachable or out of version                        | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
+| `externallyContained` without a `tenantKey` of 32 bytes                  | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
+| `createCore` without `trustedVerbs: true`                                | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
 
 ## Limits and memory
 
@@ -855,4 +979,6 @@ checks each core module's hash before compiling. See [ADR 0002](../../docs/decis
 
 ## Status
 
-Private and pre-release. Not on npm, and the API may change.
+The API is pre-release. [Build from a checkout](../../docs/mounting.md#use-the-packages-outside-this-checkout)
+until the first npm release. For the design, see [runner provenance](../../docs/decisions/0002-runner-provenance.md)
+and [drivers and bounds](../../docs/decisions/0003-drivers-and-bounds.md).

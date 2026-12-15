@@ -1,5 +1,7 @@
 # 0036. Admission
 
+[Decision records](README.md) · [Admission](../../packages/core/README.md#admission)
+
 Status: Accepted, 2026-12-04, for #248 and #301, with the twelve rulings of section "Rulings". It adds a pointer line to
 ADR 0023 section 8, replaces a Consequences line of ADR 0024, amends ADR 0017 sections 2, 3 and 5, and adds an amendment
 line to ADR 0032 and to ADR 0035.
@@ -34,6 +36,12 @@ tree-wide write count is 0 (ADR 0040 section 6). Admission's own refusals of a c
 R8 admission no longer follows every refusal that runs nothing, and a refused request can hold a claim: a native
 verb's `maxConcurrent` `503` comes after admission and the `Idempotency-Key` claim, and releases the claim (ADR 0040
 section 5).
+
+Amended 2026-12-13, for [#586](https://github.com/restact/restact-js/issues/586), with rulings 34 and 35 of ADR 0023
+(its Amendment, 2026-12-13): when no executor can free until a queued composed child starts, the scheduler refuses one
+such child `unavailable`, and it gives the pool's last free executor to a queued composed child of a tree that holds one
+before any root. Section 4's executors bullet and the Consequences sizing bullet say what holds. The rulings are
+unchanged.
 
 ## Context
 
@@ -103,8 +111,9 @@ Admission only admits or refuses. It grants no authority, so nothing it does let
 - Starts are bounded through slots: a frame holds one executor, and the process executor starts one child for it (ADR
   0024 section 1). A warm spare has never run a guest (the same section), so it counts against no key.
 - Executors are not such a ceiling. A call that finds none free queues under its deadline, a composed child too (ADR
-  0023 section 8, ADR 0003, ADR 0010 section 4). The core refuses only over its own limits, never because executors are
-  busy.
+  0023 section 8, ADR 0003, ADR 0010 section 4). The pool's last free executor goes to a queued composed child of a tree
+  that holds one before any root, and when no executor can free, the scheduler refuses one such child `unavailable` (ADR
+  0023, Amendment, 2026-12-13). The core refuses only over its own limits, never because executors are busy.
 - The tree limits stay constants: depth 8 and fan-out 16 (ADR 0010 section 3).
 
 ### 5. The answers
@@ -589,11 +598,13 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   composing tree's waiting parents go beyond `size`. Admission's counts do not stop one key from holding a small pool,
   but the scheduler does (ADR 0023 ruling 33, Amendment 2026-12-04): it runs at most `maxRunningPerKey` trees of one
   caller key at once, `size` - 1 by default (`scheduler.ts`), and gives a free place to the key whose last start is
-  oldest. So on the Node pool, and on the pool on Deno and Bun that shares the scheduler, at the default `size` of 2,
-  one call of a key runs, its second waits, and another caller's call runs (`admissionReal.test.ts`, on the Node
-  pool). That needs a principal provider, since the core hands the scheduler a tenant only then; `admission: false`
-  does not change it. It costs throughput: one key alone gets `size` - 1 places, so at the default a lone caller, or
-  all anonymous traffic, runs one call at a time. It does not hold, or holds only in part, in these cases:
+  oldest, except that the pool's last free executor goes to a queued composed child of a tree that holds one first
+  (ruling 35, Amendment 2026-12-13). So on the Node pool, and on the pool on Deno and Bun that shares the scheduler, at
+  the default `size` of 2, one call of a key runs, its second waits, and another caller's call runs
+  (`admissionReal.test.ts`, on the Node pool). That needs a principal provider, since the core hands the scheduler a
+  tenant only then; `admission: false` does not change it. It costs throughput: one key alone gets `size` - 1 places, so
+  at the default a lone caller, or all anonymous traffic, runs one call at a time. It does not hold, or holds only in
+  part, in these cases:
   - An open host has no caller key, so its calls carry no tenant and the pool keeps first-in, first-out order.
   - `admission: false` keeps the share for plain calls but lets one caller's composing tree hold every executor.
   - `maxRunningPerKey` set to `size`, and `size` 1, leave no place kept free.
@@ -610,8 +621,12 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   - A key new to the scheduler can start ahead of a key that holds a tree, for a while; a nested frame of a tree
     rooted on another scheduler never waits on the cap; and with `admission: false` capped roots can hold queue places.
     ADR 0023's Amendment, 2026-12-04, Residual risk has the rest.
-  - Concurrent composing calls can fill the pool with parents and end as `timeout` (#586), which the share does not
-    prevent.
+  - Concurrent composing calls can fill the pool with parents, which the share does not prevent. The scheduler then
+    refuses one queued child `unavailable` at once, from the key that holds the most executors and the newest tree on a
+    tie, so keys that together fill the pool can have another key's composed call refused (ADR 0023, Amendment,
+    2026-12-13, [#586](https://github.com/restact/restact-js/issues/586)). The pool's last free executor goes to a
+    queued child of a tree that holds one before any root, so one key's composing trees can keep it from other keys'
+    roots until those trees end (ruling 35).
   - The process executor (ADR 0024) does not take `tree` or `maxRunningPerKey` until its slice 7, so the share is
     not there yet.
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of

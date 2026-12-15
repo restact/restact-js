@@ -11,9 +11,9 @@ const PREFIX = SHELL_NAME + "/" + String(SHELL_CONTRACT) + " ";
 // The value keys of each id's line, in the order the shell writes them (path last). The ids are the reach spec's, in
 // the order the shell makes its attempts (test/fixtures/process/reach-spec.json).
 const REACH_KEYS = {
+  "dev-null-write": ["path"],
   "self-signal": [],
   "self-environ": [],
-  "dev-null-write": ["path"],
   "self-proc-owner": ["path"],
   "mountinfo-read": ["path"],
   "package-read": ["file"],

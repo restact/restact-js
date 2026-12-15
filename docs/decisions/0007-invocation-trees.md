@@ -1,7 +1,13 @@
 # 0007. Invocation trees
 
+[Decision records](README.md) · [Verb logs](../../packages/core/README.md#verb-logs)
+
 Status: Accepted, 2026-11-10. Amended 2026-11-30, for #315: a tree-wide log budget (Tree log budget, under Decision); the
 amendment is Accepted, approved by Christopher Byrd, 2026-12-02.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, a frame may run as its
+verb's owner. The consequence that a child runs as the tree's principal and that restact-js offers no `runs-as-owner`
+holds only with the option off.
 
 ## Context
 

@@ -1,46 +1,65 @@
 # @restact/hono
 
-Mounts a `@restact/core` instance in a [Hono](https://hono.dev) app. `restact(core)` is a Hono handler that passes
-the request to `core.fetch`; it holds no protocol logic.
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
+
+Give REST:ACT one path in your [Hono](https://hono.dev) app. The handler sends the
+unread request to `core.fetch` and makes Hono’s context available to your authentication
+provider. Your other routes keep working as usual.
+
+## Node
+
+[Run the example](../../examples/hono-node/README.md) for a server with a local token.
+For an existing app, [build `restact.ts`](../../docs/mounting.md#build-the-core) with your
+issuer, then place this file beside it.
+
+```ts
+import { serve } from "@hono/node-server";
+import { Hono } from "hono";
+import { restact } from "@restact/hono";
+import { core } from "./restact.ts";
+
+const app = new Hono();
+app.get("/", (c) => c.text("Club home"));
+app.all("/restact/*", restact(core));
+serve({ fetch: app.fetch, port: 8787, hostname: "127.0.0.1" });
+```
+
+Check `/` for the home page and `/restact/.well-known/restact` for discovery. Register
+the handler before middleware that reads the body. If you use `secureHeaders`, check the
+[mount rule](#mount-rule) below.
+
+## Cloudflare Workers
+
+This example uses the in-process runner for **operator-written verbs only**. The
+runner can’t interrupt a running script on Workers. The platform’s CPU limit can end
+a runaway request without a REST:ACT `504`.
+
+For user uploads, the first-release plan is to run verbs in
+[Dynamic Workers](../runner/README.md#hosted-cloudflare). That driver currently
+requires [trusted verbs](../core/README.md#trusted-verbs) too, pending
+[fixes and another hosted run](../runner/README.md#untrusted-verbs-on-workerd). Enabling uploads
+will require switching runners and configuring the executor.
+
+[Pack the local modules](../../docs/mounting.md#use-the-packages-outside-this-checkout)
+and install the Hono set plus `@restact/store-sql` in your Worker project.
+
+1. Bind a D1 database as `DB` and [apply the D1 migration](../store-sql/README.md#cloudflare-d1).
+   Load your verbs through a separate, trusted deployment. The handler below exposes
+   only the read methods of the verb store. Restrict all other writers to that database too.
+2. Set a stable secret with `wrangler secret put ETAG_KEY`. Use at least 32 bytes.
+3. Supply a [bearer provider](../core/README.md#the-bearer-provider) as `principal`
+   and a [runner with precompiled modules](../runner/README.md#any-runtime) as `runner`.
+   Replace the example hostname with your Worker’s hostname.
+
+Bindings arrive on the first request. Build the handler then and reuse it for the life
+of the isolate. This sketch assumes your app supplies the two exports in `./bindings`.
 
 ```ts
 import { Hono } from "hono";
-import { createCore, memoryStore } from "@restact/core";
+import { createCore } from "@restact/core";
 import { restact } from "@restact/hono";
-
-// `runner` and `principal` as in the root README.
-const { objects, verbs, artifacts } = memoryStore();
-const core = createCore({
-  basePath: "/restact",
-  runner,
-  objects,
-  verbs,
-  artifacts,
-  principal,
-  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
-});
-const app = new Hono();
-// Mounted at the base the core was given; a path outside it is the core's 404.
-app.all("/restact/*", restact(core));
-```
-
-On Cloudflare Workers there is no `process.env` without `nodejs_compat`. Secrets arrive as bindings on `c.env`, which
-exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the key
-with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not. Use
-[`@restact/store-sql/d1`](../store-sql/README.md#cloudflare-d1) with a D1 binding, as below. A Worker runs the runner in
-process (the example's `runner` is the in-process one from the [runner README](../runner/README.md#any-runtime)), which
-cannot preempt a verb, so the core needs `trustedVerbs: true`. The option asserts that every verb in the table is the
-operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
-clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
-a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
-limit ends a compile or an escaped verb. Untrusted verbs belong on the pool (`createPool`); a hosted Cloudflare driver is
-exported as `@restact/runner/workerd`; it reports `preempts: false` until the hosted contract job passes, so a Worker
-still sets `trustedVerbs: true`
-(ADR 0026, #314; see the [runner README](../runner/README.md#hosted-cloudflare)). See
-[ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
-
-```ts
 import { d1Store, type D1Like } from "@restact/store-sql/d1";
+import { principal, runner } from "./bindings";
 
 type Env = { Bindings: { ETAG_KEY: string; DB: D1Like } };
 const app = new Hono<Env>();
@@ -53,6 +72,8 @@ app.all("/restact/*", (c) => {
     handler = restact(
       createCore({
         basePath: "/restact",
+        hosts: ["club.example"],
+        maxObjectBytes: 960 * 1024,
         runner,
         // The in-process runner cannot preempt; the verbs in this table are the operator's own.
         trustedVerbs: true,
@@ -72,12 +93,14 @@ app.all("/restact/*", (c) => {
   }
   return handler(c);
 });
+
+export default app;
 ```
 
 ## Mount rule
 
-Mount the handler at the core's `basePath`, with ``app.all(`${basePath}/*`, handler)``. The core removes the base path
-itself and answers `404` for a path outside it, so a handler mounted at `*` is safe but answers every path.
+Match the route to the core’s `basePath`. For `/restact`, use `app.all("/restact/*", handler)`.
+A catch-all mount at `*` sends every path to the core, which answers `404` outside its base.
 
 A verb's output and `GET …:verb/code` carry the core's Content-Security-Policy, which stops that content running
 script on your origin. Hono runs a middleware's code after `await next()` once the handler has answered, and by default
@@ -129,22 +152,31 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 
 ## Conformance run
 
-`pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
-`restact-conformance` against it in three passes: `--profile core`; the full profile narrowed to the `OPT/HTTPV-` and
-`OPT/WEBHOOK-` checks (HTTP Verbs, the MCP facet and webhook verification) and `OBJ/READ-TIER-GET`, against a core with
-`httpVerbs` and `webhooks` on; and the full profile narrowed to the accessor checks (`OPT/ACCESSOR-`,
-`OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`), against a core with `accessors: { implicitBinding: "allow" }`
-([ADR 0039](../../docs/decisions/0039-active-properties.md)). It exits 0 only when every run matches its expected-red
-list in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other
-than `EXPECTED_PASSES`, `HTTPV_PASSES` or `ACCESSOR_PASSES`, a skip count other than `EXPECTED_SKIPS`, `HTTPV_SKIPS` or
-`ACCESSOR_SKIPS`, or a harness fault each fail it. Design:
-[ADR 0008](../../docs/decisions/0008-conformance-ci.md).
+Run `pnpm conformance` from the repository root after configuring the binary below.
+The test harness serves the core through Hono on Node with `objectBinding: "strict"`,
+the default under authentication. The runner and harness create the objects their verbs need.
 
-The harness runs the core with `objectBinding: "strict"`, the default under authentication. The runner creates the objects its deploying checks hang from, and the harness creates the ones its own port deploys need.
+The three passes use restactd’s `restact-conformance`. Each link shows the recorded
+output for the pinned version.
+
+1. [Core](test/conformance/pinned-run.txt) runs `--profile core`.
+2. [HTTP verbs, MCP and webhooks](test/conformance/pinned-run-http-verbs.txt) enables
+   `httpVerbs` and `webhooks` and runs the full profile filtered to `OPT/HTTPV-`,
+   `OPT/WEBHOOK-` and `OBJ/READ-TIER-GET`.
+3. [Accessors](test/conformance/pinned-run-accessors.txt) enables
+   `accessors: { implicitBinding: "allow" }` and filters the full profile to
+   `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`.
+   See [the active properties decision](../../docs/decisions/0039-active-properties.md).
+
+The command exits 0 only when all three runs match [the expected results](test/conformance/expected.ts).
+Check the pass counts (`EXPECTED_PASSES`, `HTTPV_PASSES`, `ACCESSOR_PASSES`) and skip
+counts (`EXPECTED_SKIPS`, `HTTPV_SKIPS`, `ACCESSOR_SKIPS`). An unexpected failure, a
+known failure that now passes or a harness fault also fails the run.
+[The conformance decision](../../docs/decisions/0008-conformance-ci.md) explains why.
 
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
-`RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`), a Linux x86_64 binary with the real fixtures. Extract it as
+`RESTACT_CONFORMANCE_SHA256` in [the CI workflow](../../.github/workflows/ci.yml)), a Linux x86_64 binary with the real fixtures. Extract it as
 below and point at its parts with absolute paths:
 
 ```sh
@@ -153,21 +185,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `f2a47b411d0ccf4d205bb2072960d6fe494ebaa8`, the
+Local mode, on any OS, runs a restactd checkout's debug binary built at `dd53cff10a6598cfb7cadea8a0bd24b08f86bca5`, the
 commit the pinned nightly was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261205
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261205-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=b1c28e37c8f4fac71ab42960ae7f2bfcfd10ab3eaccaddbd328d1216f3ee80be
+RESTACT_CONFORMANCE_TAG=nightly-20261214
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261214-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout f2a47b411d0ccf4d205bb2072960d6fe494ebaa8 \
+(cd /abs/path/to/restactd && git checkout dd53cff10a6598cfb7cadea8a0bd24b08f86bca5 \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

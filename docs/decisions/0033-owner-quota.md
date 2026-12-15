@@ -1,5 +1,7 @@
 # 0033. Owner quota
 
+[Decision records](README.md) · [Owner quota](../../packages/core/README.md#owner-quota)
+
 Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28; one choice they left
 open awaits his ruling). It amends ADRs 0005, 0011, 0013, 0016, 0018, 0027 and 0032.
 
@@ -7,6 +9,10 @@ Code references are to main at a504c99.
 
 Amended 2026-12-04, for #404: the `asFree` branch runs the size checks and the ancestor guard before this quota, in the
 free path's order, instead of answering after the quota alone.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: an object a frame creates at a free path charges
+the principal the frame runs as, which is the verb's owner for a verb that runs as its owner, and stored bytes follow
+`$owner` (ADR 0038 section 9). The note that restact-js has no `runs-as-owner` holds only with the option off.
 
 ## Context
 

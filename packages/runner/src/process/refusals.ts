@@ -471,9 +471,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "general",
   },
   "reach-dev-null-write": {
-    cause: (v) => control(v, "the shell could not open " + val(v, "path") + " to write"),
+    cause: (v) =>
+      control(
+        v,
+        val(v, "path") +
+          " is a symbolic link or not a character device, or the shell could not open it to write",
+      ),
     fix: () => REACH_FIX,
-    optOut: "general",
+    optOut: "none",
   },
   "reach-self-proc-owner": {
     cause: (v) => control(v, "the shell does not own " + val(v, "path") + ", its own /proc entry"),

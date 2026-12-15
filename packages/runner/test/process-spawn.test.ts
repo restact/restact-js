@@ -4,7 +4,7 @@
 // (6a.C04 to 6a.C17). 6a.C11 and 6a.C17 are B1 and B0 and say so.
 //
 // Bounds, by construction:
-//  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink in
+//  - At most 3 processes alive at once in every test: the canary or the shell, and short-lived utilities (readlink and cat in
 //    the shell; env and its read loop's subshell in print-env.sh; sleep in hold-pipes.sh). A test spawns exactly once and never in a loop. Tests in a file run one
 //    after another.
 //  - No canary grows memory: no grow probe is sent anywhere here. Each canary about 95 MiB resident under the shell's
@@ -52,7 +52,7 @@ import { encodeHello, encodeJob, PROTOCOL_VERSION } from "../src/process/frames.
 import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import { parseShellReport, type ShellInput } from "../src/process/shell.ts";
-import type { StartOutcome } from "../src/process/start.ts";
+import { STDERR_HEAD_BYTES, type StartOutcome } from "../src/process/start.ts";
 import { CANARY_DATA, REFUSED_DATA, v8AtLeast } from "./process-canary-limit.ts";
 import { expected, observed, status, type Tree } from "./process-reach-helpers.ts";
 
@@ -536,11 +536,17 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
     assert.equal(o.code, 3, o.stderrHead);
     assert.equal(c.stdout.length, 0, "the shell writes nothing to the channel");
     const rs = await classify(o, c);
-    const ids = rs.map((r) => r.code.replace(/^reach-/, ""));
+    // The shell lists every writable or owned ancestor of the tree, so a long scratch path can fill the 4 KiB head. The
+    // classifier then ends the list with one shell-report-cut, and the refusals before it are the ones the shell wrote first.
+    const cut = rs.at(-1)?.code === "shell-report-cut";
+    const reach = cut ? rs.slice(0, -1) : rs;
+    const ids = reach.map((r) => r.code.replace(/^reach-/, ""));
     assert.ok(
-      rs.length > 0 && rs.every((r) => r.code.startsWith("reach-")),
+      reach.length > 0 && reach.every((r) => r.code.startsWith("reach-")),
       JSON.stringify(rs.map((r) => r.code)),
     );
+    // A cut head ends inside a line the classifier does not parse; the comparisons below read only whole lines.
+    const head = cut ? o.stderrHead.slice(0, o.stderrHead.lastIndexOf("\n") + 1) : o.stderrHead;
     assert.deepEqual(
       ids.filter((id) => CONTROL_IDS.has(id)),
       [],
@@ -549,10 +555,21 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
     // The same refusals, with the same details, as 6a.L16 computes for a host of the test's own uid: the spawn passes
     // the shell the host's facts unchanged.
     const asTree: Tree = { base: tree.root, root: tree.root, node: host.node, files: tree.files };
-    assert.deepEqual(
-      observed(o.stderrHead),
-      expected(asTree, { nnp: status("NoNewPrivs") === "0", host: process.pid }),
-    );
+    const want = expected(asTree, { nnp: status("NoNewPrivs") === "0", host: process.pid });
+    const seen = observed(head);
+    if (cut) {
+      // Each refusal the head holds is one the host's facts call for, and at least one is missing.
+      const left = want.map((p) => p.join("\0"));
+      for (const p of seen) {
+        const i = left.indexOf(p.join("\0"));
+        assert.ok(i >= 0, `unexpected refusal ${JSON.stringify(p)}`);
+        left.splice(i, 1);
+      }
+      assert.ok(left.length > 0, "a cut report lists fewer refusals than the host calls for");
+      assert.deepEqual(rs.at(-1)?.values, { listed: reach.length, bytes: STDERR_HEAD_BYTES });
+    } else {
+      assert.deepEqual(seen, want);
+    }
     assert.ok(ids.includes("host-signal"), "the premise: a same-uid host is refused");
     const append = rs.filter((r) => r.code === "reach-package-append");
     assert.deepEqual(
@@ -561,17 +578,15 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
       "file= indexes became the host's own paths",
     );
     // The refusals are the shell's lines, one each, in the order the shell wrote them.
-    const lines = o.stderrHead
-      .split("\n")
-      .filter((l: string) => l.startsWith("restact-limit/1 refuse "));
+    const lines = head.split("\n").filter((l: string) => l.startsWith("restact-limit/1 refuse "));
     assert.deepEqual(
-      rs.map((r) => r.raw),
+      reach.map((r) => r.raw),
       lines,
     );
     assert.equal(
       parseShellReport(o.stderrHead, { helloSeen: false })?.complete,
-      true,
-      "the 4 KiB head holds the whole report",
+      !cut,
+      cut ? "a cut report has no end line" : "the 4 KiB head holds the whole report",
     );
   } finally {
     await reap(c);

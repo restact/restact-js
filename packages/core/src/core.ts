@@ -24,6 +24,7 @@ import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { checkSecrets } from "./secrets.ts";
+import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -32,6 +33,7 @@ import { createDeliveryVerifier } from "./webhookDelivery.ts";
 import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
 import {
   applyScope,
+  type ParsedScope,
   readWriteScope,
   SCOPE_DETAIL,
   WRITE_SCOPE_HEADER,
@@ -363,6 +365,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
+    throw new TypeError("createCore: runsAsOwner must be a boolean");
+  }
   const idempotency = checkIdempotency(opts.idempotency, requestTimeoutMs, MAX_INPUT);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
@@ -525,6 +530,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
     ...(secrets ? ["secrets-management"] : []),
     ...(webhooks ? ["webhook-verification"] : []),
+    ...(opts.runsAsOwner === true ? [RUNS_AS_TOKEN] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl" | "writeScope"> = {
@@ -713,7 +719,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // After the grammar and before authentication: the answer depends on the request alone, so it is the same
       // for every credential and the principal provider never sees a request refused here.
       const field = request.headers.get(WRITE_SCOPE_HEADER);
-      let writeScope: WriteScope | undefined;
+      let writeScope: ParsedScope | undefined;
       if (field !== null) {
         const takes =
           (route?.kind === "verb" && route.prop === undefined && !route.extra) ||
@@ -730,10 +736,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const { octx, vctx } = contexts(writeScope);
-
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
       if (auth instanceof Response) return auth;
+      // The scoping caller is the authenticated principal, never the owner a verb switches to.
+      const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
       // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {

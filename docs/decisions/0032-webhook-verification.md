@@ -1,5 +1,7 @@
 # 0032. Webhook verification
 
+[Decision records](README.md) · [Webhook verification](../../packages/core/README.md#webhook-verification)
+
 Status: Accepted by Nathan, 2026-11-29, for #76, with the ten rulings of 2026-12-04 in section "Rulings". It encodes
 Nathan's rulings D8 and D10 of 2026-11-29 (comments on #76 and #265): the replay guard uses ADR 0029's request ledger,
 and the `secret-*` deployment codes live here, not in the secrets mount of ADR 0030. It completes ADR 0011 section 12,
@@ -32,6 +34,10 @@ Draft citations: "H l." is draft-byrd-restact-http-verbs-00.md, "P l." draft-byr
 draft-byrd-restact-connectors-00.md, all at restact/restact a417865, with `registries/webhook-schemes.md` and
 `registries/feature-tokens.md` at the same commit. Code references are to main at 7be66fa; those in text the rulings of
 2026-12-04 changed are to main at 85bec1c, and restactd's to its main at d1cbe64.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: step 9 runs a verb that runs as its owner as that
+owner's attenuated principal, and for a verify-gated root the delivery preflight comes before the write-scope refusal
+(ADR 0038 sections 7 and 8). The notes that restact-js has no `runs-as-owner` hold only with the option off.
 
 ## Context
 

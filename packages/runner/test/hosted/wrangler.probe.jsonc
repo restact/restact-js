@@ -1,0 +1,13 @@
+// The probe of the one-time hosted run: a Durable Object with the loader, reachable only through the front's binding.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "restact-w8-probe",
+  "main": "probe-main.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "exports": { "W8Probe": { "type": "durable-object", "storage": "sqlite" } },
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 30000 }
+}

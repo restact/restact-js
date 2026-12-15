@@ -1,5 +1,7 @@
 # 0035. Invocation write scope
 
+[Decision records](README.md) · [Write scope](../../packages/core/README.md#write-scope)
+
 Status: Accepted, 2026-12-04, for #323, with the four rulings of section "Rulings". It amends ADRs 0011, 0017, 0018 and
 0029. PR #442 holds 0034; if it lands second, it renumbers.
 
@@ -20,6 +22,10 @@ verbs), ADR 0013 (object imports), ADR 0017 (MCP facet), ADR 0018 (data properti
 Draft citations: "P l." is draft-byrd-restact-protocol-00.md, "O l." draft-byrd-restact-objects-00.md, "M l."
 draft-byrd-restact-mcp-00.md, "E l." draft-byrd-restact-events-00.md and "C l." draft-byrd-restact-connectors-00.md,
 all at restact/restact c7d4109. Code references are to main at 6690563.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a frame whose verb runs as its owner is refused
+when that owner is not the request's authenticated subject (ADR 0038 section 7). The statements that no frame runs as
+another owner and that no subject comparison is needed hold only with the option off.
 
 ## Context
 

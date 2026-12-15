@@ -1,7 +1,8 @@
 // Pure tests of the limit shell's side modules and its static rules (ADR 0024 slice 6a, task 6a.5): the argv builders,
 // the parse of the shell's report into refusals, the package-file selection, and what limit.sh may contain. No process
 // is spawned and no /proc file is read; limit.sh is read as text. The numbers in the test names are the design note's
-// (6a.L01 to 6a.L08 and 6a.L24); the live runs are in process-limit-shell.test.ts.
+// (6a.L01 to 6a.L08, 6a.L24 and 6b.L12), plus 6b.L13 for the type test of the /dev/null check; the live runs are in
+// process-limit-shell.test.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -127,10 +128,17 @@ test("6a.L02 limit.sh never evals, sources, uses backquotes, redirects stdout or
     "an argument is at most 128 KiB on Linux; the budget is 64 KiB",
   );
   // Descriptor 1 is the channel. Writing a line to stderr with >&2 is allowed; sending stdout to a file, closing it
-  // or duplicating the channel onto another descriptor is not.
+  // or duplicating the channel onto another descriptor is not. The rule is about descriptor 1: `2>&-` closes stderr
+  // (the check of /dev/null in step 2 and the unset of inherited functions use it) and is allowed.
   assert.deepEqual(at(/(^|[^0-9&<>])>>?\s*[^&\s>]/), [], "stdout to a file");
   assert.deepEqual(at(/(^|[^0-9])1>>?/), [], "1> or 1>>");
-  assert.deepEqual(at(/>&\s*(?:1|-)(?!\d)/), [], ">&1 or >&-");
+  assert.deepEqual(at(/>&\s*1(?!\d)/), [], ">&1");
+  assert.deepEqual(
+    // A word ending in a digit (x2>&-, "$v"2>&-) is not a descriptor number, so it closes descriptor 1 too.
+    at(/(?<!(?:^|[\s;&|(){}<>])[02-9])>&\s*-/),
+    [],
+    ">&- on descriptor 1, 1>&-, a multi-digit descriptor, or a digit glued to a word",
+  );
   assert.deepEqual(at(/(^|[^0-9])1>&\s*(?!2(?!\d))/), [], "1>& to anything but 2");
   // A persistent redirect would leave a descriptor of the shell's own open in the child.
   assert.deepEqual(at(/\bexec\s+\d*[<>]/), [], "exec N< or exec N>");
@@ -162,6 +170,68 @@ test("6a.L02 the dev-null-write control also tests that /dev/null is writable wi
   const next = lines.findIndex((l, i) => i > start && /^\s*#\s*attempt:/.test(l));
   const body = lines.slice(start + 1, next).join("\n");
   assert.match(body, /(?:\[|\btest)\s+-w\s+\/dev\/null\b/);
+});
+
+// 6b.L12 pure, here with the other static rules of limit.sh. A /dev/null that does not open to write ends a
+// non-interactive shell at the first redirection to it (POSIX 2.8.1, a special builtin), so the shell checks it before any
+// other use and reports it itself: `unset -f ... 2>&-` on line 14 and `cd / 2>&-` do not name it.
+test("6b.L12 the first line of limit.sh that opens /dev/null is its check, after cd / and the type test, with 2>&-, ending the shell on a failure", () => {
+  const code = codeLines(limitScript());
+  const first = code.findIndex((l) => /[<>]\s*\/dev\/null\b/.test(l));
+  assert.ok(first >= 0, "a code line opens /dev/null");
+  const check = code[first] as string;
+  const cd = code.findIndex((l) => /^\s*cd\s+\/(\s|$)/.test(l));
+  assert.ok(cd >= 0, "the cd / line");
+  assert.ok(cd < first, "cd / comes before the first line that opens /dev/null: " + check);
+  const typed = code.findIndex((l) => /(?:\[|\btest)\s+-c\s+\/dev\/null\b/.test(l));
+  assert.ok(typed >= 0 && typed < first, "the type test comes before the open");
+  assert.match(
+    check,
+    /^\{ true 3>\/dev\/null/,
+    "the check is top-level code, so it runs in both modes",
+  );
+  assert.match(check, /3>\/dev\/null/, "the check opens /dev/null to write: " + check);
+  assert.match(check, /(?:\[|\btest)\s+-w\s+\/dev\/null\b/, "and tests it with -w: " + check);
+  assert.match(
+    check,
+    /2>&-/,
+    "its errors go nowhere by closing stderr, not through /dev/null: " + check,
+  );
+  // The failure branch may continue on the next line; whitespace is normalised before the match.
+  const branch = (check + " " + (code[first + 1] ?? "")).replace(/\s+/g, " ");
+  assert.match(
+    branch,
+    /refusep dev-null-write \/dev\/null[^;]*; finish\b/,
+    "a failure refuses dev-null-write with its path and ends the shell: " + branch,
+  );
+  // refusep and finish have to be defined before the check runs.
+  const defined = (name: string): number => code.findIndex((l) => l.startsWith(name + "()"));
+  assert.ok(
+    defined("refusep") >= 0 && defined("refusep") < first,
+    "refusep is defined before the check",
+  );
+  assert.ok(
+    defined("finish") >= 0 && defined("finish") < first,
+    "finish is defined before the check",
+  );
+});
+
+// The open in the check carries O_CREAT|O_TRUNC, so it passes on a regular file and follows a symbolic link; the
+// type test has to come first, in every mode, without a redirection of its own to /dev/null.
+test("6b.L13 before any redirection to /dev/null, limit.sh requires a character device that is no symbolic link, in both modes", () => {
+  const code = codeLines(limitScript());
+  const first = code.findIndex((l) => /[<>]\s*\/dev\/null\b/.test(l));
+  assert.ok(first >= 0, "a code line redirects to or from /dev/null");
+  const cd = code.findIndex((l) => /^\s*cd\s+\/(\s|$)/.test(l));
+  assert.ok(cd >= 0 && cd < first, "cd / comes first");
+  // The type test is the only line before the open that names /dev/null, which covers 2>| and non-redirection uses.
+  const naming = code.slice(0, first).filter((l) => l.includes("/dev/null"));
+  assert.equal(naming.length, 1, "one line before the open names /dev/null: " + naming.join(" | "));
+  assert.match(
+    (naming[0] as string).trim(),
+    /^\{ \[ -c \/dev\/null \] && ! \[ -L \/dev\/null \]; \} 2>&- \|\| \{ refusep dev-null-write \/dev\/null; finish; \}$/,
+    "the type test refuses dev-null-write and ends the shell, in both modes",
+  );
 });
 
 test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec keeps the seed", () => {
@@ -702,26 +772,14 @@ test("6a.L08 a symbolic link anywhere under the root is kept, and none outside i
   ]);
 });
 
-// Each spec entry whose outcome only another host can flip is a todo that names the slice that builds that host.
+// Each spec entry whose outcome only another host can flip is a todo that names the slice that builds that host. The entries
+// flipped by the bubblewrap preset are tested in process-reach-bwrap.test.ts (6b.L01 to 6b.L07), which checks the list.
 const SLICE: Record<string, string> = {
-  "6b": "slice 6b (the bubblewrap preset)",
   "6c": "slice 6c (the uid preset)",
   "8": "slice 8 (a VM or an image with root)",
   none: "no planned host: it needs a host that blocks the call",
 };
 for (const a of SPEC.attempts) {
-  if (a.flip === "6a") continue;
+  if (a.flip === "6a" || a.flip === "6b") continue;
   test.todo("6a.L24 " + a.id + " (" + a.kind + ") is flipped by " + (SLICE[a.flip] ?? a.flip));
 }
-test.todo(
-  "6a.L24 pidns-read reads the shell's own namespace: a launcher that enters a pid namespace without forking (nsenter -t <container> --pid --no-fork) leaves the shell in the host's namespace and the host lines must still fire: slice 6b (needs privileges)",
-);
-test.todo(
-  "6a.L24 owned-mount passes for a path under a read-only mount of its own device: slice 6b (the bubblewrap preset)",
-);
-test.todo(
-  "6a.L24 dev-null-owner is skipped where the uid is /proc/sys/kernel/overflowuid: slice 6b (the bubblewrap preset)",
-);
-test.todo(
-  "6a.L24 the pass path, every attempt fails and Node starts: slice 6b (the bubblewrap preset)",
-);

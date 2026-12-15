@@ -1,16 +1,21 @@
 # 0001. Toolchain and CI
 
+[Decision records](README.md) · [Development setup](../../CONTRIBUTING.md#set-up)
+
 Status: Accepted, 2026-11-08, approved by Chris.
 
-Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment at the end.
+Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment of 2026-11-29 (#15).
 
 Amended 2026-12-04 for #499 (approved by Chris): the Node 24 run is a job of its own, beside the coverage run.
 
 Amended 2026-12-08 for #565: CI runs on `ubuntu-26.04`, and the runner reasoning no longer rests on billing.
-See the amendment at the end.
+See the amendment of 2026-12-08 (#565).
 
 Amended 2026-12-08 for #567: a classify job replaces the workflow's paths filter, so `ci`, `test-node24`,
 `conformance` and `lint` can be required checks. See the amendment of 2026-12-08 (#567) at the end.
+
+Amended 2026-12-13 (accepted by Nathan): the JSPI revisit no longer keeps the synchronous build for Bun. See the
+amendment of 2026-12-13 at the end.
 
 ## Context
 
@@ -179,3 +184,13 @@ Required checks on `main`, with no change to what the jobs test.
   unchanged.
 - The required checks are the job names `ci`, `test-node24`, `conformance` and `lint`, set in the `main` ruleset after
   this change merges.
+
+## Amendment, 2026-12-13
+
+Accepted by Nathan 2026-12-13. It corrects the revisit item of the amendment of 2026-11-29 (#15), which kept the
+synchronous build for Bun. Bun 1.4 has `WebAssembly.Suspending` and `WebAssembly.promising` (ADR 0013, amendment of
+2026-12-13). The revisit item now reads:
+
+Revisit when Node 22 reaches end of life: the floor moves to 24 and JSPI becomes the Node default, while the
+synchronous build stays for `asyncImports: false`. Revisit the synchronous build itself when no supported runtime
+lacks JSPI.

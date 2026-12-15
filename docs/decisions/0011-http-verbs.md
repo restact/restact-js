@@ -1,5 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
+[Decision records](README.md) · [HTTP verbs](../../packages/core/README.md#http-verbs)
+
 Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12), N11 and N12 (Nathan,
 2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 and T2 (PR #77), T3 and T4 (PR
 #78), T5 (PR #144) and T6 (this record's close and the READMEs; its PR also closes #140, #146 and #147). Accepted first
@@ -23,6 +25,10 @@ Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
 
 Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a verified delivery of a verb that runs as its
+owner runs as that owner's attenuated principal, not the anonymous one (ADR 0038 section 8). The authority bullet holds
+for a verb that runs as its caller.
 
 ## Context
 

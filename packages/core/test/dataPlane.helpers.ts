@@ -163,6 +163,8 @@ export function rig(
     webhooks?: unknown;
     // ADR 0029: the idempotency option; unknown so a test can pass a malformed one.
     idempotency?: unknown;
+    // ADR 0038: the runs-as-owner option; unknown so a test can pass a malformed one.
+    runsAsOwner?: unknown;
     // ADR 0040: host-registered native verbs; unknown so a test can pass a malformed one before CoreOptions names it.
     nativeVerbs?: unknown;
     // ADR 0025: the operator's ceiling on object and compose grants.
@@ -230,6 +232,9 @@ export function rig(
     ...((over.idempotency === undefined
       ? {}
       : { idempotency: over.idempotency }) as Partial<CoreOptions>),
+    ...((over.runsAsOwner === undefined
+      ? {}
+      : { runsAsOwner: over.runsAsOwner }) as Partial<CoreOptions>),
     ...((over.nativeVerbs === undefined
       ? {}
       : { nativeVerbs: over.nativeVerbs }) as Partial<CoreOptions>),

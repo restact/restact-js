@@ -1,79 +1,104 @@
 # Authoring JavaScript verbs
 
-A JavaScript verb is a script with an `invoke(input)` function. You upload the source and the server runs it in a
-QuickJS runner compiled to WebAssembly, so there is no build step. This page lists what a script can call: the
-globals the runner provides, what each one returns and throws, what turns it on, and the limits a call runs under.
-It assumes you have deployed and called a verb once, as [Getting started](getting-started.md) does.
+[Documentation](README.md) · [Project overview](../README.md)
 
-The runner is restactd's `js_runner.wasm`, pinned by hash in
-[`packages/runner/vendor/js_runner.json`](../packages/runner/vendor/js_runner.json). restactd documents the same
-globals in its [authoring guide](https://github.com/restact/restactd/blob/main/docs/authoring-verbs.md#javascript-server-side-no-toolchain).
-The runner is identical on both servers, but the host side is not: restact-js supplies fewer imports, and some it
-supplies only when `createCore` gets an option. [Differences from restactd](#differences-from-restactd) lists
-them.
+Write a plain JavaScript file with a function named `invoke`. The server runs it in
+a fresh QuickJS sandbox on every call. There’s no build step for the file. You get a
+string as input and a few extra globals, including `obj` for the object at the URL.
+
+| If you want to…        | Use                                                         | Example                                                               |
+| ---------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------- |
+| Answer a question      | A **function** called with GET                              | [Find games for five players](../README.md#try-it)                    |
+| Change something       | An **action** called with POST                              | [Remember the last game](getting-started.md#remember-what-you-played) |
+| Reuse another verb     | [`compose`](#compose-calling-another-verb) on the Node pool | [Give an agent a named input](agents.md#describe-the-question)        |
+| Set a status or header | An [HTTP verb](#http-verbs) on a host that enables them     | Return a `201` with a `Location`                                      |
+
+For autocomplete and type checking, add the [editor declarations](../packages/core/README.md#editor-types-for-javascript-verbs)
+to your project. Upload JavaScript today. [Direct TypeScript uploads](https://github.com/restact/restact-js/issues/22)
+are under consideration for after the first release.
+
+For exact behavior, see [inputs](#the-entry-point), [outputs](#what-a-return-value-becomes),
+[globals](#globals), [errors](#errors) and [limits](#limits).
 
 ## A first verb
 
+Let’s count how many times the club has played a particular game. Save this as
+`tally.js` in your working directory.
+
 ```js
-function invoke(input) {
-  const views = (obj.get("views") ?? 0) + 1; // a number stored as JSON reads back as a number
-  obj.set("views", views);
-  log(`viewed ${views} times`);
-  return { views }; // an object is sent as JSON
+function invoke() {
+  const plays = (obj.get("plays") ?? 0) + 1;
+  obj.set("plays", plays);
+  return { plays };
 }
 ```
 
-Deploy it as an action on an object you own, then call it with `POST`:
+Use your running server or start [Hono](../examples/hono-node/README.md#run)
+or [Express](../examples/express-node/README.md#run). Once you’ve set `BASE` and
+`TOKEN`, return here. You can skip creating the shelf. This action lives on a separate object,
+`games/kites`. Create it, then upload the file from the same directory.
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{}' "$BASE/v1/counter"
-curl -sS -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: text/javascript' --data-binary @view.js "$BASE/v1/modules?verb=counter:view&kind=action"
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/counter:view"
-curl -sS "$BASE/v1/counter"
+curl -sS -X PUT "$BASE/v1/games/kites" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{"plays":0}'
+curl -sS "$BASE/v1/modules?verb=games/kites:tally&kind=action&exec=owner&produces=application/json" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' --data-binary @tally.js
 ```
 
-```text
-201
-201
-{"views":1}
-{"views":1}
+Call it twice and read the object.
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/games/kites:tally"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/games/kites:tally"
+curl -sS "$BASE/v1/games/kites"
 ```
+
+The first call returns `{"plays":1}`, the second `{"plays":2}`. The final read also
+returns `{"plays":2}`. The object holds the count between calls. A global variable in
+the script would start over every time.
+
+Each successful POST adds one, so blindly retrying after a lost response can count
+the same play twice. See [safe retries](../packages/core/README.md#partial-commits-and-retries)
+and [Idempotency-Key](../packages/core/README.md#idempotency-key) before using this
+pattern with a client that retries writes.
 
 ## Deploying the source
 
-The request's `Content-Type` says the source is JavaScript: `text/javascript` or `application/javascript`, with
-no charset or `charset=utf-8`. Any other charset is `415`, and so is a request with no `Content-Type`. The `lang`
-parameter is optional; if you send it, it must name a JavaScript type too, or the deploy is `400` with "parameter
-lang does not match the Content-Type". On `POST /v1/modules` restactd reads the language from `lang` instead (its
-`PUT <route>/code` reads `Content-Type`), so a deploy that sends both works on either server.
+Send the file as the request body. Use `Content-Type: text/javascript` or
+`application/javascript`. You can omit the charset or specify UTF-8. A missing type or
+a different charset gives `415`. If you include `lang`, it must also name a JavaScript
+type or the server returns `400`. To target both restact-js and restactd, send both
+`Content-Type` and `lang` on `POST /v1/modules`.
 
-The server parses the source before it stores it. A script that does not parse is `422` `invalid-source`, with
-the parser's message in `detail`, and nothing is stored. Source over 256 KiB is `413`. Errors that only show up
-when the script runs, such as a `ReferenceError`, surface at the call as `script-error`.
+The bundled runner parses the file before storing it. A syntax error gives `422 invalid-source`
+with the parser’s message in `detail`. The previous version stays in place. A script over
+256 KiB gets `413`. A mistake like reading an undefined variable only shows up when
+someone calls the verb.
 
-The other parameters (`kind`, `exec`, `produces`, `calls`, `wall_ms`, `mem_mb`, `compose`, `object`, the
-HTTP verb parameters) are in the core README under [Deploy parameters](../packages/core/README.md#deploy-parameters).
-Replacing only the code is a `PUT` to `<route>/code`, with the same `Content-Type` rule.
+See [deploy parameters](../packages/core/README.md#deploy-parameters) for permissions,
+schemas, limits and output types. To change just the script, [PUT the new source to
+`<route>/code`](getting-started.md#change-the-rule) with the same content type.
 
 ## The entry point
 
-The script is evaluated once per call, at global scope, and then the runner calls a global function:
+The runner evaluates the script at global scope, then calls `invoke(input)`. For a
+verb deployed with `http=true`, it uses `handle(input)` if present and falls back to
+`invoke`. A missing entry point fails the call with `invalid-input`.
 
-- `invoke(input)`, for every verb. A script without it fails the call with `invalid-input` "script must define a
-  function `invoke(input)`".
-- `handle(input)`, for a verb deployed with `http=true`, when the script defines it; otherwise `invoke`. See
-  [HTTP verbs](#http-verbs).
+`input` is always a string. A function gets the `?input=` query parameter. An action
+gets the request body decoded as UTF-8, with replacement characters for invalid bytes.
+Missing input becomes `""`. Even with `Content-Type: application/json`, parse JSON yourself.
 
-`input` is always a string: the `?input=` query parameter of a function's `GET`, or an action's request body,
-decoded as UTF-8 with invalid bytes replaced. It is never parsed for you, so call `JSON.parse(input)` yourself.
-An absent input is the empty string.
+```js
+function invoke(input) {
+  const { players } = JSON.parse(input);
+  if (!Number.isInteger(players) || players < 1) throw new Error("Invalid player count");
+  return { tables: Math.ceil(players / 4) };
+}
+```
 
-A call is synchronous. The runner does not wait for a returned `Promise`, so do not return one.
-
-Each call gets a fresh instance: nothing survives from one call to the next, globals and top-level state included.
-Keep state in object properties.
+Keep the entry point synchronous. The runner doesn’t wait for promises. Store anything
+you need on the next call in object properties.
 
 ## What a return value becomes
 
@@ -130,7 +155,7 @@ caller's own request.
 | `obj.setSubject(name)`, `obj.setSubjectAt(path, name)` | nothing                         | Stores the caller's real subject as the property's text. Needs `createCore({identity})`; see [Writing the caller's subject](../packages/core/README.md#writing-the-callers-subject). |
 | `obj.shape()`, `obj.shapeAt(path)`                     | `{properties, children, verbs}` | Arrays of the names the caller may read. At most 1000 children are examined (`maxShapeChildren`).                                                                                    |
 | `obj.query(options?)`                                  | `{objects, cursor}`             | One page of objects under a path prefix. See [Query](#query).                                                                                                                        |
-| `obj.getBytes()`, `obj.getBytesAt(path)`               | `undefined`                     | restact-js stores no binary values, so these always answer `undefined`.                                                                                                              |
+| `obj.getBytes()`, `obj.getBytesAt(path)`               | `undefined`                     | [Binary object values](https://github.com/restact/restact-js/issues/344) are planned for after the first release. Both methods return `undefined` today.                             |
 
 The writes throw these codes:
 
@@ -192,9 +217,10 @@ undeclared route throws `not-declared`. A `function` can call only functions. Th
 call's deadline, is at most 8 calls deep and makes at most 16 calls from one frame; past either it throws
 `composition-cycle`.
 
-Composition needs a runner that can stop a call at its deadline. Only the Node worker pool (`createPool`) can, so
-only a core built on it advertises `composition` and accepts `calls`. Elsewhere `compose` throws
-`unsupported-feature`. See [Composition](../packages/core/README.md#composition).
+The core currently advertises `composition` only on the Node worker pool. Other runners
+reject the `calls` parameter and `compose` throws `unsupported-feature`. The Deno and Bun pools pass the driver tests, and
+[enabling composition there](https://github.com/restact/restact-js/issues/614) is under discussion.
+See [composition](../packages/core/README.md#composition) for the full rules.
 
 ### `caller`: who is calling
 
@@ -249,6 +275,11 @@ only when its status is below 400.
 
 ### Not supplied
 
+These names exist in the shared JavaScript runner. Today, restact-js responds as shown
+below. The [model connector](https://github.com/restact/restact-js/issues/341) is planned
+for after the first release. An agent can already [call a verb over MCP](agents.md)
+without the verb itself needing to call a model.
+
 | Global                               | What happens                                                                             |
 | ------------------------------------ | ---------------------------------------------------------------------------------------- |
 | `publish(topic, name, data?)`        | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`. |
@@ -257,8 +288,11 @@ only when its status is below 400.
 
 ### The language
 
-The runner is QuickJS, with the standard built-ins of current ECMAScript plus `atob`, `btoa`, `performance`,
-$1
+The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides standard
+JavaScript built-ins, `atob`, `btoa`, `performance`, `queueMicrotask` and the globals above.
+There’s no module loader, so `import`, `export` and `require` won’t work. The sandbox has
+no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or `crypto`.
+Avoid naming a top-level variable after a host global you need to use.
 
 ## Errors
 
@@ -313,6 +347,40 @@ The codes a server attests, such as `unauthorized`, `quota`, `timeout` and `cpu-
 way: the call is answered `422` `invalid-input` instead. The one exception is rethrowing, unchanged, an error an
 import handed the script during the same call.
 
+## Running as its owner
+
+By default, a verb uses the caller’s permissions. A host can enable `runsAsOwner: true`
+to let an owner deliberately lend their authority to callers. This is separate from
+`exec=owner`, which restricts who may call a verb.
+
+For example, Alice wants visitors to leave a short message on an object she owns.
+On a host with this option enabled, she saves the following as `note.js`. The path and
+property are fixed so a visitor can only replace this one message through the verb.
+
+```js
+function invoke(input) {
+  const { note } = JSON.parse(input);
+  if (typeof note !== "string" || note.length > 200) throw new Error("Expected a short note");
+  obj.set("note", note);
+  return "saved";
+}
+```
+
+With Alice’s object `alice/notes` already created and separate tokens in `ALICE` and
+`BOB`, Alice installs the action and Bob calls it.
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @note.js \
+  "$BASE/v1/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
+curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data '{"note":"hi"}' \
+  "$BASE/v1/alice/notes:touch"
+```
+
+**Anyone, including an anonymous visitor, can now overwrite this message.** The server
+warns Alice about that on deployment. The verb runs as Alice’s subject without her roles,
+scopes, groups or claims. It can’t identify the visitor. Only Alice can replace the verb.
+See [Runs as owner](../packages/core/README.md#runs-as-owner) for restrictions and audit details.
+
 ## Limits
 
 | Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                 |
@@ -330,14 +398,15 @@ the call with `memory-limit` too. The runner README lists built-ins that can run
 
 ## Differences from restactd
 
-The runner is the same, so a script that uses only what both servers supply behaves the same on both. These are the
-differences:
+restact-js uses [restactd’s JavaScript runner](../packages/runner/README.md#provenance).
+When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
   `POST /v1/modules`.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `caller.invoker()` and `caller.actor()`
   (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
-- **`runs_as=owner`** is not implemented; every verb runs as its caller, and the parameter is `400`.
+- **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
+  parameter is `400`. See [Running as its owner](#running-as-its-owner).
 - **Optional parts.** Composition needs the Node pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its

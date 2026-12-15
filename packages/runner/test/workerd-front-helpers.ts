@@ -377,3 +377,64 @@ export async function levels(extra: Record<string, unknown>, tenant?: string) {
     levels: [...new Set(admits.map((t) => (t.arg as AdmitArg).level))],
   };
 }
+
+// ---- the BUDGET namespace stand-in (ADR 0026 section 10, #317) ----
+// The front's budget calls: namespace.idFromName("restact-budget"), namespace.get(id), stub.lease(req), stub.give(req).
+// Like the executor fake, every value crosses structuredClone, as RPC does. A behaviour answers a lease with any value
+// (sent back as it is), a promise, or a throw; the default answers what a healthy object does and grants what was asked.
+export type LeaseReq = { v: unknown; needMs: number; wantMs: number; figureMs: number };
+export type GiveReq = { v: unknown; day: string; ms: number };
+export type BudgetOp = { op: "idFromName" | "get" | "lease" | "give"; arg?: unknown };
+export type BudgetBehaviour = {
+  lease?(req: LeaseReq, n: number): unknown;
+  give?(req: GiveReq): unknown;
+};
+
+export const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+// What a healthy object answers: the whole ask, for the UTC day that holds the front's wall clock now.
+export const grantAsked = (req: LeaseReq) => ({
+  status: "granted",
+  grantedMs: req.wantMs,
+  day: isoDay(Date.now()),
+  endsAt: Date.now() + 6 * 3_600_000,
+});
+
+export function fakeBudgetNamespace(b: BudgetBehaviour = {}) {
+  const log: BudgetOp[] = [];
+  const leases: LeaseReq[] = [];
+  const gives: GiveReq[] = [];
+  const ids = new WeakSet<object>();
+  const stub = {
+    async lease(req: unknown) {
+      const r = structuredClone(req) as LeaseReq;
+      const n = leases.length;
+      leases.push(r);
+      log.push({ op: "lease", arg: r });
+      return structuredClone(b.lease ? await b.lease(r, n) : grantAsked(r));
+    },
+    async give(req: unknown) {
+      const r = structuredClone(req) as GiveReq;
+      gives.push(r);
+      log.push({ op: "give", arg: r });
+      return structuredClone(b.give ? await b.give(r) : {});
+    },
+  };
+  const ns = {
+    idFromName(name: string) {
+      log.push({ op: "idFromName", arg: name });
+      const id = { name };
+      ids.add(id);
+      return id;
+    },
+    get(id: { name: string }) {
+      assert.ok(
+        ids.has(id),
+        "the budget namespace's get was given an id that idFromName did not make",
+      );
+      log.push({ op: "get", arg: id.name });
+      return stub;
+    },
+  };
+  return { ns, log, leases, gives };
+}
+export type FakeBudget = ReturnType<typeof fakeBudgetNamespace>;

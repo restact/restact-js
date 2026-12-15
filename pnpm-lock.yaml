@@ -230,6 +230,15 @@ importers:
         specifier: 6.3.1
         version: 6.3.1
 
+  examples/session-provider-node:
+    dependencies:
+      '@restact/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@restact/runner':
+        specifier: workspace:*
+        version: link:../../packages/runner
+
   examples/two-principal-node:
     dependencies:
       '@restact/core':

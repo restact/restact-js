@@ -47,7 +47,7 @@ manifest. Keep the tarballs somewhere stable if you plan to reinstall or share t
 ## Build the core
 
 This Node module assumes you’ve [installed the packages](#use-the-packages-outside-this-checkout)
-and your app already issues JWTs. Save it as `restact.ts` and
+and your app already issues JWTs (for cookie sessions, see [Cookie sessions](#cookie-sessions)). Save it as `restact.ts` and
 replace the issuer, audience, signing algorithm and key URL with your provider’s values.
 Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share
 it across instances using the same store so clients can rely on their entity tags.
@@ -64,13 +64,17 @@ const principal = bearerProvider({
   jwksUrl: new URL("https://issuer.example/jwks.json"),
 });
 
-export const runner = createPool({ size: 2 });
+export const runner = createPool({ size: 4 }); // each caller runs at most size - 1 calls at once
 export const core = createCore({
   basePath: "/restact",
   principal,
   runner,
   ...memoryStore(),
   etagKey: process.env.ETAG_KEY,
+  // hosts: ["app.example"], // hostnames the mount is served on
+  // origins: ["https://app.example"], // cross-origin writes are refused except from these
+  // operator: (principal) => principal.sub === "user-1", // who may deploy a verb at root scope
+  // identity: { pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64") }, // verbs may ask who called
 });
 ```
 
@@ -82,11 +86,82 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   can create an object and attach verbs to it. Only grant [operator access](../packages/core/README.md#root-scope-and-the-operator)
   to someone who should be able to install a verb across the whole site.
 - **Execution.** The Node pool can interrupt uploaded code. Review [admission limits](../packages/core/README.md#admission)
-  when choosing how many calls your app should handle at once.
+  when choosing how many calls your app should handle at once. For calls the core sends, each
+  caller, and all anonymous traffic together as one caller, runs at most `size` - 1 calls at
+  once, so `size: 2` means one at a time. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
+- **Deployment options.** The commented lines in the starter are the ones a deployed mount
+  usually sets. Uncomment them with your own values. `hosts` defaults to `localhost`,
+  `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
+  list it ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
+  [origins allowed to write cross-site](../packages/core/README.md#cross-site-requests). `operator`
+  decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
+  and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
+  its `pairwiseKey` must be at least 32 bytes or `createCore` throws.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
   connect it through [your own store](../packages/core/README.md#stores) or
   [host-written verbs](../packages/core/README.md#native-verbs).
+
+### Cookie sessions
+
+An app that keeps users signed in with a session cookie writes its own provider. This one
+reads a cookie named `sid` and asks the app's session lookup what it holds.
+
+<!-- snippet: examples/session-provider-node/src/session-provider.ts -->
+```ts
+import type { PrincipalProvider } from "@restact/core";
+
+export type Session = { userId: string; roles: string[]; tenant: string };
+
+// No cookie is the anonymous caller. A cookie the app does not know is refused.
+export function sessionProvider(
+  lookup: (id: string) => Promise<Session | undefined>,
+): PrincipalProvider {
+  return {
+    configured: true,
+    identityFields: ["Cookie"],
+    challenge: 'Session realm="app.example"',
+    async authenticate(request) {
+      const sid = /(?:^|;\s*)sid=([^;]*)/.exec(request.headers.get("cookie") ?? "")?.[1];
+      if (sid === undefined) {
+        return { principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() } };
+      }
+      const session = await lookup(sid);
+      if (!session) return { refuse: "unauthorized" };
+      return {
+        principal: {
+          sub: session.userId,
+          roles: session.roles,
+          groups: [],
+          scopes: [],
+          claims: new Map([["tenant", session.tenant]]), // claims must be a Map
+        },
+      };
+    },
+  };
+}
+```
+
+In the starter, replace `bearerProvider(...)` with `sessionProvider(async (id) => findSession(id))`,
+where `findSession` is your own session lookup. A request with no cookie is the anonymous
+principal. A cookie the lookup does not know is refused with `401`. See
+[authentication outcomes](../packages/core/README.md#authentication-outcomes).
+
+A provider returns a `Principal` whose `claims` is a `Map` and whose `sub` is a non-empty string or `null`.
+Its other members tell the core how to treat it:
+
+- `configured: true` says the host identifies callers. The core then keeps one caller's calls apart from another's and
+  limits root-scope verbs to the operator.
+- `identityFields` names the request fields the provider reads. Discovery and function
+  answers that depend on the caller carry `Vary` for them, so a cache does not hand one
+  cookie's answer to another.
+- `challenge` is the `WWW-Authenticate` value on a `401`. `createCore` throws if it is not a non-empty, legal header value.
+
+A browser attaches the cookie on its own, so this is the case where
+[cross-site requests](../packages/core/README.md#cross-site-requests) matter: list your public origin
+in `origins`. Behind a proxy that ends TLS, a same-origin write from a browser that sends no
+`Sec-Fetch-Site` can be refused unless that origin is listed. The tested version of this
+provider and the starter is [examples/session-provider-node](../examples/session-provider-node/README.md).
 
 ## Hono
 

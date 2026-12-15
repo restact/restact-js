@@ -122,6 +122,53 @@ lease) the ledger fails closed: frames its balance cannot cover are refused, and
 charge is undercounted. The figure is per deployment, not per tenant. The kill-rate backoff of section 10 is a separate
 change.
 
+Amendment, 2026-12-15 (Nathan Byrd, #318, part of #314 W8): the hosted run happened and the gate stays closed.
+
+- **Ruling.** On 2026-12-13 Nathan ruled that "the hosted contract job" of sections 10 and 11 is a one-time run on a
+  maintainer's Workers Paid account, not a recurring CI job
+  ([#318](https://github.com/restact/restact-js/issues/318#issuecomment-7682397834)). Recurring hosted runs are tracked in [#609](https://github.com/restact/restact-js/issues/609).
+- **Run.** The run was on 2026-12-14, from origin/main a426cf00 with the kit in `packages/runner/test/hosted/`
+  ([#613](https://github.com/restact/restact-js/pull/613)) and wrangler 4.172.1. It sent 53 requests and exited 1. The
+  results are on [#318](https://github.com/restact/restact-js/issues/318#issuecomment-7686830886) and the measurements on [#360](https://github.com/restact/restact-js/issues/360).
+- **Verdict.** G1 (the 29 contract checks), G2 (composition) and G3 (depth 8 through `createCore`) failed. G4 (the frozen
+  clock on every driver) and G5 (no state after a retire) passed. Six G1 checks and `compose/depth8` failed on
+  attempt 1 on the first call to a fresh executor, with `host-error` after 1.5 to 2.4 s, and passed on attempt 2.
+  `compose/parent-lost` failed both attempts, and a deploy in the G3 chain answered 503 on both. Under the strict-retry
+  ruling a check that passes only on attempt 2 still holds the gate. `GATE_OPEN` stays `false`, `preempts` stays
+  `false`, and hosted hosts keep `trustedVerbs: true`. The cause of the cold-call failures is tracked in
+  [#621](https://github.com/restact/restact-js/issues/621) (the main finding), the 503 on deploy in [#622](https://github.com/restact/restact-js/issues/622), the parent-lost timing in
+  [#623](https://github.com/restact/restact-js/issues/623) (a kit issue) and two kit build issues in [#624](https://github.com/restact/restact-js/issues/624). The gate can open only after #621 is fixed
+  and another hosted run passes, which needs Nathan's approval.
+- **Measured.** These moved from assumed or unmeasured to measured
+  ([#360, 2026-12-14](https://github.com/restact/restact-js/issues/360#issuecomment-7686831267), billing on [2026-12-15](https://github.com/restact/restact-js/issues/360#issuecomment-7720371980) and
+  [2026-12-15](https://github.com/restact/restact-js/issues/360#issuecomment-7720443876)):
+  - L1's `getCode` assumption holds: after a retire a fresh isolate keeps no state, 3 of 3 (G5).
+  - `LOADER.get` accepts the `cc` child (a 6.5 MB wasm core shipped as a `{ wasm }` module) and the W3b bundle shape
+    (`.js`-named string modules with base64-decoded cores). A `cc` compile took 300 ms cold and 170 ms warm. First use of
+    a `js` child took 987 ms and 1,075 ms and of a `wr` child 1,041 ms and 1,048 ms; later calls took 52 to 191 ms.
+  - The executor script uploads 13,486.66 KiB, 3,550.37 KiB gzip. The front is 131.64 KiB gzip and starts in 85 ms.
+  - A CPU end at `cpuMs` 100 ("Worker exceeded CPU time limit.") landed 2,147 ms and 2,171 ms after the limit in the run
+    and 2,129 to 2,271 ms after it in the burst, inside the 3,000 ms that section 10's reservation allows. A memory end
+    ("Worker exceeded memory limit.") arrived after 293 ms.
+  - Overrun CPU is counted: four spins at `cpuMs` 100 on an otherwise idle UTC day recorded 8.40 s of child CPU, about
+    2.1 s each.
+  - A creation is billed once per unique id per day. The run created 122 Dynamic Workers (118 on 2026-12-14 and 4 in the
+    burst on 2026-12-15), under the design's estimate of 150 to 250. The run used about 64.7 s of Workers CPU and the
+    burst about 8.4 s, far inside the plan's included amount.
+  - The hosted fuel rate is about 1.15e8 per second, against the 1e8 clamp.
+  - The clock is frozen at global scope and in a handler.
+  - Wrangler accepts the executor's `exports` shape with `storage: "sqlite"`, with no migrations.
+  - A child that returned kept computing under `waitUntil` (10 ticks after the return).
+  - A session stub is disposed at request end: a hung root on a one-slot key did not block the next request.
+  - A log reaches the front before the call that follows it.
+- **Not measured.** Whether an answered `BUDGET` grant survives a forced restart (M5) did not run; the cause is in
+  [#624](https://github.com/restact/restact-js/issues/624). The cold-start cost above is the likely cause of #621, and it is not confirmed.
+- **Consequence for the budget.** If #621 is a CPU end on startup, the fix may change what a cold call reserves. Sections 10
+  and 14 stand until that is decided.
+
+Cost, "Remaining unknowns and M22 results", Slices (W8) and Consequences below carry the measured figures. The gate text
+of section 11 is unchanged.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -359,7 +406,7 @@ varies about 3,000 times and a cap tight enough to matter ends legitimate heavy 
 so the poll cannot stop it. The driver reports a read-only flag `fuelClamp: true` (proposed name). The core keeps ADR
 0015 section 5's clamp of 100,000,000 fuel per second of the verb's own wall limit, which ends a wasm loop `429` before
 the wall. The core clamps when `preempts !== true` or `fuelClamp === true` (done in W6b, amendment 2026-12-13). ADR
-0015's rate came from local workerd (1.89e8 per second); the hosted rate is unmeasured (M22d).
+0015's rate came from local workerd (1.89e8 per second); the hosted rate is about 1.15e8 per second (measured 2026-12-14, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7686831267)), above the clamp.
 
 ### 7. Isolate ids and reuse
 
@@ -376,9 +423,8 @@ only within one tenant's slots (L2). A fresh isolate per call (L1) retires the i
 driver option (`freshIsolatePerCall`, proposed) and the level of the anonymous bucket on a frozen clock, where M22c
 prices it acceptably. Where the clock advances (local workerd, `wrangler dev`) the anonymous bucket is L2, because L1's
 retire would end the process; `preempts` is false there, so only trusted verbs run (`createCore` requires
-`trustedVerbs: true`). The level of an identified tenant is L1 only under `freshIsolatePerCall` on a frozen clock (amendment 2026-12-06). L1 stays
-unverified until the hosted `getCode` check (W8,
-[#360](https://github.com/restact/restact-js/issues/360)).
+`trustedVerbs: true`). The level of an identified tenant is L1 only under `freshIsolatePerCall` on a frozen clock (amendment 2026-12-06). L1's
+"nothing persists" is verified hosted (G5, 3 of 3, 2026-12-14, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7686831267)).
 Reuse across tenants (L3) needs shared slots and is not offered.
 
 **Executor reset (accepted).** If an executor object resets with children in flight, its new instance may lease an id
@@ -403,8 +449,8 @@ construct without one; the Durable Object supplies `createRetire`. The id stays 
    loader or an entrypoint, it rejects with a fixed text that is never the abort message, so the underlying error does
    not reach a log. The executor then quarantines the id, which counts toward the cap of 10.
 
-The assumption about `getCode` is the one a hosted run must check (W8,
-[#360](https://github.com/restact/restact-js/issues/360)). If the platform ran `getCode` for a live isolate too, the
+The assumption about `getCode` was checked in the hosted run of 2026-12-14 (G5, 3 of 3, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7686831267)): a
+fresh isolate after a retire keeps no state. If the platform ran `getCode` for a live isolate too, the
 mark would prove too much and L1's "nothing persists" would not hold; if it never ran it on re-creation, every retire
 would expire and quarantine its id, which the cap makes loud.
 
@@ -553,7 +599,7 @@ binding or an HTTP seam. That is #319, a release item.
   tenant's frames, so it reaches the same root principal's data and bridges and never another principal's. The exception
   is a local workerd or `wrangler dev`, where the anonymous bucket runs at L2: an escape that persists into later calls
   reaches other anonymous callers' frames. That is accepted because `preempts` is false there and only trusted verbs
-  run. Under L1, unverified until the hosted `getCode` check (W8, #360), nothing persists. It has no `fetch`, no `env` (measured) and
+  run. Under L1 nothing persists (verified hosted, G5, 2026-12-14, #360). It has no `fetch`, no `env` (measured) and
   no bindings.
 - **An escape from the V8 isolate** reaches the executor's process. By Cloudflare's claim it reaches no other customer.
   Inside the account it reaches the executor script, which holds only the loader, and possibly other children in that
@@ -658,13 +704,18 @@ the totals cover the spike and nothing else, and all of it fell inside the inclu
 - **Requests per verb.** 1.81k Workers requests fits one per front request plus one per call into a child (M18 alone is
   1,000), and 1.72k Durable Object requests is mostly M18's 1,000 executor calls: about one front request, one executor
   request and one child request per verb, as the design assumed.
-- **Overrun CPU is still unmeasured.** The 173 s mixes deliberate burns with about 30 to 40 kills and cannot be split from
-  a per-day total. It stays "assumed billed" below; W8 can measure it with a dedicated run.
+- **Overrun CPU is billed (measured 2026-12-15, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7720371980)).** The 173 s mixes deliberate burns with about
+  30 to 40 kills and could not be split from a per-day total. The burst of 2026-12-15 ran four spins at `cpuMs` 100 alone
+  in a UTC day and recorded 8.40 s of child CPU, about 2.1 s each, not the 0.4 s the limit alone gives.
+- **The one-time run (measured 2026-12-14 and 2026-12-15, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7720443876)).** It created 122 Dynamic Workers
+  (118 on the run day, 4 in the burst), used about 64.7 s of Workers CPU (64.18 s in the children, 0.53 s in the front)
+  and cost $0 beyond the plan. A creation is billed once per unique id per day: the burst's four fixed ids gave exactly 4,
+  and the analytics count for the spike, 332, matches the dashboard's Billable Usage figure.
 - **No long Durable Object idle tail.** 27.6 GB-s is about 220 s at 128 MB, close to the executors' active time across
   the runs.
 
 Assumptions: front CPU 2 ms per call (unmeasured); runner instantiation 5 ms CPU (unmeasured); 20 ms of executor wall per
-warm call (derived); a poll costs 14 ms (M8); the overrun is 2.2 s and billed as CPU (unmeasured); reuse level L2. A
+warm call (derived); a poll costs 14 ms (M8); the overrun is 2.1 to 2.3 s and billed as CPU (measured 2026-12-15, #360); reuse level L2. A
 poll suspends the child, so no child CPU is billed during it (by reading), and RpcTarget callbacks are not new requests
 (by reading; M18 shows requests per call). A poll costs about $0.02 to $0.03 per million, and its real cost is latency
 and slot time.
@@ -723,14 +774,14 @@ polled, the upper end that it is adversarial.
 
 ## Remaining unknowns and M22 results
 
-| Unknown                                               | Matters for                             | How to settle it                                                   |
-| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------ |
-| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)       |
-| Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | The hosted CI job (M22d was skipped: the spike had no wasm runner) |
-| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                      |
-| Whether overrun CPU is billed                         | The overrun rows of the cost table      | A dedicated run in W8 (#360)                                       |
-| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit         |
-| The overrun's maximum                                 | Promise 2's second part                 | Cloudflare only                                                    |
+| Unknown                                               | Matters for                             | How to settle it                                                    |
+| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------- |
+| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)        |
+| Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | Resolved: about 1.15e8 per second, measured 2026-12-14 (#360)       |
+| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                       |
+| Whether overrun CPU is billed                         | The overrun rows of the cost table      | Resolved: billed, 8.40 s for four spins, measured 2026-12-15 (#360) |
+| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit          |
+| The overrun's maximum                                 | Promise 2's second part                 | Largest seen 2.27 s (2026-12-15, #360); Cloudflare sets the bound   |
 
 M22 ran on 2026-11-29 under batch 2's guards (#16), with the executor as its own script holding only `LOADER` and
 bound from the front by `script_name` (M22e: the shape works, and the executor's env keys were exactly `LOADER`):
@@ -785,7 +836,10 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   The core's tree on every driver call came with #515. The gate stays closed until W8 (section 11).
 - W7 (done, 2026-12-13): spend guards (#317), as W7a (kill-rate), W7b (the `BUDGET` object and ledger) and W7c (the
   front's wiring and the docs).
-- W8: the hosted contract job (#318); the flip to `preempts: true` once green and S2 is accepted.
+- W8: the hosted contract job (#318), a one-time run by ruling of 2026-12-13. Run on 2026-12-14: G1, G2 and G3 failed, G4
+  and G5 passed, and the gate stays closed (amendment 2026-12-15). The flip to `preempts: true` waits for the fix of
+  [#621](https://github.com/restact/restact-js/issues/621) and a second hosted run that passes, which needs Nathan's approval. S2 is accepted
+  ([restact/restact#247](https://github.com/restact/restact/pull/247)).
 - W9: runner README driver row, Cloudflare quickstart, cost section, refusal texts and CHANGELOG (docs-keeper).
 
 ## Issues
@@ -802,17 +856,17 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 
 ## Consequences
 
-- Hosted Cloudflare gets an untrusted-verb path once W8 is green. Until then it needs `trustedVerbs: true`.
+- Hosted Cloudflare gets an untrusted-verb path once a hosted run is green (the run of 2026-12-14 was not). Until then it needs `trustedVerbs: true`.
 - Promise 2 is kept in two parts there. The adversarial bound is weak: up to about twice the limit plus 2.3 s, and only a
   Cloudflare change narrows it. The docs state that bound.
 - A host deploys two scripts and binds the executor by `script_name`. The package grows by about 1.7 MB (the JSPI glue plus a
   second, byte-identical copy of the core written by jco; W9 could serve the duplicate from the sync file); the executor
   script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. W3b adds about 2 MB
   unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle is about 2.5 MB
-  and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; W8 (#360)
-  measures Dynamic Worker code-size acceptance. No new npm
+  and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; The hosted run measured
+  the executor script at 13,486.66 KiB, 3,550.37 KiB gzip, and the platform accepted it (2026-12-14, #360). No new npm
   dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back
-  in Cost; the overrun CPU billing is still unmeasured until W8.
+  in Cost; the overrun CPU billing was measured on 2026-12-15 (billed, #360).

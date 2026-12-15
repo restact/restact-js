@@ -24,6 +24,7 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "tsc -p tsconfig.build.json",
     "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "test:coverage": "node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts",

@@ -616,15 +616,15 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           // In finally so a throw from the ledger cannot skip the end of the descendants or the orphan count.
           cancelFrame(token);
           // Every later unsettled frame descends from this one and ends inside this settle, last first, before this
-          // outcome is delivered. The owner's end cancels each live frame and drops the session; a frame not yet sent
-          // finishes unavailable at its next await, or at its own timer if its lease never answers.
+          // outcome is delivered, the root's included: a sent one ends timeout, one not yet sent unavailable, and each
+          // clears its timer and settles its hold. The owner's end then cancels each live frame and drops the session.
           // Counted first, so nothing composed during the ends below is admitted.
           r.orphans += rec.composes;
           const at = r.frames.indexOf(rec);
           if (at >= 0) {
             const later = r.frames.slice(at + 1);
             r.frames.splice(at, 1);
-            if (!owner) for (let i = later.length - 1; i >= 0; i--) later[i]?.stop();
+            for (let i = later.length - 1; i >= 0; i--) later[i]?.stop();
           }
           if (owner) endRoot();
         }

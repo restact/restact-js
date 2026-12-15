@@ -521,6 +521,8 @@ Per call:
   breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
 - The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
 
+Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. It receives one record per call made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's answers are unchanged.
+
 Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7c): the front uses the ledger, so the daily
 budget breaker of section 10 is built. `budget` is `{ childSecondsPerDay, namespace }` or `false`; `namespace` needs
 `idFromName` and `get`, `childSecondsPerDay` is a positive integer up to 2,147,483,647, and the `BUDGET` stub is made on

@@ -85,6 +85,7 @@ test("the front closure holds the front's own files and nothing unexpected", asy
     "src/workerd/wire.ts",
     "src/workerd/budget-object.ts", // exported from the entry as defineBudget
     "src/workerd/budget.ts", // the front's lease ledger (ADR 0026 section 10)
+    "src/workerd/diagnostics.ts", // the scrubbed end reasons a test run reads (ADR 0026 section 9)
     "src/dispatch.ts",
     "src/call.ts",
     "src/wasmCodes.ts",

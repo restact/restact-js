@@ -441,7 +441,7 @@ const spansOf = (rd: Reading<readonly IdSpan[]>): readonly IdSpan[] => (rd.k ===
 // A judge whose input could not be read is not run: the unreadable file is already a refusal, so the list is never empty.
 function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
   const out: Refusal[] = [];
-  if (s.uidMap.k === "ok" && s.gidMap.k === "ok") {
+  if (s.uidMap.k === "ok" && s.gidMap.k === "ok" && r.status.k === "ok") {
     out.push(
       ...judgeRange(
         s.range,
@@ -452,6 +452,7 @@ function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
           subuid: spansOf(s.files.subuid),
           subgid: spansOf(s.files.subgid),
         },
+        { uid: r.status.v.uid, gid: r.status.v.gid },
       ),
     );
   }

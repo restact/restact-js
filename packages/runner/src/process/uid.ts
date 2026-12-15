@@ -123,11 +123,10 @@ const CAP_NAMES: readonly (readonly [string, bigint])[] = [
   ["CAP_SETPCAP", 0x100n],
 ];
 
-// The host must be uid 0 (its effective uid) and hold the four capabilities in its effective set: setpriv changes the
-// ids and drops the sets with them.
+// The host holds the four capabilities in its effective set, whatever its uid: setpriv changes the ids and drops the
+// sets with them.
 export function judgeUidHost(status: Status): Refusal | undefined {
   const missing = CAP_NAMES.filter(([, bit]) => (status.capEff & bit) === 0n).map(([n]) => n);
-  if (status.uid[1] !== 0) missing.unshift("uid 0");
   if (missing.length === 0) return undefined;
   return {
     code: "uid-capabilities",
@@ -149,13 +148,15 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
   spans.some((s) => id >= s.first && id < s.first + s.count);
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
-// maps and named by no account file and no subordinate span. The loop runs slots + 1 times; 1024 bounds it.
+// maps, be none of the host's own ids (a slot sharing one would be signalled as the host), and be named by no account
+// file and no subordinate span. The loop runs slots + 1 times; 1024 bounds it.
 export const MAX_RANGE_SLOTS = 1024;
 
 export function judgeRange(
   range: { uidBase: number; slots: number },
   maps: IdMaps,
   files: IdFiles,
+  host: { uid: readonly number[]; gid: readonly number[] },
 ): readonly Refusal[] {
   const { uidBase, slots } = range;
   if (!Number.isSafeInteger(uidBase) || uidBase < 1 || !Number.isSafeInteger(slots) || slots < 0) {
@@ -174,15 +175,19 @@ export function judgeRange(
       ? "uid_map"
       : !inMap(maps.gid, id)
         ? "gid_map"
-        : inSpans(files.passwd, id)
-          ? "/etc/passwd"
-          : inSpans(files.group, id)
-            ? "/etc/group"
-            : inSpans(files.subuid, id)
-              ? "/etc/subuid"
-              : inSpans(files.subgid, id)
-                ? "/etc/subgid"
-                : undefined;
+        : host.uid.includes(id)
+          ? "the host's own uid"
+          : host.gid.includes(id)
+            ? "the host's own gid"
+            : inSpans(files.passwd, id)
+              ? "/etc/passwd"
+              : inSpans(files.group, id)
+                ? "/etc/group"
+                : inSpans(files.subuid, id)
+                  ? "/etc/subuid"
+                  : inSpans(files.subgid, id)
+                    ? "/etc/subgid"
+                    : undefined;
     if (place !== undefined) out.push({ code: "uid-range", values: { id, place } });
   }
   return out;

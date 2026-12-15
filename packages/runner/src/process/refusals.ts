@@ -458,14 +458,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "uid-capabilities": {
     cause: (v) =>
-      "the uid preset needs a host that is root in its user namespace with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP; the host's uid is " +
+      "the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set; the host's uid is " +
       val(v, "uid") +
       ", it lacks " +
       val(v, "missing") +
       ", and its CapEff reads " +
       val(v, "capEff"),
     fix: () =>
-      "run the host as the container's root with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, or use the bubblewrap preset",
+      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root or as another user that holds them as ambient capabilities, or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-absent": {
@@ -509,11 +509,13 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "the id " +
       val(v, "id") +
       " of the uid preset's range is " +
-      (scalar(v, "place") === "past 4294967294"
-        ? "past 4294967294"
+      (scalar(v, "place") === "past 4294967294" ||
+      scalar(v, "place") === "the host's own uid" ||
+      scalar(v, "place") === "the host's own gid"
+        ? String(scalar(v, "place"))
         : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
     fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
     optOut: "launcher",
   },
   "uid-proc-hidden": {

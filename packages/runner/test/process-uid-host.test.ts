@@ -166,18 +166,24 @@ const goodChain = (over: Record<string, { uid?: number; mode?: number }> = {}) =
     link("/usr", 0, DIR_BITS | 0o755),
     link("/", 0, DIR_BITS | 0o755),
   ].map((l) => ({ ...l, ...(over[l.path] ?? {}) }));
-const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): StaticInput =>
-  ({
-    ...INPUT,
-    preset: {
-      k: "uid",
-      statics,
-      binary: ok("executable"),
-      chain: ok(goodChain()),
-      probe: { ok: true, version: SETPRIV_VERSION },
-      ...o,
-    },
-  }) as unknown as StaticInput;
+// The proof reads the chain and runs the probe only when the binary reads executable, so a healthy input for any other
+// binary reading carries neither; a test that wants one passes it by name (and is then testing the guard against it).
+const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): StaticInput => {
+  const preset: Record<string, unknown> = {
+    k: "uid",
+    statics,
+    binary: ok("executable"),
+    chain: ok(goodChain()),
+    probe: { ok: true, version: SETPRIV_VERSION },
+    ...o,
+  };
+  const b = preset["binary"] as Reading<string>;
+  if (!(b.k === "ok" && b.v === "executable")) {
+    if (!("chain" in o)) delete preset["chain"];
+    if (!("probe" in o)) delete preset["probe"];
+  }
+  return { ...INPUT, preset } as unknown as StaticInput;
+};
 
 test("6c.H01 a uid preset on a healthy root host with every reading good refuses nothing", () => {
   assert.deepEqual(evaluateStatic(host(), withUid()), []);
@@ -210,10 +216,6 @@ test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list
     withUid(
       {
         binary: { k: "absent" },
-        probe: {
-          code: "setpriv-options",
-          values: { status: "exit 1", version: "setpriv from util-linux 2.20" },
-        },
       },
       statics,
     ),
@@ -224,7 +226,6 @@ test("6c.H01 the seven codes join 6a's mem-available and cgroup-pids in one list
     "cgroup-pids",
     "uid-capabilities",
     "setpriv-absent",
-    "setpriv-options",
     "uid-range",
     "uid-proc-hidden",
     "uid-tmp-writable",
@@ -308,34 +309,51 @@ test("6c.N06 pure: a chain whose /usr/bin is owned by 1000 is setpriv-writable a
   }
 });
 
-test("6c.N06 pure: setpriv-writable joins the rejection after setpriv-absent and before setpriv-options and uid-range, in catalogue order", () => {
-  const bad = ok(goodChain({ "/usr": { uid: 2001 } }));
+test("6c.N06 pure: setpriv-absent, setpriv-writable and setpriv-options each join the rejection in catalogue order", () => {
   const statics = goodStatics({
     uidMap: ok([{ inside: 0, outside: 0, count: 2009 }]), // the spare 2009 is unmapped
     tmpdir: ok([link("/srv/tmp", 1001, 0o1777), link("/srv"), link("/")]),
   });
-  const rs = evaluateStatic(
-    host({ status: ok(status(HOST_PID)) }), // uid 1001, no capability
-    withUid(
-      {
-        binary: ok("not-regular"),
-        chain: bad,
-        // A probe refusal given beside a refused chain still sorts by the catalogue.
-        probe: {
-          code: "setpriv-options",
-          values: { status: "exit 1", version: "setpriv from util-linux 2.20" },
-        },
-      },
-      statics,
-    ),
+  const nonRoot = () => host({ status: ok(status(HOST_PID)) }); // uid 1001, no capability
+  const tail = ["uid-range", "uid-tmp-writable"];
+  // No chain and no probe go with a binary that is not executable: neither was read or run.
+  assert.deepEqual(
+    codes(evaluateStatic(nonRoot(), withUid({ binary: ok("not-regular") }, statics))),
+    ["uid-capabilities", "setpriv-absent", ...tail],
   );
-  assert.deepEqual(codes(rs), [
-    "uid-capabilities",
-    "setpriv-absent",
-    "setpriv-writable",
-    "setpriv-options",
-    "uid-range",
-    "uid-tmp-writable",
+  assert.deepEqual(
+    codes(
+      evaluateStatic(
+        nonRoot(),
+        withUid({ chain: ok(goodChain({ "/usr": { uid: 2001 } })), probe: undefined }, statics),
+      ),
+    ),
+    ["uid-capabilities", "setpriv-writable", ...tail],
+  );
+  assert.deepEqual(
+    codes(
+      evaluateStatic(
+        nonRoot(),
+        withUid(
+          {
+            probe: {
+              code: "setpriv-options",
+              values: { status: "exit 1", version: "setpriv from util-linux 2.20" },
+            },
+          },
+          statics,
+        ),
+      ),
+    ),
+    ["uid-capabilities", "setpriv-options", ...tail],
+  );
+});
+
+test("6c.N06 pure: an absent setpriv is setpriv-absent alone: no chain and no probe come with it, and none is read from it", () => {
+  // R1-01: the chain's read through a missing binary would add a host-file-unreadable for the same missing file.
+  const input = withUid({ binary: { k: "absent" } });
+  assert.deepEqual(evaluateStatic(host(), input), [
+    { code: "setpriv-absent", values: { path: SETPRIV, found: "absent" } },
   ]);
 });
 
@@ -372,6 +390,28 @@ test("6c.N06 pure: the probe's result is required exactly when the binary is exe
       host(),
       withUid({ chain: { k: "unreadable", path: "/usr", errno: "EACCES" }, probe: undefined }),
     ),
+  );
+});
+
+// R1-06: the other direction. The proof runs the probe only on an executable binary and a passing chain, so a result
+// beside anything else is a caller that ran setpriv as root without the check; the message names the probe.
+test("6c.N06 pure: a probe result beside a binary that is not executable, a refused chain or an unreadable chain throws", () => {
+  const probe = { ok: true, version: SETPRIV_VERSION };
+  const cases: [string, Record<string, unknown>][] = [
+    ["absent binary", { binary: { k: "absent" }, probe }],
+    ["not-regular binary", { binary: ok("not-regular"), probe }],
+    ["refused chain", { chain: ok(goodChain({ "/": { uid: 1000 } })), probe }],
+    ["unreadable chain", { chain: { k: "unreadable", path: "/usr", errno: "EACCES" }, probe }],
+  ];
+  for (const [what, o] of cases) {
+    assert.throws(() => evaluateStatic(host(), withUid(o)), /probe/i, what);
+  }
+});
+
+test("6c.N06 pure: an executable binary with no chain throws, naming the chain", () => {
+  assert.throws(
+    () => evaluateStatic(host(), withUid({ chain: undefined })),
+    (e: unknown) => e instanceof TypeError && /chain/i.test(e.message),
   );
 });
 
@@ -1192,6 +1232,8 @@ test("6c.N08 pure: an lstat that fails is an unreadable reading with its errno, 
   );
   assert.equal(r.k, "unreadable");
   assert.equal((r as { errno?: string }).errno, "EACCES");
+  // R1-01: the link that failed, not the path the read started from (a refusal naming the setpriv file would be a lie).
+  assert.equal((r as { path?: string }).path, "/usr");
   assert.equal(asked.includes("/"), false, "nothing above the failed link is read");
 });
 

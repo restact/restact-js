@@ -1456,7 +1456,8 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       );
       assert.ok((optOut(c)[0] as string).endsWith(COST_NO_WRAPPER), c);
     }
-    // Counts: 35 codes offered the opt-out before 6c, nine more do now, and the 25 that offer none are unchanged.
+    // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; the 25 that
+    // offer none are unchanged.
     assert.equal(OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length, 35);
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
   });

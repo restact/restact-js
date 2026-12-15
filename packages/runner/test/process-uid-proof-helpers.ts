@@ -261,9 +261,12 @@ export type Drive = {
   readings?: Partial<StaticReadings>;
   statics?: Partial<UidStatics>;
   // What the proof's readSetprivChain() gives (6c task 8): the root-owned, closed chain of a healthy host by default. A test
-  // that wants to count the reads passes reads: { n: 0 }; the read is not in the log, which several tests pin whole.
+  // that wants to count the reads passes chainReads: { n: 0 }; the read is not in the log, which several tests pin whole.
   chain?: Reading<readonly { path: string; uid: number; mode: number }[]>;
   chainReads?: { n: number };
+  // What the proof's readSetprivBinary() gives: executable by default. Anything else must keep the proof from reading the
+  // chain and from running the probe, since both are runs or reads of a file that is not there to be run.
+  binary?: Reading<"executable" | "not-regular" | "not-executable">;
   // What startHelper gives: the fake helper (the default), a refusal, or the real startHelper over this HelperIo.
   helper?: { refusal: Refusal } | { io: HelperIo };
   helperKill?: Refusal;
@@ -344,7 +347,7 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const io = {
     readStatic: () => healthyReadings(d.readings),
     readUidStatics: () => goodStatics(range, d.statics),
-    readSetprivBinary: () => ok("executable" as const),
+    readSetprivBinary: () => d.binary ?? ok("executable" as const),
     readSetprivChain: () => {
       if (d.chainReads !== undefined) d.chainReads.n += 1;
       return d.chain ?? ok(SETPRIV_CHAIN_OK);

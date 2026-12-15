@@ -1024,7 +1024,18 @@ test(
     // One shell a row, six rows; the id is the ninth argument, so a shell that reads Node there refuses another word.
     const base = [...shellArgs(skipInput({ slotId: 2001 }))];
     assert.equal(base[8], "2001", "the slot id is the 9th argument");
-    for (const bad of ["0", "01", "-1", "x", "", "1234567890123"]) {
+    // The last three pin the upper bound: 2^32 - 1 is no id, and 10 digits above it or 11 digits are not ids either.
+    for (const bad of [
+      "0",
+      "01",
+      "-1",
+      "x",
+      "",
+      "1234567890123",
+      "4294967295",
+      "9999999999",
+      "99999999999",
+    ]) {
       const r = await run(["/bin/sh", "-c", script(), ...base.with(8, bad), ...CHILD]);
       assert.equal(r.timedOut, false, JSON.stringify(bad));
       assert.deepEqual(
@@ -1035,6 +1046,16 @@ test(
       assert.equal(r.code, 2, JSON.stringify(bad));
       assert.equal(reporterState(r.stderr).any, false, "the child never started");
     }
+  },
+);
+
+test(
+  "6c.N13 B1 the largest id, 4294967294, passes the argument checks and is refused only for the ids this process has",
+  OPTS,
+  async () => {
+    const base = [...shellArgs(skipInput({ slotId: 2001 }))];
+    const r = await run(["/bin/sh", "-c", script(), ...base.with(8, "4294967294"), ...CHILD]);
+    assertIdsRefused(r, idsLine(4294967294, ownIds("Uid"), ownIds("Gid")));
   },
 );
 
@@ -1051,6 +1072,95 @@ test(
     assertStarted(await run(["/bin/sh", "-c", script(), ...base.with(8, "-"), ...CHILD]));
   },
 );
+
+// 6c.N18 (R1-03): a read shim that serves a made-up /proc/self/status, so that every one of the eight ids is shown to be
+// compared and a line that cannot be read is shown to be unreadable. The real ids cannot be varied one at a time without
+// setpriv. The shim sets the loop's variables itself (the loop is `read -r ik i1 i2 i3 i4 _`) and ends after the last line.
+function statusShim(lines: readonly string[]): string {
+  const NL = "\n";
+  return [
+    "FS_REST='" + lines.map((l) => l + NL).join("") + "'",
+    "read() {",
+    '  [ -n "$FS_REST" ] || return 1',
+    '  fs_l=${FS_REST%%"' + NL + '"*}',
+    '  FS_REST=${FS_REST#*"' + NL + '"}',
+    '  ik=${fs_l%% *}; fs_l=${fs_l#"$ik"}; fs_l=${fs_l# }',
+    '  i1=${fs_l%% *}; fs_l=${fs_l#"$i1"}; fs_l=${fs_l# }',
+    '  i2=${fs_l%% *}; fs_l=${fs_l#"$i2"}; fs_l=${fs_l# }',
+    '  i3=${fs_l%% *}; fs_l=${fs_l#"$i3"}; fs_l=${fs_l# }',
+    "  i4=${fs_l%% *}",
+    "  return 0",
+    "}",
+  ].join("\n");
+}
+
+for (const mode of ["reach", "skip"] as const) {
+  test(
+    "6c.N18 B1 a served status, " +
+      mode +
+      " mode: each of the eight ids and each unreadable shape is judged",
+    IDS_OPTS,
+    async () => {
+      const s = String(UID);
+      const d = String(UID + 1);
+      const same = [s, s, s, s].join(" ");
+      const rows: { name: string; lines: string[]; uid: string; gid: string }[] = [
+        {
+          name: "saved uid alone differs",
+          lines: ["Uid: " + s + " " + s + " " + d + " " + s, "Gid: " + same],
+          uid: [s, s, d, s].join(","),
+          gid: [s, s, s, s].join(","),
+        },
+        {
+          name: "fs gid alone differs",
+          lines: ["Uid: " + same, "Gid: " + s + " " + s + " " + s + " " + d],
+          uid: [s, s, s, s].join(","),
+          gid: [s, s, s, d].join(","),
+        },
+        {
+          name: "a Gid line of three fields",
+          lines: ["Uid: " + same, "Gid: " + s + " " + s + " " + s],
+          uid: [s, s, s, s].join(","),
+          gid: "unreadable",
+        },
+        {
+          name: "no Gid line",
+          lines: ["Uid: " + same],
+          uid: [s, s, s, s].join(","),
+          gid: "unreadable",
+        },
+      ];
+      for (const row of rows) {
+        const tree = makeTree();
+        const input =
+          mode === "reach" ? reachInput(tree, { slotId: UID }) : skipInput({ slotId: UID });
+        const r = await run(spawnArgv([], shimmed(statusShim(row.lines)), shellArgs(input), CHILD));
+        assertIdsRefused(
+          r,
+          "restact-limit/1 refuse uid-slot-ids want=" + s + " uid=" + row.uid + " gid=" + row.gid,
+        );
+      }
+      // The control: the same shim with all eight equal does not refuse, so the rows above are the ids and not the shim.
+      // The shim ends after those two lines, so later steps' reads fail: only the absence of this refusal is asserted.
+      if (mode === "skip") {
+        const r = await run(
+          spawnArgv(
+            [],
+            shimmed(statusShim(["Uid: " + same, "Gid: " + same])),
+            shellArgs(skipInput({ slotId: UID })),
+            CHILD,
+          ),
+        );
+        assert.equal(r.timedOut, false, "timed out");
+        assert.equal(
+          shellLines(r.stderr).some((l) => l.includes(" refuse uid-slot-ids")),
+          false,
+          "eight equal ids pass the check: " + r.stderr,
+        );
+      }
+    },
+  );
+}
 
 // ---- Shims: text put in front of the script's first step, never a change to limit.sh ----
 // A function named after a utility the script calls makes that call fail or lie. The text goes before the line that

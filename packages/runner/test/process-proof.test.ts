@@ -1997,6 +1997,55 @@ describe("6c.N07 the proof reads setpriv's chain after its binary and runs the o
     },
   );
 
+  // R1-01: setpriv is read for its chain only when the binary reads executable; a missing file would otherwise be
+  // reported twice (setpriv-absent and an unreadable /usr/bin/setpriv), and the probe would run what is not there.
+  for (const [name, binary] of [
+    ["absent", { k: "absent" }],
+    ["not-regular", { k: "ok", v: "not-regular" }],
+    ["not-executable", { k: "ok", v: "not-executable" }],
+  ] as const) {
+    test(
+      "a setpriv that is " +
+        name +
+        ": setpriv-absent alone, no chain read, no probe, no helper and no spawn",
+      UNGATED_6C,
+      async () => {
+        const { driveProve } = await loadUidProofHelpers();
+        const chainReads = { n: 0 };
+        const d = await driveProve({ binary, chainReads });
+        assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+        assert.deepEqual(
+          d.err.refusals.map((r) => r.code),
+          ["setpriv-absent"],
+        );
+        assert.equal(chainReads.n, 0, "no chain is read through a binary that is not there to run");
+        assert.equal(d.log.includes("probe-setpriv"), false, "no probe: " + d.log.join(","));
+        assert.deepEqual(d.log, [], "no helper, no scan, no spawn: " + d.log.join(","));
+        assert.deepEqual(d.calls, [], "spawn was never called");
+      },
+    );
+  }
+
+  test(
+    "a setpriv whose binary reading failed: host-file-unreadable alone, no chain read, no probe",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const chainReads = { n: 0 };
+      const d = await driveProve({
+        binary: { k: "unreadable", path: "/usr/bin/setpriv", errno: "EACCES" },
+        chainReads,
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        ["host-file-unreadable"],
+      );
+      assert.equal(chainReads.n, 0);
+      assert.equal(d.log.includes("probe-setpriv"), false);
+    },
+  );
+
   test(
     "a chain that passes is read once and the probe runs once; a refused chain sorts before the other statics' refusals",
     UNGATED_6C,

@@ -463,8 +463,8 @@ tick cap, which defaults to 4,000,000 and which the runner never raises; a call 
 must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
 `RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
-takes `maxTicks` too and hands it to every worker. A tick is about 30 microseconds of a tight loop on the reference
-machine, so the default is about three minutes of CPU for `while (true) {}`; see ADR 0003. Wasm verbs get no environment. A call's own
+takes `maxTicks` too and hands it to every worker. The default cap run on `while (true) {}` took 407.5 s of wall time, measured at `nightly-20261215` on an x86-64 Linux machine
+with Node 22.23.4 (2026-12-16); a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment. A call's own
 `onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
@@ -645,21 +645,21 @@ is the one that decides to trust it.
 
 ## Error codes
 
-| Code                  | When                                                                                         |
-| --------------------- | -------------------------------------------------------------------------------------------- |
-| `timeout`             | The deadline passed.                                                                         |
-| `trap`                | The wasm instance trapped.                                                                   |
-| `memory-limit`        | The heap ran out, or a stack overflow in the verb or in a callback it recursed into.         |
-| `cpu-budget`          | The runner's tick cap ran out (see `maxTicks`).                                              |
-| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`.       |
-| `script-error`        | The verb threw or failed to parse.                                                           |
-| `internal`            | The runner's own fault.                                                                      |
-| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.            |
-| `unsupported-feature` | The verb called an import you did not supply.                                                |
-| `unavailable`         | Closed, the pool is at capacity, a worker could not start, or the runner could not be built. |
-| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.              |
-| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                      |
-| any other             | The verb's own, or an import's refusal; check `minted`.                                      |
+| Code                  | When                                                                                                                             |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `timeout`             | The deadline passed.                                                                                                             |
+| `trap`                | The wasm instance trapped.                                                                                                       |
+| `memory-limit`        | The heap refused an allocation, or a stack overflow in the verb or in a callback it recursed into. The verb cannot catch either. |
+| `cpu-budget`          | The runner's tick cap ran out (see `maxTicks`).                                                                                  |
+| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`.                                           |
+| `script-error`        | The verb threw or failed to parse.                                                                                               |
+| `internal`            | The runner's own fault.                                                                                                          |
+| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.                                                |
+| `unsupported-feature` | The verb called an import you did not supply.                                                                                    |
+| `unavailable`         | Closed, the pool is at capacity, a worker could not start, or the runner could not be built.                                     |
+| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.                                                  |
+| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                                                          |
+| any other             | The verb's own, or an import's refusal; check `minted`.                                                                          |
 
 `payload-too-large` is in the draft's error table (413, "the request content exceeds a server size cap").
 Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
@@ -672,8 +672,8 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | Node in process         | deadline at interrupt ticks            | Node 24 and later       | yes                                    | Node 22 and 24                    |
 | Deno pool               | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke                             |
 | Deno in process         | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
-| Bun pool                | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke, known gap (#80)            |
-| Bun in process          | deadline at interrupt ticks            | yes                     | yes                                    | smoke, known gap (#80)            |
+| Bun pool                | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke                             |
+| Bun in process          | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
 | workerd in process      | platform CPU limit                     | yes                     | module names only                      | smoke                             |
 | workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted: #318 |
 | browser                 | deadline at interrupt ticks            | with JSPI               | yes                                    | no                                |
@@ -694,10 +694,9 @@ also check the default `maxWorkers`, that `close()` and a killed host leave no p
 without `--allow-run` is told so. On Deno and Bun the pool's slots are child processes (see
 [The pool on Deno and Bun](#the-pool-on-deno-and-bun)), so a wasm loop and a script that escapes the interrupt are
 ended by the kill. A pool of threads would leave them running ([#487](https://github.com/restact/restact-js/issues/487)).
-Deno and workerd pass. On
-Bun a guest stack overflow resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after
-it works ([#80](https://github.com/restact/restact-js/issues/80)); its smoke passes only while that is the sole
-failure. The browser row has no test.
+Every check passes on Deno, Bun and workerd: a guest stack overflow resolves
+`memory-limit` on each engine ([#80](https://github.com/restact/restact-js/issues/80)), and the call after it works.
+The browser row has no test.
 
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
 pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll the
@@ -705,11 +704,8 @@ interrupt too (restactd ADR-0182), so a looped sort, `JSON.parse`, `JSON.stringi
 `replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll
 still runs past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, a 100,000-deep prototype
 chain overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `TypedArray.prototype.sort` is not
-charged by the tick cap (restactd#1675), so only the deadline ends it. `JSON.stringify` of a long string charges no
-ticks (restactd#2042): a loop of such calls reads the clock about once every 5,000 calls, so with a 1 MiB string a
-verb can run tens of seconds past its deadline. restactd#2046 lists 27 builtin families, `JSON.stringify` among them,
-that charge nothing per call; apart from the long string, each gap between clock reads is bounded: about 177M
-instructions at worst, about 10 ms measured on Node. On workerd `performance.now()` and `Date.now()` are frozen during
+charged by the tick cap (restactd#1675), so only the deadline ends it. `JSON.stringify` of a long string is charged
+ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a `maxTicks` of 2000, measured at `nightly-20261215`). On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request with
 no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
@@ -978,10 +974,14 @@ What refuses a wrong setup:
 
 - Source 256 KiB, input 12 MiB, both checked before framing.
 - The QuickJS heap is capped at 24 MiB, typed-array data included, and a call can lower it with `heapBytes`.
-  Heap exhaustion comes back as `memory-limit`, minted
-  ([restact/restactd#1239](https://github.com/restact/restactd/issues/1239)), as does a stack overflow. The
+  A refused allocation ends the call as `memory-limit` ("script heap limit exceeded"), minted
+  ([restact/restactd#1239](https://github.com/restact/restactd/issues/1239)), and a stack overflow ends it as
+  `memory-limit` ("script stack limit exceeded", restactd#1812). Neither is a catchable exception: a verb's
+  `try`/`catch` does not run. The
   runner's linear memory declares a 160 MiB maximum, 2560 pages
   ([#1238](https://github.com/restact/restactd/issues/1238)).
+- Queued promise jobs run inside the call, under the same tick cap and deadline: an async `invoke` or `handle` answers
+  its resolved value, and a rejection ends the call `script-error`. See [authoring verbs](../../docs/authoring-verbs.md#the-entry-point).
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
@@ -991,12 +991,12 @@ What refuses a wrong setup:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `c2bf9b5041718e7ce72ca3c07297749698f84cb6`
-(release run 45238952856), sha256
-`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. The bytes came from the
-[`nightly-20261123` release](https://github.com/restact/restactd/releases/tag/nightly-20261123), asset
-`restactd-runners-v0.0.0-nightly.20261123.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/restact/restact-js/issues/2#issuecomment-7151309885).
+The package ships restactd's `js_runner.wasm` from restactd commit `a2ce59766fd3eeebef4c643bc38d60e3ef442e75`
+([release run 49444982485](https://github.com/restact/restactd/actions/runs/49444982485)), sha256
+`f361008769be983cd65f1998db8bcd047415fba1fcdb81c273bfeac244485d62`. The bytes came from the
+[`nightly-20261215` release](https://github.com/restact/restactd/releases/tag/nightly-20261215), asset
+`restactd-runners-v0.0.0-nightly.20261215.tar.gz`; the lasting record is the
+[provenance comment on #2](https://github.com/restact/restact-js/issues/2#issuecomment-7760319693).
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

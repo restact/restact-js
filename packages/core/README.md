@@ -1080,6 +1080,9 @@ checks and before storing code. A failure leaves the store unchanged.
 | Other failure, exception or rejected promise | `503`                                                                                     |
 | Runner has no `validate`                     | The core stores the script without parsing it.                                            |
 
+A source nested deeper than the parser's stack gives the memory-limit row on every driver, never the syntax-error row:
+the runner reports that overflow as a syntax error, and `@restact/runner` maps it to `memory-limit`.
+
 #### WebAssembly limits and validation
 
 `Content-Type: application/wasm` requires a runner with `wasmVerbs` and an `artifacts`
@@ -1195,8 +1198,8 @@ is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 
 
 restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
 `compose`, `console`, `request`, `response`, `llm` and `publish`. Download
-[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)
-([view](https://github.com/restact/restactd/blob/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/a2ce59766fd3eeebef4c643bc38d60e3ef442e75/sdk/js/restact.d.ts)
+([view](https://github.com/restact/restactd/blob/a2ce59766fd3eeebef4c643bc38d60e3ef442e75/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
 
 ```json
 {
@@ -1221,9 +1224,9 @@ function invoke(name) {
 }
 ```
 
-That link is the copy at restactd commit `c2bf9b5`, the commit [`@restact/runner`](../runner/README.md#provenance)
+That link is the copy at restactd commit `a2ce597`, the commit [`@restact/runner`](../runner/README.md#provenance)
 pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
-may describe newer runner behaviour, such as an async `invoke` and `handle`, which the pinned runner does not support.
+may describe runner behaviour newer than the pinned runner's.
 
 The file declares every host global the runner can install, including two this host does not supply. A call to `publish` or
 `llm.complete` type-checks and then throws at run time: the script sees an `Error` whose message carries the code

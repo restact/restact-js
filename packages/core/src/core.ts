@@ -20,6 +20,7 @@ import { type McpCtx, serveMcp } from "./mcp.ts";
 import { checkNativeVerbs } from "./native.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
+import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
@@ -142,35 +143,106 @@ function isCrossSite(
   return cross && !named;
 }
 
-function validPrincipal(p: unknown): Principal | undefined {
-  if (!p || typeof p !== "object") return undefined;
-  const { sub, roles, groups, scopes, claims } = p as Record<string, unknown>;
-  // Copy first, then validate the copy: a Proxy, getter or hole in the source cannot answer differently later.
-  const take = (v: unknown): string[] | undefined => {
-    const c = Array.isArray(v) ? Array.from(v) : undefined;
-    return c?.every((x) => typeof x === "string") ? c : undefined;
-  };
-  const r = take(roles);
-  const g = take(groups);
-  const sc = take(scopes);
-  if (sub !== null && (typeof sub !== "string" || sub === "" || !storable(sub))) return undefined;
-  if (!r || !g || !sc) return undefined;
-  if (!(claims instanceof Map)) return undefined;
+// Every text the core prints about a refused principal, so the lines are constants and no value reaches one.
+const RULE = {
+  notObject: "it must be an object",
+  subType: "sub must be a string or null",
+  subEmpty: "sub must not be empty",
+  subUnstorable: "sub must hold no U+0000 and no lone surrogate",
+  rolesArray: "roles must be an array",
+  groupsArray: "groups must be an array",
+  scopesArray: "scopes must be an array",
+  rolesStrings: "roles must hold only strings",
+  groupsStrings: "groups must hold only strings",
+  scopesStrings: "scopes must hold only strings",
+  claimsMap: "claims must be a Map",
+  claimsKeys: "claims keys must be strings",
+  claimsValues: "claims values other than act must be strings",
+  subThrew: "sub threw when read",
+  rolesThrew: "roles threw when read",
+  groupsThrew: "groups threw when read",
+  scopesThrew: "scopes threw when read",
+  claimsThrew: "claims threw when read",
+  principalThrew: "principal threw when read",
+  refuseValue: 'refuse must be "unauthorized"',
+  challengeType: "challenge must be a non-empty string when present",
+  challengeLegal: "challenge must be a legal header field value",
+  refuseThrew: "refuse threw when read",
+  challengeThrew: "challenge threw when read",
+} as const;
+type Rule = keyof typeof RULE;
+
+const ANSWER = "the provider's answer was refused";
+const PROVIDER = "the provider's principal was refused";
+const INVOKED = "the principal passed to invoke was refused";
+const UNAVAILABLE =
+  "restact: the provider's authenticate threw or rejected; its error is not logged";
+const line = (subject: string, rule: Rule) => `restact: ${subject}: ${RULE[rule]}`;
+
+// The frozen principal, or the rule that refused it. A thrown value is never bound: a throw names the member whose
+// read was under way and nothing else.
+function validPrincipal(p: unknown): Principal | Rule {
+  if (!p || typeof p !== "object") return "notObject";
+  const o = p as Record<string, unknown>;
+  let at: "sub" | "roles" | "groups" | "scopes" | "claims" = "sub";
+  let sub: unknown;
+  let r: string[];
+  let g: string[];
+  let sc: string[];
   const copy = new Map<string, string>();
   let acting = false;
-  for (const [k, v] of claims) {
-    if (typeof k !== "string") return undefined;
-    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It means a
-    // delegated request, which is never marked full-authority and so never an operator.
-    if (k === "act") {
-      acting = true;
-      continue;
+  try {
+    sub = o.sub;
+    at = "roles";
+    const roles = o.roles;
+    at = "groups";
+    const groups = o.groups;
+    at = "scopes";
+    const scopes = o.scopes;
+    at = "claims";
+    const claims = o.claims;
+    // Copy first, then validate the copy: a Proxy, getter or hole in the source cannot answer differently later.
+    const take = (v: unknown): string[] | "array" | "strings" => {
+      if (!Array.isArray(v)) return "array";
+      const c = Array.from(v);
+      return c.every((x) => typeof x === "string") ? c : "strings";
+    };
+    at = "roles";
+    const tr = take(roles);
+    at = "groups";
+    const tg = take(groups);
+    at = "scopes";
+    const ts = take(scopes);
+    at = "sub";
+    if (sub !== null) {
+      if (typeof sub !== "string") return "subType";
+      if (sub === "") return "subEmpty";
+      if (!storable(sub)) return "subUnstorable";
     }
-    if (typeof v !== "string") return undefined;
-    copy.set(k, v);
+    if (typeof tr === "string") return tr === "array" ? "rolesArray" : "rolesStrings";
+    if (typeof tg === "string") return tg === "array" ? "groupsArray" : "groupsStrings";
+    if (typeof ts === "string") return ts === "array" ? "scopesArray" : "scopesStrings";
+    r = tr;
+    g = tg;
+    sc = ts;
+    at = "claims";
+    if (!(claims instanceof Map)) return "claimsMap";
+    for (const [k, v] of claims) {
+      if (typeof k !== "string") return "claimsKeys";
+      // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It means a
+      // delegated request, which is never marked full-authority and so never an operator.
+      if (k === "act") {
+        acting = true;
+        continue;
+      }
+      if (typeof v !== "string") return "claimsValues";
+      copy.set(k, v);
+    }
+  } catch {
+    return `${at}Threw` as const;
   }
   const out: Principal = Object.freeze({
-    sub,
+    sub: sub as string | null,
     roles: Object.freeze(r),
     groups: Object.freeze(g),
     scopes: Object.freeze(sc),
@@ -365,6 +437,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  // One per core: the slots are fixed lines, never shared between cores.
+  const note = createPrincipalNotes(() => performance.now());
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
     throw new TypeError("createCore: runsAsOwner must be a boolean");
   }
@@ -615,11 +689,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     },
     executorContext: (id) => executors.lookup(id),
     async invoke(route, input, o) {
-      let p: Principal | undefined;
+      let v: Principal | Rule = "principalThrew";
       try {
-        p = validPrincipal(o?.principal);
+        v = validPrincipal(o?.principal);
       } catch {}
-      if (!p) return { ok: false, status: 500, code: "internal" };
+      if (typeof v === "string") {
+        note(line(INVOKED, v));
+        return { ok: false, status: 500, code: "internal" };
+      }
+      const p = v;
       // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
       const r =
         typeof route === "string" ? concreteRoute(route, maxPathBytes, accessors) : undefined;
@@ -702,7 +780,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           publicOrigin: publicOrigin ?? url.origin,
         };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary, dl),
+          authenticate(provider, request, host, objectsCtx.vary, dl, note),
         );
       }
 
@@ -736,7 +814,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
+      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note);
       if (auth instanceof Response) return auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
       const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
@@ -787,6 +865,7 @@ async function authenticate<H>(
   host: H,
   vary: string,
   dl: Deadline,
+  note: (line: string) => void,
 ): Promise<Principal | Response> {
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
@@ -797,23 +876,38 @@ async function authenticate<H>(
     out = await dl.gate(() => provider.authenticate(request, host));
   } catch {
     // No detail: a provider's error text can carry backend internals.
-    return dl.expired() ? requestTimeout({ vary }) : refusal(503, "unavailable");
+    if (dl.expired()) return requestTimeout({ vary });
+    note(UNAVAILABLE);
+    return refusal(503, "unavailable");
   }
-  // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch.
+  // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch. `stage`
+  // names what was under way if one throws; the lines hold no value from the answer.
+  let stage: Rule = "notObject";
+  const refused = (rule: Rule) => {
+    note(line(ANSWER, rule));
+    return refusal(500, "internal");
+  };
   try {
-    if (out && typeof out === "object" && "refuse" in out) {
+    if (!out || typeof out !== "object") return refused("notObject");
+    stage = "refuseThrew";
+    if ("refuse" in out) {
+      stage = "challengeThrew";
       const c = out.challenge;
-      if (
-        out.refuse !== "unauthorized" ||
-        (c !== undefined && (typeof c !== "string" || c === ""))
-      ) {
-        return refusal(500, "internal");
-      }
+      stage = "refuseThrew";
+      if (out.refuse !== "unauthorized") return refused("refuseValue");
+      if (c !== undefined && (typeof c !== "string" || c === "")) return refused("challengeType");
+      stage = "challengeLegal";
       return refusal(401, "unauthorized", { "www-authenticate": c ?? provider.challenge });
     }
-    const p = out && typeof out === "object" ? validPrincipal(out.principal) : undefined;
-    return p ?? refusal(500, "internal");
+    stage = "principalThrew";
+    const pr = out.principal;
+    const v = validPrincipal(pr);
+    if (typeof v === "string") {
+      note(line(PROVIDER, v));
+      return refusal(500, "internal");
+    }
+    return v;
   } catch {
-    return refusal(500, "internal");
+    return refused(stage);
   }
 }

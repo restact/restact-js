@@ -472,6 +472,8 @@ nothing written.
 Replacing `pairwiseKey` changes every identifier a verb has read, so treat it as a secret you rotate on purpose. Instances
 that share a store must share it, as they share `etagKey`. The design is in [ADR 0028](../../docs/decisions/0028-caller-identity.md).
 
+What a host sees when its provider's principal is refused is under [Authentication outcomes](#authentication-outcomes).
+
 ## Problem Details
 
 `problem(status, code, headers?, extra?)` builds the `application/problem+json` `Response` the core uses for its own
@@ -570,6 +572,43 @@ Promise (`await bearerProvider(...)` first). The principal is copied and frozen 
 `act` claim from `claims`, whatever its value, for a custom provider and for a principal passed to `invoke`, before it
 uses the principal; a structured `act` is not a `500`. A provider must not derive `sub`, `roles`, `groups` or `scopes`
 from `act`.
+
+### What the host sees
+
+The caller's response says nothing about the cause, so the core tells the host process. A provider that returns
+`claims: {}` where a `Map` is required answers `500` `internal` to the caller and prints this through `console.warn`:
+
+```text
+restact: the provider's principal was refused: claims must be a Map
+```
+
+The line names the member and the rule. It never holds a value from the principal, the provider's answer, a thrown
+error or the request. A provider that throws or rejects answers `503` and prints
+`restact: the provider's authenticate threw or rejected; its error is not logged`, so a host that wants the error logs
+it in its provider. Each distinct line prints at most once per 60 seconds per core; the next one after that ends with
+` dropped=<n>` when `n` were left out. The response to the caller does not change.
+
+A line is `restact: `, a subject, `: ` and a rule. The subject is `the provider's principal was refused` for the
+principal, `the provider's answer was refused` for the answer as a whole, and
+`the principal passed to invoke was refused` for `core.invoke`. The rules:
+
+| Rule                                                | When                                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `it must be an object`                              | the answer or the principal is null, a primitive, a function or absent                           |
+| `refuse must be "unauthorized"`                     | `refuse` is present with any other value                                                         |
+| `challenge must be a non-empty string when present` | the refusal's `challenge` is present and not a non-empty string                                  |
+| `challenge must be a legal header field value`      | the `401` cannot carry it: a NUL, CR or LF inside it, or a non-Latin-1 character                 |
+| `sub must be a string or null`                      | `sub` has another type, `undefined` included                                                     |
+| `sub must not be empty`                             | `sub` is `""`                                                                                    |
+| `sub must hold no U+0000 and no lone surrogate`     | `sub` holds either                                                                               |
+| `roles must be an array`                            | likewise `groups` and `scopes`                                                                   |
+| `roles must hold only strings`                      | likewise `groups` and `scopes`; an empty slot is not a string                                    |
+| `claims must be a Map`                              | `claims` is not a `Map` of this realm                                                            |
+| `claims keys must be strings`                       | a key is not a string                                                                            |
+| `claims values other than act must be strings`      | a value under any key but `act` is not a string                                                  |
+| `<member> threw when read`                          | reading `refuse`, `challenge`, `principal`, `sub`, `roles`, `groups`, `scopes` or `claims` threw |
+
+The design and the alternatives are in [ADR 0006](../../docs/decisions/0006-principal-provider.md).
 
 ### The bearer provider
 
@@ -2512,6 +2551,9 @@ HTTP call is, charged to `principal`, and refused `{ ok: false, status: 429, cod
 verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
 `{ ok: false, status: 504, code: "timeout", detail }`, with the detail sentence of
 [Creating a core](#creating-a-core).
+
+A malformed `principal` returns `{ ok: false, status: 500, code: "internal" }` and prints the rules of
+[What the host sees](#what-the-host-sees) under `restact: the principal passed to invoke was refused: ...`.
 
 ### Executor context
 

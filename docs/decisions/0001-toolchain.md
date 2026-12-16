@@ -208,6 +208,6 @@ repo's current pin, `ubuntu-26.04`). A `uid` job joins the heavy jobs, from slic
   `timeout`; the proof's live tests, which reach about 2 GiB resident, run in a second step of their own. The same five
   files run a second time as a non-root host (uid and gid 299000, started by `setpriv` with the four capabilities
   inheritable and ambient and the bounding set cut to them; ADR 0024 section 7, issue #671), and the whole proof
-  (6c.R17) runs as that host in a step after it. The non-root steps have not run yet.
+  (6c.R17) runs as that host in a step after it. The non-root steps first ran green on #686, 2026-12-15.
 - It is a required check from 2026-12-15 (Nathan, after its first green run on #656): the required checks are `ci`,
   `test-node24`, `conformance`, `lint` and `uid`.

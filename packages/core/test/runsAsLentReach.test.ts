@@ -1,8 +1,8 @@
 // ADR 0043: a verb that runs on lent authority (below a runs_as=owner switch) reaches only owners its lender chose. The
 // lender is the principal of the incoming frame; the choice is the owner each exact edge reached when the calling verb
 // was last saved, recorded as callOwners. A definition another principal puts at a declared edge afterwards, or a verb
-// that answers an edge which reached nothing, is refused 503 unavailable before it runs. Composition is advertised on
-// the Node pool only, so these cells run where runsAsLentCompose runs.
+// that answers an edge which reached nothing, is refused 503 unavailable before it runs. These cells run where
+// runsAsLentCompose runs.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as texts from "../src/texts.ts";

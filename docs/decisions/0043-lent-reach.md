@@ -78,9 +78,10 @@ resolve and its write is unpinned and refused, the safe direction.
 
 ## Rulings
 
-Nathan Byrd ruled on 2026-12-15 that all eight defaults are accepted as built: Q1 a top-level `callOwners` member; Q2 `PUT :code` re-pins; Q3 the root keeps ADR 0023's
-clause after the fixed detail; Q4 a null owner is never pinned; Q5 a self edge pins the new owner; Q6 the check sits
-immediately before the writer check; Q7 this record rather than a ninth amendment to ADR 0038; Q8 always record.
+Nathan Byrd ruled on 2026-12-15 that all eight defaults are accepted as built: Q1 a top-level `callOwners` member; Q2
+`PUT :code` re-pins; Q3 the root keeps ADR 0023's clause after the fixed detail; Q4 a null owner is never pinned; Q5 a
+self edge pins the new owner; Q6 the check sits immediately before the writer check; Q7 this record rather than a ninth
+amendment to ADR 0038; Q8 always record.
 
 ## Alternatives considered
 

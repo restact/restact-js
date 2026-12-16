@@ -5,7 +5,8 @@ import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
 // The runner runs promise jobs inside the call: an async entry point answers its resolved value, a rejection fails
-// the call as a throw does (a plain Error is script-error), and continuations (after an await, .then, queueMicrotask) run before the answer is read.
+// the call as a throw does (a plain Error is script-error), and continuations (after an await, .then,
+// queueMicrotask) run before the answer is read.
 const D = 30_000;
 type Call = (
   src: string,
@@ -216,7 +217,8 @@ for (const d of drivers) {
 }
 
 // Promise jobs are bounded like any other code: the deadline ends a spinning or endlessly re-queued job as timeout,
-// and a small tick cap ends it as cpu-budget. The tick-capped cases run under the long deadline D so the cap never races the clock. After each, the same runner serves a normal call.
+// and a small tick cap ends it as cpu-budget. The tick-capped cases run under the long deadline D so the cap never
+// races the clock. After each, the same runner serves a normal call.
 const SPIN = "for (;;) {}";
 const jobs = [
   [
@@ -273,10 +275,15 @@ for (const [name, make] of makers) {
         assert.equal(text(ok(await go(plain, src, 2000))), "ok");
     });
 
+    // The message names the stack that tripped first: the host's in process, the runner's own on the pool.
     it("an over-nested source is memory-limit from invoke", async () => {
       const src = `function invoke(i) { return ${"(".repeat(100_000)}1${")".repeat(100_000)}; }`;
       const e = fail(await go(plain, src, 2000));
       assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
+      assert.equal(
+        e.message,
+        name === "pool" ? "script stack limit exceeded" : "call stack exhausted",
+      );
       await serves(plain);
     });
   });

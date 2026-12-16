@@ -1,5 +1,5 @@
 // A source nested past the parser's stack answers memory-limit (minted) from validate on every driver, never
-// syntax-error: the in-process host and the pool's runner overflow at different depths, and the answer is the same.
+// syntax-error: the in-process host and the pool's runner overflow at different depths, and the code is the same.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fail, makeRunner } from "./invoke-helpers.ts";

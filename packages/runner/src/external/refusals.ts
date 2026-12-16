@@ -73,7 +73,7 @@ function upgradeDetail(status: number, v: Values): string {
 }
 
 // The front's own recomputed digest is a build fault of the front, so it has its own text, not the server's.
-const OWN_DIGEST = "this front's own integrityDigest, recomputed at construction";
+export const OWN_DIGEST = "this front's own integrityDigest, recomputed at construction";
 const isOwnDigest = (v: Values): boolean => bare(v, "field") === OWN_DIGEST;
 
 const ENTRIES: Record<ExternalCode, Entry> = {
@@ -82,8 +82,7 @@ const ENTRIES: Record<ExternalCode, Entry> = {
       "the executor server did not answer the upgrade at " +
       bare(v, "where") +
       " (" +
-      quoted(v, "message") +
-      "; " +
+      (Object.hasOwn(v, "message") && v.message !== undefined ? quoted(v, "message") + "; " : "") +
       (Object.hasOwn(v, "reference") && v.reference !== undefined
         ? "reference " + quoted(v, "reference")
         : "no reference") +
@@ -122,8 +121,9 @@ const ENTRIES: Record<ExternalCode, Entry> = {
     cause: (v) =>
       "the executor server speaks wire " +
       word(v, "serverWire") +
-      " at @restact/runner " +
-      quoted(v, "serverVersion") +
+      (Object.hasOwn(v, "serverVersion") && v.serverVersion !== undefined
+        ? " at @restact/runner " + quoted(v, "serverVersion")
+        : "") +
       "; this front speaks wire 1 at " +
       bare(v, "frontVersion"),
     fix: () =>

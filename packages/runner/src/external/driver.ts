@@ -6,11 +6,12 @@ import { runnerVersion as ownRunnerVersion } from "../../gen/version.js";
 import { aborted, checkCallOptions, failed, frameFailure, isU8 } from "../call.ts";
 import { createEmitter } from "../events.ts";
 import { heapCapToSend } from "../frame.ts";
+import { MAX_OUTPUT_BYTES } from "../process/frames.ts";
 import { MEMORY_LIMIT } from "../process/options.ts";
 import type { Outcome } from "../runner.ts";
 import { isAborted, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
-import { checkRun, MAX_MEMORY } from "../wasmFrame.ts";
+import { checkRun, checkValidate, MAX_MEMORY, MIN_MEMORY } from "../wasmFrame.ts";
 import { integrityDigestOf } from "../workerd/digest.ts";
 import { ANON, isId, parseTree, type Tree, tenantNamer } from "../workerd/slots.ts";
 import { createConnectBackoff } from "./backoff.ts";
@@ -27,6 +28,7 @@ import {
   type ExternalCode,
   type ExternalExecutorRefusedError,
   type ExternalRefusal,
+  OWN_DIGEST,
   refuseExternal,
 } from "./refusals.ts";
 import { CLOSED } from "./texts.ts";
@@ -94,11 +96,7 @@ export type FrontDeps = {
 
 const HANDSHAKE_MS = 10_000;
 const VALIDATE_MS = 10_000;
-const MAX_OUTPUT_BYTES = 67_108_850;
 const COMPONENT_RANGE = { min: 1, max: 2_097_152 } as const;
-const MEMORY_RANGE = { min: 65_536, max: 536_870_912 } as const;
-const OWN_DIGEST_FIELD = "this front's own integrityDigest, recomputed at construction";
-const NO_MESSAGE = "no message";
 const TREE_BAD = "tree must be { token, tenant?, nested? }";
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -115,13 +113,14 @@ const within = (v: number, r: { min: number; max: number }): boolean => v >= r.m
 function refusalOf(
   read: Exclude<HelloRead, { k: "hello" }>,
   where: string,
+  frontVersion: string,
 ): ExternalExecutorRefusedError {
   switch (read.k) {
     case "connect-failed": {
       if (read.classification === "unreachable") {
         return refusal("external-unreachable", {
           where,
-          message: read.message ?? NO_MESSAGE,
+          ...(read.message === undefined ? {} : { message: read.message }),
           ...(read.reference === undefined ? {} : { reference: read.reference }),
         });
       }
@@ -146,12 +145,8 @@ function refusalOf(
     case "deadline":
       return helloBad("no frame");
     case "wire":
-      // Only the wire number was decoded, so the server's version is not known.
-      return refusal("external-wire", {
-        serverWire: read.wire,
-        serverVersion: "not read",
-        frontVersion: "",
-      });
+      // Only the wire number was decoded, so there is no server version to name.
+      return refusal("external-wire", { serverWire: read.wire, frontVersion });
   }
 }
 
@@ -175,16 +170,20 @@ function checkHello(
   const c = h.containment;
   if (c.uncontained && !o.uncontained)
     return refusal("external-uncontained", { preset: c.preset, reach: c.reach });
-  if (!within(h.memoryLimitBytes, { min: MEMORY_LIMIT.min, max: MEMORY_LIMIT.max }))
-    return helloBad("memoryLimitBytes is outside the supported range");
-  if (h.maxOutputBytes !== MAX_OUTPUT_BYTES)
-    return helloBad("maxOutputBytes is not " + String(MAX_OUTPUT_BYTES));
-  if (!within(h.maxComponentBytes, COMPONENT_RANGE))
-    return helloBad("maxComponentBytes is outside the supported range");
-  if (!within(h.maxMemoryBytes, MEMORY_RANGE))
-    return helloBad("maxMemoryBytes is outside the supported range");
+  const range = (name: string, v: number, r: { min: number; max: number }) =>
+    within(v, r) ? undefined : helloBad(`${name} ${v} is outside ${r.min} to ${r.max}`);
+  const bad =
+    range("memoryLimitBytes", h.memoryLimitBytes, MEMORY_LIMIT) ??
+    (h.maxOutputBytes === MAX_OUTPUT_BYTES
+      ? undefined
+      : helloBad(`maxOutputBytes ${h.maxOutputBytes} is not ${MAX_OUTPUT_BYTES}`)) ??
+    range("maxComponentBytes", h.maxComponentBytes, COMPONENT_RANGE) ??
+    range("maxMemoryBytes", h.maxMemoryBytes, { min: MIN_MEMORY, max: MAX_MEMORY });
+  if (bad) return bad;
   if (c.uncontained !== !(c.reach === "test" && c.preset !== "none"))
-    return helloBad("the containment report is not coherent");
+    return helloBad(
+      `containment is incoherent: preset ${c.preset}, reach ${c.reach}, uncontained ${c.uncontained}`,
+    );
   return undefined;
 }
 
@@ -221,10 +220,10 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   const scope = deps.inRequest();
   if (!scope.ok) throw refusal("external-global-scope", { message: scope.message });
   if ((await own.recomputed()) !== own.integrityDigest)
-    throw refusal("external-pin", { field: OWN_DIGEST_FIELD });
+    throw refusal("external-pin", { field: OWN_DIGEST });
 
   const read = await openAndReadHello(opts.open, { deadlineAt: clock.now() + HANDSHAKE_MS, clock });
-  if (read.k !== "hello") throw fixFront(refusalOf(read, opts.where), own);
+  if (read.k !== "hello") throw refusalOf(read, opts.where, own.runnerVersion);
   let hello: ExecutorHello;
   try {
     const bad = checkHello(read.hello, own, opts);
@@ -257,7 +256,6 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   const bad = (m: string): Promise<Outcome<never>> => Promise.resolve(failed("host-error", m));
   // The checks every call makes before it opens a connection. undefined means go on.
   const common = (signal: unknown, correlationId: unknown): Promise<Outcome<never>> | undefined => {
-    if (notSignal(signal)) return bad("signal must be an AbortSignal");
     if (correlationId !== undefined && !isId(correlationId))
       return bad("correlationId must be 1 to 128 printable ASCII characters");
     if (isAborted(signal as AbortSignal | undefined)) return Promise.resolve(aborted());
@@ -321,6 +319,7 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
     return run(async () => {
       if (closed) return closedOutcome();
       const { signal, correlationId, tree: treeIn } = isObj(o) ? o : ({} as Record<string, never>);
+      if (notSignal(signal)) return bad("signal must be an AbortSignal");
       const tree = parseTree(treeIn);
       if (tree === null) return bad(TREE_BAD);
       const early = common(signal, correlationId);
@@ -385,11 +384,17 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
         if (closed) return closedOutcome();
         if (!isObj(o)) return bad("compile needs an options object");
         const { signal, correlationId, recompile } = o;
+        if (notSignal(signal)) return bad("signal must be an AbortSignal");
         const tree = parseTree(o.tree);
         if (tree === null) return bad(TREE_BAD);
         const early = common(signal, correlationId);
         if (early) return early;
         if (!isU8(component)) return bad("the component must be a Uint8Array");
+        try {
+          checkValidate(component, hello.maxComponentBytes);
+        } catch (e) {
+          return frameFailure(e);
+        }
         const named = await keyed(tree);
         return go({
           op: { k: "compile", component, recompile: recompile === true },
@@ -421,15 +426,6 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
       emitter.close();
     },
   };
-}
-
-// The wire refusal for a frame that was not a hello needs the front's own version, which refusalOf cannot see.
-function fixFront(
-  e: ExternalExecutorRefusedError,
-  own: FrontDeps["own"],
-): ExternalExecutorRefusedError {
-  if (e.code !== "external-wire" || e.refusal.values.frontVersion !== "") return e;
-  return refusal("external-wire", { ...e.refusal.values, frontVersion: own.runnerVersion });
 }
 
 export function createExternalDriver(options: ExternalDriverOptions): Promise<ExternalDriver> {

@@ -26,10 +26,9 @@ limit shell's check of a slot's ids and the startup check of setpriv's path, iss
 `setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7). Two
 points were ruled by Nathan, 2026-12-15, issue #247: `launcher` is the only opt-out of the uid preset's refusals
 (section 7); and the startup proof's helper close has one bound (work #674, section 8). A third was ruled the same day
-on issue #671: a host that is not uid 0 is allowed if it holds the four capabilities, and the ambient form is the
-supported one (section 7). One point is decided in the work and open to Nathan's ruling: a host that is not uid 0 must
-hold the four capabilities in its ambient set as well, and with it the file-capability form is refused at startup
-(section 7). What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
+on issue #671: a host that is not uid 0 is allowed if it holds the four capabilities in its effective set and in its
+ambient set, the ambient form is the supported one, and the file-capability form is refused at startup (section 7).
+What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
 other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
 under Evidence.
 
@@ -378,12 +377,12 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 ```
 
 It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
-is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, and the
-ambient form is the supported one; requiring the ambient set at startup is decided in the work and open to Nathan's
-ruling). The reason is the kernel's rule (capabilities(7); by reading, not measured): a process that is not uid 0 passes
-only its ambient set to a program without file capabilities, so `setpriv`, started by a non-root host, holds what the
-host's `CapAmb` holds. The preset also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and names
-what is missing; the `uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
+is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, the
+ambient form is the supported one, and startup requires the ambient set). The reason is the kernel's rule
+(capabilities(7); by reading, not measured): a process that is not uid 0 passes only its ambient set to a program
+without file capabilities, so `setpriv`, started by a non-root host, holds what the host's `CapAmb` holds. The preset
+also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and names what is missing; the
+`uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
 `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
 without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
 capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `/usr/bin/setpriv`, an option it does
@@ -413,7 +412,7 @@ its effective set and need not be uid 0 (ruling, Nathan, 2026-12-15, issue #671)
 the host is started with the four capabilities inheritable and ambient, so that they survive the exec of Node and the
 host's later exec of `setpriv` (by reading). The launching `setpriv` keeps its permitted set across its change from uid
 0 by `PR_SET_KEEPCAPS` (by reading). The file-capability form (`setcap` on Node) is refused at startup with
-`uid-capabilities` (decided in the work and open to Nathan's ruling; by reading, since the approved container cannot
+`uid-capabilities` (ruling, Nathan, 2026-12-15, issue #671; by reading, since the approved container cannot
 build this host: `setcap` needs `CAP_SETFCAP`). An exec of a file with file capabilities clears the ambient set, so such
 a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset
 code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`, `uid-proc-hidden`,

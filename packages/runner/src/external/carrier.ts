@@ -26,6 +26,13 @@ export function bindingUpgrade(binding: {
   return (init) => binding.fetch(UPGRADE_URL, init);
 }
 
+// The development URL form (wrangler dev). The base is checked by the options rule; the fetch is the global one, read
+// by the caller at construction, and redirect: "manual" in the init keeps a 3xx a failed status, never a followed hop.
+export function urlUpgrade(url: string, fetchFn: typeof fetch): Upgrade {
+  const base = url.endsWith("/") ? url.slice(0, -1) : url;
+  return (init) => fetchFn(base + "/restact-executor", init);
+}
+
 export type SocketLike = {
   accept(): void;
   binaryType: string;

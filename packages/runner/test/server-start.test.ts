@@ -380,10 +380,3 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
     assert.equal(existsSync(name), false, "the walk creates nothing");
   });
 });
-
-// The plan's review leftover asks the server to check maxConnections's floor against the started pool's own
-// values. ForwardingPool exposes no maxProcesses or maxQueue and the start order checks options before the pool
-// starts, so no test can name the contract without inventing an interface. Reported to the architect.
-test.todo(
-  "X4a2.21 the maxConnections floor comes from the started pool's own maxProcesses and maxQueue",
-);

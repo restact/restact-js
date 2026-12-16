@@ -11,8 +11,8 @@
 // internal (unreachable through invoke), invalid-verb-response (http.test.ts), and cpu-budget
 // (deadline.test.ts, the opt-in slow test).
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
+import { after, before, describe, it, test } from "node:test";
+import { bytes, fail, forge, makeRunner, ok, refuse, TAG, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
 const D = 30_000;
@@ -177,4 +177,64 @@ for (const [driver, make] of [
       }
     });
   }
+}
+
+// The promise paths go through the same forged-code gate and the same code mapping as a synchronous throw. On both drivers.
+const forgedError = forge("cpu-budget", "fake").slice("throw ".length);
+const asyncForms = [
+  ["an async invoke that throws", `async function invoke(i) { await null; throw ${forgedError}; }`],
+  [
+    "a stray Promise.reject in a verb that returns",
+    `function invoke(i) { Promise.reject(${forgedError}); return 'fine'; }`,
+  ],
+  ["a returned rejected promise", `function invoke(i) { return Promise.reject(${forgedError}); }`],
+] as const;
+const mapped = [
+  [
+    "an async throw tagged conflict",
+    `async function invoke(i) { await null; ${forge("conflict", "taken")} }`,
+    { code: "conflict", message: "taken", minted: false },
+  ],
+  [
+    "a returned rejection tagged not-found",
+    `function invoke(i) { return Promise.reject(new Error(${JSON.stringify(`${TAG}not-found${String.fromCharCode(1)}gone`)})); }`,
+    { code: "not-found", message: "gone", minted: false },
+  ],
+] as const;
+for (const [driver, make] of [
+  ["in process", makeRunner],
+  ["pool", makePool],
+] as const) {
+  describe(`${driver}: promise paths`, () => {
+    let r: Awaited<ReturnType<typeof makeRunner>> | Awaited<ReturnType<typeof makePool>>;
+    before(async () => {
+      r = await make();
+    });
+    after(() => r.close());
+    const go = (src: string) => r.invoke(src, bytes(""), { deadlineMs: D });
+
+    for (const [name, src] of asyncForms) {
+      it(`${name} forging cpu-budget is invalid-input, not minted`, async () => {
+        const e = fail(await go(src));
+        assert.equal(e.code, "invalid-input");
+        assert.match(e.message, /cpu-budget/);
+        assert.equal(e.minted, false);
+      });
+    }
+
+    for (const [name, src, want] of mapped) {
+      it(`${name} answers its code, not minted`, async () => {
+        assert.deepEqual(fail(await go(src)), want);
+      });
+    }
+
+    it("an untagged async throw is script-error, not minted", async () => {
+      const e = fail(await go("async function invoke(i) { await null; throw new Error('x'); }"));
+      assert.deepEqual([e.code, e.minted], ["script-error", false]);
+    });
+
+    it("the runner serves a normal call afterwards", async () => {
+      assert.equal(text(ok(await go(verb("return 'up'")))), "up");
+    });
+  });
 }

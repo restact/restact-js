@@ -31,20 +31,19 @@ for (const d of drivers) {
       });
     }
 
-    // Between the drivers' thresholds (about 1000 in process, 2500 on the pool): a well-formed source this deep is
-    // memory-limit or ok on every driver, never syntax-error.
-    for (const n of [1500, 5000]) {
-      it(`${n} closed levels are never syntax-error`, async () => {
+    // The parser overflows from about 800 levels in process and about 2500 on the pool: 5000 is past both, 300 is
+    // under both with margin.
+    it("5000 closed levels answer memory-limit, minted", async () => {
+      const e = fail(await v.validate(closed(5000)));
+      assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
+    });
+
+    for (const n of [100, 300]) {
+      it(`${n} closed levels validate ok`, async () => {
         const o = await v.validate(closed(n));
-        if (!o.ok)
-          assert.deepEqual([o.error.code, o.error.minted], ["memory-limit", true], o.error.message);
+        assert.equal(o.ok, true);
       });
     }
-
-    it("100 levels validate ok", async () => {
-      const o = await v.validate(closed(100));
-      assert.equal(o.ok, true);
-    });
 
     it("an ordinary syntax error is still syntax-error with a line and column", async () => {
       const e = fail(await v.validate("function invoke(i){\n  return +;\n}"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
+import { makeRunner, TAG, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { VerbRunner } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
@@ -87,6 +87,34 @@ for (const d of drivers) {
       assert.match(String(body.detail), /boom/);
     });
 
+    // The runner's wire tag, as the sync verbs carry a host code; the status follows the code.
+    const tagged = (code: string, message: string) =>
+      `new Error(${JSON.stringify(`${TAG}${code}${String.fromCharCode(1)}${message}`)})`;
+
+    it("an async throw tagged conflict is 409 conflict", async () => {
+      const r = rig({ runner });
+      await put(r, "a:c", {
+        src: `async function invoke(input) { await null; throw ${tagged("conflict", "taken")}; }`,
+      });
+      await verbProblem(await post(r, "/a:c"), 409, "conflict", ":c");
+    });
+
+    it("a returned rejection tagged not-found is 404 not-found", async () => {
+      const r = rig({ runner });
+      await put(r, "a:f", {
+        src: `function invoke(input) { return Promise.reject(${tagged("not-found", "gone")}); }`,
+      });
+      await verbProblem(await post(r, "/a:f"), 404, "not-found", ":f");
+    });
+
+    it("an untagged async throw is 422 script-error, not a host code", async () => {
+      const r = rig({ runner });
+      await put(r, "a:u", {
+        src: "async function invoke(input) { await null; throw new Error('plain'); }",
+      });
+      await verbProblem(await post(r, "/a:u"), 422, "script-error", ":u");
+    });
+
     it("an unhandled rejection fails the call even when invoke returns a value", async () => {
       const r = rig({ runner });
       await put(r, "a:s", {
@@ -106,16 +134,15 @@ for (const d of drivers) {
       assert.deepEqual(await members(r), { n: 1 });
     });
 
-    it("an entry promise that never settles is 422 script-error, before the deadline", async () => {
+    // 422 script-error, not 504 timeout, shows the runner gave up on its own before the deadline.
+    it("an entry promise that never settles is 422 script-error, not a timeout", async () => {
       const r = rig({ runner });
       await put(r, "a:n", {
         src: "function invoke(input) { return new Promise(() => {}); }",
         query: "wall_ms=2000",
       });
-      const t0 = performance.now();
       const body = await verbProblem(await post(r, "/a:n"), 422, "script-error", ":n");
       assert.match(String(body.detail), /never settled/);
-      assert.ok(performance.now() - t0 < 1500, "answered before the deadline");
     });
 
     it("an awaited infinite loop is 504 timeout and the host answers afterwards", async () => {

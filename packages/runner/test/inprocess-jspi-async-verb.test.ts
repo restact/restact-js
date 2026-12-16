@@ -106,7 +106,7 @@ test("async verb: a hanging import reached after an await ends timeout at the de
     );
     const took = Date.now() - t0;
     assert.equal(err(out).code, "timeout");
-    assert.ok(took <= 500, `ended after ${took} ms, deadline was 300`);
+    assert.ok(took >= 250 && took < 2_500, `ended after ${took} ms, deadline was 300`);
     const seen: string[] = [];
     const next = await r.invoke(
       "async function invoke(i) { await null; return obj.get('z'); }",

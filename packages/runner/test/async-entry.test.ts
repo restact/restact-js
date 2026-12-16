@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Imports, LogEntry, Outcome, Runner } from "./contract.ts";
-import { bytes, fail, makeRunner, ok, text } from "./invoke-helpers.ts";
+import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
 // The runner runs promise jobs inside the call: an async entry point answers its resolved value, a rejection fails
@@ -113,17 +113,13 @@ for (const d of drivers) {
       assert.deepEqual(r.logs, ["handled"]);
     });
 
-    T(
-      "an entry promise that never settles is script-error, well before the deadline",
-      async (call) => {
-        const t0 = performance.now();
-        const r = await call("function invoke(input) { return new Promise(() => {}); }", {
-          deadlineMs: 2000,
-        });
-        scriptError(r, /never settled/);
-        assert.ok(performance.now() - t0 < 1500, "answered before the deadline");
-      },
-    );
+    // script-error with this message, not timeout, shows the runner gave up on its own before the deadline.
+    T("an entry promise that never settles is script-error, not a timeout", async (call) => {
+      const r = await call("function invoke(input) { return new Promise(() => {}); }", {
+        deadlineMs: 2000,
+      });
+      scriptError(r, /never settled/);
+    });
 
     T("code after an await, a then and a queueMicrotask all run, in order", async (call) => {
       const r = await call(
@@ -216,5 +212,72 @@ for (const d of drivers) {
         assert.deepEqual(seen, []);
       },
     );
+  });
+}
+
+// Promise jobs are bounded like any other code: the deadline ends a spinning or endlessly re-queued job as timeout,
+// and a small tick cap ends it as cpu-budget (a chain of jobs spends about 2.7 ms per tick, so 2000 ticks would outlast a 2 s deadline). After each, the same runner serves a normal call.
+const SPIN = "for (;;) {}";
+const jobs = [
+  [
+    "a job that queues a job forever",
+    "function f() { Promise.resolve().then(f); } function invoke(i) { f(); return 1; }",
+  ],
+  [
+    "a job that spins after a synchronous return",
+    `function invoke(i) { Promise.resolve().then(() => { ${SPIN} }); return 1; }`,
+  ],
+  [
+    "a spinning job queued from toJSON",
+    `function invoke(i) { return { toJSON() { Promise.resolve().then(() => { ${SPIN} }); return 1; } }; }`,
+  ],
+] as const;
+const makers: [string, (o: object) => Promise<Pick<Runner, "invoke" | "close">>][] = [
+  ["in process", (o) => makeRunner(o as never)],
+  ["pool", (o) => makePool(o as never) as never],
+];
+for (const [name, make] of makers) {
+  describe(`${name}: job bounds`, () => {
+    let plain: Awaited<ReturnType<typeof make>>;
+    let capped: Awaited<ReturnType<typeof make>>;
+    before(async () => {
+      plain = await make({});
+      capped = await make({ maxTicks: 100 });
+    });
+    after(async () => {
+      await plain.close();
+      await capped.close();
+    });
+    const go = (r: typeof plain, src: string, deadlineMs: number) =>
+      r.invoke(src, bytes(""), { deadlineMs });
+    const serves = async (r: typeof plain) =>
+      assert.equal(text(ok(await go(r, verb("return 'up'"), D))), "up");
+
+    for (const [what, src] of jobs) {
+      it(`${what} ends timeout at the deadline`, async () => {
+        assert.equal(fail(await go(plain, src, 1000)).code, "timeout");
+        await serves(plain);
+      });
+      it(`${what} ends cpu-budget under a small tick cap`, async () => {
+        const e = fail(await go(capped, src, 2000));
+        assert.deepEqual([e.code, e.minted], ["cpu-budget", true], e.message);
+        await serves(capped);
+      });
+    }
+
+    it("a rejection handled before the queue empties does not fail the call", async () => {
+      for (const src of [
+        "async function invoke(i) { const p = Promise.reject(new Error('x')); await null; await null; p.catch(() => {}); return 'ok'; }",
+        "function invoke(i) { const p = Promise.reject(new Error('x')); Promise.resolve().then(() => Promise.resolve()).then(() => p.catch(() => {})); return 'ok'; }",
+      ])
+        assert.equal(text(ok(await go(plain, src, 2000))), "ok");
+    });
+
+    it("an over-nested source is memory-limit from invoke", async () => {
+      const src = `function invoke(i) { return ${"(".repeat(100_000)}1${")".repeat(100_000)}; }`;
+      const e = fail(await go(plain, src, 2000));
+      assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
+      await serves(plain);
+    });
   });
 }

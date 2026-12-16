@@ -241,9 +241,9 @@ test("a made-up error with a handed code but a message nothing handed is not min
 test("a guest stack overflow while the host runs a callback is memory-limit, not host-error", async () => {
   const r = await makeRunner();
   await warm(r);
-  // The callback never throws itself; it only needs stack. The guest's recursion eats the stack until the
-  // callback's own frames run out (measured: ~1850 calls deep, same every run), so the overflow lands in the
-  // host callback. Repeated to confirm it is deterministic.
+  // The callback never throws itself; it only needs stack. The guest's recursion reaches the runner's own stack
+  // limit before the callback's frames run out, so the answer carries the runner's message. Repeated to confirm it
+  // is deterministic.
   const burn = (n: number): number => (n <= 0 ? 0 : 1 + burn(n - 1));
   const src = verb("function f(n) { caller.subject(); return f(n + 1) + 1 } return f(0)");
   for (let i = 0; i < 5; i++) {

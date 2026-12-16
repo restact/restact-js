@@ -119,8 +119,10 @@ work within it.
 
 A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 
-- An async entry point that throws, or one that returns a rejected promise, answers `422` `script-error` with the
-  message.
+- An async entry point that throws, or one that returns a rejected promise, fails the call as the same throw would:
+  the rejection maps by the [Errors](#errors) table. An `Error` carrying `conflict` answers `409`, one carrying
+  `not-found` answers `404`, one carrying a code only the server may raise answers `422` `invalid-input`, and an
+  ordinary `Error` answers `422` `script-error` with the message.
 - A rejection nobody handles fails the call even when `invoke` returns a value. A rejection handled before the queue
   empties does not.
 - An entry promise that never settles answers `422` `script-error` with "the entry point returned a promise that never
@@ -335,8 +337,9 @@ An uncaught exception in an entry point fails the call, and so does a rejected p
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
 
-A rejection answers like the throw it stands for: an async entry point that throws, or a returned rejected promise, is
-`422` `script-error` with the message in `detail`. An entry promise that never settles is `422` `script-error` with
+A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
+follows the table above, so an ordinary `Error` is `422` `script-error` with the message in `detail` and a host code keeps
+its status. An entry promise that never settles is `422` `script-error` with
 "the entry point returned a promise that never settled".
 
 The message of a thrown error reaches the caller in `detail`, QuickJS source location included. Keep secrets out of

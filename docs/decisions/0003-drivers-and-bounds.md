@@ -13,10 +13,10 @@ and shutdown" and "Minted codes".
 Amended 2026-11-29 for #15 (accepted by Nathan): the in-process driver's JSPI mode, its cap on suspended calls and its memory.
 See the amendment at the end.
 
-Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677): the runner re-pin to `nightly-20261215`; see the last section.
-
 Amended 2026-12-15 for [#593](https://github.com/restact/restact-js/issues/593) (Nathan Byrd): a composed child ends no
 later than the frame that composed it. See Amendment, 2026-12-15 (#593) at the end.
+
+Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677): the runner re-pin to `nightly-20261215`; see the last section.
 
 ## Context
 
@@ -182,8 +182,9 @@ chunks fit up to 23 MiB (18.9 MiB of 1 KiB arrays fit). The heap guard test hold
 retainer `memory-limit`; a runner past 24 MiB is a stop reported to Chris, not a test to fix. A refused allocation ends
 the call as the runner's own `memory-limit` ("script heap limit exceeded"; §limits: `507`), minted (restactd#1239),
 and the verb cannot catch it: its `catch` does not run. A string that doubles until QuickJS's length limit is still an
-ordinary `script-error` RangeError. A guest stack overflow ends the call `memory-limit` ("script stack limit exceeded",
-restactd#1812) in the same way, on every engine. The core module declares a linear-memory maximum of 2560 pages (160 MiB; minimum 19
+ordinary `script-error` RangeError. A guest stack overflow ends the call `memory-limit` in the same way, on every engine:
+the message is "script stack limit exceeded" on the pool (restactd#1812) and "call stack exhausted" in process, where the
+host's own stack trips first (`packages/runner/src/call.ts`). The core module declares a linear-memory maximum of 2560 pages (160 MiB; minimum 19
 pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap has a ceiling beside the
 size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm memory. A call can lower
 its own heap with `heapBytes`: under a 4 MiB cap the 1 MiB-chunk script above stops after 3 MiB, and under 2 MiB an
@@ -394,10 +395,15 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
 - `validate` of a source nested past the parser's stack answers `memory-limit` on every driver. The runner reports
   that parse-time overflow as a syntax error; this package maps it (`validateOverflow` in `call.ts`). Over HTTP the
   answer is `422` `invalid-source` with the fixed detail "the runtime ran out of memory parsing the source".
+  In process the message is "call stack exhausted" (the host's own stack trips first); on the pool it is "script stack
+  limit exceeded". Exact text matching is acceptable here: `validate` runs no guest code, but it resolves imports and
+  copies a specifier into its message, so only exact equality with the runner's overflow text maps, never a
+  substring. A forged message could only turn the author's own refused deploy from one `422` into another. The
+  outcome from an untrusted child front is mapped only after its claim is accepted, and for js `validate` only.
 - Measured 2026-12-16 on x86-64 Linux, Node 22.23.4: `gen/js_runner.core.wasm` is 1,080,101 bytes (1,027,385 at the
   previous pin); the linear-memory maximum is unchanged (minimum 19, maximum 2560 pages). Pool timings, median and p95 in
   ms over 20 runs: cold single invoke 120.2 and 132.6, cold depth-8 chain 1059 and 1078, warm depth-8 chain 801 and 814,
   warm single invoke 6.2 and 7.0, in-process first invoke 27.3 and 31.5; none differs from the previous pin beyond noise.
 
-This pin does not carry restactd#2213. restact-js#261 re-pins again at the first durable release and repeats the
+restact-js#261 re-pins again at the first durable release and repeats the
 evidence and the measurements.

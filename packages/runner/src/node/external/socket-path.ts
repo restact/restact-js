@@ -122,7 +122,8 @@ export function checkSocketWalk(walk: SocketWalk, uid: number): WalkVerdict {
   }
   const dirRefusal = (why: string, dir: string) =>
     refusals.push({ code: "socket-dir", values: { dir, why } });
-  if (walk.dir.kind === "link") dirRefusal("is a symbolic link", walk.dir.path);
+  if (walk.dir.kind === "link" && !walk.tooManyLinks)
+    dirRefusal("is a symbolic link", walk.dir.path);
   if (resolved !== undefined && resolved.kind !== "error" && !walk.tooManyLinks) {
     const p = resolved.path;
     if (resolved.kind === "missing") dirRefusal("does not exist", p);

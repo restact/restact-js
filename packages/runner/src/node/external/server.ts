@@ -39,6 +39,19 @@ async function settle(...fns: (() => Promise<unknown>)[]): Promise<void> {
   for (const f of fns) await f().catch(() => {});
 }
 
+// Runs every close once, then surfaces the first failure so a pool that fails to close is not reported as closed.
+async function closeAll(...fns: (() => Promise<unknown>)[]): Promise<void> {
+  let failure: { e: unknown } | undefined;
+  for (const f of fns) {
+    try {
+      await f();
+    } catch (e) {
+      failure ??= { e };
+    }
+  }
+  if (failure !== undefined) throw failure.e;
+}
+
 export async function startServerWith(options: unknown, deps: ServerDeps): Promise<ExecutorServer> {
   const o = checkServerOptions(options);
   const refusals: ServerRefusal[] = [];
@@ -73,7 +86,12 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
     if ((await deps.probe(socketAt, PROBE_MS)) === "answers") {
       throw refuseServer([{ code: "socket-in-use", values: { path: unix } }]);
     }
-    await deps.fs.unlink(socketAt);
+    try {
+      await deps.fs.unlink(socketAt);
+    } catch (e) {
+      // Gone between the probe and the unlink is the state we wanted.
+      if ((e as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw e;
+    }
   }
 
   const pool = await deps.startPool(o.pool, {
@@ -121,7 +139,7 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
     // The connection counters arrive with the ws accept path.
     connections: Object.freeze({ open: 0, refused: 0 }),
     close: () =>
-      (closing ??= settle(
+      (closing ??= closeAll(
         () => listener.close(),
         () => pool.close(),
       )),
@@ -162,9 +180,14 @@ const defaultFs: ServerDeps["fs"] = {
   chmod: (p, m) => chmod(p, m),
 };
 
-function defaultProbe(path: string, timeoutMs: number): Promise<"answers" | "silent"> {
+// The connect is a parameter so a test can fake one that never answers.
+export function probeWith(
+  connectTo: (path: string) => Socket,
+  path: string,
+  timeoutMs: number,
+): Promise<"answers" | "silent"> {
   return new Promise((resolve) => {
-    const c: Socket = connect(path);
+    const c: Socket = connectTo(path);
     // A connect that neither succeeds nor is refused in time is treated as a live server: the file stays.
     const timer = setTimeout(() => done("answers"), timeoutMs);
     const done = (r: "answers" | "silent"): void => {
@@ -212,7 +235,7 @@ function defaultListen(at: Listen, acceptCap: number): Promise<Listener> {
 export const defaultServerDeps: ServerDeps = {
   uid: () => process.getuid?.() ?? -1,
   fs: defaultFs,
-  probe: defaultProbe,
+  probe: (path, ms) => probeWith(connect, path, ms),
   loadWs: () => loadWs(import.meta.url),
   ownDigest: async () => ({
     recorded: gen.integrityDigest,

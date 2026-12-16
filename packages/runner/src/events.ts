@@ -55,8 +55,9 @@ export function formatEvent(e: ExecutorEvent): string {
 export type EmitterOptions = {
   onEvent?: (e: ExecutorEvent) => unknown;
   now: () => number;
-  setTimeout: (fn: () => void, ms: number) => unknown;
-  clearTimeout: (t: unknown) => void;
+  // Both absent: no timer is armed, and a held event goes out with the next event of its kind or with close().
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (t: unknown) => void;
 };
 
 type Window = { start: number; held?: PendingEvent; count: number; timer?: unknown };
@@ -105,7 +106,7 @@ export function createEmitter(o: EmitterOptions) {
       // workerd drops the timers of an ended request, so the clock, not the timer, reopens a window; the new event
       // then stands in for the held ones, which keeps one delivery per kind per second.
       if (!w || t - w.start >= WINDOW_MS) {
-        if (w?.timer !== undefined) o.clearTimeout(w.timer);
+        if (w?.timer !== undefined) o.clearTimeout?.(w.timer);
         const dropped = w?.held ? w.count : 0;
         // A stale callback must find nothing to release.
         if (w) w.held = undefined;
@@ -115,12 +116,12 @@ export function createEmitter(o: EmitterOptions) {
       // Inside the window: the newest replaces the held one, and it goes out when the window ends.
       w.held = p;
       w.count++;
-      w.timer ??= o.setTimeout(() => release(p.kind, w), Math.max(0, w.start + WINDOW_MS - t));
+      w.timer ??= o.setTimeout?.(() => release(p.kind, w), Math.max(0, w.start + WINDOW_MS - t));
     },
     // Held events go out, and no timer is left.
     close() {
       for (const [kind, w] of windows) {
-        if (w.timer !== undefined) o.clearTimeout(w.timer);
+        if (w.timer !== undefined) o.clearTimeout?.(w.timer);
         release(kind, w);
       }
       windows.clear();

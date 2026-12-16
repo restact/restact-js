@@ -133,9 +133,48 @@ Opt-out: none clears this.
 
 ## wrangler-dev
 
-Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form above. Two ways reach the server, both measured on 2026-12-15 with wrangler 4.173.1 (ADR 0042, evidence M1 to M10):
+Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form above. Two ways reach the server, both measured on 2026-12-15 with wrangler 4.173.1 (ADR 0042, evidence M1 to M10).
 
-- The plugin binding works. A Miniflare plugin loaded through `unsafe.bindings` and `dev.plugin` declares the external service, and the Worker's binding upgrades to 101 over the Unix socket. It needs no loopback and no `trustedLocalUsers`. Wrangler prints that "unsafe" fields are experimental and may change or break at any time.
-- The URL form works. The server listens on loopback and the front is built with `{ url: "http://127.0.0.1:<port>", trustedLocalUsers: true }`. The upgrade, binary messages, 31 MiB messages, an unfollowed 302, 32 sockets at once and 300 in turn all passed. It is for development only: see [external-loopback](#external-loopback).
+### Plugin binding
 
-One limit applies to both: a 33 MiB message from the server to the Worker is dropped with no close and no refusal. The server sees close 1006. Messages up to 31 MiB arrive.
+A Miniflare plugin loaded through `unsafe.bindings` and `dev.plugin` declares the external service, and the Worker's binding upgrades to 101 over the Unix socket. It needs no loopback and no `trustedLocalUsers`. Wrangler prints that "unsafe" fields are experimental and may change or break at any time.
+
+### URL form
+
+Start the server on a loopback port with `trustedLocalUsers: true`:
+
+```ts
+// executor.ts, development only
+import { startExecutorServer } from "@restact/runner/process/server";
+
+const server = await startExecutorServer({
+  loopback: { host: "127.0.0.1", port: 8787 },
+  trustedLocalUsers: true,
+  pool: { memoryLimitBytes: 1024 * 1024 * 1024 },
+});
+```
+
+Build the front with the same address and the same flag:
+
+```ts
+// worker.ts, development only
+import { createExternalHandler } from "@restact/runner/workerd/external";
+import { makeApp } from "./app.ts";
+
+export default createExternalHandler((env) => ({
+  driver: { url: "http://127.0.0.1:8787", trustedLocalUsers: true, tenantKey: env.TENANT_KEY },
+  app: (runner) => makeApp(runner, env),
+}));
+```
+
+The front accepts `url` only in this form: `http://127.0.0.1:<port>` or `http://[::1]:<port>`, port 1 to 65535, with no path, query, fragment or user info. A trailing `/` is allowed. Set exactly one of `binding` and `url`. A `url` without `trustedLocalUsers: true` throws with "needs trustedLocalUsers: true; the URL form is for development only". A `url` outside the rule throws with "must be http://127.0.0.1:<port> or http://[::1]:<port>, port 1 to 65535, with no path, query, fragment or user info".
+
+The server's flag and the front's flag are separate checks. A loopback server's hello says `transport: "loopback"`, and a front without `trustedLocalUsers: true` refuses it with [external-loopback](#external-loopback).
+
+The cost: any local user who can reach the loopback port can submit jobs to the executor or stand in for the server. Use the URL form on a development machine and never on a shared host or in production.
+
+Under `wrangler dev` the upgrade, binary messages, 31 MiB messages, an unfollowed 302, 32 sockets at once and 300 in turn all passed.
+
+### Message limit
+
+A 33 MiB message from the server to the Worker is dropped with no close and no refusal, in both forms. The server sees close 1006. Messages up to 31 MiB arrive.

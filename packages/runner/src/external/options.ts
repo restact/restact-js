@@ -2,7 +2,7 @@
 // each once, so a getter, a prototype or a Proxy trap cannot change an answer between the check and the use.
 import type { ExecutorEvent } from "../events.ts";
 import { checkTenantKey } from "../workerd/slots.ts";
-import { bindingUpgrade, type Upgrade, type UpgradeInit } from "./carrier.ts";
+import { bindingUpgrade, type Upgrade, type UpgradeInit, urlUpgrade } from "./carrier.ts";
 
 export type ExternalDriverOptions = {
   binding?: { fetch: (url: string, init: UpgradeInit) => unknown };
@@ -22,6 +22,11 @@ export type CheckedExternalOptions = Readonly<{
   tenantKey: Uint8Array<ArrayBuffer>;
   onEvent?: (e: ExecutorEvent) => unknown;
 }>;
+
+// Only the two loopback literals: a name could resolve elsewhere, and a path or user info is never needed.
+const URL_RULE = /^http:\/\/(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})\/?$/;
+const URL_SHAPE =
+  "must be http://127.0.0.1:<port> or http://[::1]:<port>, port 1 to 65535, with no path, query, fragment or user info";
 
 type Problem = { option: string; message: string };
 
@@ -93,6 +98,8 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
   const binding = read("binding");
   const url = read("url");
   let open: Upgrade | undefined;
+  let form: "binding" | "url" = "binding";
+  let where = "the binding";
   if ((binding === ABSENT) === (url === ABSENT)) {
     // Both or neither: the form is ambiguous, so the binding's own shape is not judged.
     if (!problems.some((p) => p.option === "binding")) {
@@ -102,9 +109,18 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
     if (isBinding(binding)) open = bindingUpgrade(binding);
     else bad("binding", "must be a service binding: an object whose fetch is a function");
   }
-  if (url !== ABSENT) bad("url", "the URL form is not available; use binding");
-
   const trustedLocalUsers = flag("trustedLocalUsers");
+  if (url !== ABSENT) {
+    const m = typeof url === "string" ? URL_RULE.exec(url) : null;
+    if (typeof url !== "string" || m === null || Number(m[2]) > 65_535) bad("url", URL_SHAPE);
+    else if (!trustedLocalUsers) {
+      bad("url", "needs trustedLocalUsers: true; the URL form is for development only");
+    } else if (binding === ABSENT) {
+      open = urlUpgrade(url, globalThis.fetch);
+      form = "url";
+      where = "the URL " + url;
+    }
+  }
   const uncontained = flag("uncontained");
 
   let tenantKey: Uint8Array<ArrayBuffer> | undefined;
@@ -144,8 +160,8 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
   }
   return Object.freeze({
     open,
-    form: "binding",
-    where: "the binding",
+    form,
+    where,
     trustedLocalUsers,
     uncontained,
     tenantKey,

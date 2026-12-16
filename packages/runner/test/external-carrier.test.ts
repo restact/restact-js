@@ -29,6 +29,7 @@ type Mod = {
   UPGRADE_URL: string;
   BOUND_MS: number;
   bindingUpgrade(b: unknown): unknown;
+  urlUpgrade(url: string, fetchFn: unknown): unknown;
   upgrade(
     open: unknown,
     o: { deadlineAt: number; signal?: AbortSignal; clock: Clock },
@@ -329,4 +330,31 @@ test("X2b.13 a 101 whose headers cannot be read fails closed and closes the sock
       name,
     );
   }
+});
+
+test("X3d.03 urlUpgrade calls the fetch once with the fixed path and X2b.01's init; a 302 is a failed status", async () => {
+  const m = await load();
+  assert.equal(typeof m.urlUpgrade, "function", "urlUpgrade must be exported from carrier.ts");
+  const clock = new FakeClock();
+  const ok = fakeBinding(() => upgraded(new FakeSocket()));
+  await m.upgrade(m.urlUpgrade("http://127.0.0.1:8787/", ok.fetch), {
+    deadlineAt: clock.now() + 60_000,
+    clock,
+  });
+  assert.equal(ok.calls.length, 1, "the intercepted fetch must have fired exactly once");
+  const { url, init } = first(ok);
+  assert.equal(url, "http://127.0.0.1:8787/restact-executor");
+  assert.deepEqual(Object.keys(init).sort(), ["headers", "redirect", "signal"]);
+  assert.deepEqual(init.headers, { Upgrade: "websocket" });
+  assert.equal(init.redirect, "manual");
+  assert.ok(init.signal instanceof AbortSignal);
+
+  const redirect = fakeBinding(() => statusOnly(302));
+  const r = await m.upgrade(m.urlUpgrade("http://127.0.0.1:8787/", redirect.fetch), {
+    deadlineAt: clock.now() + 60_000,
+    clock,
+  });
+  assert.deepEqual([r.k, (r as { why?: string }).why], ["failed", "status"]);
+  assert.equal((r as { status?: number }).status, 302);
+  assert.equal(redirect.calls.length, 1, "a redirect must not be followed");
 });

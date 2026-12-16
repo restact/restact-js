@@ -265,7 +265,7 @@ test("a guest stack overflow while the host runs a callback is memory-limit, not
     assert.ok(calls > 10, "the verb must recurse through the callback");
     assert.deepEqual(e, {
       code: "memory-limit",
-      message: "call stack exhausted",
+      message: "script stack limit exceeded",
       minted: true,
     });
   }

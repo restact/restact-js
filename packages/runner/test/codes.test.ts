@@ -9,10 +9,11 @@
 // is never taken for the host. A verb hand-tags with the runner's wire tag (TAG in the helpers).
 // Not covered here: `trap` (no verb can cause a non-overflow trap on this runner build),
 // internal (unreachable through invoke), invalid-verb-response (http.test.ts), and cpu-budget
-// (deadline.test.ts, the opt-in slow test). Heap exhaustion is `script-error` until restactd#1239 is re-pinned.
+// (deadline.test.ts, the opt-in slow test).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
+import { makePool } from "./pool-helpers.ts";
 
 const D = 30_000;
 const run = async (
@@ -144,4 +145,36 @@ for (const [name, body, code] of [
     assert.equal(e.minted, code === "memory-limit");
     assert.equal(text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
   });
+}
+
+// A refused allocation and a stack overflow are uncatchable in the guest (restactd#1812): the call ends memory-limit
+// whatever the script's try/catch does, and the host answers the next call. On both drivers.
+const guarded = [
+  ["a heap bomb", "var k = []; for (;;) k.push(new Uint8Array(1 << 20));", /heap limit/],
+  ["runaway recursion", "function f(n){return f(n+1)+1} return String(f(0));", /stack limit/],
+] as const;
+for (const [driver, make] of [
+  ["in process", makeRunner],
+  ["pool", makePool],
+] as const) {
+  for (const [name, body, message] of guarded) {
+    test(`${driver}: ${name} inside try/catch is memory-limit the guest cannot catch`, async () => {
+      const r = await make();
+      try {
+        const e = fail(
+          await r.invoke(verb(`try { ${body} } catch (e) { return 'caught' }`), bytes(""), {
+            deadlineMs: D,
+          }),
+        );
+        assert.equal(e.code, "memory-limit");
+        assert.match(e.message, message);
+        assert.equal(
+          text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))),
+          "up",
+        );
+      } finally {
+        await r.close();
+      }
+    });
+  }
 }

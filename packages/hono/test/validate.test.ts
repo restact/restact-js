@@ -11,19 +11,9 @@ import { anchored, BASE, listen, problemCode } from "./harness.ts";
 
 const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
 type Closable = { close(): Promise<void> };
-// What each driver answers for a source nested past its parser stack: the in-process host's own guard reports the
-// memory-limit, while the pool worker's runner reports its stack overflow as a syntax error with its own text.
 const drivers = [
-  {
-    name: "createRunner",
-    make: () => makeRunner({}) as Promise<unknown> as Promise<Closable>,
-    deep: /^the runtime ran out of memory parsing the source$/,
-  },
-  {
-    name: "createPool",
-    make: () => makePool({}) as Promise<unknown> as Promise<Closable>,
-    deep: /^Error: Maximum call stack size exceeded\s*$/,
-  },
+  { name: "createRunner", make: () => makeRunner({}) as Promise<unknown> as Promise<Closable> },
+  { name: "createPool", make: () => makePool({}) as Promise<unknown> as Promise<Closable> },
 ] as const;
 
 for (const d of drivers) {
@@ -80,13 +70,16 @@ for (const d of drivers) {
       assert.equal((await fetch(`${srv.origin}${BASE}/v1/a:bad/meta`)).status, 404);
     });
 
-    it("a source the parser cannot hold in memory is 422 invalid-source and is not stored", async () => {
+    it("a source the parser cannot hold in memory is 422 invalid-source with a fixed detail", async () => {
       // Far deeper than any driver's parser stack (about 3100 levels in a pool worker), under the 256 KiB cap.
       const res = await post("a:deep", `export default ${"[".repeat(200_000)}`);
       const body = await res.text();
       assert.equal(res.status, 422, body);
       assert.equal(problemCode(body), "invalid-source");
-      assert.match((JSON.parse(body) as { detail: string }).detail, d.deep);
+      assert.equal(
+        (JSON.parse(body) as { detail: string }).detail,
+        "the runtime ran out of memory parsing the source",
+      );
       assert.equal((await fetch(`${srv.origin}${BASE}/v1/a:deep/meta`)).status, 404);
     });
 

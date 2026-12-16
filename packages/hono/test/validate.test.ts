@@ -71,7 +71,7 @@ for (const d of drivers) {
     });
 
     it("a source the parser cannot hold in memory is 422 invalid-source with a fixed detail", async () => {
-      // Far deeper than any driver's parser stack (about 3100 levels in a pool worker), under the 256 KiB cap.
+      // Far deeper than any driver's parser stack (about 2500 levels in a pool worker), under the 256 KiB cap.
       const res = await post("a:deep", `export default ${"[".repeat(200_000)}`);
       const body = await res.text();
       assert.equal(res.status, 422, body);

@@ -1,7 +1,7 @@
 // Long native builtins are stopped in process by the runner's interrupt (restactd ADR-0182: the builtins poll it), by the
 // tick cap (maxTicks) and by the deadline, which the runner's clock read turns into a trap. The list below is what
 // restactd's examples/js-runner/quickjs/POLL-INVENTORY.md calls polled. The one that is not tick-bounded is kept as
-// its own case; ADR 0003 (Limits) records what was observed. Measured on Node 22.23.4, nightly-20261123.
+// its own case; ADR 0003 (Limits) records what was observed. Measured on Node 22.23.4, nightly-20261215.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ const source = () => {
   const gen = ensureGen();
   return { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) };
 };
-const LOW = 2000; // ticks; 0.2 to 2.8 s for every case below on the reference box
+const LOW = 2000; // ticks; 0.8 to 4.7 s for every case below on the reference box, nightly-20261215
 
 const ARR = "var a = []; for (var i = 0; i < 100000; i++) a.push((i * 7919) % 100003);";
 const OBJ = "var o = []; for (var i = 0; i < 50000; i++) o.push({ k: i, s: 'abc' + i });";

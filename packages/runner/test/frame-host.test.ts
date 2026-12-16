@@ -185,6 +185,45 @@ test("X2a.04 a js validate frame succeeds with no value", async () => {
   });
 });
 
+// The front maps the runner's parser stack overflow on a validate frame to memory-limit, as the in-process driver does.
+const STACK = "Error: Maximum call stack size exceeded";
+const syntaxClaim = (message: string) => ({
+  ok: false,
+  error: { code: "syntax-error", message, minted: false },
+});
+
+test("a js validate frame's stack-overflow syntax-error becomes minted memory-limit", async () => {
+  const { host } = mk({ validate: true });
+  assert.deepEqual(await host.deriveDone(syntaxClaim(`${STACK}\n`)), {
+    ok: false,
+    error: { code: "memory-limit", message: "script stack limit exceeded", minted: true },
+  });
+});
+
+test("the same claim on a run frame stays syntax-error", async () => {
+  const { host } = mk();
+  const r: any = await host.deriveDone(syntaxClaim(`${STACK}\n`));
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, "syntax-error");
+  assert.equal(r.error.message, `${STACK}\n`);
+});
+
+test("a validate syntax-error that only quotes the overflow text stays syntax-error", async () => {
+  const { host } = mk({ validate: true });
+  const message = `Error: could not load module '${STACK}'`;
+  const r: any = await host.deriveDone(syntaxClaim(message));
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, "syntax-error");
+  assert.equal(r.error.message, message);
+});
+
+test("a non-js frame's stack-overflow syntax-error is not rewritten", async () => {
+  const { host } = mk({ kind: "wr", expect: "bytes", validate: true } as Partial<FrameHostOptions>);
+  const r: any = await host.deriveDone(syntaxClaim(STACK));
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, "syntax-error");
+});
+
 test("X2a.05 served, ran and pending follow the frame's own events", async () => {
   let release!: () => void;
   const gate = new Promise<unknown>((r) => {

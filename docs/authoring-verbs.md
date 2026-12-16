@@ -97,40 +97,51 @@ function invoke(input) {
 }
 ```
 
-An `async` entry point answers `{}`, and work after its first `await` is dropped:
+An entry point may be `async`, or return a promise. The runner runs queued promise jobs inside the call, under the same
+tick cap and deadline, and answers the resolved value:
 
 ```js
 async function invoke(input) {
   obj.set("seen", "before");
   await Promise.resolve();
-  obj.set("seen", "after"); // dropped
+  obj.set("seen", "after");
   return { ok: true };
 }
 ```
 
-The caller gets `200` with the body `{}`. The write before the `await` lands; the one after it
-doesn’t. The runner never runs promise jobs, so it reads whatever the function returned, and
-that is the promise object. Every `.then` and `queueMicrotask` callback is dropped the same way,
-along with its writes and `log` calls, and the call still answers `200`. A throw inside an async
-entry point, or a returned rejected promise, also answers `200` with `{}`. An async `handle` on an
-`http=true` verb answers `200` with an empty body; its status, headers and body are not applied.
+The caller gets `200` with `{"ok":true}`, and both writes land with the call. Code after an `await`, `.then`
+callbacks and `queueMicrotask` callbacks all run, and so do their writes and `log` calls. An async `handle` on an
+`http=true` verb applies its status, headers and body like a synchronous one. Work queued at the top level of the script
+runs before the entry point is called.
 
-Write `invoke` and `handle` as ordinary synchronous functions, and don’t use `async`, `await`,
-`.then` or `queueMicrotask` for work that has to happen. Store anything you need on the next
-call in object properties. See [#677](https://github.com/restact/restact-js/issues/677).
+The sandbox has no timers and no `fetch`, so nothing asynchronous arrives from outside the call. `await` only orders
+work within it.
+
+A promise that fails fails the call, as a throw does (see [Errors](#errors)):
+
+- An async entry point that throws, or one that returns a rejected promise, fails the call as the same throw would:
+  the rejection maps by the [Errors](#errors) table. An `Error` carrying `conflict` answers `409`, one carrying
+  `not-found` answers `404`, one carrying a code only the server may raise answers `422` `invalid-input`, and an
+  ordinary `Error` answers `422` `script-error` with the message.
+- A rejection nobody handles fails the call even when `invoke` returns a value. A rejection handled before the queue
+  empties does not.
+- An entry promise that never settles answers `422` `script-error` with "the entry point returned a promise that never
+  settled".
+- After a synchronous throw no queued job runs.
+- A rejection leaves the object unchanged, writes made before an `await` included.
+- A loop after an `await`, such as `await null; for (;;) {}`, ends `504` `timeout` like any loop.
 
 ## What a return value becomes
 
-| `invoke` returns                | The response body                                                                                                 |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `undefined` or `null`           | empty                                                                                                             |
-| a string                        | its UTF-8 bytes                                                                                                   |
-| a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                      |
-| anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives `{}` |
+| `invoke` returns                | The response body                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `undefined` or `null`           | empty                                                                                                                           |
+| a string                        | its UTF-8 bytes                                                                                                                 |
+| a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                                    |
+| anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives its resolved value |
 
 The response type is the verb's `produces` type, or `application/octet-stream` when it declared none. Returning
-an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from a
-synchronous entry point (see [Errors](#errors)).
+an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from the entry point or return a rejected promise (see [Errors](#errors)).
 
 ## Globals
 
@@ -309,14 +320,14 @@ without the verb itself needing to call a model.
 
 The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides standard
 JavaScript built-ins, `atob`, `btoa`, `performance`, `queueMicrotask` and the globals above.
-A `queueMicrotask` callback never runs (see [The entry point](#the-entry-point)).
+A `queueMicrotask` callback runs inside the call (see [The entry point](#the-entry-point)).
 There’s no module loader, so `import`, `export` and `require` won’t work. The sandbox has
 no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or `crypto`.
 Avoid naming a top-level variable after a host global you need to use.
 
 ## Errors
 
-An uncaught exception in a synchronous entry point fails the call. What the caller sees depends on what was thrown.
+An uncaught exception in an entry point fails the call, and so does a rejected promise it returns. What the caller sees depends on what was thrown.
 
 | Thrown                                                                             | Answer                                                     |
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -325,6 +336,11 @@ An uncaught exception in a synchronous entry point fails the call. What the call
 | An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`        | That code, with `403`, `404`, `409` or `422`               |
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
+
+A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
+follows the table above, so an ordinary `Error` is `422` `script-error` with the message in `detail` and a host code keeps
+its status. An entry promise that never settles is `422` `script-error` with
+"the entry point returned a promise that never settled".
 
 The message of a thrown error reaches the caller in `detail`, QuickJS source location included. Keep secrets out of
 error messages.
@@ -403,18 +419,19 @@ See [Runs as owner](../packages/core/README.md#runs-as-owner) for restrictions a
 
 ## Limits
 
-| Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                 |
-| ----------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Wall clock  | 2 s                        | `wall_ms` at deploy, at most 30 s                                                                                                      | `504` `timeout`                               |
-| CPU         | 4,000,000 runner ticks     | `maxTicks` on the runner, lower only                                                                                                   | `429` `cpu-budget`, which `catch` cannot stop |
-| Heap        | 24 MiB                     | `mem_mb` at deploy, lower only, down to 1 MiB on a runner with a heap cap (the Node pool has one; elsewhere a value below 24 is `501`) | `507` `memory-limit`                          |
-| Input       | 12 MiB                     |                                                                                                                                        | `413` `payload-too-large`                     |
-| Source      | 256 KiB                    |                                                                                                                                        | `413` at deploy                               |
-| One object  | 1 MiB                      | `maxObjectBytes`                                                                                                                       | `413` `object-too-large`                      |
-| Composition | 8 deep, 16 calls per frame |                                                                                                                                        | `508` `composition-cycle`                     |
+| Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                   |
+| ----------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Wall clock  | 2 s                        | `wall_ms` at deploy, at most 30 s                                                                                                      | `504` `timeout`                                 |
+| CPU         | 4,000,000 runner ticks     | `maxTicks` on the runner, lower only                                                                                                   | `429` `cpu-budget`, which `catch` cannot stop   |
+| Heap        | 24 MiB                     | `mem_mb` at deploy, lower only, down to 1 MiB on a runner with a heap cap (the Node pool has one; elsewhere a value below 24 is `501`) | `507` `memory-limit`, which `catch` cannot stop |
+| Input       | 12 MiB                     |                                                                                                                                        | `413` `payload-too-large`                       |
+| Source      | 256 KiB                    |                                                                                                                                        | `413` at deploy                                 |
+| One object  | 1 MiB                      | `maxObjectBytes`                                                                                                                       | `413` `object-too-large`                        |
+| Composition | 8 deep, 16 calls per frame |                                                                                                                                        | `508` `composition-cycle`                       |
 
 A call also ends when its request runs out of time (45 s by default, `requestTimeoutMs`). A stack overflow ends
-the call with `memory-limit` too. The runner README lists built-ins that can run past their tick charge.
+the call with `507` `memory-limit` too, and `catch` cannot stop it either: the handler never runs.
+The runner README lists built-ins that can run past their tick charge.
 
 ## Differences from restactd
 
@@ -429,9 +446,5 @@ When moving a script between hosts, check what each host makes available.
   parameter is `400`. See [Running as its owner](#running-as-its-owner).
 - **Optional parts.** Composition needs the pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
-- **Promise jobs.** restactd runs queued promise jobs inside the call and answers an async entry
-  point’s resolved value ([restactd#2136](https://github.com/restact/restactd/pull/2136)). The runner restact-js
-  pins does not (see [The entry point](#the-entry-point) and
-  [#677](https://github.com/restact/restact-js/issues/677)).
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its
   [configuration](https://github.com/restact/restactd/blob/main/docs/configuration.md) lists them.

@@ -86,7 +86,7 @@ Expected reds:
 
 - The checks that upload a wasm fixture themselves, until #27.
 - `CORE/LIM-01`, which wants `507` while the JavaScript runner reports heap exhaustion as `script-error`
-  (restactd#1239). The runner pin of nightly-20261123 (#17) answers `memory-limit`, and it passes.
+  (restactd#1239). The runner pin (nightly-20261215, ADR 0002) answers `memory-limit`, and it passes.
 - `CORE/LIM-04`, which wants `408` for a verb's timeout, and `OPT/COMP-04`, which wants `429` or `408`, while
   the draft (§limits) and restact-js answer `504`, until restactd#1149 is in the pinned release.
 
@@ -596,4 +596,4 @@ on Node only and that Deno, Bun and workerd are not under the run; that holds no
 - The `conformance` job in `ci.yml` sets up Deno 2.9.7 and Bun 1.4.4 and runs both after the Node passes, 8 minutes
   each; the job timeout goes from 15 to 30 minutes. Measured on a development machine: core 12 passed and 1 skipped, HTTP
   verbs 1, accessors 1, each as the Node pass has it. The hosted runner's timings are not measured yet.
-- No cell has a Deno or Bun exemption. Bun's known failure in the pool smoke (#80) is not in these cells.
+- No cell has a Deno or Bun exemption. Bun answers a guest stack overflow `memory-limit` like every other engine (#80, closed by the 2026-12-16 re-pin), so the pool smoke has no exemption either.

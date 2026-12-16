@@ -9,9 +9,14 @@ type V = {
   validate(s: string): Promise<import("./contract.ts").Outcome<void>>;
   close(): Promise<void>;
 };
-const drivers: { name: string; make: () => Promise<V> }[] = [
-  { name: "in process", make: () => makeRunner() as unknown as Promise<V> },
-  { name: "pool", make: () => makePool() },
+// Each driver names its own overflow: the host's stack trips first in process, the runner's limit on the pool.
+const drivers: { name: string; make: () => Promise<V>; message: string }[] = [
+  {
+    name: "in process",
+    make: () => makeRunner() as unknown as Promise<V>,
+    message: "call stack exhausted",
+  },
+  { name: "pool", make: () => makePool(), message: "script stack limit exceeded" },
 ];
 const nested = (n: number) => `export default ${"[".repeat(n)}`;
 const closed = (n: number) => `export default ${"[".repeat(n)}${"]".repeat(n)}`;
@@ -28,6 +33,7 @@ for (const d of drivers) {
       it(`${n} unclosed levels answer memory-limit, minted`, async () => {
         const e = fail(await v.validate(nested(n)));
         assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
+        assert.equal(e.message, d.message);
       });
     }
 

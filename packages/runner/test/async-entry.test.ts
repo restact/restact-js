@@ -5,7 +5,7 @@ import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
 // The runner runs promise jobs inside the call: an async entry point answers its resolved value, a rejection fails
-// the call as script-error, and continuations (after an await, .then, queueMicrotask) run before the answer is read.
+// the call as a throw does (a plain Error is script-error), and continuations (after an await, .then, queueMicrotask) run before the answer is read.
 const D = 30_000;
 type Call = (
   src: string,
@@ -216,7 +216,7 @@ for (const d of drivers) {
 }
 
 // Promise jobs are bounded like any other code: the deadline ends a spinning or endlessly re-queued job as timeout,
-// and a small tick cap ends it as cpu-budget (a chain of jobs spends about 2.7 ms per tick, so 2000 ticks would outlast a 2 s deadline). After each, the same runner serves a normal call.
+// and a small tick cap ends it as cpu-budget. The tick-capped cases run under the long deadline D so the cap never races the clock. After each, the same runner serves a normal call.
 const SPIN = "for (;;) {}";
 const jobs = [
   [
@@ -259,7 +259,7 @@ for (const [name, make] of makers) {
         await serves(plain);
       });
       it(`${what} ends cpu-budget under a small tick cap`, async () => {
-        const e = fail(await go(capped, src, 2000));
+        const e = fail(await go(capped, src, D));
         assert.deepEqual([e.code, e.minted], ["cpu-budget", true], e.message);
         await serves(capped);
       });

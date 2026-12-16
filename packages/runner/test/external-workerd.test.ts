@@ -84,6 +84,15 @@ export default {
         return Response.json(refusal(err));
       }
     }
+    if (path === "/url") {
+      // The URL form: the driver reads globalThis.fetch at construction, so this call is the one that must reach the Node server.
+      try {
+        const d = await ext.createExternalDriver({ url: e.EXECUTOR_URL, trustedLocalUsers: true, tenantKey: KEY });
+        return Response.json({ ok: true, containment: d.containment });
+      } catch (err) {
+        return Response.json(refusal(err));
+      }
+    }
     if (path === "/handler") {
       const res = await handler.fetch(req, e, ctx);
       const body = await res.text();
@@ -150,6 +159,8 @@ type Rig = {
   executor: string;
   extraFiles?: string[];
   timeoutMs?: number;
+  // The URL form's target: a text binding EXECUTOR_URL, and an outbound service that may reach loopback.
+  url?: string;
 };
 
 // Starts workerd with the front and the executor service, runs the paths in order, and returns each JSON answer.
@@ -196,8 +207,13 @@ async function runFront(
       return true;
     },
     {
-      bindings: '(name = "EXECUTOR", service = "restact-executor")',
-      services: rig.executor,
+      bindings:
+        '(name = "EXECUTOR", service = "restact-executor")' +
+        (rig.url ? `, (name = "EXECUTOR_URL", text = "${rig.url}")` : ""),
+      services: rig.url
+        ? `${rig.executor}, (name = "local", network = (allow = ["public", "private", "local"]))`
+        : rig.executor,
+      globalOutbound: rig.url ? "local" : undefined,
       files: ["scripted-main.js", ...(rig.extraFiles ?? [])],
       timeoutMs: rig.timeoutMs ?? 60_000,
     },
@@ -414,4 +430,45 @@ test("X3c.11bL a first request dropped at 200 ms leaves a second one at 300 ms a
     `the second request did not wait for the shared construction: ${tookMs} ms`,
   );
   assert.ok(tookMs < 5_000, `the second request settled in ${tookMs} ms`);
+});
+
+test("X3d.04L the URL form reaches a Node server that answers 302, and a redirect is refused, never followed", {
+  skip: SKIP,
+  timeout: 90_000,
+}, async (t) => {
+  needHandler();
+  const dir = socketDir(t);
+  const seen: { url?: string; upgrade?: string }[] = [];
+  const server: Server = createServer((req, res) => {
+    seen.push({ url: req.url, upgrade: req.headers.upgrade });
+    res.statusCode = 302;
+    res.setHeader("Location", "/elsewhere");
+    res.end();
+  });
+  t.after(
+    () =>
+      new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      }),
+  );
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address() as { port: number };
+  const got = await runFront(
+    t,
+    // The EXECUTOR binding stays declared (the front's other paths need it) but points at nothing; /url never uses it.
+    { executor: external(join(dir, "unused.sock")), url: `http://127.0.0.1:${port}` },
+    ["/url"],
+  );
+  const r = got["/url"] as Reply;
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(r.code, "external-upgrade");
+  assert.equal(r.values?.status, 302);
+  // The intercept fired and the redirect was not followed: exactly one request, to the fixed path.
+  assert.equal(seen.length, 1, JSON.stringify(seen));
+  assert.equal(seen[0]?.url, "/restact-executor");
+  assert.equal(seen[0]?.upgrade?.toLowerCase(), "websocket");
 });

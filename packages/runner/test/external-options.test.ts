@@ -81,9 +81,9 @@ const rows: [string, unknown, string][] = [
   ["binding with a non-function fetch", { binding: { fetch: 1 }, tenantKey: KEY }, BINDING_SHAPE],
   ["binding null", { binding: null, tenantKey: KEY }, BINDING_SHAPE],
   [
-    "url alone",
+    "url without trustedLocalUsers",
     { url: "http://127.0.0.1:8787", tenantKey: KEY },
-    "url: the URL form is not available; use binding",
+    "url: needs trustedLocalUsers: true; the URL form is for development only",
   ],
   [
     "trustedLocalUsers not a boolean",
@@ -131,7 +131,62 @@ describe("X3a.11 each bad option is a TypeError with the exact text", () => {
   test("both binding and url name both problems", () => {
     const m = msgOf({ binding, url: "http://127.0.0.1:8787", tenantKey: KEY });
     assert.ok(m.startsWith(PREFIX + "binding: set exactly one of binding and url; "), m);
-    assert.ok(m.includes("url: the URL form is not available; use binding"), m);
+    assert.ok(
+      m.includes("url: needs trustedLocalUsers: true; the URL form is for development only"),
+      m,
+    );
+  });
+});
+
+const URL_SHAPE =
+  "url: must be http://127.0.0.1:<port> or http://[::1]:<port>, port 1 to 65535, with no path, query, fragment or user info";
+
+describe("X3d.01 a valid url with trustedLocalUsers: true", () => {
+  for (const url of [
+    "http://127.0.0.1:8787",
+    "http://127.0.0.1:8787/",
+    "http://[::1]:1",
+    "http://127.0.0.1:65535",
+  ]) {
+    test(url, () => {
+      const c = checkExternalOptions({ url, tenantKey: KEY, trustedLocalUsers: true });
+      assert.equal(c.form, "url");
+      assert.equal(c.where, "the URL " + url);
+      assert.equal(typeof c.open, "function");
+    });
+  }
+});
+
+describe("X3d.02 a bad url is the TypeError with the shape text", () => {
+  for (const url of [
+    "http://localhost:8787",
+    "http://10.0.0.1:8787",
+    "https://127.0.0.1:8787",
+    "http://127.0.0.1:8787/x",
+    "http://127.0.0.1:8787?a",
+    "http://127.0.0.1:8787#a",
+    "http://u@127.0.0.1:8787",
+    "http://127.0.0.1:0",
+    "http://127.0.0.1:65536",
+    "http://127.0.0.1:08787",
+    "http://127.0.0.1",
+  ]) {
+    test(url, () => {
+      assert.equal(
+        msgOf({ url, tenantKey: KEY, trustedLocalUsers: true }),
+        PREFIX + URL_SHAPE + ".",
+      );
+    });
+  }
+  test("a valid url without the statement is refused with the second text", () => {
+    assert.equal(
+      msgOf({ url: "http://127.0.0.1:8787", tenantKey: KEY }),
+      PREFIX + "url: needs trustedLocalUsers: true; the URL form is for development only.",
+    );
+    assert.equal(
+      msgOf({ url: "http://127.0.0.1:8787", tenantKey: KEY, trustedLocalUsers: false }),
+      PREFIX + "url: needs trustedLocalUsers: true; the URL form is for development only.",
+    );
   });
 });
 

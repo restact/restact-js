@@ -88,6 +88,7 @@ For each release, follow these steps.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
 4. Run `pnpm build`, `pnpm check:pack` and `pnpm smoke:pack`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them.
+5. Merge, then push the `vX.Y.Z` tag. [`.github/workflows/release.yml`](.github/workflows/release.yml) reruns the checks, refuses a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
 
 For the first release, remove `"private": true` from each published package and update
 the checkout and local tarball instructions in the READMEs and [mounting guide](docs/mounting.md).

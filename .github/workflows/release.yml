@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# One release at a time, and a started release is never cancelled halfway through the packages.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
+# cache a pull request could have written.
+cache-mode: none
+
+jobs:
+  # Runs every dependency and test script, so it holds no id-token: nothing here can mint an npm credential
+  # (ADR 0020: the smoke must not run in the job that publishes).
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # postgres:17 index
+        env:
+          POSTGRES_PASSWORD: restact
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RESTACT_PG_URL: postgres://postgres:restact@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      # Before any install: refuses a tag that does not name the shared version, a package still marked private
+      # (npm would skip it without failing), and a packages/ directory the publish order below does not list.
+      - name: Check the tag against the packages
+        run: |
+          node --input-type=module <<'JS'
+            import { readFileSync, readdirSync } from "node:fs";
+            const order = ["core", "runner", "hono", "express", "store-sql"];
+            const want = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const bad = [];
+            // npm refuses a prerelease version without --tag, and the publish below sets none.
+            if (want.includes("-")) bad.push(`the tag ${process.env.GITHUB_REF_NAME} is a prerelease; only X.Y.Z tags publish`);
+            const dirs = readdirSync("packages").sort();
+            if (dirs.join() !== [...order].sort().join())
+              bad.push(`packages/ holds ${dirs.join(", ")}, the publish order is ${order.join(", ")}`);
+            for (const d of dirs) {
+              const p = JSON.parse(readFileSync(`packages/${d}/package.json`, "utf8"));
+              if (p.version !== want) bad.push(`${p.name} is ${p.version}, the tag is ${want}`);
+              if (p.private) bad.push(`${p.name} is still private`);
+            }
+            if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
+          JS
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm check:pack
+      - run: pnpm smoke:pack
+        timeout-minutes: 5
+      # `pnpm pack` rewrites `workspace:` ranges into versions and `npm publish` does not, so pnpm packs and the
+      # publish job uploads these exact bytes with npm.
+      - name: Pack
+        run: |
+          set -euo pipefail
+          mkdir tarballs
+          for p in core runner hono express store-sql; do
+            (cd "packages/$p" && pnpm pack --pack-destination "$GITHUB_WORKSPACE/tarballs")
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarballs
+          path: tarballs
+          # Long enough for the environment's reviewer to approve the publish job.
+          retention-days: 7
+          if-no-files-found: error
+
+  # Runs no repository code and installs only npm, so the id-token reaches nothing but `npm publish`.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # The `npm` environment can require a reviewer before the job starts, and is the name the npm trusted-publisher
+    # entries of each package bind to.
+    environment: npm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # The OIDC token npm exchanges for a short-lived publish credential, and that provenance is signed with.
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4 # matches mise.toml
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later; the npm bundled with Node 22 is older. Dependabot does not
+      # bump this pin.
+      - run: npm install --global npm@11.21.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarballs
+          path: tarballs
+      # Dependency order: core first, so a failure partway leaves no published package whose dependency is missing.
+      # A rerun skips a version only when the registry holds these exact bytes (our own earlier upload); a version
+      # published any other way fails loudly instead of passing without provenance.
+      - name: Publish
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          order="core runner hono express store-sql"
+          [ "$(find tarballs -type f -printf '%f\n' | sort | tr '\n' ' ')" = "$(for p in $order; do echo "restact-$p-$v.tgz"; done | sort | tr '\n' ' ')" ] \
+            || { echo "tarballs do not match the publish order" >&2; find tarballs >&2; exit 1; }
+          for p in $order; do
+            f="tarballs/restact-$p-$v.tgz"
+            have=$(npm view "@restact/$p@$v" dist.integrity 2>/dev/null) || have=
+            want="sha512-$(openssl dgst -sha512 -binary "$f" | base64 -w0)"
+            if [ -n "$have" ]; then
+              [ "$have" = "$want" ] && { echo "@restact/$p@$v is already published with these bytes, skipping"; continue; }
+              echo "@restact/$p@$v is on the registry with different bytes" >&2
+              exit 1
+            fi
+            npm publish "$f" --provenance --access public
+          done

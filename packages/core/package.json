@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "description": "The REST:ACT core profile as a function from a Fetch Request to a Response.",
   "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

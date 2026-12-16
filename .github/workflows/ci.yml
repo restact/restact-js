@@ -172,6 +172,9 @@ jobs:
       # The packed packages, installed in fresh Hono and Express projects, must serve a verb over HTTP.
       - run: pnpm smoke:pack
         timeout-minutes: 5
+      # A host that bundles its server code must keep the runner external, and must be told so when it does not.
+      - run: pnpm smoke:bundle
+        timeout-minutes: 5
       # Coverage on this one run only; it is a script because NODE_OPTIONS cannot carry the flag.
       # The startup proof's live tests grow memory in canaries; CI runs them (ADR 0024 section 6).
       - run: pnpm test:coverage

@@ -3,9 +3,10 @@
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
 import { REPLY, STOP } from "./flag.ts";
+import { codeExt, here } from "./located.ts";
 
-const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
-const workerUrl = new URL(`./worker${ext}`, import.meta.url);
+// Resolved at start, not at load: a bundled host must reach createPool's named refusal, not fail on import.
+const workerUrl = () => new URL(`./worker${codeExt()}`, here());
 
 // Internal test seams, owned by the pool (see __crashFirstWorker, __lateNotify, __extraReply there).
 export type ThreadSeams = { crashNext: boolean; lateNext: boolean; extraNext: boolean };
@@ -24,7 +25,7 @@ export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
       const seams = cfg.seams;
       let w: Worker;
       try {
-        w = new Worker(workerUrl, {
+        w = new Worker(workerUrl(), {
           workerData: {
             modules: cfg.modules(),
             memoryCeiling: cfg.memoryCeiling,

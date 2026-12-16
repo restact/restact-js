@@ -159,6 +159,14 @@ describe("X3d.01 a valid url with trustedLocalUsers: true", () => {
 
 describe("X3d.02 a bad url is the TypeError with the shape text", () => {
   for (const url of [
+    // Host rules: an anchored, literal match, never a parse or a prefix.
+    "http://evil.example/?http://127.0.0.1:8787",
+    "http://127a0b0c1:8787",
+    "http://[::ffff:a00:1]:8787",
+    "http://127.0.0.2:8787",
+    // A non-string is never coerced into a valid one.
+    new URL("http://127.0.0.1:8787"),
+    new String("http://127.0.0.1:8787"),
     "http://localhost:8787",
     "http://10.0.0.1:8787",
     "https://127.0.0.1:8787",
@@ -171,12 +179,15 @@ describe("X3d.02 a bad url is the TypeError with the shape text", () => {
     "http://127.0.0.1:08787",
     "http://127.0.0.1",
   ]) {
-    test(url, () => {
-      assert.equal(
-        msgOf({ url, tenantKey: KEY, trustedLocalUsers: true }),
-        PREFIX + URL_SHAPE + ".",
-      );
-    });
+    test(
+      typeof url === "string" ? url : Object.prototype.toString.call(url) + " " + String(url),
+      () => {
+        assert.equal(
+          msgOf({ url, tenantKey: KEY, trustedLocalUsers: true }),
+          PREFIX + URL_SHAPE + ".",
+        );
+      },
+    );
   }
   test("a valid url without the statement is refused with the second text", () => {
     assert.equal(
@@ -187,6 +198,36 @@ describe("X3d.02 a bad url is the TypeError with the shape text", () => {
       msgOf({ url: "http://127.0.0.1:8787", tenantKey: KEY, trustedLocalUsers: false }),
       PREFIX + "url: needs trustedLocalUsers: true; the URL form is for development only.",
     );
+  });
+});
+
+describe("X3d.05 globalThis.fetch is read at construction", () => {
+  test("replacing it afterwards does not change what open calls", async () => {
+    const real = globalThis.fetch;
+    const seen: string[] = [];
+    try {
+      globalThis.fetch = ((u: string) => (
+        seen.push("first:" + u), Promise.reject(new Error("x"))
+      )) as never;
+      const c = checkExternalOptions({
+        url: "http://127.0.0.1:8787",
+        tenantKey: KEY,
+        trustedLocalUsers: true,
+      });
+      globalThis.fetch = ((u: string) => (
+        seen.push("second:" + u), Promise.reject(new Error("x"))
+      )) as never;
+      await Promise.resolve(
+        c.open({
+          headers: { Upgrade: "websocket" },
+          redirect: "manual",
+          signal: new AbortController().signal,
+        }),
+      ).catch(() => {});
+    } finally {
+      globalThis.fetch = real;
+    }
+    assert.deepEqual(seen, ["first:http://127.0.0.1:8787/restact-executor"]);
   });
 });
 

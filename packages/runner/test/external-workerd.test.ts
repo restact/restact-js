@@ -211,7 +211,7 @@ async function runFront(
         '(name = "EXECUTOR", service = "restact-executor")' +
         (rig.url ? `, (name = "EXECUTOR_URL", text = "${rig.url}")` : ""),
       services: rig.url
-        ? `${rig.executor}, (name = "local", network = (allow = ["public", "private", "local"]))`
+        ? `${rig.executor}, (name = "local", network = (allow = ["local"]))`
         : rig.executor,
       globalOutbound: rig.url ? "local" : undefined,
       files: ["scripted-main.js", ...(rig.extraFiles ?? [])],

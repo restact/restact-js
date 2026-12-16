@@ -114,3 +114,60 @@ describe("X4a1.10 loadWs", () => {
     assert.equal(r.version, "8.24.0");
   });
 });
+
+// The version is read where ws/package.json resolves and the import comes from where ws resolves; a nearer entry that
+// has no package.json must not let a farther, allowed ws vouch for it.
+const tree = (t: { after: (f: () => void) => void }, files: Record<string, string>): URL => {
+  const root = mkdtempSync(join(tmpdir(), "restact-ws-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(join(root, rel, ".."), { recursive: true });
+    writeFileSync(join(root, rel), body);
+  }
+  return pathToFileURL(join(root, "a", "b", "x.js"));
+};
+const COUNT = "globalThis.__restactWsImports = (globalThis.__restactWsImports ?? 0) + 1;\n";
+const FAR = {
+  "node_modules/ws/package.json": pkgOf("8.24.0"),
+  "node_modules/ws/index.js": "exports.WebSocketServer = class {};\n",
+};
+
+describe("X4a1.11 the checked package is the imported package", () => {
+  test("a nearer ws directory with no package.json is refused and not imported", async (t) => {
+    const before = imports();
+    const r = await loadWs(tree(t, { ...FAR, "a/node_modules/ws/index.js": COUNT }));
+    assert.ok(!r.ok, JSON.stringify(r));
+    assert.equal(r.refusal.code, "ws-version");
+    assert.equal(imports(), before);
+  });
+  test("a nearer node_modules/ws.js is refused and not imported", async (t) => {
+    const before = imports();
+    const r = await loadWs(tree(t, { ...FAR, "a/node_modules/ws.js": COUNT }));
+    assert.ok(!r.ok, JSON.stringify(r));
+    assert.equal(r.refusal.code, "ws-version");
+    assert.equal(imports(), before);
+  });
+});
+
+describe("X4a1.12 the module's shape", () => {
+  const near = (index: string) => ({
+    "a/node_modules/ws/package.json": pkgOf("8.24.0"),
+    "a/node_modules/ws/index.js": index,
+  });
+  test("a ws with no WebSocketServer is refused, not ok with undefined", async (t) => {
+    const r = await loadWs(tree(t, near("module.exports = {};\n")));
+    assert.ok(!r.ok, JSON.stringify(r));
+  });
+  test("a CommonJS module.exports = WebSocket with WebSocketServer as a property loads", async (t) => {
+    const r = await loadWs(
+      tree(
+        t,
+        near(
+          "function WebSocket() {}\nWebSocket.WebSocketServer = class WebSocketServer {};\nWebSocket.Server = WebSocket.WebSocketServer;\nmodule.exports = WebSocket;\n",
+        ),
+      ),
+    );
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(typeof r.ws.WebSocketServer, "function");
+  });
+});

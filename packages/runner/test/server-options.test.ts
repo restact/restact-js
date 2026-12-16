@@ -258,6 +258,13 @@ describe("X4a1.02 pool, maxConnections, maxBufferedBytes, onEvent", () => {
       "maxConnections: maxProcesses + maxQueue (4097) passes 4096",
     );
   });
+  test("R8: an explicit 4096 over a floor of 4097 gets the floor text, not 'at least'", () => {
+    expectErr(
+      { socketPath: SOCK, pool: { maxProcesses: 4_000, maxQueue: 97 }, maxConnections: 4_096 },
+      "RangeError",
+      "maxConnections: maxProcesses + maxQueue (4097) passes 4096",
+    );
+  });
   for (const v of [16_777_215, 2 ** 53]) {
     test("maxBufferedBytes " + String(v), () => {
       expectOpt({ socketPath: SOCK, maxBufferedBytes: v }, "RangeError", /maxBufferedBytes: /);

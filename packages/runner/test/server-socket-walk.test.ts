@@ -261,6 +261,21 @@ describe("X4a2.07 a walk that did not finish", () => {
     );
     assert.equal(MAX_LINKS, 40);
   });
+  test("a link cycle gathered then checked reports socket-ancestor alone, not socket-dir", async () => {
+    const tree: Record<string, string | undefined> = { "/p/one": "two", "/p/two": "one" };
+    const fs: WalkFs = {
+      async lstat(p) {
+        if (p === "/" || p === "/p") return d(p, ROOT, 0o755);
+        return tree[p] === undefined ? rec(p, "missing", 0, 0) : l(p, ROOT);
+      },
+      async readlink(p) {
+        return tree[p] as string;
+      },
+    };
+    const w = await gatherSocketWalk("/p/one/x.sock", fs);
+    assert.equal(w.tooManyLinks, true);
+    assert.deepEqual(codes(checkSocketWalk(w, ME).refusals), ["socket-ancestor"]);
+  });
   test("an unreadable component refuses and names its errno", () => {
     const p = [d("/", ROOT, 0o755), rec("/run", "error", 0, 0, "EACCES")];
     const v = checkSocketWalk(walk({ passed: p, dir: p[1] as LstatRecord, real: "/run" }), ME);

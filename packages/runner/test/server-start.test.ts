@@ -3,6 +3,7 @@
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   chownSync,
@@ -18,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
-import { connect, createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
 import type { ServerRefusal } from "../src/node/external/refusals.ts";
@@ -27,6 +28,7 @@ import {
   type ExecutorServer,
   type Listener,
   PROBE_MS,
+  probeWith,
   type ServerDeps,
   startServerWith,
 } from "../src/node/external/server.ts";
@@ -328,6 +330,51 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
       },
     );
   }
+
+  test("X4a2.12d close() rethrows the pool's close error after closing the listener", async (t) => {
+    const f = fixture(t);
+    const boom = new Error("the pool would not close");
+    const base = f.deps();
+    const s = await f.start(
+      { socketPath: join(f.base, "x.sock") },
+      {
+        startPool: async (o, i) => {
+          const p = await base.startPool(o, i);
+          return { ...p, close: async () => Promise.reject(boom) } as never;
+        },
+      },
+    );
+    await assert.rejects(s.close(), (e) => e === boom);
+    assert.deepEqual(f.events, ["listener"], "the listener closed though the pool failed");
+  });
+
+  test("X4a2.12e probeWith: no answer is a live server, and so is any error but refused or missing", async () => {
+    const fake = (act: (c: EventEmitter) => void) => {
+      let destroyed = 0;
+      const c = Object.assign(new EventEmitter(), {
+        destroy() {
+          destroyed++;
+        },
+      });
+      setImmediate(() => act(c));
+      return { sock: c as unknown as Socket, destroyed: () => destroyed };
+    };
+    const err = (code: string) => (c: EventEmitter) =>
+      c.emit("error", Object.assign(new Error(code), { code }));
+    const hang = fake(() => {});
+    const t0 = Date.now();
+    assert.equal(await probeWith(() => hang.sock, "/x", 50), "answers", "a timeout is not silence");
+    assert.ok(Date.now() - t0 >= 40, "it waited for the timeout");
+    assert.equal(hang.destroyed(), 1, "the connect is destroyed");
+    for (const code of ["EACCES", "EPERM", "ETIMEDOUT", "EAGAIN"]) {
+      const e = fake(err(code));
+      assert.equal(await probeWith(() => e.sock, "/x", 5_000), "answers", code);
+    }
+    for (const code of ["ECONNREFUSED", "ENOENT"]) {
+      const e = fake(err(code));
+      assert.equal(await probeWith(() => e.sock, "/x", 5_000), "silent", code);
+    }
+  });
 
   test("X4a2.13 a server that answers is never replaced", async (t) => {
     const f = fixture(t);

@@ -127,6 +127,8 @@ export type VOpts = {
   // The record's codeFullAuthority. Left out, a record with a codeBy carries true, as this core writes it for a
   // full-authority writer; pass undefined to store a record with codeBy and no mark.
   fullAuthority?: unknown;
+  // The record's callOwners: edge key to the owner the deploy found there. Typed unknown so a test stores a malformed one.
+  pins?: unknown;
 };
 const hasCodeBy = (o: VOpts, owner: string | null) =>
   o.codeBy === undefined ? o.runs === true && owner !== null : o.codeBy !== null;
@@ -146,6 +148,7 @@ export const verbAt = (r: FRig, route: string, steps: Step[], o: VOpts = {}) => 
       : hasCodeBy(o, owner)
         ? { codeFullAuthority: true }
         : {}),
+    ...("pins" in o ? { callOwners: o.pins } : {}),
     policy: { execute: o.execute ?? ["public"] },
     src: JSON.stringify(steps),
     // Descriptors are copied, not spread, so a getter a test planted in `decl` is not read here.

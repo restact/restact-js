@@ -32,6 +32,10 @@ until a queued child starts, the scheduler refuses one queued child `unavailable
 any refused composed call (section 5). A tree deeper than `maxWorkers` - 1 frames meets the same refusal. The pool's
 last free executor goes to a queued child of a tree that holds one before any root (ADR 0023 ruling 35).
 
+Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: section 4's
+compose import passes the owner the calling verb's record pinned for the admitting edge, and a child below a switch that
+belongs to neither the lender nor that owner is refused `unavailable` before it runs.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`

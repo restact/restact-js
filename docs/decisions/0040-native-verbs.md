@@ -20,6 +20,9 @@ Amended 2026-12-15, for [#614](https://github.com/restact/restact-js/issues/614)
 say the pool on Deno and Bun reports `composes: false`. It reports `composes: true`, the core advertises `composition`
 there, and section 7 applies there unchanged (ADR 0010, amendment of 2026-12-15). `composes: false` remains a host's own
 runner's report, and the stub driver that the tests name stands in for one.
+Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: a
+native verb is exempt from the lent-reach check too, and a native frame's records pin no owner, so a verb it composes
+below a switch reaches only the lender's own.
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),

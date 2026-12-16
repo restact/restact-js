@@ -85,6 +85,10 @@ export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   ...(over.code === undefined && cur.codeFullAuthority === true
     ? { codeFullAuthority: true as const }
     : {}),
+  // The pins belong to the code that declared the edges, as the mark does: only a code write re-records them.
+  ...(over.code === undefined && cur.callOwners !== undefined
+    ? { callOwners: cur.callOwners }
+    : {}),
   ...(cur.declBy === undefined ? {} : { declBy: cur.declBy }),
   lang: cur.lang,
   code: cur.code,

@@ -42,6 +42,9 @@ export const LENT_CHILD_NOT_OWNER =
   "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
 export const LENT_CHILD_DELEGATED =
   "a composed verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this";
+// ADR 0043: a lent frame reaches only an owner its lender is or the calling verb's owner chose. Fixed, naming no principal.
+export const LENT_REACH =
+  "a verb in this request would run with lent authority, but the verb it reaches belongs to another principal that neither lends this authority nor was chosen by the calling verb's owner";
 // ADR 0038 section 7: fixed, so a refusal says nothing about the owner or the write targets.
 export const OWNER_RUN_OUTSIDE_SCOPE =
   "this verb runs as another principal, outside the request's write scope";

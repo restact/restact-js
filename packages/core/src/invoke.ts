@@ -40,6 +40,7 @@ import {
   clientAnswer,
   LENT_CHILD_DELEGATED,
   LENT_CHILD_NOT_OWNER,
+  LENT_REACH,
   MAY_HAVE_WRITTEN,
   NATIVE_FULL,
   NOT_STARTED,
@@ -227,6 +228,16 @@ type Place = {
   // section 7). Absent on a host with no principal provider and on a root that cannot compose.
   tenant?: string;
 };
+// The owners a verb's record pinned for its exact edges, by edge key. A record that is not a plain object of strings, one
+// this core did not write, pins no one (ADR 0043).
+const NO_PINS: ReadonlyMap<string, string> = new Map();
+function pinsOf(raw: unknown): ReadonlyMap<string, string> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return NO_PINS;
+  const entries = Object.entries(raw);
+  return entries.every(([, v]) => typeof v === "string")
+    ? new Map(entries as [string, string][])
+    : NO_PINS;
+}
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
 const MAX_FANOUT = 16;
@@ -242,6 +253,7 @@ function composeImport(
   p: Principal,
   sink: VerbLog | undefined,
   stop: () => void,
+  pins: ReadonlyMap<string, string>,
 ) {
   const refuse = (
     status: number,
@@ -323,7 +335,9 @@ function composeImport(
         entry + (typeof left === "number" && Number.isFinite(left) ? left : 0),
         ctx.dl.at,
       );
+      const pinned = pins.get(key);
       const d = await runVerb(ctx, t, p, {
+        ...(pinned === undefined ? {} : { pinned }),
         check: (c) =>
           // Optional for the same reason as the route's check: it runs before authority.
           c.declarations?.kind !== "function" && (parentIsFn || kind !== "action")
@@ -535,6 +549,9 @@ type FrameOpts = {
   idem?: { held?: Held };
   // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
   hook?: Hook;
+  // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0043). No root
+  // entry sets it, so nothing a client sends can name one.
+  pinned?: string;
 };
 
 // The frame's admission slot is released on every way the frame ends (ADR 0036 R3), by the core's own lifecycle and
@@ -643,6 +660,7 @@ async function frameBody(
   let runsAsBy: unknown;
   let codeBy: unknown;
   let codeFullAuthority: unknown;
+  let pins = NO_PINS;
   // A composed child below a switch that does not switch itself runs with the owner's lent authority, so it must be
   // code that owner wrote with full authority (ADR 0038 section 6).
   const lentBelow = o.at?.lent === true;
@@ -657,6 +675,8 @@ async function frameBody(
     if (optedIn || lentBelow) {
       codeBy = rec.codeBy;
       codeFullAuthority = rec.codeFullAuthority;
+      // Only a frame whose children run on lent authority consults its pins.
+      pins = pinsOf(rec.callOwners);
     }
   } catch {
     return unavailable(ctx.dl);
@@ -696,6 +716,11 @@ async function frameBody(
   // section 3's rule above instead. A native verb is exempt because its registry is frozen at construction; the
   // registry decides this, never a stored field, so an upload shadowing a native verb is still checked.
   if (lentBelow && !optedIn && !nat) {
+    // Before the writer check, so a delegated write to a shadow answers the refusal only the calling verb's owner can end
+    // (ADR 0043). The lender's own verb, or the owner the calling verb's last save found at this edge, is the only reach.
+    if (typeof rec.owner !== "string" || (rec.owner !== caller.sub && rec.owner !== o.pinned)) {
+      return problem(503, "unavailable", {}, { detail: LENT_REACH });
+    }
     if (typeof rec.owner !== "string" || codeBy !== rec.owner) {
       return problem(503, "unavailable", {}, { detail: LENT_CHILD_NOT_OWNER });
     }
@@ -971,7 +996,7 @@ async function frameBody(
     input = null;
     const composer =
       eff.compose === "full"
-        ? composeImport(ctx, rec, eff, record, place, p, sink, objects.stop)
+        ? composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, NO_PINS)
         : undefined;
     const run = startNative({
       entry: nat,
@@ -1071,7 +1096,7 @@ async function frameBody(
       }
     : {};
   // Its tree is filled in once the frame's call id exists; the compose import reads it when a call is made.
-  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop);
+  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
     ...(eff.compose === "none" ? {} : { compose }),

@@ -1,9 +1,9 @@
 // The server's ws check (ADR 0042 section 10): ws is the operator's install beside @restact/runner, and it is imported
 // only after its package.json names a version that carries the GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234 fixes.
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ServerRefusal } from "./refusals.ts";
 
@@ -58,14 +58,28 @@ export async function loadWs(base: string | URL): Promise<WsLoad> {
   if (!wsVersionOk(version)) {
     return { ok: false, refusal: { code: "ws-version", values: { found: version } } };
   }
+  let entry: string;
   try {
     // Resolved only after the version passes: a refused package's entry is never touched.
-    const entry = req.resolve("ws");
-    const mod = (await import(pathToFileURL(entry).href)) as {
-      WebSocketServer?: unknown;
-      default?: { WebSocketServer?: unknown };
+    entry = realpathSync(req.resolve("ws"));
+    // The version was read from one package.json; the code imported must lie inside that same package, or a nearer
+    // ws directory or ws.js could ride on a farther, allowed install.
+    const dir = realpathSync(dirname(pkgPath)) + sep;
+    if (!entry.startsWith(dir)) {
+      return { ok: false, refusal: { code: "ws-version", values: { found: "unreadable" } } };
+    }
+  } catch (e) {
+    return missing(e instanceof Error ? e.message : undefined);
+  }
+  try {
+    const mod = (await import(pathToFileURL(entry).href)) as Record<string, unknown> & {
+      default?: Record<string, unknown>;
     };
-    const WebSocketServer = mod.WebSocketServer ?? mod.default?.WebSocketServer;
+    // Real ws is CommonJS: module.exports is the WebSocket class with WebSocketServer (and Server) as properties.
+    const WebSocketServer =
+      mod.WebSocketServer ?? mod.default?.WebSocketServer ?? mod.Server ?? mod.default?.Server;
+    // A ws that exports no server class cannot be used; it is reported as not importable.
+    if (typeof WebSocketServer !== "function") return missing("ws exports no WebSocketServer");
     return { ok: true, ws: { WebSocketServer }, version };
   } catch (e) {
     return missing(e instanceof Error ? e.message : undefined);

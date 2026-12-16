@@ -701,11 +701,15 @@ The browser row has no test.
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
 pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll the
 interrupt too (restactd ADR-0182), so a looped sort, `JSON.parse`, `JSON.stringify` of many short values, `repeat`,
-`replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll
-still runs past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, a 100,000-deep prototype
-chain overran a 300 ms deadline by 3.2 s on an Apple Silicon machine at `nightly-20261123` and by 12 to 13 s on the x86-64 machine at `nightly-20261215`, measured (restactd#1676), and a looped `TypedArray.prototype.sort` is not
-charged by the tick cap (restactd#1675), so only the deadline ends it. `JSON.stringify` of a long string is charged
-ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a `maxTicks` of 2000, measured at `nightly-20261215`). The pinned runner's poll inventory still lists 27 builtin families, `JSON.stringify` of a number or an object among them, that charge nothing per call; the worst gap between clock reads is 177.1M instructions (`func_ctor`). restactd#2046 is closed in favour of restactd#2134, and the "about 10 ms" figure for that gap was measured at `nightly-20261123`. On workerd `performance.now()` and `Date.now()` are frozen during
+`replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll still runs past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those,
+a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s on an Apple Silicon machine at `nightly-20261123` and
+by 12 to 13 s on the x86-64 machine at `nightly-20261215`, measured (restactd#1676), and a looped
+`TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the deadline ends it.
+`JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a
+`maxTicks` of 2000, measured at `nightly-20261215`). The pinned runner's poll inventory lists 27 builtin families,
+`JSON.stringify` of a number or an object among them, that charge nothing per call. The worst gap between clock reads is
+177.1M instructions (`func_ctor`), about 10 ms on Node, measured at `nightly-20261123`; restactd#2134 tracks one CPU
+meter for them. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request with
 no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
@@ -975,9 +979,10 @@ What refuses a wrong setup:
 - Source 256 KiB, input 12 MiB, both checked before framing.
 - The QuickJS heap is capped at 24 MiB, typed-array data included, and a call can lower it with `heapBytes`.
   A refused allocation ends the call as `memory-limit` ("script heap limit exceeded"), minted
-  ([restact/restactd#1239](https://github.com/restact/restactd/issues/1239)), and a stack overflow ends it as
-  `memory-limit` ("script stack limit exceeded" on the pool, restactd#1812; "call stack exhausted" in process, where the host's own stack trips first, `call.ts`). In both drivers `validate` of an over-nested source answers the same code. Neither is a catchable exception: a verb's
-  `try`/`catch` does not run. The
+  ([restact/restactd#1239](https://github.com/restact/restactd/issues/1239)), and a stack overflow ends it as `memory-limit` with one message on every driver, "script stack limit exceeded"
+  (restactd#1812). Only `validate` of an over-nested source differs: in process the host's own stack trips first and the
+  message is "call stack exhausted" (`call.ts`); on the pool it is "script stack limit exceeded". Neither is a catchable
+  exception: a verb's `try`/`catch` does not run. The
   runner's linear memory declares a 160 MiB maximum, 2560 pages
   ([#1238](https://github.com/restact/restactd/issues/1238)).
 - Queued promise jobs run inside the call, under the same tick cap and deadline: an async `invoke` or `handle` answers

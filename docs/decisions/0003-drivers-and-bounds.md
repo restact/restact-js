@@ -182,9 +182,11 @@ chunks fit up to 23 MiB (18.9 MiB of 1 KiB arrays fit). The heap guard test hold
 retainer `memory-limit`; a runner past 24 MiB is a stop reported to Chris, not a test to fix. A refused allocation ends
 the call as the runner's own `memory-limit` ("script heap limit exceeded"; §limits: `507`), minted (restactd#1239),
 and the verb cannot catch it: its `catch` does not run. A string that doubles until QuickJS's length limit is still an
-ordinary `script-error` RangeError. A guest stack overflow ends the call `memory-limit` in the same way, on every engine:
-the message is "script stack limit exceeded" on the pool (restactd#1812) and "call stack exhausted" in process, where the
-host's own stack trips first (`packages/runner/src/call.ts`). The core module declares a linear-memory maximum of 2560 pages (160 MiB; minimum 19
+ordinary `script-error` RangeError. A guest stack overflow during `invoke` ends the call `memory-limit` with one message on every driver: "script stack
+limit exceeded" (restactd#1812; `packages/runner/test/runner-guards.test.ts`). Only `validate` of an over-nested source
+differs: in process the host's own stack trips first and the message is "call stack exhausted"
+(`packages/runner/src/call.ts`); on the pool it is "script stack limit exceeded".
+The core module declares a linear-memory maximum of 2560 pages (160 MiB; minimum 19
 pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap has a ceiling beside the
 size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm memory. A call can lower
 its own heap with `heapBytes`: under a 4 MiB cap the 1 MiB-chunk script above stops after 3 MiB, and under 2 MiB an

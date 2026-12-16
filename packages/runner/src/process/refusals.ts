@@ -2,6 +2,7 @@
 // Host side only: the child never loads this module. A value or a raw line can come from a host file or a shell, so it
 // goes through escapeAndCut and can never add a line that reads like Fix:, Opt-out: or Docs:.
 import { escapeAndCut } from "../stubs.ts";
+import { COST_BASE } from "./cost.ts";
 import { MIB } from "./options.ts";
 
 export const DOCS_PAGE = "docs/process-executor.md";
@@ -18,9 +19,19 @@ const CODES = [
   "bwrap-absent",
   "bwrap-options",
   "bwrap-layout",
+  "uid-capabilities",
+  "setpriv-absent",
+  "setpriv-writable",
+  "setpriv-options",
+  "uid-range",
+  "uid-proc-hidden",
+  "uid-tmp-writable",
   "bwrap-userns",
   "bwrap-apparmor",
   "bwrap-setup",
+  "helper-start",
+  "uid-range-busy",
+  "uid-slot-ids",
   "reach-self-signal",
   "reach-self-environ",
   "reach-dev-null-write",
@@ -62,6 +73,7 @@ const CODES = [
   "proof-canary-lost",
   "proof-identity",
   "bwrap-init",
+  "uid-state",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
@@ -101,6 +113,8 @@ type ValuesByCode = {
     maxProcesses: Scalar;
     taskLimit: Scalar;
     needed: Scalar;
+    // "yes" under the uid preset, whose helper is one process beyond maxProcesses.
+    helper?: YesNo;
     fitMaxProcesses?: Scalar;
     fitTaskLimit?: Scalar;
   };
@@ -119,9 +133,19 @@ type ValuesByCode = {
   "bwrap-absent": { path: Scalar; found: Scalar };
   "bwrap-options": { status: Scalar; version: Scalar };
   "bwrap-layout": { path: Scalar; found: Scalar };
+  "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar; capAmb: Scalar };
+  "setpriv-absent": { path: Scalar; found: Scalar };
+  "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar };
+  "setpriv-options": { status: Scalar; version: Scalar };
+  "uid-range": { id: Scalar; place: Scalar };
+  "uid-proc-hidden": { option: Scalar };
+  "uid-tmp-writable": { kind: Scalar; path: Scalar; owner: Scalar; mode: Scalar };
   "bwrap-userns": { status: Scalar; maxUserNamespaces: Scalar };
   "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
   "bwrap-setup": { status: Scalar };
+  "helper-start": { status: Scalar; step: Scalar };
+  "uid-range-busy": { ids: Scalar; pids: Scalar };
+  "uid-slot-ids": { want: Scalar; uid: Scalar; gid: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
   "reach-dev-null-write": { control: Scalar; path: Scalar };
@@ -163,6 +187,7 @@ type ValuesByCode = {
   "proof-canary-lost": { canary: Scalar; status: Scalar };
   "proof-identity": { id: Scalar; matches: Scalar; nspid: Scalar };
   "bwrap-init": { childPid: Scalar; check: Scalar };
+  "uid-state": { process: Scalar; pid: Scalar; check: Scalar; want: Scalar; got: Scalar };
   "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
   "proof-reap": { pid: Scalar; waitMs: Scalar };
   "proof-descriptors": { descriptor: Scalar };
@@ -224,10 +249,8 @@ function fit<V extends object>(v: V, key: keyof V & string, what: string, asByte
   return " (" + what + " " + (asBytes ? byteText(x) : show(x)) + " fits)";
 }
 
-// ADR 0024 "Threat model" and ruling 21: the cost of the opt-out, one text for every code that offers it, plus a
-// sentence on the codes whose cause makes it worse.
-const COST_BASE =
-  "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
+// ADR 0024 "Threat model" and ruling 21: COST_BASE is the cost of the opt-out, one text for every code that offers it;
+// a sentence on the codes whose cause makes it worse follows.
 const COST_ROOT =
   "Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).";
 const COST_NO_WRAPPER = "With no `launcher` the children have no wrapper and no task limit.";
@@ -364,8 +387,10 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "pidsMax") +
       " pids and holds " +
       val(v, "pidsCurrent") +
-      ", and maxProcesses " +
-      val(v, "maxProcesses") +
+      ", and " +
+      (Object.hasOwn(v, "helper") && yes(v, "helper")
+        ? "(maxProcesses " + val(v, "maxProcesses") + " + 1 for the uid preset's helper)"
+        : "maxProcesses " + val(v, "maxProcesses")) +
       " times (taskLimit " +
       val(v, "taskLimit") +
       " + 1) needs " +
@@ -430,6 +455,110 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there",
     optOut: "launcher",
   },
+  "uid-capabilities": {
+    cause: (v) =>
+      "the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host's uid is " +
+      val(v, "uid") +
+      ", it lacks " +
+      val(v, "missing") +
+      ", its CapEff reads " +
+      val(v, "capEff") +
+      " and its CapAmb reads " +
+      val(v, "capAmb"),
+    fix: () =>
+      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "setpriv-absent": {
+    cause: (v) =>
+      "the uid preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
+    fix: () =>
+      "install util-linux's setpriv so that /usr/bin/setpriv exists, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "setpriv-writable": {
+    cause: (v) =>
+      (scalar(v, "kind") === "link"
+        ? "the path " + val(v, "path") + " is a symbolic link"
+        : "the path " +
+          val(v, "path") +
+          " is owned by uid " +
+          val(v, "owner") +
+          " and has mode " +
+          val(v, "mode")) +
+      ", and the uid preset wants /usr/bin/setpriv and each directory above it " +
+      (scalar(v, "kind") === "link"
+        ? "to be no link, owned by root, with no group or other write bit"
+        : "owned by root with no group or other write bit") +
+      ": the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper",
+    fix: () =>
+      "make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "setpriv-options": {
+    cause: (v) =>
+      "setpriv refused the uid preset's options with " +
+      val(v, "status") +
+      ", and its version reads " +
+      val(v, "version"),
+    fix: () =>
+      "install util-linux 2.31 or later, whose setpriv has `--ambient-caps`, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "uid-range": {
+    cause: (v) =>
+      "the id " +
+      val(v, "id") +
+      " of the uid preset's range is " +
+      (scalar(v, "place") === "past 4294967294" ||
+      scalar(v, "place") === "the host's own uid" ||
+      scalar(v, "place") === "the host's own gid"
+        ? String(scalar(v, "place"))
+        : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
+    fix: () =>
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    optOut: "launcher",
+  },
+  "uid-proc-hidden": {
+    cause: (v) => {
+      const option = String(scalar(v, "option"));
+      if (option === "no /proc mount") {
+        return "the host has no proc file system mounted at /proc, and the uid preset reads the status of every process of its range";
+      }
+      // The option "<fsType> at /proc" (judgeProcMount); the type is host text, so it goes through the same escape.
+      if (option.endsWith(" at /proc")) {
+        const fsType = escapeAndCut(option.slice(0, -" at /proc".length)).line.slice(1, -1);
+        return (
+          "a " +
+          fsType +
+          " file system is mounted at /proc, and the uid preset reads the status of every process of its range from the proc file system alone"
+        );
+      }
+      return (
+        "the host's /proc is mounted with " +
+        val(v, "option") +
+        ", and the uid preset reads the status of every process of its range"
+      );
+    },
+    fix: () =>
+      "mount proc at /proc without the hidepid option, so that the host reads every process of the range",
+    optOut: "launcher",
+  },
+  "uid-tmp-writable": {
+    cause: (v) =>
+      "the directory " +
+      val(v, "path") +
+      " (the " +
+      val(v, "kind") +
+      " check) is owned by uid " +
+      val(v, "owner") +
+      " and has mode " +
+      val(v, "mode") +
+      ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
+    fix: () =>
+      "point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way",
+    optOut: "launcher",
+  },
   "bwrap-userns": {
     cause: (v) =>
       "bubblewrap made no user namespace (" +
@@ -458,6 +587,86 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ")",
     fix: () =>
       "read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset",
+    optOut: "launcher",
+  },
+  // The step says how far the helper got: spawn and hello are a helper that never ran its program, status and start-time a
+  // helper whose /proc entry the host could not trust, kill and close a helper that ran and failed on a slot.
+  "helper-start": {
+    cause: (v) => {
+      const step = scalar(v, "step");
+      if (step === "kill" || step === "close") {
+        return (
+          "the uid preset's helper started and failed at the step " +
+          val(v, "step") +
+          " (" +
+          val(v, "status") +
+          "); the processes of the slot it was ending, or of its slots, may still run"
+        );
+      }
+      // The pid read twice gave two start times: the pid names another process than the one the host started.
+      if (step === "start-time" && scalar(v, "status") === "changed") {
+        return (
+          "the uid preset's helper said hello and its pid names another process than the one the host started (its start time changed) at the step " +
+          val(v, "step")
+        );
+      }
+      if (step === "status" || step === "start-time") {
+        return (
+          "the uid preset's helper said hello and the host's read of its /proc entry failed (" +
+          val(v, "status") +
+          ") at the step " +
+          val(v, "step")
+        );
+      }
+      return (
+        "the uid preset's helper did not start: it ended with " +
+        val(v, "status") +
+        " at the step " +
+        val(v, "step")
+      );
+    },
+    fix: (v) => {
+      const step = scalar(v, "step");
+      if (step === "kill" || step === "close") {
+        return "restart the container, not the host process, so that no process of the range is left, and report this text if it recurs";
+      }
+      if (step === "start-time" && scalar(v, "status") === "changed") {
+        return "start the host again, and report this text if it repeats";
+      }
+      if (step === "status" || step === "start-time") {
+        return "check that the host's /proc shows the host's own children to it (hidepid, a /proc of another namespace), and report this text if it does";
+      }
+      return "read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold";
+    },
+    optOut: "launcher",
+  },
+  "uid-range-busy": {
+    cause: (v) =>
+      "processes hold ids of the uid preset's range: ids " +
+      val(v, "ids") +
+      ", pids " +
+      val(v, "pids"),
+    fix: () =>
+      "restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool",
+    optOut: "launcher",
+  },
+  "uid-slot-ids": {
+    cause: (v) =>
+      scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
+        ? "the limit shell of a slot started as uid and gid " +
+          val(v, "want") +
+          " could not read its own ids from /proc/self/status"
+        : "the limit shell of a slot started as uid and gid " +
+          val(v, "want") +
+          " runs as uid " +
+          val(v, "uid") +
+          " and gid " +
+          val(v, "gid") +
+          " (real, effective, saved and file-system ids, from its /proc/self/status), so setpriv did not give it the slot's ids",
+    fix: (v) =>
+      scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
+        ? "check that no security module or seccomp profile denies a slot its own /proc/self/status, and report this text if none does"
+        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
     optOut: "launcher",
   },
   "reach-self-signal": {
@@ -751,14 +960,21 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "proof-canary-lost": {
+    // Step 5 under the uid preset runs a shell, not a canary: its values name the shell and what was found of it.
     cause: (v) =>
-      "the canary " +
-      val(v, "canary") +
-      " ended with " +
-      val(v, "status") +
-      " while another held its memory",
-    fix: () =>
-      "one cgroup around every child with less than two limits of room ends them together: raise its memory.max or lower memoryLimitBytes",
+      v.canary === "reap shell"
+        ? "the reap shell of step 5 was found in this state: " +
+          val(v, "status") +
+          "; it had to exit 0 and leave an orphan"
+        : "the canary " +
+          val(v, "canary") +
+          " ended with " +
+          val(v, "status") +
+          " while another held its memory",
+    fix: (v) =>
+      v.canary === "reap shell"
+        ? "run the host where a shell started as the slot's uid can start /bin/sleep and exit 0"
+        : "one cgroup around every child with less than two limits of room ends them together: raise its memory.max or lower memoryLimitBytes",
     optOut: "none",
   },
   "proof-identity": {
@@ -789,17 +1005,42 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         : "run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own",
     optOut: "launcher",
   },
-  "proof-end": {
+  "uid-state": {
     cause: (v) =>
       "the process " +
+      val(v, "process") +
+      " (pid " +
       val(v, "pid") +
-      " was not ended within " +
-      val(v, "waitMs") +
-      " ms: the check " +
+      ") failed the uid check " +
       val(v, "check") +
-      " failed",
+      ": the host reads " +
+      val(v, "got") +
+      " in its /proc status where " +
+      val(v, "want") +
+      " is wanted",
     fix: () =>
-      "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
+      "check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
+    optOut: "launcher",
+  },
+  "proof-end": {
+    cause: (v) =>
+      v.check === "uid" && String(v.pid) === "0"
+        ? "the host could not list /proc, so it cannot show that no process holds the slot's id"
+        : v.check === "uid" && String(v.pid) === "none"
+          ? "the helper did not confirm its kill of the slot, so the host cannot show that no process holds the slot's id"
+          : "the process " +
+            val(v, "pid") +
+            " was not ended within " +
+            val(v, "waitMs") +
+            " ms: the check " +
+            val(v, "check") +
+            " failed",
+    fix: (v) =>
+      v.check === "uid" && String(v.pid) === "0"
+        ? "run the host where it can list /proc and read every /proc/<pid>/status in it"
+        : v.check === "uid" && String(v.pid) === "none"
+          ? "check the helper's refusal above this one, and start the host again"
+          : "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
     optOut: "none",
   },
   "proof-reap": {
@@ -869,6 +1110,17 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "bwrap-setup",
   "bwrap-init",
   "proof-reap",
+  "uid-capabilities",
+  "setpriv-absent",
+  "setpriv-writable",
+  "setpriv-options",
+  "uid-range",
+  "uid-proc-hidden",
+  "uid-tmp-writable",
+  "helper-start",
+  "uid-range-busy",
+  "uid-slot-ids",
+  "uid-state",
 ];
 function optOutLine(code: RefusalCode, o: OptOut): string {
   if (o === "none") return "Opt-out: none clears this.";

@@ -7,6 +7,8 @@ export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * M
 // follows it and counts in a canary's data size, so the proof compares it as it compares the data limit.
 export const STACK_LIMIT_BYTES = 8 * 1024 * 1024;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
+// ADR 0024's pool defaults, read by the executor server's connection floor and by slice 7.
+export const POOL_DEFAULTS = { maxProcesses: 9, maxQueue: 64 } as const;
 
 export type Wrapper =
   | { k: "bubblewrap" }

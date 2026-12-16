@@ -46,7 +46,7 @@ export async function putRaw(
     // ADR 0038 section 6: set when a full-authority principal wrote the code. Typed unknown so a test can store 1,
     // "true" or false, which this core never writes.
     codeFullAuthority?: unknown;
-    // The owner of each exact edge as the deploy recorded it (ADR 0042). Typed unknown so a test can store a malformed one.
+    // The owner of each exact edge as the deploy recorded it (ADR 0043). Typed unknown so a test can store a malformed one.
     callOwners?: unknown;
   } = {},
 ) {

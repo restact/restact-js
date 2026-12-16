@@ -20,6 +20,7 @@ import {
   runOnAsync,
   type Slot,
   TICK_CAP_ENV,
+  validateOverflow,
 } from "./call.ts";
 import {
   encodeFrame,
@@ -440,7 +441,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     const r = jspi
       ? await runAsync(frame, undefined, Number.POSITIVE_INFINITY, undefined, signal, false)
       : await run(frame, undefined, Number.POSITIVE_INFINITY, undefined, signal);
-    return r.ok ? { ok: true, value: undefined } : r;
+    return r.ok ? { ok: true, value: undefined } : validateOverflow(r);
   };
   // Shared by invoke and invokeSync. Options are read once: a getter must not change between check and use.
   const prepare = (source: unknown, input: unknown, o: AsyncCallOptions | undefined) => {

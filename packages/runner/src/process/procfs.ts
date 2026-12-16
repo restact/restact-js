@@ -17,10 +17,14 @@ export type Status = {
   threads: number;
   uid: readonly [number, number, number, number];
   gid: readonly [number, number, number, number];
+  capInh: bigint;
   capPrm: bigint;
   capEff: bigint;
+  capBnd: bigint;
+  capAmb: bigint;
   noNewPrivs: 0 | 1;
   nspid: readonly number[];
+  groups: readonly number[];
 };
 export type Stat = {
   pid: number;
@@ -53,6 +57,8 @@ export type Mount = {
   fsType: string;
   source: string;
 };
+// A mount with its superblock options (the line's last field): hidepid is one of these, not a per-mount option.
+export type SuperMount = Mount & { superOptions: readonly string[] };
 export type IdRange = { inside: number; outside: number; count: number };
 
 // ---- helpers ------------------------------------------------------------------------------------------------------
@@ -141,8 +147,12 @@ export function parseStatus(text: string): Status | undefined {
   let threads: number | undefined;
   let uid: [number, number, number, number] | undefined;
   let gid: [number, number, number, number] | undefined;
+  let capInh: bigint | undefined;
   let capPrm: bigint | undefined;
   let capEff: bigint | undefined;
+  let capBnd: bigint | undefined;
+  let capAmb: bigint | undefined;
+  let groups: number[] | undefined;
   let noNewPrivs: 0 | 1 | undefined;
   let nspid: number[] | undefined;
   for (const line of ls) {
@@ -155,8 +165,12 @@ export function parseStatus(text: string): Status | undefined {
       case "Uid":
       case "Gid":
       case "Threads":
+      case "CapInh":
       case "CapPrm":
       case "CapEff":
+      case "CapBnd":
+      case "CapAmb":
+      case "Groups":
       case "NSpid":
       case "NoNewPrivs":
         break;
@@ -188,6 +202,32 @@ export function parseStatus(text: string): Status | undefined {
         gid = quad(v);
         if (!gid) return undefined;
         break;
+      case "CapInh":
+        capInh = hex16(v);
+        if (capInh === undefined) return undefined;
+        break;
+      case "CapBnd":
+        capBnd = hex16(v);
+        if (capBnd === undefined) return undefined;
+        break;
+      case "CapAmb":
+        capAmb = hex16(v);
+        if (capAmb === undefined) return undefined;
+        break;
+      case "Groups": {
+        // The kernel writes each id followed by one space, and an empty list as one space or nothing.
+        if (v.length > 0 && v.charCodeAt(v.length - 1) !== 32) return undefined;
+        const list: number[] = [];
+        if (v.length > 1) {
+          for (const e of v.slice(0, -1).split(" ")) {
+            const n = decId(e);
+            if (n === undefined) return undefined;
+            list.push(n);
+          }
+        }
+        groups = list;
+        break;
+      }
       case "CapPrm":
         capPrm = hex16(v);
         if (capPrm === undefined) return undefined;
@@ -218,13 +258,31 @@ export function parseStatus(text: string): Status | undefined {
     threads === undefined ||
     !uid ||
     !gid ||
+    capInh === undefined ||
     capPrm === undefined ||
     capEff === undefined ||
+    capBnd === undefined ||
+    capAmb === undefined ||
     noNewPrivs === undefined ||
-    !nspid
+    !nspid ||
+    !groups
   )
     return undefined;
-  return { pid, ppid, threads, uid, gid, capPrm, capEff, noNewPrivs, nspid };
+  return {
+    pid,
+    ppid,
+    threads,
+    uid,
+    gid,
+    capInh,
+    capPrm,
+    capEff,
+    capBnd,
+    capAmb,
+    noNewPrivs,
+    nspid,
+    groups,
+  };
 }
 
 // ---- stat ---------------------------------------------------------------------------------------------------------
@@ -391,7 +449,7 @@ const unescapeMount = (s: string): string | undefined => {
   }
 };
 
-const mountLine = (line: string): Mount | undefined => {
+const mountLine = (line: string): SuperMount | undefined => {
   const t = line.split(" ");
   // Only the source may be empty (`mount -t tmpfs "" dir`); that is checked once the separator is found.
   // The optional fields run from the seventh field up to a lone "-".
@@ -424,19 +482,25 @@ const mountLine = (line: string): Mount | undefined => {
     if (d === undefined) return undefined;
     options.push(d);
   }
-  return { id, parent, device: t[2] ?? "", root, point, options, fsType, source };
+  const superOptions = (t[sep + 3] ?? "").split(",");
+  return { id, parent, device: t[2] ?? "", root, point, options, fsType, source, superOptions };
 };
 
-export function parseMountinfo(text: string): readonly Mount[] | undefined {
+export function parseMountinfoSuper(text: string): readonly SuperMount[] | undefined {
   const ls = linesOf(text);
   if (!ls) return undefined;
-  const out: Mount[] = [];
+  const out: SuperMount[] = [];
   for (const line of ls) {
     const m = mountLine(line);
     if (!m) return undefined;
     out.push(m);
   }
   return out;
+}
+
+export function parseMountinfo(text: string): readonly Mount[] | undefined {
+  // The same line parser, with the superblock options left out of the result.
+  return parseMountinfoSuper(text)?.map(({ superOptions: _s, ...m }) => m);
 }
 
 // ---- id maps ------------------------------------------------------------------------------------------------------

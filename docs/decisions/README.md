@@ -56,4 +56,5 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0039. Active properties](0039-active-properties.md) (accepted)
 - [0040. Native verbs](0040-native-verbs.md) (accepted)
 - [0041. Verb input and output schemas](0041-verb-schemas.md) (accepted)
-- [0042. Lent authority reaches only owners its lender chose](0042-lent-reach.md) (proposed, pending Nathan's ruling)
+- [0042. External executor](0042-external-executor.md) (accepted)
+- [0043. Lent authority reaches only owners its lender chose](0043-lent-reach.md) (accepted)

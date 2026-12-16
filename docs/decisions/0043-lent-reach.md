@@ -1,9 +1,9 @@
-# 0042. Lent authority reaches only owners its lender chose
+# 0043. Lent authority reaches only owners its lender chose
 
 [Decision records](README.md) · [Running as the owner](../../packages/core/README.md#runs-as-owner)
 
-Status: Proposed, 2026-12-15, for #634, pending Nathan's ruling. Built with the recommended default for each choice under "Open: Nathan's
-ruling"; none is ruled yet. It amends ADRs 0010, 0038 and 0040 (listed under Consequences).
+Status: Accepted by Nathan Byrd, 2026-12-15, for #634: all eight defaults accepted as built (Q1 to Q8, under Rulings).
+Proposed 2026-12-15. It amends ADRs 0010, 0038 and 0040 (listed under Consequences).
 
 References: #634, #503, restact/restactd#2156 and its ADR-0197 (the rule this record maps), restactd's ADR-0196 (the
 counterpart of ADR 0038 section 6), ADR 0010 (composition), ADR 0034 (writers), ADR 0038 (runs as owner), ADR 0040
@@ -76,9 +76,9 @@ Saving a verb vouches for a shadow already in place. The pinned owner's definiti
 trusted, and so are its own pins. Natives stay exempt. A host without the rule keeps the hole. A shadow created between a
 resolve and its write is unpinned and refused, the safe direction.
 
-## Open: Nathan's ruling
+## Rulings
 
-Defaults built, none ruled: Q1 a top-level `callOwners` member; Q2 `PUT :code` re-pins; Q3 the root keeps ADR 0023's
+Nathan Byrd ruled on 2026-12-15 that all eight defaults are accepted as built: Q1 a top-level `callOwners` member; Q2 `PUT :code` re-pins; Q3 the root keeps ADR 0023's
 clause after the fixed detail; Q4 a null owner is never pinned; Q5 a self edge pins the new owner; Q6 the check sits
 immediately before the writer check; Q7 this record rather than a ninth amendment to ADR 0038; Q8 always record.
 

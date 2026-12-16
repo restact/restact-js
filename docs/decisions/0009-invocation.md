@@ -427,7 +427,7 @@ Limits:
 - stub: `defaultCapabilities` carries the four members of section 4 and no `maxComputeUnits` (l.1166, l.1822-1830).
 - runner, pool: `while (true) {}` with `wall_ms=300` is `504` `timeout` (l.1163-1165).
 - runner: unbounded recursion is `507` `memory-limit`.
-- runner: heap exhaustion is `507` `memory-limit` (l.1164; restactd#1239, in the nightly-20261123 pin).
+- runner: heap exhaustion is `507` `memory-limit` (l.1164; restactd#1239, in the pin since nightly-20261123).
 
 Settlement:
 

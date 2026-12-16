@@ -270,7 +270,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.equal(fullOf((await flat(s))[0]), true, "list");
     });
 
-    // ADR 0042: the owner each exact edge reached rides on the record, read through get.
+    // ADR 0043: the owner each exact edge reached rides on the record, read through get.
     t.it("round-trips callOwners through get, and a put without it reads none back", async () => {
       const s = await make();
       const pins = { "ws/1:render": "alice", "lib:fmt": "zed" };

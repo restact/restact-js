@@ -6,6 +6,10 @@ import type { Refusal } from "./refusals.ts";
 export const SHELL_NAME = "restact-limit";
 export const SHELL_CONTRACT = 1;
 
+// The last id a slot may hold (2^32 - 2: 2^32 - 1 is no id). It must equal MAX_SLOT_ID in uid.ts, which this file cannot
+// import: the child loads this file and must not load that one.
+const MAX_SLOT_ID = 4294967294;
+
 const PREFIX = SHELL_NAME + "/" + String(SHELL_CONTRACT) + " ";
 
 // The value keys of each id's line, in the order the shell writes them (path last). The ids are the reach spec's, in
@@ -37,13 +41,22 @@ const REACH_KEYS = {
   "secret-readable": ["path"],
 } as const satisfies Record<string, readonly string[]>;
 
+// The uid preset's check of a slot's ids is the shell's own line, in neither the reach spec nor SHELL_KEYS: its id is its code.
+const IDS_KEYS = {
+  "uid-slot-ids": ["want", "uid", "gid"],
+} as const satisfies Record<string, readonly string[]>;
+
 const SHELL_KEYS = {
   "shell-ulimit": ["limit", "value"],
   "shell-limits": ["limit", "want", "soft", "hard"],
   "shell-cd": [],
 } as const satisfies Record<string, readonly string[]>;
 
-const KEYS: Readonly<Record<string, readonly string[]>> = { ...REACH_KEYS, ...SHELL_KEYS };
+const KEYS: Readonly<Record<string, readonly string[]>> = {
+  ...REACH_KEYS,
+  ...SHELL_KEYS,
+  ...IDS_KEYS,
+};
 
 export const REACH_IDS: readonly string[] = Object.freeze(Object.keys(REACH_KEYS));
 
@@ -72,6 +85,7 @@ export type ShellInput = Readonly<{
   hostPid: number;
   hostPidNamespace: string;
   helperPid?: number;
+  slotId?: number;
   node: string;
   root: string;
   packageFiles: readonly string[];
@@ -84,6 +98,14 @@ function positive(n: number, what: string): string {
     );
   }
   return String(n);
+}
+
+// The shell takes 1 to 4294967294: 0 is root and 4294967295 is no id.
+function slotId(n: number): string {
+  if (n > MAX_SLOT_ID) {
+    throw new Error("restact: internal error: the limit shell's slot id is not a valid uid");
+  }
+  return positive(n, "slot id");
 }
 
 function shellMode(mode: ShellInput["mode"]): "reach" | "skip" {
@@ -115,6 +137,7 @@ export function shellArgs(i: ShellInput): readonly string[] {
     positive(i.hostPid, "host pid"),
     i.hostPidNamespace,
     i.helperPid === undefined ? "-" : positive(i.helperPid, "helper pid"),
+    i.slotId === undefined ? "-" : slotId(i.slotId),
     i.node,
     i.root,
     String(i.packageFiles.length),
@@ -275,7 +298,8 @@ export function shellRefusals(r: ShellReport, i: ShellInput): readonly Refusal[]
       out.push(usageRefusal("bad-file-index"));
       continue;
     }
-    const code = l.id.startsWith("shell-") ? l.id : "reach-" + l.id;
+    const code =
+      l.id.startsWith("shell-") || Object.hasOwn(IDS_KEYS, l.id) ? l.id : "reach-" + l.id;
     // The code and its value keys come from the tables above, which mirror refusals.ts's ValuesByCode.
     out.push({ code, values, raw: rawOf(l) } as Refusal);
   }

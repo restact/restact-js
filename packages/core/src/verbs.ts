@@ -465,7 +465,7 @@ function delegatedOnOwnerRun(
   return problem(403, "delegation-bound", {}, { detail });
 }
 
-// ADR 0042: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
+// ADR 0043: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
 // calling verb's owner choosing again. A walk is made only where there are edges; one that fails is a failed store read.
 async function edgeOwners(
   ctx: VerbsCtx,
@@ -1416,7 +1416,7 @@ async function modules(
     const graph: { verb: string; kind: string }[] = [];
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const head = bestHead(heads, t.pattern, t.name);
-      // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0042).
+      // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0043).
       if (head && typeof head.owner === "string") pins[verb] = head.owner;
       const read = head && calleeKind(head, ctx);
       // An unreadable record refuses the deploy as meta answers it, not by guessing its kind.

@@ -1,21 +1,13 @@
 // The host side of the bubblewrap preset (ADR 0024 sections 7 and 8, slice 6b): the system layout, the user-namespace
 // sysctls, the launcher binary's kind and the option probe. Node-only, so it lives under src/node/ (ADR 0001).
 import { spawn } from "node:child_process";
-import { accessSync, constants, lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:fs";
 import type { HostUserns } from "../../process/bubblewrap.ts";
 import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { Reading } from "../../process/preconditions.ts";
-import { parseStat } from "../../process/procfs.ts";
-import {
-  END_EXIT_GRACE_MS,
-  END_POLL_MS,
-  END_WAIT_MS,
-  goneFrom,
-  judgeEnd,
-  type ProcEntry,
-  planEnd,
-} from "../../process/proof.ts";
+import { END_EXIT_GRACE_MS, END_WAIT_MS, judgeEnd, planEnd } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
+import { goneBy, readStatFile, statEntry, withinOrUndefined } from "./end.ts";
 import type { LiveCanary } from "./proof.ts";
 import { read, realIo, type StaticIo } from "./readings.ts";
 
@@ -250,7 +242,7 @@ export function makeProbeIo(
 /** The default io, exported for tests; not part of the package entry. */
 export const realProbeIo: ProbeIo = makeProbeIo(spawn);
 
-// The first line of bubblewrap's output with control characters dropped, so its text cannot add a line to a message.
+// The first line of the program's output with control characters dropped, so its text cannot add a line to a message.
 function oneLine(text: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: the class is every C0 control character and DEL
   const line = (text.split("\n")[0] ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim();
@@ -282,6 +274,19 @@ export async function probeBubblewrap(
   if (!(prefix[0] ?? "").startsWith("/")) {
     throw new TypeError("restact: the bubblewrap prefix starts with an absolute path");
   }
+  return probeRun(argv, prefix[0] as string, "bwrap-options", io);
+}
+
+/**
+ * Runs argv once; exit 0 gives the version, any other end is the refusal `code` with the host's own reading of the end
+ * and the version from "<program> --version" alone. Shared by the bubblewrap and setpriv probes.
+ */
+export async function probeRun(
+  argv: readonly string[],
+  program: string,
+  code: "bwrap-options" | "setpriv-options",
+  io: ProbeIo,
+): Promise<{ ok: true; version: string } | Refusal> {
   const r = await runOnce(io, argv);
   if ("stdout" in r && !r.timedOut && r.signal === null && r.status === 0) {
     return { ok: true, version: oneLine(r.stdout) || "unknown" };
@@ -291,10 +296,10 @@ export async function probeBubblewrap(
   else if (r.timedOut) status = "timed out";
   else if (r.signal !== null) status = "signal " + r.signal.replace(/[^A-Z0-9]/g, "");
   else status = "exit " + String(r.status);
-  const v = await runOnce(io, [prefix[0] as string, "--version"]);
+  const v = await runOnce(io, [program, "--version"]);
   const version = "stdout" in v && v.status === 0 && !v.timedOut ? oneLine(v.stdout) : "";
   return {
-    code: "bwrap-options",
+    code,
     values: { status, version: version === "" ? "unknown" : version },
   };
 }
@@ -303,58 +308,7 @@ export async function probeBubblewrap(
 
 type Found = Readonly<{ pid: number; startTime: bigint }>;
 
-const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-// The value of p, or undefined after ms; the timer is cleared on every path so it never outlives the call.
-async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      p,
-      new Promise<undefined>((r) => {
-        timer = setTimeout(() => r(undefined), Math.max(0, ms));
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export type EndIo = Readonly<{ readStat?: (pid: number) => string }>;
-
-const readStatFile = (pid: number): string =>
-  readFileSync("/proc/" + String(pid) + "/stat", "utf8");
-
-// The pid's entry as the stat text gives it: undefined when the entry is absent (ENOENT, ESRCH), an entry without a
-// start time for any other failed read or an unparseable text, which goneFrom does not take as absence.
-function statEntry(
-  pid: number,
-  read: (pid: number) => string,
-): { entry: ProcEntry | undefined; state?: string } {
-  try {
-    const st = parseStat(read(pid));
-    return st === undefined
-      ? { entry: { pid } }
-      : { entry: { pid, startTime: st.startTime }, state: st.state };
-  } catch (e) {
-    const code = errnoOf(e);
-    return code === "ENOENT" || code === "ESRCH" ? { entry: undefined } : { entry: { pid } };
-  }
-}
-
-// Resolves with the time the pid was seen gone (absent, or holding another start time), or undefined at the deadline.
-async function goneBy(
-  f: Found,
-  deadline: number,
-  read: (pid: number) => string,
-): Promise<number | undefined> {
-  for (;;) {
-    const { entry } = statEntry(f.pid, read);
-    if (goneFrom(entry === undefined ? [] : [entry], f.pid, f.startTime)) return Date.now();
-    if (Date.now() >= deadline) return undefined;
-    await sleepMs(END_POLL_MS);
-  }
-}
 
 /**
  * Ends a bubblewrap sandbox by its init: SIGKILL to the init, whose death takes the pid namespace (Node included)
@@ -396,7 +350,7 @@ export async function endBubblewrap(
   const deadline = killedAtMs + END_WAIT_MS;
   const exitSeen = c.spawned.exited.then((x) => x.atMs);
   const [exitedByDeadline, goneAtMs, initGoneAtMs] = await Promise.all([
-    within(exitSeen, deadline - Date.now()),
+    withinOrUndefined(exitSeen, deadline - Date.now()),
     goneBy(f.node, deadline, read),
     goneBy(f.init, deadline, read),
   ]);
@@ -404,7 +358,7 @@ export async function endBubblewrap(
   const late =
     exitedByDeadline === undefined || goneAtMs === undefined || initGoneAtMs === undefined;
   const fallback = late ? c.spawned.killGroup() : false;
-  const exitedAtMs = exitedByDeadline ?? (await within(exitSeen, END_EXIT_GRACE_MS));
+  const exitedAtMs = exitedByDeadline ?? (await withinOrUndefined(exitSeen, END_EXIT_GRACE_MS));
   const refusal = judgeEnd({
     killedAtMs,
     ...(exitedAtMs === undefined ? {} : { exitedAtMs }),

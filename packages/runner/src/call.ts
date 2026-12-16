@@ -68,10 +68,28 @@ export const isOverflow = (e: unknown) =>
   e.constructor === overflow.constructor &&
   e.message === overflow.message;
 
+// The runner reports a source nested past its own stack limit as a syntax error with the engine's overflow text.
+// validate runs no guest code, so a source cannot forge that message except by overflowing; it is the same
+// memory-limit the in-process host overflow and the run path give.
+export const validateOverflow = <T extends { ok: boolean }>(out: T): T => {
+  const e = (out as { error?: { code?: unknown; message?: unknown } }).error;
+  if (
+    out.ok ||
+    e?.code !== "syntax-error" ||
+    typeof e.message !== "string" ||
+    e.message.trimEnd() !== "Error: Maximum call stack size exceeded"
+  )
+    return out;
+  return failed("memory-limit", "script stack limit exceeded") as unknown as T;
+};
+
 // #240: what an aborted call resolves to, in one place. The core's 504 mapping keys on `timeout` (core invoke.ts),
 // so a different code here changes it too.
 export const ABORTED = { code: "timeout", message: "deadline exceeded" } as const;
 export const aborted = () => failed(ABORTED.code, ABORTED.message);
+
+// What a composed frame gets when the frame that composed it has already ended (ADR 0023, #593).
+export const PARENT_ENDED = "the frame that composed this call has ended and nothing ran";
 
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
 export const isU8 = (x: unknown): x is Uint8Array =>

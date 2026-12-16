@@ -23,6 +23,8 @@ overrides:
 # fallback downloads outside the lockfile.
 allowBuilds:
   workerd: false
+  # The JS API runs the binary from the @esbuild/* platform package; the install script only swaps in a faster shim.
+  esbuild: false
 patchedDependencies:
   # weval 0.5.1 targets tar 7's stream extract; tar 8 takes the archive bytes as input. Drop this when weval moves to tar 8.
   "@bytecodealliance/weval@0.5.1": patches/@bytecodealliance__weval@0.5.1.patch

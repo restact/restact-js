@@ -76,6 +76,7 @@
         "packages/*/scripts/**",
         "packages/*/test/**",
         "examples/*/test/**",
+        "examples/session-provider-node/src/restact.ts",
         "test/**"
       ],
       "linter": {

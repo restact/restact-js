@@ -171,6 +171,16 @@ Amendment, 2026-12-15 (Nathan Byrd, #318, part of #314 W8): the hosted run happe
 Cost, "Remaining unknowns and M22 results", Slices (W8) and Consequences below carry the measured figures. The gate text
 of section 11 is unchanged.
 
+Amendment, 2026-12-15 (Nathan Byrd, [#593](https://github.com/restact/restact-js/issues/593)): the front ends a frame's
+descendants with it. Nathan ruled on 2026-12-15 that the window in which a late grandchild joins a live tree is fixed
+before the gate opens, and that a composed child whose parent frame ends, lost or otherwise, ends with it (ADR 0023,
+ruling 36). Section 3 gains three rules for each tree token, and section 9 the refusal they add. The front needs no
+parent identity: composition is serial, so the unsettled frames that started after a frame are its descendants.
+`GATE_OPEN` stays `false`, and this change is a precondition for opening the gate, since a late grandchild is the one
+way two uploaded invocations of a tree could run at once. A child on a second driver of the same tree and an uploaded
+child below a native frame are not ended early ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
+there through the native frame's held answer (ADR 0040 section 7) and the third rule below.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -294,6 +304,25 @@ tree runs on it. A child whose `tree.tenant` differs from its root's is `host-er
 cancels every live frame of the tree, which revokes their forwarders, then releases the session and disposes it (the
 executor maps `Symbol.dispose` to release, the backstop when the front's request ends first). A child that was waiting
 for admission when the root ended answers `unavailable`, nothing sent.
+
+Three rules hold for each tree token, so that a frame never runs beside a frame that is not its descendant:
+
+- A frame that settles by any route (its answer, its timer, a rejected run, the request's abort or the root's end) ends
+  every unsettled frame of the tree that started after it, last first, inside that settle and before its own outcome is
+  delivered. A frame already sent ends `timeout` and its token is cancelled. A frame not yet sent ends
+  `unavailable`, nothing ran, and is never sent. The root's end does the same: it stops the later frames, last
+  first, like any frame, then cancels each live frame, then releases and disposes the session.
+- A nested frame is refused `unavailable`, nothing ran, while a settled frame of its tree still has its compose import
+  running. Such a frame is late, not its parent's next child, and the refusal comes before it reserves a hold or an
+  id.
+- A nested frame's outcome is delivered to its caller only once its own compose imports have returned, so the caller
+  stays suspended while anything the frame started could still run. A frame that opens a tree answers at once. No timer
+  bounds the hold, because a release before the import returns could resume the composer beside a descendant the front
+  cannot see. A store call in flight for an orphaned import is bounded only by the store's own timeouts
+  ([#657](https://github.com/restact/restact-js/issues/657)).
+
+Object writes a child holds for the commit are dropped when its parent's frame ends; writes that committed at their
+call stay (ADR 0023 section 5).
 
 A parent's compose call reaches the front's core through its bridge. The core calls `driver.invoke` for the child with
 the same `tree` token, and the front runs the child on the parent's session with a new id lease. The parent's isolate
@@ -513,6 +542,8 @@ An optional async `driver.verify()`, which would run one admit as a deploy smoke
 Per call:
 
 - An executor, loader or admission failure before the child starts is `unavailable` (503, "nothing ran", `Retry-After`).
+- A nested frame whose composer's frame has ended, or whose tree has a settled frame with a compose import still
+  running, is `unavailable`, "nothing ran" (section 3).
 - A failure after the child may have started is `host-error` (500).
 - A platform CPU end before the front's deadline should not happen; if it does it is `host-error`.
 - A platform memory end is `host-error`, because `memoryLimitBytes` stays absent. The documented 128 MB for a child does

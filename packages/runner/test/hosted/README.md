@@ -72,6 +72,8 @@ Set `W8_RUN_DATE=YYYY-MM-DD` for `build` and `deploy` to override the UTC date t
 
 `deploy` stamps the expiry `W8_UNTIL` into the front as 00:00 UTC two days after the run date, so a forgotten teardown answers 404 on its own. It refuses to start if any `restact-w8-*` script already exists on the account. If `wrangler` rejects the `exports` key in the configs, run `W8_MIGRATIONS=1 bash "$w8" deploy`: the three configs are rewritten to declare the same classes as SQLite migrations before anything is deployed.
 
+`build` packs the runner, then the core; each package builds its `dist/` in `prepack`. It reads both tarballs and stops with an error naming the package when one holds no file under `package/dist/`. `build-record.json` lists each tarball's `sha256` and `distFiles`, the number of files under `package/dist/`.
+
 ## The run
 
 `run` sends the fixed plan one request at a time, 180 s each. A transport error, or a gate item that fails, is sent once more as attempt 2 after 70 s, and both results are kept. Two transport errors in a row stop the run, and results are written after every attempt, so a stopped run keeps what it finished.
@@ -90,7 +92,7 @@ The measurements (M2 to M9) record numbers and do not decide a gate item. `burst
 
 ## Teardown and revocation
 
-`teardown` deletes the front, the executor and the probe, then prints the `restact-w8-*` scripts and Durable Object namespaces still on the account, which should be none. It exits 1 if a delete or a listing failed. Afterward:
+`teardown` deletes the front, the executor and the probe, then prints the `restact-w8-*` scripts and Durable Object namespaces still on the account, which should be none. It exits 1 if a delete or a listing failed. With an API token that holds only Workers Admin, `wrangler delete` prints a Forbidden warning from the Containers check and an Authentication error from the KV namespaces listing for each script, and the delete still succeeds. Those lines are expected; the final listing is what counts. Afterward:
 
 1. Read the period's usage in the dashboard.
 2. Delete the API token.

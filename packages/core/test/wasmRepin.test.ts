@@ -370,7 +370,7 @@ describe("a class-based VerbStore (methods keep their receiver)", () => {
   });
 });
 
-// ADR 0042: a repin writes the record again at the version it read, so it keeps what the record holds about its edges.
+// ADR 0043: a repin writes the record again at the version it read, so it keeps what the record holds about its edges.
 describe("a repin keeps callOwners", () => {
   it("the pins recorded at deploy are on the record after the driver's new pin is added", async () => {
     const r = await stale();

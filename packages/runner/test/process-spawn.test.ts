@@ -27,7 +27,6 @@
 //
 // host.ts, spawn.ts and start.ts are loaded inside each test, so a missing module fails that test and not the file.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -52,7 +51,7 @@ import { encodeHello, encodeJob, PROTOCOL_VERSION } from "../src/process/frames.
 import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import { parseShellReport, type ShellInput } from "../src/process/shell.ts";
-import type { StartOutcome } from "../src/process/start.ts";
+import { STDERR_HEAD_BYTES, type StartOutcome } from "../src/process/start.ts";
 import { CANARY_DATA, REFUSED_DATA, v8AtLeast } from "./process-canary-limit.ts";
 import { expected, observed, status, type Tree } from "./process-reach-helpers.ts";
 
@@ -536,11 +535,17 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
     assert.equal(o.code, 3, o.stderrHead);
     assert.equal(c.stdout.length, 0, "the shell writes nothing to the channel");
     const rs = await classify(o, c);
-    const ids = rs.map((r) => r.code.replace(/^reach-/, ""));
+    // The shell lists every writable or owned ancestor of the tree, so a long scratch path can fill the 4 KiB head. The
+    // classifier then ends the list with one shell-report-cut, and the refusals before it are the ones the shell wrote first.
+    const cut = rs.at(-1)?.code === "shell-report-cut";
+    const reach = cut ? rs.slice(0, -1) : rs;
+    const ids = reach.map((r) => r.code.replace(/^reach-/, ""));
     assert.ok(
-      rs.length > 0 && rs.every((r) => r.code.startsWith("reach-")),
+      reach.length > 0 && reach.every((r) => r.code.startsWith("reach-")),
       JSON.stringify(rs.map((r) => r.code)),
     );
+    // A cut head ends inside a line the classifier does not parse; the comparisons below read only whole lines.
+    const head = cut ? o.stderrHead.slice(0, o.stderrHead.lastIndexOf("\n") + 1) : o.stderrHead;
     assert.deepEqual(
       ids.filter((id) => CONTROL_IDS.has(id)),
       [],
@@ -549,10 +554,21 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
     // The same refusals, with the same details, as 6a.L16 computes for a host of the test's own uid: the spawn passes
     // the shell the host's facts unchanged.
     const asTree: Tree = { base: tree.root, root: tree.root, node: host.node, files: tree.files };
-    assert.deepEqual(
-      observed(o.stderrHead),
-      expected(asTree, { nnp: status("NoNewPrivs") === "0", host: process.pid }),
-    );
+    const want = expected(asTree, { nnp: status("NoNewPrivs") === "0", host: process.pid });
+    const seen = observed(head);
+    if (cut) {
+      // Each refusal the head holds is one the host's facts call for, and at least one is missing.
+      const left = want.map((p) => p.join("\0"));
+      for (const p of seen) {
+        const i = left.indexOf(p.join("\0"));
+        assert.ok(i >= 0, `unexpected refusal ${JSON.stringify(p)}`);
+        left.splice(i, 1);
+      }
+      assert.ok(left.length > 0, "a cut report lists fewer refusals than the host calls for");
+      assert.deepEqual(rs.at(-1)?.values, { listed: reach.length, bytes: STDERR_HEAD_BYTES });
+    } else {
+      assert.deepEqual(seen, want);
+    }
     assert.ok(ids.includes("host-signal"), "the premise: a same-uid host is refused");
     const append = rs.filter((r) => r.code === "reach-package-append");
     assert.deepEqual(
@@ -561,17 +577,15 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
       "file= indexes became the host's own paths",
     );
     // The refusals are the shell's lines, one each, in the order the shell wrote them.
-    const lines = o.stderrHead
-      .split("\n")
-      .filter((l: string) => l.startsWith("restact-limit/1 refuse "));
+    const lines = head.split("\n").filter((l: string) => l.startsWith("restact-limit/1 refuse "));
     assert.deepEqual(
-      rs.map((r) => r.raw),
+      reach.map((r) => r.raw),
       lines,
     );
     assert.equal(
       parseShellReport(o.stderrHead, { helloSeen: false })?.complete,
-      true,
-      "the 4 KiB head holds the whole report",
+      !cut,
+      cut ? "a cut report has no end line" : "the 4 KiB head holds the whole report",
     );
   } finally {
     await reap(c);
@@ -905,14 +919,14 @@ test("6a.C17 B0: readHostFacts reads the host's own pid, namespace, runner diges
 }, async () => {
   const f = await hostFacts();
   const pkg = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
-  const integrity = createHash("sha256")
-    .update(readFileSync(join(pkg, "gen", "integrity.js")))
-    .digest("hex");
-  const gen = (await import("../gen/integrity.js")) as { pin: string };
+  const gen = (await import("../gen/integrity.js")) as unknown as {
+    pin: string;
+    integrityDigest: string;
+  };
   assert.equal(f.pid, process.pid);
   assert.equal(f.pidNamespace, readlinkSync("/proc/self/ns/pid"));
   assert.equal(f.pin, gen.pin);
-  assert.equal(f.integrity, integrity);
+  assert.equal(f.integrity, gen.integrityDigest);
   assert.equal(f.node, realpathSync(process.execPath));
   assert.equal(f.root, realpathSync(pkg));
   assert.equal(f.code, "src", "a source checkout runs the child from src/");
@@ -928,9 +942,6 @@ test("6a.C17 B0: readHostFacts reads the host's own pid, namespace, runner diges
   assert.ok(statSync(f.entry).isFile());
 });
 
-// ---- A contained start under the uid preset is 6c's ---------------------------------------------------------------
-// The bubblewrap preset's half of this todo is 6b.C04 in process-bwrap-start.test.ts.
-
-test.todo(
-  "6a.C04 a canary under the uid preset reaches ready with the report's descriptors and environment matching /proc (slice 6c)",
-);
+// ---- A contained start under a preset ------------------------------------------------------------------------------
+// The bubblewrap preset's half of 6a.C04 is 6b.C04 in process-bwrap-start.test.ts; the uid preset's is 6c.C04 in
+// process-uid-start.test.ts (6c.C04, the canary's own report). The host's reads made as the slot are 6c.R08, in process-uid-proof.test.ts.

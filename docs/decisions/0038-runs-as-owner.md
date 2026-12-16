@@ -19,7 +19,7 @@ Amended 2026-12-13, for #503: sections 8 and 9, spec escalation S1 is ruled, so 
 delivery-write cells are pinned (Nathan Byrd, ruling of 2026-12-05).
 Amended 2026-12-13, for #503: section 6, a native verb is exempt from the lent-authority writer check, and an upload
 that shadows one is checked.
-Amendment by [ADR 0042](0042-lent-reach.md) (2026-12-15), for #634, built with ADR 0042's defaults pending Nathan's ruling:
+Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15:
 section 6, before the writer check a composed child below a switch must belong to the lender or to the owner the calling
 verb's record pinned for that edge.
 
@@ -245,7 +245,7 @@ own chain (ADR 0040 section 12), and a frame below it that runs as its owner is 
 0040 carries an amendment line saying so.
 
 Composition is advertised on the Node pool only (ADR 0010, amendment of 2026-11-29). Elsewhere a root still runs as
-its owner.
+its owner. Amended 2026-12-15 (#614): the pool on Deno and Bun advertises it too (ADR 0010, amendment of 2026-12-15).
 
 Amended 2026-12-12, for #503 (Nathan Byrd): below a switch, a composed verb runs only code its own owner wrote with
 full authority. A frame runs with lent authority when it switched to its owner or any ancestor did. A composed child
@@ -271,7 +271,7 @@ it existed, fails closed, as a missing `codeBy` does. A custom `VerbStore` must 
 `codeBy` (amended 2026-12-13, Nathan Byrd; the first text recorded a delegation mark, which a store that dropped it
 would have read as full authority).
 
-Amendment by ADR 0042 (2026-12-15), for #634, built with ADR 0042's defaults pending Nathan's ruling: a reach check runs
+Amendment by ADR 0043 (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: a reach check runs
 before the check above. A child whose owner is neither the lender nor the owner the calling verb's `callOwners` pinned for
 the admitting edge is `503` `unavailable` before this section's `503` and `403`, so a verb another principal deployed at
 a declared edge never runs with the lent authority.
@@ -390,6 +390,7 @@ option, the owner's opt-in per verb, and the verb's `execute` policy evaluated a
 The change is core logic in `frameBody`, the deploy path and discovery. It adds no worker thread, no runner import and
 no store method, so it runs the same on Node, Cloudflare Workers, Deno and Bun, with the in-memory store and store-sql.
 A composed switch needs composition, which only the Node pool advertises (ADR 0010); a root switch works everywhere.
+Amended 2026-12-15 (#614): the pool advertises composition on every runtime (ADR 0010, amendment of 2026-12-15).
 The smoke suites (`smoke:deno`, `smoke:bun`, `smoke:workerd`) each gain one root call of an opted-in verb that writes
 an object its caller may not. No new dependency.
 

@@ -196,7 +196,7 @@ writeFileSync(
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const wasmRunnerJspi: Record<string, string>;\nexport const wasmRunnerJspiGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const wrChild: string;\nexport const ccChild: string;\nexport const childBuild: string;\n",
+  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const wasmRunnerJspi: Record<string, string>;\nexport const wasmRunnerJspiGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const wrChild: string;\nexport const ccChild: string;\nexport const childBuild: string;\nexport const integrityDigest: string;\n",
 );
 // The child bundles read the integrity maps just written, so they follow the jco part and their digests join the file.
 await writeChildren(pkg, out);

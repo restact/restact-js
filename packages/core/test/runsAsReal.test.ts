@@ -79,7 +79,7 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
     }
 
     if (composes) {
-      // ADR 0042 end to end: carol's definition at the exact edge alice's owner-run verb declared is refused, and runs nothing.
+      // ADR 0043 end to end: carol's definition at the exact edge alice's owner-run verb declared is refused, and runs nothing.
       it("a shadow carol deploys at an owner-run verb's declared edge is 503 unavailable, with the fixed detail and no Retry-After", async () => {
         const r = await world();
         await seed(r.inner, "/ws", { owner: "alice", policy: OWNER_WRITE, members: {} });

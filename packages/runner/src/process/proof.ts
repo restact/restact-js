@@ -36,7 +36,7 @@ export type ProofPlan = Readonly<{
   control: CanaryPlan;
   growers: readonly [CanaryPlan, CanaryPlan];
   batches: readonly (readonly CanaryPlan[])[];
-  // A preset's step 5 canary: idle, started after step 3, outside the batches.
+  // A preset's step 5 canary (under the uid preset, the idle shell of step 5): started after step 3, outside the batches.
   reap?: CanaryPlan;
 }>;
 
@@ -50,13 +50,16 @@ export function growerStop(limit: number, v0: number): number {
   return CANARY_STEP_BYTES * Math.max(1, steps);
 }
 
+// The launcher presets whose plan has a step 5 shell.
+export type ProofPreset = "bubblewrap" | "uid";
+
 // The control has no data limit; two growers sit at the limit; maxProcesses end canaries come in batches of at most
 // size, and the first size of them loop.
 export function planProof(i: {
   memoryLimitBytes: number;
   size: number;
   maxProcesses: number;
-  preset?: boolean;
+  preset?: ProofPreset;
 }): ProofPlan {
   const limit = i.memoryLimitBytes;
   const grower = (): CanaryPlan => ({
@@ -80,7 +83,7 @@ export function planProof(i: {
     },
     growers: [grower(), grower()],
     batches,
-    ...(i.preset === true
+    ...(i.preset !== undefined
       ? { reap: { role: "reap", dataBytes: limit, loops: false } as CanaryPlan }
       : {}),
   };
@@ -91,7 +94,7 @@ export function startProof(i: {
   memoryLimitBytes: number;
   size: number;
   maxProcesses: number;
-  preset?: boolean;
+  preset?: ProofPreset;
   staticRefusals: readonly Refusal[];
 }): ProofPlan {
   if (i.staticRefusals.length > 0) throw refuse(i.staticRefusals);
@@ -297,6 +300,10 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
 // With initPid (a bubblewrap sandbox) the init must also be gone within END_WAIT_MS of the kill: Node's exit alone
 // does not prove the sandbox's namespace is empty.
 //
+// With uid true (the uid preset) the id of the slot must also be clear of /proc within END_WAIT_MS: the spawned process's
+// exit does not prove that nothing else runs as the slot. uidClearAtMs absent is an id still held at the deadline, and
+// uidPid is the process left.
+//
 // sent false means no signal reached the sandbox, so the times are read against the call's own time: an end whose parts
 // all fall inside the window is a canary that ended by itself, and anything missing is judged by the order below.
 // sent absent is 6a's group kill.
@@ -308,6 +315,9 @@ export function judgeEnd(e: {
   initPid?: number;
   initGoneAtMs?: number;
   sent?: boolean;
+  uid?: boolean;
+  uidClearAtMs?: number;
+  uidPid?: number;
 }): Refusal | undefined {
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
@@ -315,11 +325,28 @@ export function judgeEnd(e: {
     e.initPid !== undefined && !within(e.initGoneAtMs)
       ? { code: "proof-end", values: { pid: e.initPid, waitMs: END_WAIT_MS, check: "init" } }
       : undefined;
+  const uidEnd = (): Refusal | undefined =>
+    e.uid === true && !within(e.uidClearAtMs)
+      ? {
+          code: "proof-end",
+          values: {
+            pid: e.uidPid ?? (e.uidClearAtMs === undefined ? "none" : e.pid),
+            waitMs: END_WAIT_MS,
+            check: "uid",
+          },
+        }
+      : undefined;
   const lost: Refusal = {
     code: "proof-canary-lost",
     values: { canary: "end", status: "exited before the kill" },
   };
-  if (e.sent === false && within(e.exitedAtMs) && within(e.goneAtMs) && initEnd() === undefined) {
+  if (
+    e.sent === false &&
+    within(e.exitedAtMs) &&
+    within(e.goneAtMs) &&
+    initEnd() === undefined &&
+    uidEnd() === undefined
+  ) {
     return lost;
   }
   if (e.exitedAtMs !== undefined && e.exitedAtMs < e.killedAtMs) {
@@ -327,7 +354,7 @@ export function judgeEnd(e: {
       return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
     }
     // Something that outlives the end is the worse fact; a lost canary is one where everything is gone.
-    const init = initEnd();
+    const init = initEnd() ?? uidEnd();
     if (init !== undefined) return init;
     return lost;
   }
@@ -337,7 +364,7 @@ export function judgeEnd(e: {
   if (!within(e.goneAtMs)) {
     return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
   }
-  return initEnd();
+  return initEnd() ?? uidEnd();
 }
 
 // Step 5: the outer alone was killed, and the init has to leave the host's /proc (a zombie is still there) within
@@ -545,6 +572,9 @@ export type ContainmentProof = Readonly<{
   growers: readonly [{ reachedBytes: number }, { reachedBytes: number }];
   ended: { count: number; slowestMs: number };
   host: { pid: number; pidNamespace: string; cgroupV2?: string; oomGroup: boolean };
-  // Present under a preset launcher; version is the first line of the launcher's --version.
-  preset?: { name: "bubblewrap"; version: string };
+  // Present under a preset launcher; version is the first line of the launcher's --version. The uid preset also names
+  // its range.
+  preset?:
+    | { name: "bubblewrap"; version: string }
+    | { name: "uid"; version: string; uidBase: number; slots: number };
 }>;

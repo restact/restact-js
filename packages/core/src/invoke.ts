@@ -229,7 +229,7 @@ type Place = {
   tenant?: string;
 };
 // The owners a verb's record pinned for its exact edges, by edge key. A record that is not a plain object of strings, one
-// this core did not write, pins no one (ADR 0042).
+// this core did not write, pins no one (ADR 0043).
 const NO_PINS: ReadonlyMap<string, string> = new Map();
 function pinsOf(raw: unknown): ReadonlyMap<string, string> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return NO_PINS;
@@ -549,7 +549,7 @@ type FrameOpts = {
   idem?: { held?: Held };
   // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
   hook?: Hook;
-  // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0042). No root
+  // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0043). No root
   // entry sets it, so nothing a client sends can name one.
   pinned?: string;
 };
@@ -717,7 +717,7 @@ async function frameBody(
   // registry decides this, never a stored field, so an upload shadowing a native verb is still checked.
   if (lentBelow && !optedIn && !nat) {
     // Before the writer check, so a delegated write to a shadow answers the refusal only the calling verb's owner can end
-    // (ADR 0042). The lender's own verb, or the owner the calling verb's last save found at this edge, is the only reach.
+    // (ADR 0043). The lender's own verb, or the owner the calling verb's last save found at this edge, is the only reach.
     if (typeof rec.owner !== "string" || (rec.owner !== caller.sub && rec.owner !== o.pinned)) {
       return problem(503, "unavailable", {}, { detail: LENT_REACH });
     }

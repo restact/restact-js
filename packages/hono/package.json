@@ -27,7 +27,9 @@
     "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
     "test": "node ../runner/scripts/ensure-gen.ts && node --test test/*.test.ts",
     "test:coverage": "node ../runner/scripts/ensure-gen.ts && node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts",
-    "conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts"
+    "conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts",
+    "conformance:deno": "node ../runner/scripts/ensure-gen.ts && deno run --no-prompt --allow-net=127.0.0.1 --allow-read=gen,src,test,../core/src,../runner/gen,../runner/src,../../node_modules,\"${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\",\"${RESTACT_CONFORMANCE_FIXTURES:-/nonexistent}\" --allow-env=PATH,JCO_DEBUG,NODE_V8_COVERAGE,RESTACTD_DIR,RESTACT_CONFORMANCE_BIN,RESTACT_CONFORMANCE_FIXTURES --allow-run=\"$(deno eval -A 'console.log(Deno.execPath())'),${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\" test/conformance/main.ts --composition --runtime deno",
+    "conformance:bun": "node ../runner/scripts/ensure-gen.ts && bun test/conformance/main.ts --composition --runtime bun"
   },
   "peerDependencies": {
     "@restact/core": "workspace:^",

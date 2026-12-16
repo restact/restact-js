@@ -37,7 +37,7 @@ describe("sqliteStore keeps runsAs and runsAsBy in declarations", () => {
   });
 });
 
-// ADR 0042: callOwners is a record member beside the declarations, kept in the extra column with no schema change.
+// ADR 0043: callOwners is a record member beside the declarations, kept in the extra column with no schema change.
 describe("sqliteStore keeps callOwners", () => {
   it("round-trips it whole, and a replacement without it reads none", async () => {
     const verbs = sqliteStore(new DatabaseSync(":memory:")).verbs;

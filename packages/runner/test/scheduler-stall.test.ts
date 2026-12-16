@@ -10,7 +10,7 @@ import { bytes } from "./invoke-helpers.ts";
 import {
   code,
   FakeClock,
-  finish,
+  finish as finishPool,
   flush,
   type JobSpec,
   kinds,
@@ -41,9 +41,22 @@ const open = (token: string, nested?: boolean) =>
 
 type W = { done: boolean; value: Outcome<Uint8Array> | undefined };
 
+// Every gate, so the end of a case answers each import still waiting, as the core's closure always returns: a nested
+// job's outcome is held until its compose import has, so a case must not leave one unanswered.
+const allGates: { drain(): void }[] = [];
+const finish = (t: { close(): Promise<void> }, clock: FakeClock) => {
+  for (const g of allGates) g.drain();
+  return finishPool(t, clock);
+};
+
 // One compose (or event) import a test answers by hand: each call waits until release().
 function gate() {
   const pending: ((v: unknown) => void)[] = [];
+  allGates.push({
+    drain: () => {
+      while (pending.length) pending.shift()?.(undefined);
+    },
+  });
   const wait = (v: unknown) => () => new Promise((r) => pending.push(() => r(v)));
   return {
     imports: {

@@ -29,6 +29,7 @@ import { badTree, parseTree, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
 import { checkChildSupport, createChildFactory } from "./childproc.ts";
+import { checkPackageFiles } from "./located.ts";
 import { nodeSource } from "./source.ts";
 import { createThreadFactory } from "./thread.ts";
 
@@ -84,7 +85,7 @@ export type Pool = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
-  readonly composes: boolean; // false over child processes: composition is advertised on the Node pool only (ADR 0010 section 7)
+  readonly composes: true; // on worker threads and on child processes alike (ADR 0010 section 7)
   readonly preempts: true; // the deadline ends a running invocation: terminate() on Node, SIGKILL of a child process on Deno and Bun
   readonly wasmVerbs: PoolWasmVerbs;
   close(): Promise<void>;
@@ -162,6 +163,7 @@ function checkDenoRun(): void {
 export function createPool(opts: PoolOptions = {}): Pool {
   // Read once: a getter must not change between the check and the use.
   const maxTicks = opts.maxTicks;
+  const wasm = opts.wasm;
   checkMaxTicks(maxTicks);
   const onEvent = opts.onEvent;
   if (onEvent !== undefined && typeof onEvent !== "function")
@@ -179,7 +181,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       );
     checkChildSupport();
     checkDenoRun();
-  }
+  } else checkPackageFiles({ worker: true, wasm: wasm === undefined }); // the thread path reads the worker entry, and the default wasm unless one is supplied
   const size = Math.max(1, opts.size ?? 2);
   // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
   // is refused at once: its frames hold every executor and the next one is queued behind them.
@@ -210,7 +212,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   // Internal test seam, like the ones above: a short compile limit.
   const validateMs = (opts as { __validateMs?: unknown }).__validateMs;
   const compileMs = typeof validateMs === "number" ? validateMs : VALIDATE_MS;
-  const wasmSource = opts.wasm ?? nodeSource;
+  const wasmSource = wasm ?? nodeSource;
   const compiler = lazyModules(wasmSource, wasmCompiler);
   const runtime = lazyModules(wasmSource, wasmRunner);
 
@@ -219,7 +221,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const builtReady = new WeakSet<object>();
   const load = () => {
     if (modules) return modules;
-    const m = compileModules(opts.wasm ?? nodeSource);
+    const m = compileModules(wasmSource);
     modules = m;
     m.then(
       (mods) => {
@@ -394,8 +396,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
             : undefined,
       }) as Promise<Outcome<T>>;
     });
-    inflight.add(p);
-    void p.finally(() => inflight.delete(p)).catch(() => {});
+    // Only the load is awaited: once it hands over, the scheduler's close() covers the job, and a held nested outcome
+    // must not keep close() waiting on the core's import.
+    inflight.add(loaded);
+    void loaded.finally(() => inflight.delete(loaded)).catch(() => {});
     return p;
   };
 
@@ -506,7 +510,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     heapCap: true,
     asyncImports: true,
     preempts: true,
-    composes: !children,
+    composes: true,
     get executors() {
       return sched.executors;
     },

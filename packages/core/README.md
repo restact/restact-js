@@ -333,8 +333,8 @@ The ceiling only withholds. `"allow"` leaves the kind to what the runner and the
 for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
 The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
-What the host can grant depends on the runner and the stores. For compose, only the pool on Node grants it. The pool on Deno and Bun reports `composes: false` and grants none, and
-neither does any in-process runner. For object, "in process,
+What the host can grant depends on the runner and the stores. For compose, the pool on every runtime grants it, and
+no in-process runner does. For object, "in process,
 with JSPI" is a `createRunner` that reports `asyncImports: true`: it awaits any store, as the pool does, and is the
 default where the engine has `WebAssembly.Suspending` and `WebAssembly.promising` (Node 24 and later, Deno, Bun and
 workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runner is the synchronous build:
@@ -472,6 +472,8 @@ nothing written.
 Replacing `pairwiseKey` changes every identifier a verb has read, so treat it as a secret you rotate on purpose. Instances
 that share a store must share it, as they share `etagKey`. The design is in [ADR 0028](../../docs/decisions/0028-caller-identity.md).
 
+What a host sees when its provider's principal is refused is under [Authentication outcomes](#authentication-outcomes).
+
 ## Problem Details
 
 `problem(status, code, headers?, extra?)` builds the `application/problem+json` `Response` the core uses for its own
@@ -570,6 +572,43 @@ Promise (`await bearerProvider(...)` first). The principal is copied and frozen 
 `act` claim from `claims`, whatever its value, for a custom provider and for a principal passed to `invoke`, before it
 uses the principal; a structured `act` is not a `500`. A provider must not derive `sub`, `roles`, `groups` or `scopes`
 from `act`.
+
+### What the host sees
+
+The caller's response says nothing about the cause, so the core tells the host process. A provider that returns
+`claims: {}` where a `Map` is required answers `500` `internal` to the caller and prints this through `console.warn`:
+
+```text
+restact: the provider's principal was refused: claims must be a Map
+```
+
+The line names the member and the rule. It never holds a value from the principal, the provider's answer, a thrown
+error or the request. A provider that throws or rejects answers `503` and prints
+`restact: the provider's authenticate threw or rejected; its error is not logged`, so a host that wants the error logs
+it in its provider. Each distinct line prints at most once per 60 seconds per core; the next one after that ends with
+` dropped=<n>` when `n` were left out. The response to the caller does not change.
+
+A line is `restact: `, a subject, `: ` and a rule. The subject is `the provider's principal was refused` for the
+principal, `the provider's answer was refused` for the answer as a whole, and
+`the principal passed to invoke was refused` for `core.invoke`. The rules:
+
+| Rule                                                | When                                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `it must be an object`                              | the answer or the principal is null, a primitive, a function or absent                           |
+| `refuse must be "unauthorized"`                     | `refuse` is present with any other value                                                         |
+| `challenge must be a non-empty string when present` | the refusal's `challenge` is present and not a non-empty string                                  |
+| `challenge must be a legal header field value`      | the `401` cannot carry it: a NUL, CR or LF inside it, or a non-Latin-1 character                 |
+| `sub must be a string or null`                      | `sub` has another type, `undefined` included                                                     |
+| `sub must not be empty`                             | `sub` is `""`                                                                                    |
+| `sub must hold no U+0000 and no lone surrogate`     | `sub` holds either                                                                               |
+| `roles must be an array`                            | likewise `groups` and `scopes`                                                                   |
+| `roles must hold only strings`                      | likewise `groups` and `scopes`; an empty slot is not a string                                    |
+| `claims must be a Map`                              | `claims` is not a `Map` of this realm                                                            |
+| `claims keys must be strings`                       | a key is not a string                                                                            |
+| `claims values other than act must be strings`      | a value under any key but `act` is not a string                                                  |
+| `<member> threw when read`                          | reading `refuse`, `challenge`, `principal`, `sub`, `roles`, `groups`, `scopes` or `claims` threw |
+
+The design and the alternatives are in [ADR 0006](../../docs/decisions/0006-principal-provider.md).
 
 ### The bearer provider
 
@@ -1041,6 +1080,9 @@ checks and before storing code. A failure leaves the store unchanged.
 | Other failure, exception or rejected promise | `503`                                                                                     |
 | Runner has no `validate`                     | The core stores the script without parsing it.                                            |
 
+A source nested deeper than the parser's stack gives the memory-limit row on every driver, never the syntax-error row:
+the runner reports that overflow as a syntax error, and `@restact/runner` maps it to `memory-limit`.
+
 #### WebAssembly limits and validation
 
 `Content-Type: application/wasm` requires a runner with `wasmVerbs` and an `artifacts`
@@ -1156,8 +1198,8 @@ is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 
 
 restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
 `compose`, `console`, `request`, `response`, `llm` and `publish`. Download
-[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)
-([view](https://github.com/restact/restactd/blob/c2bf9b5041718e7ce72ca3c07297749698f84cb6/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/a2ce59766fd3eeebef4c643bc38d60e3ef442e75/sdk/js/restact.d.ts)
+([view](https://github.com/restact/restactd/blob/a2ce59766fd3eeebef4c643bc38d60e3ef442e75/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
 
 ```json
 {
@@ -1182,9 +1224,9 @@ function invoke(name) {
 }
 ```
 
-That link is the copy at restactd commit `c2bf9b5`, the commit [`@restact/runner`](../runner/README.md#provenance)
+That link is the copy at restactd commit `a2ce597`, the commit [`@restact/runner`](../runner/README.md#provenance)
 pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
-may describe newer runner behaviour, such as an async `invoke` and `handle`, which the pinned runner does not support.
+may describe runner behaviour newer than the pinned runner's.
 
 The file declares every host global the runner can install, including two this host does not supply. A call to `publish` or
 `llm.complete` type-checks and then throws at run time: the script sees an `Error` whose message carries the code
@@ -1205,12 +1247,12 @@ it recompiles, and the build must hash to the hash the record lists for this run
 nothing is stored or run. The run frame always expects that hash, so a planted artifact is refused (`500`). The verb is
 given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP verb's
 frame whose record imports them, each as the host grants it (see [Grant ceiling](#grant-ceiling)). `compose=deny` is
-`403` `forbidden` on the pool on Node. In process, or on the pool on Deno and Bun, a compose call from a component is
+`403` `forbidden` on the pool. In process, a compose call from a component is
 the compose stub's answer (see the [grant ceiling](#grant-ceiling)). Memory is 32 MiB unless the record stores another
 value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component that
 replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot preempt
 also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
-`maxComputeUnits` only on a core that does not compose: a composing core (the pool on Node) omits it, since each frame
+`maxComputeUnits` only on a core that does not compose: a composing core (the pool) omits it, since each frame
 gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record
 on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.
 
@@ -1478,20 +1520,19 @@ commit answers as it finished, a true answer that wrote nothing.
 
 ### Composition
 
-Use the Node pool for verbs that call other verbs today. The Deno and Bun pools
-pass the driver’s composition tests. Whether to enable that feature in the core on
-those runtimes is [still under discussion](https://github.com/restact/restact-js/issues/614).
+Use the pool of `@restact/runner/node` for verbs that call other verbs. It composes on Node, Deno and Bun; on Deno and
+Bun each frame holds a child process, so a tree costs memory (see [the pool's
+sizing](../runner/README.md#the-pool-on-deno-and-bun)).
 
-`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the pool of
-`@restact/runner/node` on Node. The pool on Deno and Bun reports `composes: false` and gets none, as does a runner
-without either field. In process (`createRunner`, on any runtime) the
+`composition` is advertised when the runner has `asyncImports` and `preempts` both `true` and does not report `composes:
+false`, which is the pool of `@restact/runner/node` on every runtime. A runner without either field gets none, as does a runner that reports `composes: false`. In process (`createRunner`, on any runtime) the
 core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming `calls`,
 `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
 `unsupported-feature`, for a declared edge too. A component's compose call in process
 is the compose stub's: `403` `forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies
 compose, where the binding is `none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives
-the pool on Node the same answers. The store makes no difference either way: on the pool on Node a verb composes over a
-synchronous or an async store, and in process, or on the pool on Deno and Bun, it composes over neither until the
+the pool the same answers. The store makes no difference either way: on the pool a verb composes over a
+synchronous or an async store, and in process it composes over neither until the
 preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold, JSPI or not.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
@@ -1957,7 +1998,7 @@ turn, so the pins chain through exact edges to its callees. A native verb is exe
 and a native caller pins no one. A record saved before the member existed
 pins no one, so its foreign callees are refused until its owner saves it again. The member is shown nowhere, and the
 option makes no difference to whether it is recorded
-([ADR 0042](../../docs/decisions/0042-lent-reach.md)).
+([ADR 0043](../../docs/decisions/0043-lent-reach.md)).
 
 A stored record whose `runsAsBy` or `codeBy` is not its owner, or whose owner is null, is `503` `unavailable` with the
 detail "this verb cannot run as its owner now", and nothing runs. A host that shares the store without the feature can
@@ -2199,7 +2240,7 @@ The core calls `handler(ctx)` once per invocation.
 - `compose(route, input?)`: calls a verb declared in `calls`, as the calling frame, and resolves to its output bytes. `input`
   is a `Uint8Array` of at most 12 MiB and defaults to no bytes. Any other `input` rejects with a `TypeError` before the
   call takes its turn. A refusal rejects with a `VerbError`. Where the core does
-  not advertise composition, in process and on the pool on Deno and Bun, the call rejects `501` `unsupported-feature`.
+  not advertise composition, in process, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
   the write scope, the owner quota and function purity hold as they do for a script.
 - `log(line, level?)`: an entry on the tree's log sink.
@@ -2258,9 +2299,7 @@ documentation. The core enforces these limits on a native verb:
 - Every check on `ctx.objects` and `ctx.compose` that a script faces.
 
 The core sets no memory limit and no compute limit on a handler, and the descriptor shows neither. A native verb can keep
-running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once, except that a
-late grandchild can overlap the
-next child for about 1 ms ([#593](https://github.com/restact/restact-js/issues/593)).
+running beside a verb it composed. The core runs no two invocations of uploaded code in one tree at once.
 
 ### Rules for handler authors
 
@@ -2534,6 +2573,9 @@ HTTP call is, charged to `principal`, and refused `{ ok: false, status: 429, cod
 verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
 `{ ok: false, status: 504, code: "timeout", detail }`, with the detail sentence of
 [Creating a core](#creating-a-core).
+
+A malformed `principal` returns `{ ok: false, status: 500, code: "internal" }` and prints the rules of
+[What the host sees](#what-the-host-sees) under `restact: the principal passed to invoke was refused: ...`.
 
 ### Executor context
 

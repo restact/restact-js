@@ -1,7 +1,7 @@
 // ADR 0042 slice X3c, live: the external front and its construction wrapper inside the pinned workerd 1.20261029.1
 // (bare, no wrangler), reaching an executor over an external service on a unix socket and over a service binding to a
 // scripted Worker server. Safety: every verb is a pass-through, each test is bound by withWorkerd's 60 s, the sockets
-// live in a fresh 0700 directory under $XDG_RUNTIME_DIR that is removed after, and every child is killed in an after hook.
+// live in a fresh 0700 directory under $XDG_RUNTIME_DIR that is removed after, and workerd is stopped by withWorkerd with child.kill(), and the stale-socket listener is killed with its process group in an after hook.
 // Run it under the repo's safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300.
 // biome-ignore-all lint/suspicious/noExplicitAny: the replies are JSON from the worker, read by field
 import assert from "node:assert/strict";
@@ -245,7 +245,7 @@ const body503 = (r: Reply): void => {
   assert.doesNotMatch(r.body, /restact:|Cause:|Fix:|Network connection lost/);
 };
 
-test("X3c.08 a driver built at global scope refuses with external-global-scope and quotes workerd's own text", {
+test("X3c.08L a driver built at global scope refuses with external-global-scope and quotes workerd's own text", {
   skip: SKIP,
   timeout: 90_000,
 }, async (t) => {
@@ -258,7 +258,7 @@ test("X3c.08 a driver built at global scope refuses with external-global-scope a
   assert.ok(String(r.message).includes(GLOBAL_SCOPE), `the cause quotes workerd: ${r.message}`);
 });
 
-test("X3c.09 a missing socket file is external-unreachable, and the wrapper answers 503 with Retry-After 1", {
+test("X3c.09L a missing socket file is external-unreachable, and the wrapper answers 503 with Retry-After 1", {
   skip: SKIP,
   timeout: 90_000,
 }, async (t) => {
@@ -280,7 +280,7 @@ test("X3c.09 a missing socket file is external-unreachable, and the wrapper answ
   assert.deepEqual(events, [{ kind: "start-failed", classification: "external-unreachable" }]);
 });
 
-test("X3c.09 a stale socket file left by a killed listener gives the same refusal", {
+test("X3c.09bL a stale socket file left by a killed listener gives the same refusal", {
   skip: SKIP,
   timeout: 90_000,
 }, async (t) => {
@@ -332,7 +332,7 @@ test("X3c.09 a stale socket file left by a killed listener gives the same refusa
   body503(got["/handler"] as Reply);
 });
 
-test("X3c.10 a server that answers 404 to everything is external-upgrade with its status and its text", {
+test("X3c.10L a server that answers 404 to everything is external-upgrade with its status and its text", {
   skip: SKIP,
   timeout: 90_000,
 }, async (t) => {
@@ -367,7 +367,7 @@ test("X3c.10 a server that answers 404 to everything is external-upgrade with it
   body503(got["/handler"] as Reply);
 });
 
-test("X3c.11 a scripted Worker server: construction resolves and invoke returns the input", {
+test("X3c.11L a scripted Worker server: construction resolves and invoke returns the input", {
   skip: SKIP,
   timeout: 90_000,
 }, async (t) => {
@@ -384,7 +384,7 @@ test("X3c.11 a scripted Worker server: construction resolves and invoke returns 
   assert.deepEqual(h.events, []);
 });
 
-test("X3c.11 a first request dropped at 200 ms leaves a second one at 300 ms awaiting the same construction", {
+test("X3c.11bL a first request dropped at 200 ms leaves a second one at 300 ms awaiting the same construction", {
   skip: SKIP,
   timeout: 90_000,
 }, async (t) => {
@@ -397,7 +397,7 @@ test("X3c.11 a first request dropped at 200 ms leaves a second one at 300 ms awa
       () => "answered",
       () => "aborted",
     );
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
     const t0 = performance.now();
     const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
     tookMs = performance.now() - t0;
@@ -407,5 +407,11 @@ test("X3c.11 a first request dropped at 200 ms leaves a second one at 300 ms awa
   });
   assert.equal(second.status, 200, JSON.stringify(second));
   assert.equal((JSON.parse(second.body as string) as Reply).text, "hello");
+  // The hello of the shared construction arrives at 2 s, so the second request waited for it; a handler that built its
+  // own construction per request would answer at once.
+  assert.ok(
+    tookMs > 1_500,
+    `the second request did not wait for the shared construction: ${tookMs} ms`,
+  );
   assert.ok(tookMs < 5_000, `the second request settled in ${tookMs} ms`);
 });

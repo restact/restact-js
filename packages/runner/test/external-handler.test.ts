@@ -130,12 +130,16 @@ async function rig() {
     now: () => state.t,
     print: (line: string) => void state.printed.push(line),
   };
-  const handler = mod.handlerWith(spec, deps);
+  let current: (env: unknown) => unknown = spec;
+  const setSpec = (f: () => never) => {
+    current = f;
+  };
+  const handler = mod.handlerWith((e: unknown) => current(e), deps);
   const env = { name: "env" };
   const ctx = { waitUntil: (p: Promise<unknown>) => void state.waited.push(p) };
   const send = (path = "/") =>
     handler.fetch(new Request(`http://front${path}`), env, ctx) as Promise<Response>;
-  return { state, handler, send, env, ctx, driverOptions, mod };
+  return { state, handler, send, env, ctx, driverOptions, mod, deps, setSpec };
 }
 
 async function unavailable(res: Response, retryAfter: string) {
@@ -224,7 +228,9 @@ test("X3c.03 the backoff is 1, 2, 4, 8, 16, then 30 s, with no create and no han
     await unavailable(await failing, String(step));
     assert.equal(state.events.length, i + 1, "one start-failed per failed construction");
     // Inside the step: a 503 at once, no create. The Retry-After counts the seconds left, rounded up and at least 1.
-    state.t += step * 1_000 - 500;
+    state.t += 500;
+    await unavailable(await send(), String(Math.ceil((step * 1_000 - 500) / 1_000)));
+    state.t += step * 1_000 - 1_000;
     await unavailable(await send(), "1");
     state.t += 499;
     await unavailable(await send(), "1");
@@ -346,15 +352,37 @@ test("X3c.08 the wrapper arms no timer", async () => {
   }) as typeof setInterval;
   try {
     const { state, send } = await rig();
+    const before = armed;
     const res = send();
     await flush();
     state.creates[0]?.promise.settle.reject(unreachable());
     await res;
-    const before = armed;
     for (let i = 0; i < 3; i++) await send();
     assert.equal(armed, before, "no timer was armed by the wrapper");
   } finally {
     globalThis.setTimeout = realSet;
     globalThis.setInterval = realInt;
   }
+});
+
+test("X3c.09 a create or a spec that throws synchronously is a failed construction", async () => {
+  // create throws: 503, one start-failed, and the backoff holds the next request.
+  const a = await rig();
+  a.deps.create = () => {
+    throw new RangeError("create threw");
+  };
+  await unavailable(await a.send(), "1");
+  assert.equal(a.state.events.length, 1);
+  assert.equal(a.state.events[0]?.kind, "start-failed");
+  assert.equal(a.state.events[0]?.classification, "options");
+  await unavailable(await a.send(), "1");
+  assert.equal(a.state.events.length, 1, "a request inside the step starts nothing");
+  // spec throws: still a 503, never a rejected request; there is no onEvent to tell.
+  const b = await rig();
+  b.setSpec(() => {
+    throw new Error("spec threw");
+  });
+  await unavailable(await b.send(), "1");
+  await unavailable(await b.send(), "1");
+  assert.equal(b.state.creates.length, 0);
 });

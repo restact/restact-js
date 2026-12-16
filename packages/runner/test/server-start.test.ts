@@ -30,7 +30,11 @@ import {
   type ServerDeps,
   startServerWith,
 } from "../src/node/external/server.ts";
-import { checkSocketWalk, gatherSocketWalk } from "../src/node/external/socket-path.ts";
+import {
+  checkSocketWalk,
+  gatherSocketWalk,
+  type LstatRecord,
+} from "../src/node/external/socket-path.ts";
 
 const XDG = process.env.XDG_RUNTIME_DIR;
 const SKIP =
@@ -141,6 +145,36 @@ const sub = (p: string, mode: number) => {
   return p;
 };
 
+// A child listens on the path and is killed with SIGKILL, so the socket file stays with no server behind it.
+async function leaveStaleSocket(children: ReturnType<typeof spawn>[], path: string): Promise<void> {
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      "require('node:net').createServer().listen(process.argv[1], () => console.log('ready'))",
+      path,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  children.push(child);
+  await new Promise<void>((res, rej) => {
+    const timer = setTimeout(() => rej(new Error("the child did not listen within 10 s")), 10_000);
+    child.stdout?.on("data", (b) => {
+      if (String(b).includes("ready")) {
+        clearTimeout(timer);
+        res();
+      }
+    });
+    child.on("exit", () => {
+      clearTimeout(timer);
+      rej(new Error("the child exited early"));
+    });
+  });
+  const gone = new Promise((res) => child.on("exit", res));
+  child.kill("SIGKILL");
+  await gone;
+}
+
 describe("X4a2 server start (live)", { skip: SKIP }, () => {
   test("X4a2.10 a Unix path starts, mode 0660, group of the directory, 404 for a plain request", async (t) => {
     const f = fixture(t);
@@ -195,37 +229,105 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
   test("X4a2.12 a stale socket left by a killed server is removed and listened on again", async (t) => {
     const f = fixture(t);
     const path = join(f.base, "x.sock");
-    const child = spawn(
-      process.execPath,
-      [
-        "-e",
-        "require('node:net').createServer().listen(process.argv[1], () => console.log('ready'))",
-        path,
-      ],
-      { stdio: ["ignore", "pipe", "inherit"] },
-    );
-    f.children.push(child);
-    await new Promise<void>((res, rej) => {
-      const timer = setTimeout(
-        () => rej(new Error("the child did not listen within 10 s")),
-        10_000,
-      );
-      child.stdout?.on("data", (b) => {
-        if (String(b).includes("ready")) {
-          clearTimeout(timer);
-          res();
-        }
-      });
-      child.on("exit", () => rej(new Error("the child exited early")));
-    });
-    const gone = new Promise((res) => child.on("exit", res));
-    child.kill("SIGKILL");
-    await gone;
+    await leaveStaleSocket(f.children, path);
     assert.ok(lstatSync(path).isSocket(), "the killed server left its socket file");
     const s = await f.start({ socketPath: path });
     assert.equal(await get(path), 404, "the new server answers on the same path");
     await s.close();
   });
+
+  test("X4a2.12b a stale socket that vanishes before the unlink is a clean start", async (t) => {
+    // Pinned: the file being gone is what the unlink wanted, so ENOENT there is not a failure.
+    const f = fixture(t);
+    const path = join(f.base, "x.sock");
+    await leaveStaleSocket(f.children, path);
+    let raced = 0;
+    const fs = {
+      ...defaultServerDeps.fs,
+      unlink: async (p: string) => {
+        raced++;
+        rmSync(p, { force: true });
+        return defaultServerDeps.fs.unlink(p);
+      },
+    };
+    const s = await f.start({ socketPath: path }, { fs });
+    assert.equal(raced, 1, "the unlink seam ran");
+    assert.equal(await get(path), 404);
+    await s.close();
+  });
+
+  test("X4a2.12c a stale socket of mode 000 is kept: a probe that cannot connect fails closed", async (t) => {
+    if (uid === 0) return t.skip("root connects through mode 000");
+    const f = fixture(t);
+    const path = join(f.base, "x.sock");
+    await leaveStaleSocket(f.children, path);
+    chmodSync(path, 0o000);
+    const rs = await refusalsOf(f.start({ socketPath: path }));
+    assert.deepEqual(
+      rs.map((r) => r.code),
+      ["socket-in-use"],
+    );
+    assert.ok(lstatSync(path).isSocket(), "the file is kept");
+    assert.equal(f.pool.starts.length, 0);
+  });
+
+  // The after-listen lstat goes through the deps seam. The first lstat of the socket path is the walk's (before
+  // listen); the swap applies once the listener exists.
+  const swapped = (f: ReturnType<typeof fixture>, path: string, fake: Partial<LstatRecord>) => {
+    let listening = false;
+    let swaps = 0;
+    const fs = {
+      ...defaultServerDeps.fs,
+      lstat: async (p: string) => {
+        const real = await defaultServerDeps.fs.lstat(p);
+        if (!listening || p !== path) return real;
+        swaps++;
+        return { ...real, ...fake };
+      },
+    };
+    const listen: ServerDeps["listen"] = async (at, cap) => {
+      const l = await defaultServerDeps.listen(at, cap);
+      listening = true;
+      return {
+        address: () => l.address(),
+        close: async () => {
+          f.events.push("listener");
+          await l.close();
+        },
+      };
+    };
+    return { fs, listen, swaps: () => swaps };
+  };
+  const afterListen: [string, Partial<LstatRecord>, string][] = [
+    ["a file", { kind: "file" }, "socket-in-use"],
+    ["another user's socket", { uid: uid + 1 }, "socket-in-use"],
+    ["a socket of mode 0666", { mode: 0o666 }, "socket-in-use"],
+    ["a socket of another group", { gid: 99_999 }, "socket-group"],
+  ];
+  for (const [i, [name, fake, code]] of afterListen.entries()) {
+    test(
+      "X4a2.15" + "abcd"[i] + " after listen the path reads as " + name + ": " + code,
+      async (t) => {
+        const f = fixture(t);
+        const path = join(f.base, "x.sock");
+        const sw = swapped(f, path, fake);
+        const rs = await refusalsOf(
+          f.start({ socketPath: path }, { fs: sw.fs, listen: sw.listen }),
+        );
+        assert.deepEqual(
+          rs.map((r) => r.code),
+          [code],
+        );
+        assert.ok(sw.swaps() >= 1, "the lstat seam fired after listen");
+        assert.equal(
+          f.events.filter((e) => e === "listener").length,
+          1,
+          "the listener closes once",
+        );
+        assert.equal(f.pool.closed, 1, "the pool closes once");
+      },
+    );
+  }
 
   test("X4a2.13 a server that answers is never replaced", async (t) => {
     const f = fixture(t);

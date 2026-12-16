@@ -123,6 +123,39 @@ describe("X4a2.04 a link's target is walked too", () => {
     assert.deepEqual(codes(v.refusals), ["socket-ancestor"]);
     assert.equal(v.refusals[0]?.values.path, "/a");
   });
+  test("a link inside another link's target is walked: gather, then check", async () => {
+    // /x/l1 -> /y/l2, and l2 sits in /y (0777) and points at /w, so the socket directory /x/l1/z is /w/z. A walk that stops at the first link misses /y.
+    const tree: Record<string, [LstatRecord["kind"], number, number, string?]> = {
+      "/": ["dir", 0, 0o755],
+      "/x": ["dir", 0, 0o755],
+      "/x/l1": ["link", 0, 0o777, "/y/l2"],
+      "/y": ["dir", 0, 0o777],
+      "/y/l2": ["link", 0, 0o777, "/w"],
+      "/w": ["dir", 0, 0o755],
+      "/w/z": ["dir", ME, 0o2750],
+      "/x/l1/z": ["dir", ME, 0o2750],
+    };
+    const fs: WalkFs = {
+      async lstat(p) {
+        const n = tree[p];
+        return n === undefined ? rec(p, "missing", 0, 0) : rec(p, n[0], n[1], n[2]);
+      },
+      async readlink(p) {
+        const t = tree[p]?.[3];
+        if (t === undefined) throw new Error("not a link " + p);
+        return t;
+      },
+    };
+    const w = await gatherSocketWalk("/x/l1/z/s.sock", fs);
+    assert.equal(w.real, "/w/z");
+    assert.ok(
+      w.passed.some((r) => r.path === "/y/l2"),
+      "the second link was met",
+    );
+    const v = checkSocketWalk(w, ME);
+    assert.deepEqual(codes(v.refusals), ["socket-ancestor"]);
+    assert.equal(v.refusals[0]?.values.path, "/y");
+  });
   test("/var/run -> /run with every record root and 0755 passes", () => {
     const p = [
       d("/", ROOT, 0o755),
@@ -197,11 +230,11 @@ describe("X4a2.06 what already sits at the socket path", () => {
     assert.equal(v.refusals[0]?.values.owner, 1001);
     assert.equal(v.refusals[0]?.values.uid, ME);
   });
-  // The plan says the cause names "the kind"; it does not spell the words, so these accept the natural spellings.
+  // Neither the plan nor refusals.ts spells the kind words; these pin the spellings socket-path.ts uses.
   const kinds: [LstatRecord["kind"], RegExp][] = [
-    ["file", /^(regular )?file$/],
-    ["dir", /^(directory|dir)$/],
-    ["link", /^(symbolic link|symlink|link)$/],
+    ["file", /^regular file$/],
+    ["dir", /^directory$/],
+    ["link", /^symbolic link$/],
   ];
   for (const [kind, spelled] of kinds) {
     test("a " + kind + " refuses and names its kind", () => {

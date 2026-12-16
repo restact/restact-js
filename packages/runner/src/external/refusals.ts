@@ -94,6 +94,9 @@ const ENTRIES: Record<ExternalCode, Entry> = {
   },
   "external-upgrade": {
     cause: (v) => {
+      // A failure with no HTTP status (a non-object answer) names none.
+      if (!Object.hasOwn(v, "status"))
+        return bare(v, "where") + " answered the upgrade with no HTTP status";
       const status = Number(scalar(v, "status"));
       return (
         bare(v, "where") +
@@ -103,7 +106,7 @@ const ENTRIES: Record<ExternalCode, Entry> = {
       );
     },
     fix: (v) =>
-      Number(scalar(v, "status")) === 503
+      Object.hasOwn(v, "status") && Number(scalar(v, "status")) === 503
         ? "retry once the server's calls drain, or raise its maxConnections"
         : "point the binding at the executor server's socket",
     optOut: "none",

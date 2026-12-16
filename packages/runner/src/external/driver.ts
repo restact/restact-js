@@ -126,12 +126,12 @@ function refusalOf(
         });
       }
       if (read.classification === "upgrade") {
-        // A status-less failure (a non-object answer, say) has no HTTP status; 0 is fetch's status for a failed response.
+        // A status-less failure (a non-object answer, say) carries no status value.
         const status =
-          read.status ?? (read.why === "no-socket" || read.why === "extension" ? 101 : 0);
+          read.status ?? (read.why === "no-socket" || read.why === "extension" ? 101 : undefined);
         return refusal("external-upgrade", {
           where,
-          status,
+          ...(status === undefined ? {} : { status }),
           ...(read.why === "extension" ? { why: "extension" } : {}),
         });
       }

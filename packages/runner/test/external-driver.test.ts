@@ -705,9 +705,22 @@ test("X3b.10 compile checks its arguments as front.ts does and opens nothing", a
   );
   const big = await driver.wasmVerbs.compile(new Uint8Array(1_000_001), { recompile: false });
   assert.equal(big.ok, false, "a component over the server's cap is refused before any connection");
+  // The code, not only the failure: a caller tells an oversize input from a host fault by it.
+  assert.equal(big.error.code, "payload-too-large");
   const v = await driver.validate(42 as never, {});
   assert.equal(v.error.message, "the source must be a string");
   assert.equal(server.upgrades.length, before);
+});
+test("X3b.10 compile sends recompile exactly as true or false, and only true means true", async () => {
+  // The server never answers; the job it decoded is what is asserted.
+  const { driver, server, clock } = await built({ onJob: () => {} });
+  const comp = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+  const asked: unknown[] = [true, false, undefined, "yes", 1];
+  const pending = asked.map((recompile) => settle(driver.wasmVerbs.compile(comp, { recompile })));
+  await clock.advance(10_001);
+  await Promise.all(pending);
+  const sent = server.jobs.map((j) => (j.op as { recompile?: boolean }).recompile);
+  assert.deepEqual(sent, [true, false, false, false, false]);
 });
 test("X3b.16 the emitter gets no timer from the clock: a held event waits for the next one or close()", async () => {
   const script: ServerScript = {};
@@ -771,6 +784,47 @@ test("X3b.12 a failed connect backs the next calls off until 1000 ms pass", asyn
     "backoff-left once, inside that call",
   );
   assert.equal(events.filter((e) => e.kind === "backoff-entered").length, 1);
+});
+test("X3b.12 a failure that settles after a newer one does not move or extend the backoff", async () => {
+  // Two calls are admitted under one token; the binding fails them 200 ms and 500 ms in, so the second failure arrives
+  // with an old token while the first one's 1000 ms step is still running.
+  const { driver, clock, binding, server } = await built();
+  const failAt = [200, 500];
+  let n = 0;
+  // The driver reads binding.fetch at each call, so swapping it after construction leaves the handshake untouched.
+  binding.fetch = () => {
+    const at = failAt[n++] as number;
+    return new Promise((_, reject) => {
+      clock.setTimeout(() => reject(new Error("Network connection lost.")), at);
+    });
+  };
+  const first = call(driver);
+  const second = call(driver);
+  await flush();
+  assert.equal(n, 2, "both calls were admitted before either failed");
+  await clock.advance(200);
+  const a = await first;
+  assert.equal(a.error.retryAfterMs, 1_000, "the first failure starts the 1000 ms step");
+  await clock.advance(300);
+  const b = await second;
+  assert.equal(b.error.code, "unavailable");
+  assert.equal(
+    b.error.retryAfterMs,
+    700,
+    "the late failure reports the time the first step has left",
+  );
+  // The first step ends at 1200 ms. A late failure that moved the backoff would hold the next call to 2500 ms.
+  await clock.advance(699);
+  assert.equal(
+    (await call(driver)).error.message,
+    BACKING_OFF,
+    "still inside the first step at 1199 ms",
+  );
+  await clock.advance(1);
+  const upgrades = server.upgrades.length;
+  binding.fetch = (url: string, init: never) => (n++, server.upgrade(init));
+  assert.equal((await call(driver)).ok, true, "the call at 1200 ms connects");
+  assert.equal(server.upgrades.length, upgrades + 1);
 });
 test("X3b.12 a 503 starts no backoff", async () => {
   const script: ServerScript = {};

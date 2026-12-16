@@ -42,22 +42,18 @@ export const isIdentityMap = (text: string): boolean => {
   );
 };
 
-// With RESTACT_UID=1 a test FAILS, never skips, unless it runs where a kill(-1) is contained: uid 0 holding the four
-// capabilities, setpriv present, a valid base, and either a user namespace (the uid_map is not the identity map) or CI's
-// ephemeral VM. This is what keeps the helper from ever running as a development machine's real root.
+// With RESTACT_UID=1 a test FAILS, never skips, unless it runs where a kill(-1) is contained: a host that holds the four
+// capabilities in its effective set (as the container's root or as another uid with them ambient), setpriv present, a
+// valid base, and either a user namespace (the uid_map is not the identity map) or CI's ephemeral VM. This is what keeps
+// the helper from ever running as a development machine's real root.
 export function needUid(): number {
   assert.equal(process.env.RESTACT_UID, "1", "needUid is for tests gated by RESTACT_UID=1");
   const status = parseStatus(readFileSync("/proc/self/status", "utf8"));
   assert.ok(status, "this process's own status is readable");
   assert.equal(
-    process.getuid?.(),
-    0,
-    "RESTACT_UID=1 needs uid 0 (a failure here fails, not skips)",
-  );
-  assert.equal(
     judgeUidHost(status),
     undefined,
-    "RESTACT_UID=1 needs uid 0 with the four capabilities",
+    "RESTACT_UID=1 needs a host with the four capabilities in its effective set, and in its ambient set when it is not uid 0 (a failure here fails, not skips)",
   );
   assert.ok(existsSync(SETPRIV), "RESTACT_UID=1 needs " + SETPRIV);
   const raw = process.env.RESTACT_UID_BASE ?? "";

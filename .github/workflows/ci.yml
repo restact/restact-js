@@ -97,6 +97,11 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome check .
+      # The drift test reads only files and imports only node: modules. lint runs on docs-only changes, which skip the
+      # test job, so this is where a change to docs/mounting.md meets it.
+      - name: Check docs/mounting.md against the cookie-session example
+        timeout-minutes: 2
+        run: node --test examples/session-provider-node/test/docs.test.ts
 
   # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
@@ -195,20 +200,22 @@ jobs:
       - run: pnpm -r smoke:workerd
         timeout-minutes: 5
 
-  # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need uid 0
-  # with the four capabilities, so they run under sudo. They run from root-owned copies of the workspace and of Node under
-  # /restact-ci, so that the slot uids can write neither the package, nor Node, nor any directory above them (the image's
-  # /opt and its tool cache are writable by others, and the reach test refuses them); the copy is not a defence against the runner user, who
-  # has passwordless sudo. They skip in the ci job, which sets no RESTACT_UID. The 6c.N17 test needs
-  # RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
+  # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need the four
+  # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. They run twice, as root and as
+  # a non-root host (uid 299000) that holds the four as ambient capabilities, because the preset allows both (ADR 0024
+  # section 7, #671); the file-capability form (setcap on Node) is not run here. They run from root-owned copies of the
+  # workspace and of Node under /restact-ci, so that the slot uids can write neither the package, nor Node, nor any
+  # directory above them (the image's /opt and its tool cache are writable by others, and the reach test refuses them);
+  # the copy is not a defence against the runner user, who has passwordless sudo. They skip in the ci job, which sets no
+  # RESTACT_UID. The 6c.N17 test needs RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
   uid:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs; the two test steps are bounded below by their own timeouts (about 15 and 6 minutes
-    # of tests), and the rest is setup and install.
-    timeout-minutes: 35
+    # Stops a hang once the job runs; the four test steps are bounded below by their own timeouts (18, 8, 18 and 8
+    # minutes, about 15, 6, 15 and 3 of tests), and the rest is setup and install.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,6 +273,52 @@ jobs:
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
             timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \
             test/process-uid-proof.test.ts
+      # The same five files with the host as uid and gid 299000, which holds the four capabilities as ambient (setpriv, as
+      # a systemd AmbientCapabilities= start would) and nothing else: the bounding set is cut to them. 299000 sits just
+      # below the slot range (300000 to 300016) and must be no account and in no subordinate span, or the range check
+      # would meet the host's own id. The host's TMPDIR is its own 0700 directory on /run (a tmpfs, which 6c.L06 accepts),
+      # and /run/secrets is its own, since 6c.L07 makes /run/secrets/restact-test as the host. The copies under
+      # /restact-ci are made by the root step above; they are made readable and searchable by others here, because the
+      # host is no longer their owner and cp -a keeps the checkout's modes.
+      - name: Run the uid preset's K tests as a non-root host
+        timeout-minutes: 18
+        run: |
+          for f in /etc/subuid /etc/subgid; do
+            if [ -r "$f" ] && awk -F: '$2 + 0 <= 300016 && $2 + $3 - 1 >= 299000 { found = 1 } END { exit !found }' "$f"; then
+              echo "::error::ids 299000 to 300016 fall in a subordinate span of $f"
+              exit 1
+            fi
+          done
+          if getent passwd 299000 >/dev/null || getent group 299000 >/dev/null; then
+            echo "::error::id 299000 names an account or a group on this image; the non-root host needs an id with no name"
+            exit 1
+          fi
+          sudo install -d -m 0700 -o 299000 -g 299000 /run/restact-tmp-nr
+          # A /run/secrets that the image already has is root's; 6c.L07 writes into it as the host, so the host takes it.
+          sudo install -d -m 0755 -o 299000 -g 299000 /run/secrets
+          sudo chmod -R a+rX /restact-ci
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp-nr \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            timeout -k 10 900 /usr/bin/setpriv --reuid=299000 --regid=299000 --clear-groups \
+            --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
+            --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
+            "$N" --test --test-concurrency=1 test/process-uid-helper.test.ts \
+            test/process-uid-start.test.ts test/process-uid-end.test.ts test/process-reach-uid.test.ts \
+            test/process-uid-proof.test.ts
+      # The whole proof (6c.R17) with the live tests on, started as in the step above.
+      - name: Run the uid proof's whole proof as a non-root host
+        timeout-minutes: 8
+        run: |
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp-nr \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
+            timeout -k 10 360 /usr/bin/setpriv --reuid=299000 --regid=299000 --clear-groups \
+            --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
+            --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
+            "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R17 ' test/process-uid-proof.test.ts
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
   # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).

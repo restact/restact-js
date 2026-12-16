@@ -1414,7 +1414,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
   });
   // The keys are what the judges put in values; a rename shows here.
   const KEYS: Record<string, string[]> = {
-    "uid-capabilities": ["capEff", "missing", "uid"],
+    "uid-capabilities": ["capAmb", "capEff", "missing", "uid"],
     "setpriv-absent": ["found", "path"],
     "setpriv-options": ["status", "version"],
     "uid-range": ["id", "place"],
@@ -1501,6 +1501,21 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     assert.ok(cause("uid-range-busy").includes("4711"));
     assert.ok(cause("uid-range-busy").includes("4712"));
   });
+  // The text asks no host for uid 0: another user that holds the four capabilities as ambient ones is allowed.
+  test("uid-capabilities asks for the effective set and, off uid 0, the ambient set, never for a root host", () => {
+    const lines = textOf("uid-capabilities").split("\n");
+    assert.equal(
+      lines[1],
+      'Cause: the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host\'s uid is 1000, it lacks "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP", its CapEff reads "0000000000000000" and its CapAmb reads "0000000000000000".',
+    );
+    assert.equal(
+      lines[2],
+      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.",
+    );
+    assert.doesNotMatch(lines[1] as string, /root|needs uid 0|be uid 0/);
+    assert.match(lines[1] as string, /where it is not uid 0, in its ambient set/);
+    assert.match(lines[2] as string, /ambient capabilities/);
+  });
   test("uid-proc-hidden's Cause for no proc mount says the host has none, and the Fix mounts proc", () => {
     const lines = refusalText(
       refusalOf("uid-proc-hidden", {
@@ -1565,6 +1580,37 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       "Cause: the id 4294967295 of the uid preset's range is past 4294967294.",
     );
   });
+  // The place is unquoted, like "past 4294967294": it is a sentence of ours and not host text.
+  test("uid-range's Cause for the host's own uid or gid names the place unquoted", () => {
+    const cause = (place: string) =>
+      refusalText(
+        refusalOf("uid-range", {
+          values: { id: 1000, place },
+        } as unknown as Partial<Refusal>),
+      ).split("\n")[1];
+    assert.equal(
+      cause("the host's own uid"),
+      "Cause: the id 1000 of the uid preset's range is the host's own uid.",
+    );
+    assert.equal(
+      cause("the host's own gid"),
+      "Cause: the id 1000 of the uid preset's range is the host's own gid.",
+    );
+  });
+  test("uid-range's Fix says the ids are none of the host's own", () => {
+    const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
+    assert.equal(
+      fix,
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+    );
+    // The same Fix for every place, the host's own included.
+    for (const place of ["the host's own uid", "the host's own gid"]) {
+      const text = refusalText(
+        refusalOf("uid-range", { values: { id: 1000, place } } as unknown as Partial<Refusal>),
+      );
+      assert.equal(text.split("\n")[2], fix, place);
+    }
+  });
 });
 
 describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher-only, with texts as the design gives them", () => {
@@ -1593,8 +1639,9 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
       "want",
     ]);
   });
-  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs as root and
-  // the id check runs in skip mode, so the text must say the launcher is what clears the cause.
+  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs with the
+  // host's four capabilities and the id check runs in skip mode, so the text must say the launcher is what clears the
+  // cause.
   for (const code of IDS_CODES) {
     test(code + " offers the launcher opt-out and no other", () => {
       const lines = textOf(code)
@@ -1614,7 +1661,7 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
     const lines = textOf("setpriv-writable").split("\n");
     assert.equal(
       lines[1],
-      'Cause: the path "/usr/bin" is owned by uid 0 and has mode "775", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv as root for every slot start and for the helper.',
+      'Cause: the path "/usr/bin" is owned by uid 0 and has mode "775", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper.',
     );
     assert.equal(
       lines[2],

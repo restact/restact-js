@@ -97,21 +97,40 @@ function invoke(input) {
 }
 ```
 
-Keep the entry point synchronous. The runner doesn’t wait for promises. Store anything
-you need on the next call in object properties.
+An `async` entry point answers `{}`, and work after its first `await` is dropped:
+
+```js
+async function invoke(input) {
+  obj.set("seen", "before");
+  await Promise.resolve();
+  obj.set("seen", "after"); // dropped
+  return { ok: true };
+}
+```
+
+The caller gets `200` with the body `{}`. The write before the `await` lands; the one after it
+doesn’t. The runner never runs promise jobs, so it reads whatever the function returned, and
+that is the promise object. Every `.then` and `queueMicrotask` callback is dropped the same way,
+along with its writes and `log` calls, and the call still answers `200`. A throw inside an async
+entry point, or a returned rejected promise, also answers `200` with `{}`. An async `handle` on an
+`http=true` verb answers `200` with an empty body; its status, headers and body are not applied.
+
+Write `invoke` and `handle` as ordinary synchronous functions, and don’t use `async`, `await`,
+`.then` or `queueMicrotask` for work that has to happen. Store anything you need on the next
+call in object properties. See [#677](https://github.com/restact/restact-js/issues/677).
 
 ## What a return value becomes
 
-| `invoke` returns                | The response body                                                                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------- |
-| `undefined` or `null`           | empty                                                                                       |
-| a string                        | its UTF-8 bytes                                                                             |
-| a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                |
-| anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body |
+| `invoke` returns                | The response body                                                                                                 |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `undefined` or `null`           | empty                                                                                                             |
+| a string                        | its UTF-8 bytes                                                                                                   |
+| a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                      |
+| anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives `{}` |
 
 The response type is the verb's `produces` type, or `application/octet-stream` when it declared none. Returning
-an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw (see
-[Errors](#errors)).
+an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from a
+synchronous entry point (see [Errors](#errors)).
 
 ## Globals
 
@@ -290,13 +309,14 @@ without the verb itself needing to call a model.
 
 The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides standard
 JavaScript built-ins, `atob`, `btoa`, `performance`, `queueMicrotask` and the globals above.
+A `queueMicrotask` callback never runs (see [The entry point](#the-entry-point)).
 There’s no module loader, so `import`, `export` and `require` won’t work. The sandbox has
 no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or `crypto`.
 Avoid naming a top-level variable after a host global you need to use.
 
 ## Errors
 
-An uncaught exception fails the call. What the caller sees depends on what was thrown.
+An uncaught exception in a synchronous entry point fails the call. What the caller sees depends on what was thrown.
 
 | Thrown                                                                             | Answer                                                     |
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -409,5 +429,9 @@ When moving a script between hosts, check what each host makes available.
   parameter is `400`. See [Running as its owner](#running-as-its-owner).
 - **Optional parts.** Composition needs the pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
+- **Promise jobs.** restactd runs queued promise jobs inside the call and answers an async entry
+  point’s resolved value ([restactd#2136](https://github.com/restact/restactd/pull/2136)). The runner restact-js
+  pins does not (see [The entry point](#the-entry-point) and
+  [#677](https://github.com/restact/restact-js/issues/677)).
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its
   [configuration](https://github.com/restact/restactd/blob/main/docs/configuration.md) lists them.

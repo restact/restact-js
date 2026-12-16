@@ -172,7 +172,7 @@ const proofInput = (launcher: Launcher, extra: Record<string, unknown> = {}) => 
   ...extra,
 });
 
-// ---- 6c.R03: a host that is not root is refused before the helper (B1, ungated) ----------------------------------------
+// ---- 6c.R03: a host without the four capabilities is refused before the helper (B1, ungated) ----------------------------------------
 
 test("6c.R03 B1: prove with the uid launcher as this machine's own user rejects once with uid-capabilities, starts no helper and calls onSpawn never", {
   skip: process.platform !== "linux" ? LINUX : setprivSkip(),

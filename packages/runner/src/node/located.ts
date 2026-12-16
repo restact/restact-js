@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 // The module's own URL; undefined when a bundler has replaced import.meta.
 export const here = (): string | undefined => import.meta.url as string | undefined;
 
-// src/ under type stripping, dist/ when built.
+// src/ under type stripping, dist/ when built. A query or hash on the URL does not count.
 export const codeExt = (base: string | undefined = here()): string =>
-  base?.endsWith(".ts") ? ".ts" : ".js";
+  base?.replace(/[?#].*$/, "").endsWith(".ts") ? ".ts" : ".js";
 
 const WASM = "js_runner.core.wasm";
 

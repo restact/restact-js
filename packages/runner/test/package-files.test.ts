@@ -1,7 +1,8 @@
 // The seam a bundled host hits: the Node pool reads its worker and wasm beside its own module, and a bundler that inlines
 // the package leaves those files behind. A temp layout stands in for the package so each case controls what exists.
-// Shape pinned here: `packageFiles(want, base?)` and `checkPackageFiles(want?, base?)`, where base is a file: URL string,
-// omitted means the module's own URL, and `null` means the location is unknown (what a CJS bundle sees).
+// Shape pinned here: `packageFiles(want, base)` and `checkPackageFiles(want?, base?)`, where base is a file: URL string.
+// For `checkPackageFiles` an omitted base means the module's own URL, and `null` means the location is unknown (what a
+// CJS bundle sees).
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

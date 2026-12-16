@@ -2,7 +2,7 @@
 // message of one frame through dispatch.ts, serves imports, and re-derives the outcome from the executor's claim,
 // which is hostile input. The caller supplies request ids and the clock. Runtime-neutral: no node: or cloudflare:
 // import, so both workerd fronts and the external front share it.
-import { aborted, failed, isRefusal, isU8 } from "./call.ts";
+import { aborted, failed, isRefusal, isU8, validateOverflow } from "./call.ts";
 import { type Breach, createDispatch, type Expect, type Reply, WORKER_FAILED } from "./dispatch.ts";
 import type { Outcome } from "./runner.ts";
 import type { LogEntry } from "./stubs.ts";
@@ -236,7 +236,7 @@ export function createFrameHost(o: FrameHostOptions): FrameHost {
     if (v.k !== "done") return "bad-outcome";
     if (logFailed) return failed("host-error", LOG_FAILED);
     const out = v.outcome;
-    if (!out.ok) return out;
+    if (!out.ok) return o.kind === "js" && o.validate ? validateOverflow(out) : out;
     if (o.kind === "js") return o.validate ? { ok: true, value: undefined } : out;
     if (o.kind === "wr") return out;
     // cc: the host hashes the artifact itself; the core's checks take the four fields. Dispatch rebuilt them from the

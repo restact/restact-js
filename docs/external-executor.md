@@ -131,6 +131,78 @@ Fix: build the driver inside a handler: use `createExternalHandler`, or call `cr
 
 Opt-out: none clears this.
 
+## Executor server refusals
+
+The executor server throws `ExecutorServerRefusedError` when a start precondition fails. Its message has the same Cause, Fix, Opt-out and Docs lines as the front's, and the Docs line names one of the headings below. When several preconditions fail, the message lists one block each, in the order of this page. Values in angle brackets are the operator's own paths and numbers, which the message prints escaped on one line.
+
+The server entry is not exported from `@restact/runner` yet, so no import path starts it today.
+
+No server refusal has an opt-out.
+
+### gen-hash
+
+Cause: `gen/integrity.js` records integrityDigest `<recorded>`, but its exports hash to `<computed>`, so the generated files changed after the generator wrote them.
+
+Fix: reinstall `@restact/runner`, or in a checkout run `node scripts/ensure-gen.ts`.
+
+Opt-out: none clears this.
+
+### socket-dir
+
+Cause: the socket's directory `<dir>` `<why>`. The reason is one of: is a symbolic link; does not exist; is not a directory; is owned by uid `<uid>`, not the server's uid `<uid>`; is writable by its group or others (mode `<mode>`); is searchable by others (mode `<mode>`).
+
+Fix: make the directory owned by the server's user, group workerd's user's group, mode 2750, as the tmpfiles.d line `d /run/restact 2750 restact-executor restact-front -` does.
+
+Opt-out: none clears this.
+
+### socket-ancestor
+
+Cause: `<path>`, on the way to the socket, `<why>`. The reason is one of: cannot be read (`<errno>`); is a symbolic link owned by uid `<uid>`; is owned by uid `<uid>`, neither root nor the server's uid `<uid>`; is writable by its group or others (mode `<mode>`); takes more than the link limit of symbolic links to resolve.
+
+Fix: put the socket under `$XDG_RUNTIME_DIR` for one-user development, or in a tmpfiles.d directory under `/run` for production.
+
+Opt-out: none clears this.
+
+### socket-path
+
+Cause: either `<path>` is a socket owned by uid `<owner>`, not the server's uid `<uid>`, and it was neither connected to nor removed; or `<path>` is a `<kind>`, not a socket, and it was not removed. The kind is one of: directory, symbolic link, regular file, special file, missing entry, unreadable entry.
+
+Fix: remove it, or choose another `socketPath`.
+
+Opt-out: none clears this.
+
+### socket-in-use
+
+Cause: either a server answers at `<path>`, or after listen, `<path>` is not this server's socket of mode 0660 (`<what>`). The detail is "it is a `<kind>`", or "uid `<uid>`, mode `<mode>`".
+
+Fix: stop the other executor server, or give this one another `socketPath`.
+
+Opt-out: none clears this.
+
+### socket-group
+
+Cause: the socket's group `<gid>` is not its directory's group `<dirGid>`.
+
+Fix: set the directory's setgid bit, as mode 2750 does.
+
+Opt-out: none clears this.
+
+### ws-missing
+
+Cause: the `ws` package cannot be imported from `<base>`.
+
+Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws@^8.23.2`).
+
+Opt-out: none clears this.
+
+### ws-version
+
+Cause: ws `<found>` is outside ^8.23.2; 8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234.
+
+Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws@^8.23.2`).
+
+Opt-out: none clears this.
+
 ## wrangler-dev
 
 Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form above. Two ways reach the server, both measured on 2026-12-15 with wrangler 4.173.1 (ADR 0042, evidence M1 to M10).

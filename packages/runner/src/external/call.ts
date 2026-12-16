@@ -8,9 +8,10 @@ import type { PendingEvent } from "../events.ts";
 import { createFrameHost, type FrameHost, type FrameKind } from "../frameHost.ts";
 import { encodeResult } from "../process/frames.ts";
 import type { Outcome } from "../runner.ts";
-import { escapeAndCut, type LogEntry } from "../stubs.ts";
+import type { LogEntry } from "../stubs.ts";
 import type { Tree } from "../workerd/slots.ts";
 import { type CallClock, upgrade as openUpgrade, type Upgrade, wireSocket } from "./carrier.ts";
+import { shown } from "./shown.ts";
 import { createStreamReader } from "./stream.ts";
 import {
   BACKING_OFF,
@@ -31,7 +32,6 @@ import {
   type FromServer,
   MAX_JOB_MS,
   type PinnedFacts,
-  printableAscii,
   type RefusedReason,
   selectFromServer,
 } from "./wire.ts";
@@ -273,7 +273,6 @@ const unavailable = (message: string, retryAfterMs?: number): Outcome<unknown> =
   return out;
 };
 const hostFailed = (): Outcome<unknown> => failed("host-error", WORKER_FAILED);
-const shown = (text: string): string => escapeAndCut(printableAscii(text)).line;
 
 const kindOf = (op: CallOp): { kind: FrameKind; expect: Expect; validate: boolean } => {
   switch (op.k) {

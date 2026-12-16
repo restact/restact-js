@@ -82,8 +82,8 @@ const MEMO_MAX = 1024;
 const hex = (b: Uint8Array): string =>
   Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
-/** The key as a private copy of its bytes, or a TypeError that names tenantKey. */
-export function checkTenantKey(v: unknown): Uint8Array<ArrayBuffer> {
+/** The key as a private copy of its bytes, or a TypeError that names tenantKey and the factory that took it. */
+export function checkTenantKey(v: unknown, owner = "createWorkerdDriver"): Uint8Array<ArrayBuffer> {
   const bytes: Uint8Array<ArrayBuffer> | undefined =
     typeof v === "string"
       ? new TextEncoder().encode(v)
@@ -92,7 +92,7 @@ export function checkTenantKey(v: unknown): Uint8Array<ArrayBuffer> {
         : undefined;
   if (bytes === undefined || bytes.length < MIN_KEY_BYTES)
     throw new TypeError(
-      `createWorkerdDriver: tenantKey must be a string or Uint8Array of at least ${MIN_KEY_BYTES} bytes`,
+      `${owner}: tenantKey must be a string or Uint8Array of at least ${MIN_KEY_BYTES} bytes`,
     );
   return bytes;
 }

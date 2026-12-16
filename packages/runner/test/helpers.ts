@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildPristine } from "../scripts/pristine.ts";
 
@@ -98,4 +98,40 @@ export async function cpuMsOf<T>(fn: () => Promise<T>): Promise<[T, number]> {
   const v = await fn();
   const u = process.cpuUsage(c0);
   return [v, (u.user + u.system) / 1000];
+}
+
+// The modules a file loads at run time: every import and re-export that is not type-only, and every dynamic import with
+// a string literal. Relative specifiers are followed; each specifier seen, bare ones included, is returned as written so a
+// test can say that no node: or cloudflare: import is reachable. Paths in `files` are relative to the package. A missing
+// entry throws, so a test that names a file not yet written fails for that reason.
+export function importClosure(entry: string): { files: string[]; specifiers: string[] } {
+  const start = resolve(PKG, entry);
+  if (!existsSync(start)) throw new Error(entry + " does not exist");
+  const files = new Set<string>();
+  const specifiers = new Set<string>();
+  const todo = [start];
+  while (todo.length > 0) {
+    const f = todo.pop() as string;
+    if (files.has(f)) continue;
+    files.add(f);
+    if (!existsSync(f) || !/\.(?:ts|js|mjs)$/.test(f)) continue;
+    const text = readFileSync(f, "utf8");
+    const found: string[] = [];
+    const stmt = /^[ \t]*(?:import|export)\b([^;'"]*?)(?:\bfrom\s*)?["']([^"']+)["']/gm;
+    for (const m of text.matchAll(stmt)) {
+      const head = m[1] ?? "";
+      if (/^\s*type\b/.test(head) && !/^\s*type\s+from\b/.test(head)) continue;
+      if (m[2]) found.push(m[2]);
+    }
+    for (const m of text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g))
+      if (m[1]) found.push(m[1]);
+    for (const s of found) {
+      specifiers.add(s);
+      if (s.startsWith(".")) todo.push(resolve(dirname(f), s));
+    }
+  }
+  return {
+    files: [...files].map((f) => relative(PKG, f)).sort(),
+    specifiers: [...specifiers].sort(),
+  };
 }

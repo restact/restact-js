@@ -188,8 +188,9 @@ that tripped. Guest recursion trips the runner's own limit on every driver: "scr
 message is "call stack exhausted" (`packages/runner/src/call.ts`): in process a source nested past the parser's stack
 does that, from `validate` and from `invoke`, while on the pool the same source trips the runner's limit
 (`test/validate-deep.test.ts`, `test/async-entry.test.ts`). The core module declares a linear-memory maximum of 2560
-pages (160 MiB; minimum 19 pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap has a ceiling beside the
-size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm memory. A call can lower
+pages (160 MiB; minimum 19 pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap
+has a ceiling beside the size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm
+memory. A call can lower
 its own heap with `heapBytes`: under a 4 MiB cap the 1 MiB-chunk script above stops after 3 MiB, and under 2 MiB an
 8 MiB allocation answers `memory-limit` (`test/heap-bytes.test.ts`).
 

@@ -3,7 +3,8 @@
 [Decision records](README.md) · [Authentication](../../packages/core/README.md#authentication-outcomes)
 
 Status: Accepted, 2026-11-10. Amended 2026-11-23, for #246 (the `act` claim). Amended 2026-11-30 by ADR 0028: the `identity`
-imports read the frame's own frozen view, derived from the frozen copy.
+imports read the frame's own frozen view, derived from the frozen copy. Amended 2026-12-15, for #679: the host is told
+why a provider's answer was refused.
 
 ## Context
 
@@ -289,3 +290,149 @@ the rule applies to every `act`.
 ## Amendment, 2026-11-29 (#162)
 
 `validPrincipal` refuses a `sub` that holds U+0000 or a lone surrogate, for every provider and for the principal passed to `core.invoke`. The answer is the one a malformed principal already gets: `500` `internal` over HTTP, and `{ ok: false, status: 500, code: "internal" }` from `core.invoke`. No stored owner can come from such a subject, and a UTF-8 encoding of a well-formed `sub` stays injective.
+
+## Amendment, 2026-12-15 (#679)
+
+A malformed answer from the provider is `500` `internal`, and a provider that throws or rejects is `503`
+`unavailable`, each with a fixed detail, so the response tells the host nothing. The likely first mistake,
+`claims: {}` where a `Map` is required, shows as a bare `500` on every request. §errors defines `internal` as a
+failure the request did not cause: the fault is the host's, so the host is told and the caller is not.
+
+The core prints one line through `console.warn` that names the member and the rule:
+
+```text
+restact: the provider's principal was refused: claims must be a Map
+```
+
+- The answer on the wire is the one the fail-closed list above gives. The line adds nothing to it.
+- The line is a fixed text from the tables below, passed as the only argument, with the `restact: ` prefix of the
+  core's other warnings. It never holds a value from the principal, the provider's answer or the request: no `sub`,
+  claim key or value, challenge, thrown value, error message or stack. A thrown value is never bound or read.
+- The received type is not named either. `typeof` reads no getter and has eight fixed answers, but it is a fact about
+  a value, and a provider that builds the principal from request content lets the caller choose it. The rule already
+  says what the member must be.
+- `core.invoke` prints the same rules under its own subject. Its return value does not change.
+- Every surface that authenticates (each route, discovery and the MCP facet) goes through `authenticate` in
+  `core.ts`, so each prints the same lines. The adapters do not change. Node, Deno, Bun, workerd and browsers all have
+  `console.warn`.
+- A request whose deadline passes while the provider runs is `504` `timeout` and prints no line: the provider's
+  answer was never judged.
+
+### How often
+
+A key is a subject and a rule from the tables below, 45 in all. No caller-chosen string is ever a key, so the state is
+a fixed set of slots per core, each a time and a count, created by `createCore` and never shared between cores.
+
+- The first occurrence of a key prints at once. Later ones within 60 seconds of that key's last printed line are
+  counted and not printed.
+- The first occurrence after that prints with ` dropped=<n>` appended when n, the number left out since the
+  previous line of that key, is above 0, as the webhook audit line does (ADR 0032 section 9).
+- The window starts at the printed line. Occurrences inside it do not extend it, so a steady stream of one rule still
+  prints once a minute.
+- No timer is armed. The held count is written by the next occurrence of the key through a time comparison, as the
+  external executor's front does (ADR 0042), since a timer armed in a request that ends never fires on workerd. A
+  count whose key never recurs is never printed.
+- The clock is `performance.now()`, passed to the coalescer so a test can drive it. A time earlier than the key's
+  last printed line counts as past the window.
+- A console that throws is ignored. The answer is decided before the line is written.
+- A core built once per workerd isolate keeps its slots per isolate. A host that builds a core per request gets no
+  coalescing, as it would already see the start-up warnings once per request.
+
+### How the rule is found
+
+- `validPrincipal` returns the frozen principal or the key of the rule that failed. Each place that refuses returns its
+  own key, and nothing else changes: the same reads in the same order, each member read once, the copy taken before it
+  is checked, `act` dropped before a value is checked. The line names the first rule in execution order. All five
+  members are read, and `roles`, `groups` and `scopes` copied, before any check runs, so a member that throws when read
+  (or copied) is named even when an earlier member such as `sub` is also malformed. Among the checks the order is `sub`,
+  `roles`, `groups`, `scopes`, then `claims`.
+- A throw names the member whose read was under way: its getter, a Proxy trap, `Array.isArray`, `Array.from`,
+  `instanceof` or the iterator. The destructuring `const { sub, roles, groups, scopes, claims } = p` makes the same
+  five reads, in the same order, as five separate property reads, so naming the member needs no extra read.
+  `validPrincipal` catches without binding the thrown value and returns that member's key. The callers' catches stay.
+- In `authenticate`, the `in` test and read of `refuse`, the read of `challenge`, the read of `principal` and the
+  building of the `401` each name their stage the same way. A throw while the `401` is built is the challenge
+  rule: the `Headers` constructor stays the judge of a legal header value, with no second check that could differ
+  from it. Without a challenge in the refusal the `401` carries the provider's own, which `createCore` checked at
+  start.
+
+### The lines
+
+Every line is `restact: `, a subject, `: ` and a rule. The subjects:
+
+| Subject                                      | Where                                  | Answer                                         |
+| -------------------------------------------- | -------------------------------------- | ---------------------------------------------- |
+| `the provider's answer was refused`          | the value `authenticate` resolves to   | `500` `internal`                               |
+| `the provider's principal was refused`       | its `principal`                        | `500` `internal`                               |
+| `the principal passed to invoke was refused` | the `principal` given to `core.invoke` | `{ ok: false, status: 500, code: "internal" }` |
+
+Rules for the provider's answer (7):
+
+| Rule                                                | When                                                                                    |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `it must be an object`                              | the answer is null, a primitive or a function                                           |
+| `refuse must be "unauthorized"`                     | `refuse` is present with any other value                                                |
+| `challenge must be a non-empty string when present` | the refusal's `challenge` is present and not a non-empty string                         |
+| `challenge must be a legal header field value`      | the `401` cannot carry it: a NUL, CR or LF inside the value, or a non-Latin-1 character |
+| `refuse threw when read`                            | the `in` test or the read of `refuse` threw                                             |
+| `challenge threw when read`                         | the read of `challenge` threw                                                           |
+| `principal threw when read`                         | the read of `principal` threw                                                           |
+
+Rules for a principal, under either of the other two subjects (18):
+
+| Rule                                            | When                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------- |
+| `it must be an object`                          | the principal is absent, null, a primitive or a function      |
+| `sub must be a string or null`                  | `sub` has another type, `undefined` included                  |
+| `sub must not be empty`                         | `sub` is `""`                                                 |
+| `sub must hold no U+0000 and no lone surrogate` | the amendment of 2026-11-29                                   |
+| `roles must be an array`                        | likewise `groups` and `scopes`                                |
+| `roles must hold only strings`                  | likewise `groups` and `scopes`; an empty slot is not a string |
+| `claims must be a Map`                          | `claims` is not a `Map` of this realm                         |
+| `claims keys must be strings`                   | a key is not a string                                         |
+| `claims values other than act must be strings`  | a value under any key but `act` is not a string               |
+| `sub threw when read`                           | likewise `roles`, `groups`, `scopes` and `claims`             |
+
+`core.invoke` has one more, `principal threw when read`, for the read of `principal` from its options object. The
+provider's own failure has one line of its own, the `503` `unavailable` answer:
+
+```text
+restact: the provider's authenticate threw or rejected; its error is not logged
+```
+
+### Threat notes
+
+- A caller controls the request. With `bearerProvider`, a token reaches only the `sub` text rule, and only when the
+  issuer signed it; the `503` line needs a key-set outage. With a custom provider that builds the principal from
+  request content, a caller may reach any provider rule. Either way it gains at most one line per key per minute per
+  core, 26 keys being reachable from a request, and the line holds no byte it chose, so it cannot flood the log or
+  forge a line. A different rule has its own slot, so the caller cannot hide it. A later line of the same rule waits at
+  most 60 seconds, and its count shows the volume. The response does not change, so the caller learns nothing.
+- The provider is treated as untrusted on this path. It cannot make the core print its error, a value or a stack,
+  read a member twice, or hold more state than the fixed slots.
+- Host code calling `invoke` gets the same rules under its own subject, so a bug there never shares a slot with a
+  provider fault.
+
+### Alternatives considered
+
+- A host hook on `createCore`, such as `onWarning(w: { code: string; message: string })`: it would let a host send
+  the line to its own logger, but it is a new public option for one condition. The core's other warnings use
+  `console.warn`, every supported runtime has it, and a test replaces it with `mock.method`. A hook for every core
+  warning is a separate decision.
+- The rule in the response's detail or an extension member: the caller would learn how the provider treats its
+  input, and the answer would vary by rule.
+- One line per key per core, with no window: a fault that comes back, such as a key-set outage or a claim one
+  account carries, prints nothing after the first line, and the host cannot tell whether it persists.
+- One line per key per second, released by a timer as ADR 0032's webhook line is: the timer never fires on workerd
+  once its request ends, and a fault on every request prints 86,400 lines a day per key.
+- One line with no member: it does not say what to fix.
+- A second pass over the principal to find the rule: it reads each getter twice, so a Proxy could pass one pass and
+  fail the other, which the copy-then-validate order rules out.
+- A new record: this adds a line for the host to the fail-closed answers of this record and changes no outcome.
+
+### Consequences
+
+- A host learns which member broke and why, at most once a minute per rule. It still reads its provider to find the
+  value, which the line never holds.
+- The `503` line says only that the provider threw. A host that wants the error logs it in the provider.
+- A test that drives a malformed principal prints these lines unless it replaces `console.warn`.

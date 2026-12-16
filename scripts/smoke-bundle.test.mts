@@ -60,6 +60,34 @@ async function main() {
 main();
 `;
 
+// The caller supplies its own wasm, so createRunner reads nothing from the package's gen/ directory at construction.
+// GEN_DIR is replaced with the absolute path of the real gen/ directory before bundling.
+const ownWasmConsumer = `import { readFile } from "node:fs/promises";
+import { createRunner } from "@restact/runner/node";
+async function main() {
+  let runner;
+  try {
+    runner = createRunner({
+      wasm: { bytes: async (name) => new Uint8Array(await readFile(GEN_DIR + "/" + name)) },
+    });
+  } catch (e) {
+    console.log("CREATE_ERROR " + (e instanceof Error ? e.message : String(e)));
+    return;
+  }
+  try {
+    const r = await runner.invoke(
+      "function invoke(input) { return input.toUpperCase(); }",
+      new TextEncoder().encode("hi"),
+      { deadlineMs: 30000 },
+    );
+    console.log(r.ok ? "RESULT " + new TextDecoder().decode(r.value) : "FAILED " + JSON.stringify(r.error));
+  } finally {
+    await runner.close();
+  }
+}
+main();
+`;
+
 let dir = "";
 const clean = () => {
   try {
@@ -77,6 +105,11 @@ before(() => {
   );
   writeFileSync(join(dir, "main.mjs"), consumer);
   writeFileSync(join(dir, "runner.mjs"), runnerConsumer);
+  const gen = join(repo, "packages", "runner", "gen");
+  writeFileSync(
+    join(dir, "ownwasm.mjs"),
+    ownWasmConsumer.replace("GEN_DIR", () => JSON.stringify(gen)),
+  );
   // A signal must not leave the directory behind.
   process.on("exit", clean);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
@@ -172,5 +205,15 @@ test(
     assert.match(r.out, /bundl/i);
     assert.ok(r.out.includes("external"), r.out);
     assert.ok(!r.out.includes("unavailable"), `a call answered unavailable: ${r.out}`);
+  },
+);
+
+test(
+  "createRunner from an ESM bundle that inlines the runner serves a verb when the caller supplies the wasm",
+  slow,
+  async () => {
+    const r = run(await bundle("esm", [], "ownwasm.mjs"));
+    assert.ok(!r.out.includes("CREATE_ERROR"), r.out);
+    assert.match(r.out, /RESULT HI/);
   },
 );

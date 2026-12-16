@@ -15,12 +15,26 @@ const WASM = "js_runner.core.wasm";
 
 export type Want = { worker: boolean; wasm: boolean };
 
-// The absolute paths the check looks at, resolved from base (a file: URL).
-export function packageFiles(want: Want, base: string = here() ?? ""): string[] {
+// The absolute paths the check looks at, resolved from base. A base that is not a file: URL has no package files to
+// find, so it gets the same named refusal as a bundled module.
+export function packageFiles(want: Want, base: string): string[] {
+  const root = fileUrl(base);
   const files: string[] = [];
-  if (want.worker) files.push(fileURLToPath(new URL(`./worker${codeExt(base)}`, base)));
-  if (want.wasm) files.push(fileURLToPath(new URL(`../../gen/${WASM}`, base)));
+  if (want.worker) files.push(fileURLToPath(new URL(`./worker${codeExt(root.pathname)}`, root)));
+  if (want.wasm) files.push(fileURLToPath(new URL(`../../gen/${WASM}`, root)));
   return files;
+}
+
+function fileUrl(base: string): URL {
+  let u: URL;
+  try {
+    u = new URL(base);
+  } catch {
+    throw bundlerError(`the runner's own location is not a URL: ${base}`);
+  }
+  if (u.protocol !== "file:")
+    throw bundlerError(`the runner's own location is not a file: URL: ${base}`);
+  return u;
 }
 
 // One text for every refusal: the cause and the fix for each bundler.
@@ -41,7 +55,9 @@ export function checkPackageFiles(
 ): void {
   const url = base === undefined ? (here() ?? null) : base;
   if (url === null) throw bundlerError("the runner's own location is unknown");
-  if (!OWN.test(url)) throw bundlerError(`this module was bundled into ${fileURLToPath(url)}`);
+  const own = fileUrl(url);
+  if (!OWN.test(own.pathname))
+    throw bundlerError(`this module was bundled into ${fileURLToPath(own)}`);
   const missing = packageFiles(want, url).filter((f) => !existsSync(f));
   if (missing.length > 0) throw bundlerError(missing.join(", "));
 }

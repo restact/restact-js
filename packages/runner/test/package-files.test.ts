@@ -96,6 +96,25 @@ test("a module that is not located.ts or located.js is an inlined one, even besi
   );
 });
 
+// The basename rule reads the URL's pathname, so a query or hash on a real module URL is not a bundle.
+test("a module URL with a query or a hash passes when the files are present", () => {
+  assert.doesNotThrow(() => checkPackageFiles(both, `${base}?x=1`));
+  assert.doesNotThrow(() => checkPackageFiles(both, `${base}#h`));
+});
+
+// fileURLToPath throws a TypeError on a non-file: URL; the refusal must stay the named bundler error.
+test("a non-file: module URL gets the named error and names the URL", () => {
+  const app = "https://example.test/app.js";
+  assert.throws(() => checkPackageFiles(both, app), named(app));
+});
+
+test("a non-file: URL with the located.js basename gets the named error, not a TypeError", () => {
+  assert.throws(
+    () => checkPackageFiles(both, "https://example.test/dist/node/located.js"),
+    named(),
+  );
+});
+
 test("the real package passes with the defaults, from the source tree", () => {
   assert.doesNotThrow(() => checkPackageFiles());
   assert.doesNotThrow(() => checkPackageFiles({ worker: true, wasm: false }));

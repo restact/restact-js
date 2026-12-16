@@ -19,6 +19,7 @@ import {
   spawnArgv,
 } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
+import { importClosure } from "./helpers.ts";
 
 const PKG = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const loadStart = () => import("../src/process/start.ts");
@@ -503,34 +504,11 @@ test("6a.C03 the start window: a refused hello is not-started and ends the group
 
 // ---- 6a.C16: the child's import closure --------------------------------------------------------------------------
 
-// The files a module loads at run time: every relative import and re-export that is not type-only, and every
-// relative dynamic import. Type-only statements are erased by the type strip, so they never load a file.
-function runtimeImports(file: string): string[] {
-  if (!existsSync(file)) return [];
-  const text = readFileSync(file, "utf8");
-  const out: string[] = [];
-  const stmt = /^[ \t]*(?:import|export)\b([^;'"]*?)(?:\bfrom\s*)?["']([^"']+)["']/gm;
-  for (const m of text.matchAll(stmt)) {
-    const head = m[1] ?? "";
-    if (/^\s*type\b/.test(head) && !/^\s*type\s+from\b/.test(head)) continue;
-    if (m[2]?.startsWith(".")) out.push(resolve(dirname(file), m[2]));
-  }
-  for (const m of text.matchAll(/^[^/\n]*\bimport\(\s*["'](\.[^"']+)["']\s*\)/gm)) {
-    if (m[1]) out.push(resolve(dirname(file), m[1]));
-  }
-  return out;
-}
-
+// importClosure (test/helpers.ts) follows every relative import and re-export that is not type-only.
 function closure(entries: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const todo = [...entries];
-  while (todo.length > 0) {
-    const f = todo.pop() as string;
-    if (seen.has(f)) continue;
-    seen.add(f);
-    todo.push(...runtimeImports(f));
-  }
-  return [...seen].map((f) => relative(PKG, f)).sort();
+  const all = new Set<string>();
+  for (const e of entries) for (const f of importClosure(e).files) all.add(f);
+  return [...all].sort();
 }
 
 test("6a.C16 the child's import closure is exactly the note's list", () => {

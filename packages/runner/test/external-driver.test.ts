@@ -60,6 +60,9 @@ const helloOf = (
   };
 };
 
+const helloText = (why: string): string =>
+  `restact: the external executor driver did not start (external-hello).\nCause: the executor server's first frame was not a valid hello within 5 s (${why}).\nFix: start the executor server and this front from one @restact/runner version; if they match, report it.\nOpt-out: none clears this.\nDocs: docs/external-executor.md#external-hello`;
+
 type Mod = {
   createDriverWith(options: unknown, deps: unknown): Promise<any>;
   createExternalDriver(options: unknown): Promise<any>;
@@ -128,7 +131,14 @@ async function refused(
   script: ServerScript,
   code: string,
   values: Record<string, unknown> = {},
-  o: { advance?: number; over?: Over; upgrades?: number } = {},
+  o: {
+    advance?: number;
+    over?: Over;
+    upgrades?: number;
+    text?: string;
+    has?: string;
+    lacks?: RegExp;
+  } = {},
 ) {
   const r = rig(script, o.over);
   const s = settle(r.make());
@@ -146,6 +156,10 @@ async function refused(
     assert.equal((e.refusal.values as any)[k], v, "value " + k);
   assert.equal(e.message, externalRefusalText(e.refusal), "the message is the catalogue's text");
   assert.doesNotMatch(e.message, /undefined|NaN|\[object/, "no unset value in the text");
+  if (o.text !== undefined) assert.equal(e.message, o.text);
+  if (o.has !== undefined)
+    assert.ok(e.message.includes(o.has), "the text has: " + o.has + "\n" + e.message);
+  if (o.lacks !== undefined) assert.doesNotMatch(e.message, o.lacks);
   if (o.upgrades !== undefined) assert.equal(r.server.upgrades.length, o.upgrades, "upgrades made");
   return e;
 }
@@ -206,9 +220,17 @@ test("X3b.06 an upgrade that rejects is external-unreachable with the rejection'
   });
 });
 test("X3b.06 an upgrade that never answers is external-unreachable after 5000 ms", async () => {
-  // The carrier's bound has no message, and the refusal text still needs one.
-  const e = await refused({ upgrade: "never" }, "external-unreachable", {}, { advance: 5_000 });
-  assert.equal(typeof (e as any).refusal.values.message, "string");
+  // The carrier's bound has no message: the clause is left out, never filled with a phrase of the front's own.
+  await refused(
+    { upgrade: "never" },
+    "external-unreachable",
+    {},
+    {
+      advance: 5_000,
+      has: "did not answer the upgrade at the binding (no reference). workerd does not tell these apart",
+      lacks: /no message/i,
+    },
+  );
 });
 
 const helloRows: [string, ServerScript, Record<string, unknown>, number?][] = [
@@ -251,7 +273,30 @@ for (const [name, script, values, advance] of helloRows) {
 }
 
 test("X3b.06 wire 2 is external-wire", async () => {
-  await refused({ hello: wire2Hello() }, "external-wire");
+  // The wire frame came first, so the server's version was never read: it is omitted, not printed as a phrase.
+  await refused(
+    { hello: wire2Hello() },
+    "external-wire",
+    {
+      serverWire: 2,
+      serverVersion: undefined,
+      frontVersion: OWN.runnerVersion,
+    },
+    {
+      has: `Cause: the executor server speaks wire 2; this front speaks wire 1 at ${OWN.runnerVersion}.\n`,
+      lacks: /not read|@restact\/runner undefined/,
+    },
+  );
+});
+test("X3b.06 the version check comes before the loopback check", async () => {
+  await refused(
+    { hello: helloOf({ runnerVersion: "9.9.9", transport: "loopback" }) },
+    "external-wire",
+    {
+      serverVersion: "9.9.9",
+      frontVersion: OWN.runnerVersion,
+    },
+  );
 });
 test("X3b.06 a server runnerVersion other than the front's is external-wire", async () => {
   await refused({ hello: helloOf({ runnerVersion: "9.9.9" }) }, "external-wire", {
@@ -285,30 +330,89 @@ test("X3b.06 an uncontained server without the front's uncontained is external-u
     { preset: "none", reach: "skip" },
   );
 });
-const inconsistent: [string, Partial<ExecutorHello["containment"]>][] = [
-  ["uncontained false with reach skip", { reach: "skip", uncontained: false }],
-  ["uncontained false with preset none", { preset: "none", uncontained: false }],
+const inconsistent: [string, Partial<ExecutorHello["containment"]>, string][] = [
+  [
+    "uncontained false with reach skip",
+    { reach: "skip", uncontained: false },
+    "containment is incoherent: preset bubblewrap, reach skip, uncontained false",
+  ],
+  [
+    "uncontained false with preset none",
+    { preset: "none", uncontained: false },
+    "containment is incoherent: preset none, reach test, uncontained false",
+  ],
 ];
-for (const [name, containment] of inconsistent) {
+for (const [name, containment, why] of inconsistent) {
   test("X3b.06 " + name + " is external-hello", async () => {
-    await refused({ hello: helloOf({ containment }) }, "external-hello");
+    await refused(
+      { hello: helloOf({ containment }) },
+      "external-hello",
+      {},
+      { text: helloText(why) },
+    );
   });
 }
-const outOfRange: [string, Partial<ExecutorHello>][] = [
-  ["memoryLimitBytes 939524095", { memoryLimitBytes: 939_524_095 }],
-  ["memoryLimitBytes 2818572289", { memoryLimitBytes: 2_818_572_289 }],
-  ["maxOutputBytes 67108849", { maxOutputBytes: 67_108_849 }],
-  ["maxOutputBytes 67108851", { maxOutputBytes: 67_108_851 }],
-  ["maxComponentBytes 2097153", { maxComponentBytes: 2_097_153 }],
-  ["maxComponentBytes 0", { maxComponentBytes: 0 }],
-  ["maxMemoryBytes 65535", { maxMemoryBytes: 65_535 }],
-  ["maxMemoryBytes 536870913", { maxMemoryBytes: 536_870_913 }],
+const outOfRange: [string, Partial<ExecutorHello>, string][] = [
+  [
+    "memoryLimitBytes 939524095",
+    { memoryLimitBytes: 939_524_095 },
+    "memoryLimitBytes 939524095 is outside 939524096 to 2818572288",
+  ],
+  [
+    "memoryLimitBytes 2818572289",
+    { memoryLimitBytes: 2_818_572_289 },
+    "memoryLimitBytes 2818572289 is outside 939524096 to 2818572288",
+  ],
+  [
+    "maxOutputBytes 67108849",
+    { maxOutputBytes: 67_108_849 },
+    "maxOutputBytes 67108849 is not 67108850",
+  ],
+  [
+    "maxOutputBytes 67108851",
+    { maxOutputBytes: 67_108_851 },
+    "maxOutputBytes 67108851 is not 67108850",
+  ],
+  [
+    "maxComponentBytes 2097153",
+    { maxComponentBytes: 2_097_153 },
+    "maxComponentBytes 2097153 is outside 1 to 2097152",
+  ],
+  ["maxComponentBytes 0", { maxComponentBytes: 0 }, "maxComponentBytes 0 is outside 1 to 2097152"],
+  [
+    "maxMemoryBytes 65535",
+    { maxMemoryBytes: 65_535 },
+    "maxMemoryBytes 65535 is outside 65536 to 536870912",
+  ],
+  [
+    "maxMemoryBytes 536870913",
+    { maxMemoryBytes: 536_870_913 },
+    "maxMemoryBytes 536870913 is outside 65536 to 536870912",
+  ],
 ];
-for (const [name, over] of outOfRange) {
-  test("X3b.06 " + name + " is external-hello", async () => {
-    await refused({ hello: helloOf(over) }, "external-hello");
+for (const [name, over, why] of outOfRange) {
+  test("X3b.06 " + name + " is external-hello with the value and the range", async () => {
+    await refused({ hello: helloOf(over) }, "external-hello", {}, { text: helloText(why) });
   });
 }
+test("X3b.06 inRequest is checked before the own digest is recomputed", async () => {
+  let recomputed = 0;
+  await refused(
+    {},
+    "external-global-scope",
+    {},
+    {
+      over: {
+        deps: {
+          inRequest: () => ({ ok: false, message: "no request here" }),
+          own: { ...OWN, recomputed: async () => (recomputed++, "e".repeat(64)) },
+        },
+      },
+      upgrades: 0,
+    },
+  );
+  assert.equal(recomputed, 0, "no digest work happens at global scope");
+});
 test("X3b.06 an inRequest that refuses is external-global-scope, before any upgrade", async () => {
   await refused(
     {},
@@ -321,7 +425,7 @@ test("X3b.06 an inRequest that refuses is external-global-scope, before any upgr
   );
 });
 
-// The review's case: carrier.ts can fail an upgrade without an HTTP status, and the text of external-upgrade needs one.
+// A carrier failure can carry no HTTP status; the refusal must still be built and read without a made-up one.
 const statusless: [string, (init: never) => unknown, Record<string, unknown>][] = [
   ["a non-object", () => "nope", {}],
   ["null", () => null, {}],
@@ -362,7 +466,7 @@ for (const [name, answer, values] of statusless) {
       assert.equal((res.error.refusal.values as any)[k], v);
     assert.doesNotMatch(res.error.message, /undefined|NaN/);
     if (values.status === undefined) {
-      // Orchestrator ruling: no status is said as such, never as "status 0", and carries no detail.
+      // No status is said as such, never as "status 0", and carries no detail.
       assert.match(res.error.message, /the binding answered the upgrade with no HTTP status(?!\w)/);
       assert.doesNotMatch(res.error.message, /with status|status 0/);
     } else {
@@ -448,7 +552,11 @@ test("X3b.09 a tenant other than anon is replaced by the keyed name", async () =
   assert.equal(a.server.jobs[1]?.tree?.tenant, "anon");
   await call(a.driver, { tree: { token: "t3" } });
   assert.equal(a.server.jobs[2]?.tree?.token, "t3");
-  assert.notEqual(a.server.jobs[2]?.tree?.tenant, named);
+  assert.equal(
+    a.server.jobs[2]?.tree?.tenant,
+    undefined,
+    "a tree with no tenant never gets a keyed name",
+  );
   await call(a.driver, {});
   assert.equal(a.server.jobs[3]?.tree, undefined, "a tree is optional");
 });
@@ -539,6 +647,86 @@ test("X3b.10 an aborted signal answers aborted() and opens nothing", async () =>
   const out = await call(driver, { signal: AbortSignal.abort() });
   assert.deepEqual(out, aborted());
   assert.equal(server.upgrades.length, before);
+});
+
+test("X3b.10 wasmVerbs.invoke clamps memoryBytes to the server's maxMemoryBytes and refuses one out of range", async () => {
+  const { driver, server } = await built({ hello: helloOf({ maxMemoryBytes: 300_000_000 }) });
+  const wasm = (memoryBytes: number) =>
+    driver.wasmVerbs.invoke(new Uint8Array([1]), new Uint8Array([2]), {
+      deadlineMs: 5_000,
+      expectedSha256: "ab".repeat(32),
+      fuel: 1_000_000,
+      memoryBytes,
+    });
+  assert.equal((await wasm(400_000_000)).ok, true);
+  assert.equal(
+    (server.jobs[0]?.op as { memoryBytes?: number } | undefined)?.memoryBytes,
+    300_000_000,
+    "an ask above the server's ceiling is clamped",
+  );
+  const before = server.upgrades.length;
+  assert.equal(
+    (await wasm(536_870_913)).ok,
+    false,
+    "an ask past the frame's own ceiling stays refused",
+  );
+  assert.equal(server.upgrades.length, before);
+});
+test("X3b.10 compile checks its arguments as front.ts does and opens nothing", async () => {
+  // A pool that answers keeps a wrong driver's oversize job from ending in a stray rejection; the assertion is on upgrades.
+  const { driver, server } = await built({
+    hello: helloOf({ maxComponentBytes: 1_000_000 }),
+    pool: {
+      compile: async () =>
+        ({ ok: false, error: { code: "host-error", message: "x", minted: true } }) as never,
+    },
+  });
+  const before = server.upgrades.length;
+  const comp = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+  const cases: [unknown, Record<string, unknown>, string][] = [
+    [comp, { recompile: false, signal: "x" }, "signal must be an AbortSignal"],
+    [
+      comp,
+      { recompile: false, correlationId: "c".repeat(129) },
+      "correlationId must be 1 to 128 printable ASCII characters",
+    ],
+    [comp, { recompile: false, tree: { token: 1 } }, "tree must be { token, tenant?, nested? }"],
+    ["nope", { recompile: false }, "the component must be a Uint8Array"],
+  ];
+  for (const [component, opts, message] of cases) {
+    const out = await driver.wasmVerbs.compile(component, opts);
+    assert.equal(out.ok, false);
+    assert.equal(out.error.code, "host-error");
+    assert.equal(out.error.message, message);
+  }
+  assert.deepEqual(
+    await driver.wasmVerbs.compile(comp, { recompile: false, signal: AbortSignal.abort() }),
+    aborted(),
+  );
+  const big = await driver.wasmVerbs.compile(new Uint8Array(1_000_001), { recompile: false });
+  assert.equal(big.ok, false, "a component over the server's cap is refused before any connection");
+  const v = await driver.validate(42 as never, {});
+  assert.equal(v.error.message, "the source must be a string");
+  assert.equal(server.upgrades.length, before);
+});
+test("X3b.16 the emitter gets no timer from the clock: a held event waits for the next one or close()", async () => {
+  const script: ServerScript = {};
+  const { driver, clock, events } = await built(script);
+  script.upgrade = 503;
+  await call(driver);
+  await call(driver);
+  const failedStarts = () => events.filter((e) => e.kind === "start-failed").length;
+  assert.equal(failedStarts(), 1, "the second start-failed inside the window is held");
+  assert.equal(clock.pending, 0, "no timer was armed");
+  await driver.close();
+  assert.equal(failedStarts(), 2, "close() delivers the held event");
+});
+test("X3b.17 a hello's notContained items are kept with printable ASCII only, and frozen", async () => {
+  const { driver } = await built({
+    hello: helloOf({ containment: { notContained: ["a\u{1b}[31m", "b\u{e9}"] } }),
+  });
+  assert.deepEqual([...driver.containment.notContained], ["a?[31m", "b?"]);
+  assert.ok(Object.isFrozen(driver.containment.notContained));
 });
 
 // ---- X3b.11 a restarted server ----

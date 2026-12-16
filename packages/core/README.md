@@ -141,8 +141,10 @@ The default is the 30 s `wall_ms` ceiling, the pool's 10 s build bound and 5 s f
 and the commit, so a verb at the ceiling keeps its whole wall after a cold build.
 [ADR 0022](../../docs/decisions/0022-request-deadline.md) gives the reasoning.
 
-The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`. It hands the
-signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
+The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`, or when the
+request answers first with an `AbortError`, which ends a store call that an import a verb did not wait for still has in
+flight. A store or driver that listens for the abort removes its listener when its call settles, so a request's end does
+not reach the next call on a shared connection. The core hands the signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
 `invoke`, `validate` and `compile` of a deploy, so a store or driver can stop early. One that ignores the signal stays
 correct: its call finishes, the core has stopped waiting, and the result is dropped. The core decides by its own clock,
 never by the signal. The principal provider's `authenticate` gets no signal; the core stops waiting for it at the

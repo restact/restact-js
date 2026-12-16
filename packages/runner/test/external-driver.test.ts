@@ -89,7 +89,9 @@ type Over = {
 };
 function rig(script: ServerScript = {}, over: Over = {}) {
   const clock = new FakeClock();
-  const server = scriptedServer({ hello: helloOf(), ...script }, clock);
+  // By reference: a test that writes script.hello or script.upgrade later must reach the server.
+  script.hello ??= helloOf();
+  const server = scriptedServer(script, clock);
   live.push(server);
   const binding: FakeBinding = fakeBinding((init) => server.upgrade(init as never));
   const events: ExecutorEvent[] = [];
@@ -359,6 +361,13 @@ for (const [name, answer, values] of statusless) {
     for (const [k, v] of Object.entries(values))
       assert.equal((res.error.refusal.values as any)[k], v);
     assert.doesNotMatch(res.error.message, /undefined|NaN/);
+    if (values.status === undefined) {
+      // Orchestrator ruling: no status is said as such, never as "status 0", and carries no detail.
+      assert.match(res.error.message, /the binding answered the upgrade with no HTTP status(?!\w)/);
+      assert.doesNotMatch(res.error.message, /with status|status 0/);
+    } else {
+      assert.match(res.error.message, /the binding answered the upgrade with status 101/);
+    }
     assert.equal(res.error.message, externalRefusalText(res.error.refusal));
   });
 }

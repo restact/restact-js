@@ -51,6 +51,7 @@ data your app already has, through its own operations or a store of your own, se
 
 - [Core](../packages/core/README.md) covers HTTP requests, discovery, policies and invocation.
 - [Runner](../packages/runner/README.md) covers execution, resource limits and isolation.
+- [External executor](external-executor.md) covers the front, the server and their startup refusals.
 - [Hono](../packages/hono/README.md) and [Express](../packages/express/README.md) cover the adapters.
 - [SQL storage](../packages/store-sql/README.md) covers schemas, migrations and storage guarantees.
 - The [REST:ACT concepts](https://github.com/restact/restact/blob/main/concepts.md) explain

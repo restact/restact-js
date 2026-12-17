@@ -68,8 +68,10 @@ const SLACK_MS = 50; // the clocks of two calls are read at different points
 const SILENCE_MS = 1_000; // how long a settled call is watched for a stray import
 const FIRST_IMPORT_MS = 2_000; // the first call's reply comes due this long after its import
 const SECOND_IMPORT_MS = 3_000; // the second call waits in its own import while that reply arrives
-const GATE_MS = 5_000; // A's import waits this long at most, so a driver that never ends B cannot hold A for ever
-const B_BACKSTOP_MS = 4_000; // B must settle inside it, while the gate is still closed
+const START_BOUND_MS = 10_000; // an executor that is not up by then is a failed start (the pool's READY_MS)
+const SECOND_BACKSTOP_MS = START_BOUND_MS + BACKSTOP_SLACK_MS; // the second call may wait out a start, then ends
+const GATE_MS = SECOND_BACKSTOP_MS + 3_000; // past that, so a second call that settles never races the gate
+const FIRST_DEADLINE_MS = GATE_MS + SECOND_BACKSTOP_MS + 5_000; // the first call only waits in an import
 // Guests that stop on their own: a driver that never ends a call leaves no runaway executor behind. The first compose
 // result is the call's output, so a reply that reached the wrong call shows in it.
 const THREE_COMPOSES =
@@ -159,30 +161,39 @@ async function failsOnce(c: Ctx, needsImport: boolean): Promise<Verdict> {
   );
 }
 
-// A waits in a compose import on a gate. Once that import arrives, B is posted and its executor ends mid-run. B must settle
-// host-error while the gate is closed, so the end of one executor neither waits for A nor takes it along. Then the gate
-// opens and A must settle ok. A driver that runs one call at a time leaves B unsettled; one whose end kills A settles A early.
+// The first call waits in a compose import on a gate. Once that import arrives, the second call is posted and its
+// executor ends mid-run. The second call must settle host-error while the gate is closed, so the end of one executor
+// neither waits for the first call nor takes it along. Then the gate opens and the first call must settle ok. A driver
+// that runs one call at a time leaves the second call unsettled; one whose end kills the first call settles it early.
 async function otherCallCompletes(c: Ctx): Promise<Verdict> {
   let open: () => void = () => {};
   const gate = new Promise<void>((r) => {
     open = r;
   });
-  const gateTimer = setTimeout(open, GATE_MS);
+  let gateTimer: ReturnType<typeof setTimeout> | undefined;
+  let openedAt: number | undefined;
+  let openedByTimer = false;
+  const openGate = (byTimer: boolean) => {
+    if (openedAt !== undefined) return;
+    openedAt = performance.now();
+    openedByTimer = byTimer;
+    clearTimeout(gateTimer);
+    open();
+  };
   let arrived: () => void = () => {};
-  const aImport = new Promise<void>((r) => {
+  const firstImport = new Promise<void>((r) => {
     arrived = r;
   });
-  let gateOpened = false;
-  let aSettledBeforeGate = false;
-  const deadlineMs = 15_000;
   try {
-    const a = observe(
+    const first = observe(
       () =>
         c.driver.invoke(COMPOSE, EMPTY, {
-          deadlineMs,
+          deadlineMs: FIRST_DEADLINE_MS,
           imports: {
             compose: {
               invoke: async () => {
+                // The bound starts here, so a slow start of the first call does not use it up.
+                gateTimer ??= setTimeout(() => openGate(true), GATE_MS);
                 arrived();
                 await gate;
                 return enc.encode("a");
@@ -190,43 +201,58 @@ async function otherCallCompletes(c: Ctx): Promise<Verdict> {
             },
           },
         }),
-      settleBackstop(deadlineMs),
+      settleBackstop(FIRST_DEADLINE_MS),
     );
-    void a.then(() => {
-      if (!gateOpened) aSettledBeforeGate = true;
-    });
-    const reached = await Promise.race([aImport.then(() => true), a.then(() => false)]);
-    if (!reached)
-      return fail({ firstCall: view(await a), note: "A settled before its import was dispatched" });
-    const b = await observe(() => c.driver.invoke(COMPOSE, EMPTY, { deadlineMs }), B_BACKSTOP_MS);
-    const bFailed = b.kind === "value" && isHostError(b.value);
-    const bOk = b.kind === "value" && isOk(b.value);
-    gateOpened = true;
-    open();
-    const aSeen = await a;
-    if (bOk) return fail({ note: "no call failed, so the fault was not made" });
-    if (!bFailed) {
+    const reached = await Promise.race([firstImport.then(() => true), first.then(() => false)]);
+    if (!reached) {
       return fail({
-        secondCall: view(b),
-        note: "the second call did not settle host-error while the first waited in an import, so the calls did not run side by side",
+        firstCall: view(await first),
+        note: "the first call settled before its import was dispatched",
       });
     }
-    if (aSettledBeforeGate) {
+    const second = await observe(
+      () =>
+        c.driver.invoke(COMPOSE, EMPTY, {
+          deadlineMs: FIRST_DEADLINE_MS,
+          imports: { compose: { invoke: () => enc.encode("b") } },
+        }),
+      SECOND_BACKSTOP_MS,
+    );
+    const secondFailed = second.kind === "value" && isHostError(second.value);
+    const secondOk = second.kind === "value" && isOk(second.value);
+    openGate(false);
+    const firstSeen = await first;
+    if (secondOk) return fail({ note: "no call failed, so the fault was not made" });
+    if (!secondFailed) {
       return fail({
-        firstCall: view(aSeen),
+        secondCall: view(second),
+        note: "the second call did not settle host-error while the first call waited in an import, so the calls did not run side by side",
+      });
+    }
+    if (openedByTimer) {
+      return fail({
+        secondCall: view(second),
+        note: `the gate timer opened the gate ${GATE_MS} ms after the first call's import, before the second call settled`,
+      });
+    }
+    // The gate was closed while the second call ended, so a first call that is not ok ended with it.
+    if (!(firstSeen.kind === "value" && isOk(firstSeen.value))) {
+      return fail({
+        firstCall: view(firstSeen),
         note: "the end of the second call's executor ended the first call too",
       });
     }
-    if (!(aSeen.kind === "value" && isOk(aSeen.value) && outText(aSeen.value) === "a")) {
+    if (outText(firstSeen.value) !== "a") {
       return fail({
-        firstCall: view(aSeen),
-        note: "the first call did not complete ok after the gate opened",
+        firstCall: view(firstSeen),
+        note: "the first call did not get its own reply after the gate opened",
       });
     }
-    return pass("B ended with its executor while A waited in an import, and A completed ok");
+    return pass(
+      "the second call failed while the first call waited in an import, and the first call completed",
+    );
   } finally {
-    clearTimeout(gateTimer);
-    open();
+    openGate(false);
   }
 }
 

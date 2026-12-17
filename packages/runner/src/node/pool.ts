@@ -203,8 +203,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
   // Internal test seams, deliberately not in PoolOptions or the docs: the first worker exits on its first call; the first
   // bridge reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice; the
-  // first worker exits with its first import outstanding; the pool's second job ends its worker mid-run; the first worker sends a message the protocol forbids; the next
-  // __failStarts starts fail; an asked end is observed __lateEnd ms late. Each can only make the pool fail.
+  // first worker exits with its first import outstanding; the pool's second job ends its worker when it takes the job;
+  // the first worker sends a message the protocol forbids; the next __failStarts starts fail; an asked end is observed
+  // __lateEnd ms late. Each can only make the pool fail.
   // Own properties only, so a polluted Object.prototype cannot switch one on.
   const seam = (name: string): unknown =>
     Object.hasOwn(opts, name) ? (opts as Record<string, unknown>)[name] : undefined;

@@ -17,7 +17,7 @@ import {
 } from "./harness.ts";
 
 type Req = express.Request & { rawBody?: unknown };
-const ECHO = `${BASE}/v1/a:echo`;
+const ECHO = `${BASE}/act/a:echo`;
 const MIB = 1024 * 1024;
 
 // Writes a request whose declared body never completes (16 B sent, optionally dripped) and reports when the status
@@ -71,7 +71,7 @@ for (const [name, ex] of MAJORS) {
     it("express.json() before the adapter: a JSON body is the 500 internal setup error, naming the fix", async () => {
       const { r, s } = await setup((app) => app.use(ex.json()));
       try {
-        const res = await fetch(`${s.origin}${BASE}/v1/pets/fido`, {
+        const res = await fetch(`${s.origin}${BASE}/act/pets/fido`, {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: '{"name":"Fido"}',
@@ -144,13 +144,13 @@ for (const [name, ex] of MAJORS) {
         ),
       );
       try {
-        const put = await fetch(`${s.origin}${BASE}/v1/pets/fido`, {
+        const put = await fetch(`${s.origin}${BASE}/act/pets/fido`, {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: '{"name":"Fido"}',
         });
         assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
-        const got = await fetch(`${s.origin}${BASE}/v1/pets/fido`);
+        const got = await fetch(`${s.origin}${BASE}/act/pets/fido`);
         assert.equal(((await got.json()) as { name?: string }).name, "Fido");
       } finally {
         await s.close();
@@ -168,7 +168,7 @@ for (const [name, ex] of MAJORS) {
         ),
       );
       try {
-        const res = await fetch(`${s.origin}${BASE}/v1/pets/fido`, {
+        const res = await fetch(`${s.origin}${BASE}/act/pets/fido`, {
           method: "PUT",
           headers: { "content-type": "application/json", "content-encoding": "gzip" },
           body: gzipSync('{"name":"Fido"}'),
@@ -214,7 +214,7 @@ for (const [name, ex] of MAJORS) {
     // A refusal that never reads the body must still answer; a drain that waits for `end` on a paused req hangs.
     for (const [what, method, path, status] of [
       ["discovery 405", "POST", `${BASE}/.well-known/restact`, 405],
-      ["an unknown verb 404", "POST", `${BASE}/v1/nope:verb`, 404],
+      ["an unknown verb 404", "POST", `${BASE}/act/nope:verb`, 404],
     ] as const) {
       it(`a 16-byte body to ${what} is answered promptly`, async () => {
         const { r, s } = await setup();
@@ -245,7 +245,7 @@ for (const [name, ex] of MAJORS) {
       const { s } = await setup();
       try {
         const head = [
-          `PUT ${BASE}/v1/pets/big HTTP/1.1`,
+          `PUT ${BASE}/act/pets/big HTTP/1.1`,
           `Host: 127.0.0.1:${s.port}`,
           "Content-Type: application/octet-stream",
           `Content-Length: ${MIB}`,
@@ -493,7 +493,7 @@ for (const [label, ex] of MAJORS) {
       const r = rig(ex, "base", { requestTimeoutMs: 100 });
       const s = await listen(r.app);
       try {
-        const { status } = await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`);
+        const { status } = await stalled(s.port, "PUT", `${BASE}/act/pets/fido`);
         assert.ok(status === 408 || status === 504, `status ${status}, 0 means no answer`);
       } finally {
         await s.close();

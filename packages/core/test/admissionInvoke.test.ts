@@ -420,7 +420,7 @@ describe("a slot is released exactly once on every way a call ends (R3)", () => 
     await okVerb(r);
     const slow = trickleBody("x");
     t.after(() => slow.finish());
-    const target = `${BASE}/v1/k:v`;
+    const target = `${BASE}/act/k:v`;
     const res = await r.core.fetch(streamRequest("POST", target, slow.body), {}, target);
     assert.equal(res.status, 408);
     assert.equal((await eventually(next(r))).status, 200);

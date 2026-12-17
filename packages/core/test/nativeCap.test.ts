@@ -214,7 +214,7 @@ describe("the cap", () => {
     const m = modal();
     const r = nrig([act("k:v", m.handler)], { admission: false });
     const stalled = Array.from({ length: 64 }, () => trickleBody("ok"));
-    const target = "/restact/v1/k:v";
+    const target = "/restact/act/k:v";
     const stuck = stalled.map((s) =>
       r.core.fetch(streamRequest("POST", target, s.body), {}, target),
     );
@@ -269,7 +269,7 @@ describe("a call refused before its handler is called takes no place (maxConcurr
         else c.close();
       },
     });
-    const target = "/restact/v1/k:v";
+    const target = "/restact/act/k:v";
     const res = await r.core.fetch(streamRequest("POST", target, body), {}, target);
     await verbProblem(res, 413, "payload-too-large", ":v");
     assert.equal(m.entered, 0);

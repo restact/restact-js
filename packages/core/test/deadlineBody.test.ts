@@ -50,9 +50,9 @@ describe("a body that never finishes ends the request at the deadline", () => {
     const s = await deployed(t);
     const body = trickleBody();
     const p = s.r.core.fetch(
-      streamRequest("POST", `${BASE}/v1/k:v`, body.body, { "content-type": "text/plain" }),
+      streamRequest("POST", `${BASE}/act/k:v`, body.body, { "content-type": "text/plain" }),
       {},
-      `${BASE}/v1/k:v`,
+      `${BASE}/act/k:v`,
     );
     await until(() => body.waiting, "the body read");
     await s.c.advance(MS - 1);

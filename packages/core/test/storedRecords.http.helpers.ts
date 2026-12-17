@@ -68,7 +68,7 @@ export function storedRecordsSuite(label: string, mount: Mount) {
         httpVerb: { ...PLAIN, verify: { scheme: "standard-webhooks" } },
       });
       const before = await s.m.verbs.get("a/b", "v");
-      const res = await s.send("PUT", "/v1/a/b:v/code", {
+      const res = await s.send("PUT", "/act/a/b:v/code", {
         headers: { "content-type": "text/javascript" },
         body: "export default () => 2",
       });
@@ -90,7 +90,7 @@ export function storedRecordsSuite(label: string, mount: Mount) {
       assertFired(hits);
       assert.ok(routes.includes("a/b:good"), `the well-formed verb is listed: ${routes}`);
       assert.ok(!routes.includes("a/b:bad"), `the malformed verb is left out: ${routes}`);
-      const meta = await s.send("GET", "/v1/a/b:bad/meta");
+      const meta = await s.send("GET", "/act/a/b:bad/meta");
       assert.equal(meta.status, 500, await meta.clone().text());
       assert.equal(((await meta.json()) as { restact_code?: string }).restact_code, "internal");
     });

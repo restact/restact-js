@@ -210,7 +210,7 @@ export async function coreDepth8(runner: object, core: CoreDeps): Promise<Verdic
     requestTimeoutMs: 120_000,
   }) as { fetch(req: Request, host: unknown, path: string): Promise<Response> };
   const send = (method: string, path: string, body: string, ct?: string) => {
-    const target = "/restact/v1" + path;
+    const target = "/restact/act" + path;
     return c.fetch(
       new Request("http://localhost" + target, {
         method,

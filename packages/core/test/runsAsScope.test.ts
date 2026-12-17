@@ -99,7 +99,7 @@ describe("a scoped request for a verb that runs as another principal", () => {
     const r = await world();
     await verbAt(r, "a/b:v", WRITES, { runs: true });
     const spy = spyBody([new Uint8Array([1, 2, 3])]);
-    const target = `${BASE}/v1/a/b:v`;
+    const target = `${BASE}/act/a/b:v`;
     const res = await r.core.fetch(
       streamRequest("POST", target, spy.body, { "x-as": "bob", [HDR]: IN }),
       {},

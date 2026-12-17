@@ -72,7 +72,7 @@ describe("PUT outside the scope (P l.1805, l.1825-1830)", () => {
       },
       { highWaterMark: 0 },
     );
-    const target = `${BASE}/v1${PATH}`;
+    const target = `${BASE}/act${PATH}`;
     const req = new Request(`http://localhost${target}`, {
       method: "PUT",
       headers: { "x-as": "alice", "content-type": "application/json", [HDR]: OUT },
@@ -151,10 +151,10 @@ describe("PUT inside the scope behaves as with no field (P l.1830-1833)", () => 
 });
 
 describe("a percent-encoded path and the token none (ADR 0035 sections 1 and 4)", () => {
-  // A member names the object <base>/v1/<member> names, so it is decoded once and so is the request path.
+  // A member names the object <base>/act/<member> names, so it is decoded once and so is the request path.
   const ENC = "/a%20b";
 
-  it('PUT /v1/a%20b is admitted under the member "a%20b"', async () => {
+  it('PUT /act/a%20b is admitted under the member "a%20b"', async () => {
     const r = rig();
     const res = await send(r, "PUT", scopeOf("a%20b"), "alice", { n: 1 }, ENC);
     assert.ok(res.status === 200 || res.status === 201, `status ${res.status}`);
@@ -162,7 +162,7 @@ describe("a percent-encoded path and the token none (ADR 0035 sections 1 and 4)"
     assert.deepEqual((await r.inner.getObject("/a b"))?.members, { n: 1 });
   });
 
-  it('PUT /v1/a%20b is refused under the member "a%2520b", which names a literal "a%20b"', async () => {
+  it('PUT /act/a%20b is refused under the member "a%2520b", which names a literal "a%20b"', async () => {
     const r = rig();
     const scope = scopeOf("a%2520b");
     await assertScopeRefused(await send(r, "PUT", scope, "alice", { n: 1 }, ENC), scope);

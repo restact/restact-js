@@ -68,7 +68,7 @@ for (const [label, ex] of MAJORS) {
       const r = rig(ex, "base", { requestTimeoutMs: 100 });
       const s = await listen(r.app);
       try {
-        const out = await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`);
+        const out = await stalled(s.port, "PUT", `${BASE}/act/pets/fido`);
         assert.ok(
           out.status === 408 || out.status === 504,
           `status ${out.status}, 0 means no answer`,

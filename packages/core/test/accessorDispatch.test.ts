@@ -200,7 +200,7 @@ describe("PUT, PATCH, POST and DELETE run update, set else update, create and de
     const r = await world();
     await deployAll(r, ["update"]);
     const spy = spyBody([new TextEncoder().encode('{"a":1}')]);
-    const target = `${BASE}/v1${OBJ}`;
+    const target = `${BASE}/act${OBJ}`;
     const res = await r.core.fetch(
       streamRequest("PUT", target, spy.body, {
         "if-match": "*",

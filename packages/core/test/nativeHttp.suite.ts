@@ -151,7 +151,7 @@ export function nativeSuite(a: Adapter) {
           produces: "text/plain",
         }),
       ]);
-      const res = await b.send("/v1/a:f?input=x", { sub: "alice" });
+      const res = await b.send("/act/a:f?input=x", { sub: "alice" });
       assert.equal(res.status, 200, await res.clone().text());
       assert.equal(await res.text(), "got x");
       assert.match(res.headers.get("content-type") ?? "", /^text\/plain/);
@@ -161,7 +161,7 @@ export function nativeSuite(a: Adapter) {
       assert.match(res.headers.get("vary") ?? "", /authorization/i);
       const tag = res.headers.get("etag") ?? "";
       assert.match(tag, /^W\//, "a weak entity tag");
-      const again = await b.send("/v1/a:f?input=x", {
+      const again = await b.send("/act/a:f?input=x", {
         sub: "alice",
         headers: { "if-none-match": tag },
       });
@@ -171,13 +171,13 @@ export function nativeSuite(a: Adapter) {
 
     it("the method must match the kind: 405 with Allow, and OPTIONS is 204", async () => {
       const b = await mk([fn("a:f", () => enc("f")), act("a:a", () => enc("a"))]);
-      const p = await b.send("/v1/a:f", POST("/v1/a:f"));
+      const p = await b.send("/act/a:f", POST("/act/a:f"));
       await problem(p, 405, "method-not-allowed", ":f");
       assert.equal(p.headers.get("allow"), "GET, HEAD, OPTIONS");
-      const g = await b.send("/v1/a:a", { sub: "alice" });
+      const g = await b.send("/act/a:a", { sub: "alice" });
       await problem(g, 405, "method-not-allowed", ":a");
       assert.equal(g.headers.get("allow"), "POST, OPTIONS");
-      assert.equal((await b.send("/v1/a:a", { method: "OPTIONS", sub: "alice" })).status, 204);
+      assert.equal((await b.send("/act/a:a", { method: "OPTIONS", sub: "alice" })).status, 204);
     });
 
     it("an anonymous POST to an owner-only action is 401 with the challenge; another subject is 403; the owner runs it; each refusal carries restact_verb", async () => {
@@ -192,27 +192,27 @@ export function nativeSuite(a: Adapter) {
           { policy: { execute: "owner" } },
         ),
       ]);
-      const anon = await b.send("/v1/a:a", {
+      const anon = await b.send("/act/a:a", {
         method: "POST",
         body: "x",
         headers: { "content-type": "text/plain" },
       });
       await problem(anon, 401, "unauthorized", ":a");
       assert.ok(anon.headers.get("www-authenticate"), "the challenge");
-      await problem(await b.send("/v1/a:a", POST("/v1/a:a")), 403, "forbidden", ":a");
+      await problem(await b.send("/act/a:a", POST("/act/a:a")), 403, "forbidden", ":a");
       assert.equal(ran, 0);
-      const mine = await b.send("/v1/a:a", { ...POST("/v1/a:a"), sub: "platform" });
+      const mine = await b.send("/act/a:a", { ...POST("/act/a:a"), sub: "platform" });
       assert.equal(mine.status, 200);
-      await problem(await b.send("/v1/nowhere:a", POST("/v1/nowhere:a")), 404, "not-found", ":a");
+      await problem(await b.send("/act/nowhere:a", POST("/act/nowhere:a")), 404, "not-found", ":a");
     });
 
     it("an Idempotency-Key replay of a native action returns the first answer and the handler runs once", async () => {
       let n = 0;
       const b = await mk([act("a:a", () => enc(`run ${++n}`))], { ledger: true });
       const key = `k-${crypto.randomUUID()}`;
-      const first = await b.send("/v1/a:a", POST("/v1/a:a", key));
+      const first = await b.send("/act/a:a", POST("/act/a:a", key));
       assert.equal(await first.text(), "run 1");
-      const replay = await b.send("/v1/a:a", POST("/v1/a:a", key));
+      const replay = await b.send("/act/a:a", POST("/act/a:a", key));
       assert.equal(replay.status, 200);
       assert.equal(await replay.text(), "run 1");
       assert.equal(n, 1, "the handler ran once");
@@ -230,7 +230,7 @@ export function nativeSuite(a: Adapter) {
           { wallMs: 200 },
         ),
       ]);
-      const res = await b.send("/v1/a:a", POST("/v1/a:a"));
+      const res = await b.send("/act/a:a", POST("/act/a:a"));
       const body = await problem(res, 504, "timeout", ":a");
       assert.ok(String(body.detail).includes(MAY_HAVE_WRITTEN), String(body.detail));
       g.open();
@@ -243,11 +243,11 @@ export function nativeSuite(a: Adapter) {
         fn("a:five", (c: Ctx) => Promise.reject(c.unavailable(5))),
         fn("a:one", (c: Ctx) => Promise.reject(c.unavailable())),
       ]);
-      const res = await b.send("/v1/a:five", { sub: "alice" });
+      const res = await b.send("/act/a:five", { sub: "alice" });
       const body = await problem(res, 503, "unavailable", ":five");
       assert.equal(res.headers.get("retry-after"), "5");
       assert.equal(body.detail, withClause(fixed("NATIVE_UNAVAILABLE"), fixed("NOTHING_WRITTEN")));
-      const one = await b.send("/v1/a:one", { sub: "alice" });
+      const one = await b.send("/act/a:one", { sub: "alice" });
       await problem(one, 503, "unavailable", ":one");
       assert.equal(one.headers.get("retry-after"), "1");
     });
@@ -286,7 +286,7 @@ export function nativeSuite(a: Adapter) {
           },
         );
         const key = `k-${crypto.randomUUID()}`;
-        const res = await b.send("/v1/a/b:v", POST("/v1/a/b:v", key));
+        const res = await b.send("/act/a/b:v", POST("/act/a/b:v", key));
         const body = await problem(res, 503, "unavailable", ":v");
         assert.equal(res.headers.get("retry-after"), null, "never a hint");
         assert.equal(body.detail, withClause(fixed("NATIVE_UNAVAILABLE"), MAY_HAVE_WRITTEN));
@@ -294,7 +294,7 @@ export function nativeSuite(a: Adapter) {
           !("n" in (((await b.store.getObject("/a/b"))?.members ?? {}) as object)),
           "a held set stores nothing",
         );
-        const again = await b.send("/v1/a/b:v", POST("/v1/a/b:v", key));
+        const again = await b.send("/act/a/b:v", POST("/act/a/b:v", key));
         await problem(again, 503, "unavailable", ":v");
         assert.equal(ran, 2, "the 503 released the claim: the retry ran the handler again");
       });
@@ -309,7 +309,7 @@ export function nativeSuite(a: Adapter) {
         ["a:q", "quota"],
         ["a:t", "timeout"],
       ] as const) {
-        const res = await b.send(`/v1/${route}`, { sub: "alice" });
+        const res = await b.send(`/act/${route}`, { sub: "alice" });
         const body = await problem(res, 422, "invalid-input", `:${route.split(":")[1]}`);
         assert.ok(String(body.detail).includes(code), String(body.detail));
         assert.equal(res.headers.get("retry-after"), null);
@@ -318,7 +318,7 @@ export function nativeSuite(a: Adapter) {
 
     it("ctx.unavailable(31) throws: 500 with no Retry-After", async () => {
       const b = await mk([fn("a:f", (c: Ctx) => Promise.reject(c.unavailable(31)))]);
-      const res = await b.send("/v1/a:f", { sub: "alice" });
+      const res = await b.send("/act/a:f", { sub: "alice" });
       await problem(res, 500, "internal", ":f");
       assert.equal(res.headers.get("retry-after"), null);
     });
@@ -342,15 +342,15 @@ export function nativeSuite(a: Adapter) {
       it(`${status} ${code}`, async () => {
         const nat = await mk([nativeOf("a/x:v", kind, handler)]);
         const scr = await mk([]);
-        const dep = await scr.send("/v1/modules?verb=a%2Fx%3Av&kind=action", {
+        const dep = await scr.send("/act/modules?verb=a%2Fx%3Av&kind=action", {
           method: "POST",
           sub: "alice",
           headers: { "content-type": "text/javascript" },
           body: source,
         });
         assert.equal(dep.status, 201, await dep.clone().text());
-        const n = await nat.send("/v1/a/x:v", POST("/v1/a/x:v"));
-        const s = await scr.send("/v1/a/x:v", POST("/v1/a/x:v"));
+        const n = await nat.send("/act/a/x:v", POST("/act/a/x:v"));
+        const s = await scr.send("/act/a/x:v", POST("/act/a/x:v"));
         assert.equal(n.status, status, await n.clone().text());
         assert.equal(await n.text(), await s.text(), "byte for byte");
         assert.equal(nat.runs.length, 0, "no script ran for the native verb");
@@ -361,15 +361,15 @@ export function nativeSuite(a: Adapter) {
     it("405 on a POST to a function", async () => {
       const nat = await mk([fn("a/x:v", () => enc("f"))]);
       const scr = await mk([]);
-      const dep = await scr.send("/v1/modules?verb=a%2Fx%3Av&kind=function", {
+      const dep = await scr.send("/act/modules?verb=a%2Fx%3Av&kind=function", {
         method: "POST",
         sub: "alice",
         headers: { "content-type": "text/javascript" },
         body: "ok",
       });
       assert.equal(dep.status, 201, await dep.clone().text());
-      const n = await nat.send("/v1/a/x:v", POST("/v1/a/x:v"));
-      const s = await scr.send("/v1/a/x:v", POST("/v1/a/x:v"));
+      const n = await nat.send("/act/a/x:v", POST("/act/a/x:v"));
+      const s = await scr.send("/act/a/x:v", POST("/act/a/x:v"));
       assert.equal(n.status, 405);
       assert.equal(await n.text(), await s.text(), "byte for byte");
     });
@@ -388,15 +388,15 @@ export function nativeSuite(a: Adapter) {
       ]);
       const scr = await mk([]);
       // A minted timeout is the driver's own 504, the answer the ADR (section 5) says a native wall equals.
-      const dep = await scr.send("/v1/modules?verb=a%2Fx%3Av&kind=action", {
+      const dep = await scr.send("/act/modules?verb=a%2Fx%3Av&kind=action", {
         method: "POST",
         sub: "alice",
         headers: { "content-type": "text/javascript" },
         body: "!timeout:m",
       });
       assert.equal(dep.status, 201, await dep.clone().text());
-      const n = await nat.send("/v1/a/x:v", POST("/v1/a/x:v"));
-      const s = await scr.send("/v1/a/x:v", POST("/v1/a/x:v"));
+      const n = await nat.send("/act/a/x:v", POST("/act/a/x:v"));
+      const s = await scr.send("/act/a/x:v", POST("/act/a/x:v"));
       const body = await problem(n, 504, "timeout", ":v");
       assert.ok(String(body.detail).includes(MAY_HAVE_WRITTEN), String(body.detail));
       assert.ok(!String(body.detail).includes("late"), "no handler text in the answer");
@@ -412,14 +412,14 @@ export function nativeSuite(a: Adapter) {
     const writes = (route: string): [string, string, RequestInit][] => [
       [
         "POST /modules",
-        `/v1/modules?verb=${encodeURIComponent(route)}&kind=function`,
+        `/act/modules?verb=${encodeURIComponent(route)}&kind=function`,
         { method: "POST", headers: JS, body: "ok" },
       ],
-      ["PUT code", `/v1/${route}/code`, { method: "PUT", headers: JS, body: "ok" }],
-      ["DELETE code", `/v1/${route}/code`, { method: "DELETE" }],
+      ["PUT code", `/act/${route}/code`, { method: "PUT", headers: JS, body: "ok" }],
+      ["DELETE code", `/act/${route}/code`, { method: "DELETE" }],
       [
         "PUT policy",
-        `/v1/${route}/policy`,
+        `/act/${route}/policy`,
         {
           method: "PUT",
           headers: { "content-type": "application/json" },
@@ -449,7 +449,7 @@ export function nativeSuite(a: Adapter) {
           "the verb store was not read or written",
         );
         // The spy sees a write that is allowed, so the empty list above is not a renamed method.
-        const ok = await b.send("/v1/modules?verb=a%2Fy%3Ag&kind=function", {
+        const ok = await b.send("/act/modules?verb=a%2Fy%3Ag&kind=function", {
           method: "POST",
           sub: "alice",
           headers: JS,
@@ -465,7 +465,7 @@ export function nativeSuite(a: Adapter) {
 
     it("a body over the cap is still answered 403, unread", async () => {
       const b = await mk([fn("a/x:f", () => enc("n"))]);
-      const res = await b.send("/v1/modules?verb=a%2Fx%3Af&kind=function", {
+      const res = await b.send("/act/modules?verb=a%2Fx%3Af&kind=function", {
         method: "POST",
         sub: "alice",
         headers: JS,
@@ -479,7 +479,7 @@ export function nativeSuite(a: Adapter) {
       const b = await mk([fn(":search", () => enc("n"))], { operator });
       const at = async (route: string) =>
         bodyOf(
-          await b.send(`/v1/modules?verb=${encodeURIComponent(route)}&kind=function`, {
+          await b.send(`/act/modules?verb=${encodeURIComponent(route)}&kind=function`, {
             method: "POST",
             sub: "bob",
             headers: JS,
@@ -500,14 +500,14 @@ export function nativeSuite(a: Adapter) {
     const JS = { "content-type": "text/javascript" };
     const NAT = "users/{id}/timeline:rank";
     const deploy = (b: Built, route: string, sub = "alice") =>
-      b.send(`/v1/modules?verb=${encodeURIComponent(route)}&kind=function`, {
+      b.send(`/act/modules?verb=${encodeURIComponent(route)}&kind=function`, {
         method: "POST",
         sub,
         headers: JS,
         body: "ok",
       });
     const put = (b: Built, route: string) =>
-      b.send(`/v1/${route}/code`, { method: "PUT", sub: "alice", headers: JS, body: "ok" });
+      b.send(`/act/${route}/code`, { method: "PUT", sub: "alice", headers: JS, body: "ok" });
 
     it("with shadow deny (the default): a deeper or more specific definition is 403 NATIVE_SHADOW, others are admitted", async () => {
       const b = await mk([fn(NAT, () => enc("native"))]);
@@ -543,7 +543,7 @@ export function nativeSuite(a: Adapter) {
             ),
           ),
       });
-      const del = await b.send("/v1/users/alice/timeline:rank/code", {
+      const del = await b.send("/act/users/alice/timeline:rank/code", {
         method: "DELETE",
         sub: "alice",
       });
@@ -568,9 +568,9 @@ export function nativeSuite(a: Adapter) {
       await own("/other/alice/x");
       const res = await deploy(b, "users/alice/timeline:rank");
       assert.equal(res.status, 201, await res.clone().text());
-      const hit = await b.send("/v1/users/alice/timeline:rank", { sub: "alice" });
+      const hit = await b.send("/act/users/alice/timeline:rank", { sub: "alice" });
       assert.equal(await hit.text(), "script", "the stored script wins at its own path");
-      const miss = await b.send("/v1/users/bob/timeline:rank", { sub: "alice" });
+      const miss = await b.send("/act/users/bob/timeline:rank", { sub: "alice" });
       assert.equal(await miss.text(), "native", "elsewhere the native default");
       // The refusal a stranger gets is the one an unshadowed route gets.
       const control = await deploy(b, "other/alice/x:rank", "bob");
@@ -606,11 +606,11 @@ export function nativeSuite(a: Adapter) {
 
     it("DELETE of an object with a native verb anchored there is 403 to a reader and 404 to a non-reader, and nothing is removed", async () => {
       const b = await world();
-      const reader = await b.send("/v1/feed", { method: "DELETE", sub: "bob" });
+      const reader = await b.send("/act/feed", { method: "DELETE", sub: "bob" });
       assert.equal(reader.status, 403, await reader.clone().text());
-      const blind = await b.send("/v1/hid", { method: "DELETE", sub: "bob" });
+      const blind = await b.send("/act/hid", { method: "DELETE", sub: "bob" });
       assert.equal(blind.status, 404, await blind.clone().text());
-      const owner = await b.send("/v1/feed", { method: "DELETE", sub: "alice" });
+      const owner = await b.send("/act/feed", { method: "DELETE", sub: "alice" });
       assert.equal(owner.status, 403, "no caller may delete a native verb, its owner included");
       assert.ok(await b.store.getObject("/feed"), "the object is still there");
       assert.ok(await b.store.getObject("/hid"), "and the hidden one");
@@ -628,14 +628,14 @@ export function nativeSuite(a: Adapter) {
         } as never,
         null,
       );
-      const res = await b.send("/v1/dr", { method: "DELETE", sub: "bob" });
+      const res = await b.send("/act/dr", { method: "DELETE", sub: "bob" });
       assert.equal(res.status, 404, await res.clone().text());
       assert.ok(await b.store.getObject("/dr"), "the object is still there");
     });
 
     it("with no native verb anchored at the object, the cascade is unchanged", async () => {
       const b = await world();
-      const res = await b.send("/v1/solo", { method: "DELETE", sub: "alice" });
+      const res = await b.send("/act/solo", { method: "DELETE", sub: "alice" });
       assert.ok(res.status >= 200 && res.status < 300, `DELETE answered ${res.status}`);
       assert.equal(await b.store.getObject("/solo"), undefined);
     });

@@ -59,7 +59,7 @@ describe("object paths (GET, PUT, DELETE)", () => {
     await seed(r.inner, wide(1024), { policy: { read: ["public"] } });
     r.spy.calls.length = 0;
     // The URL is three times longer than the key once percent-encoded, and is still within the cap.
-    assert.ok(`/restact/v1${enc(wide(1024))}`.length > 1024);
+    assert.ok(`/restact/act${enc(wide(1024))}`.length > 1024);
     assert.equal((await r.call("GET", enc(wide(1024)), { as: "alice" })).status, 200);
     assert.ok(r.spy.calls.length > 0);
     r.spy.calls.length = 0;
@@ -91,7 +91,7 @@ describe("object paths (GET, PUT, DELETE)", () => {
   });
 });
 
-describe("POST /v1/modules, calls edges and compose", () => {
+describe("POST /act/modules, calls edges and compose", () => {
   const long = `${pat(1025)}:v`;
 
   it("this route authenticates first: anonymous is 401, a signed-in caller gets the 400", async () => {
@@ -232,7 +232,7 @@ describe("object and verb at one path", () => {
 describe("deploys, verb properties and invocation", () => {
   const code = (p: string, n = "v") => `/${p}:${n}`;
 
-  it("POST /v1/modules: a 1024-byte pattern is created, 1025 is 400 with no store call", async () => {
+  it("POST /act/modules: a 1024-byte pattern is created, 1025 is 400 with no store call", async () => {
     const r = rig();
     assert.equal((await deploy(r, `${pat(1024)}:v`, { as: "alice" })).status, 201);
     const bad = rig();

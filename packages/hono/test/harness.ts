@@ -118,7 +118,7 @@ export const anchored = (origin: string, route: string) =>
 export async function deploy(origin: string, route: string, produces = "application/octet-stream") {
   await anchored(origin, route);
   const res = await fetch(
-    `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
+    `${origin}${BASE}/act/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
     {
       method: "POST",
       headers: { "content-type": "text/javascript" },

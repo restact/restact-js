@@ -66,12 +66,12 @@ for (const [name, ex] of MAJORS) {
       let hold: ReturnType<typeof holdBody> | undefined;
       try {
         await deploy(s.origin, "k:v");
-        hold = holdBody(s.port, `${BASE}/v1/k:v`, r.fetched);
+        hold = holdBody(s.port, `${BASE}/act/k:v`, r.fetched);
         await hold.opened;
         let res: Response | undefined;
         for (let i = 0; i < 100; i++) {
           await hold.reopenIfRefused();
-          res = await fetch(`${s.origin}${BASE}/v1/k:v`, { method: "POST", body: "x" });
+          res = await fetch(`${s.origin}${BASE}/act/k:v`, { method: "POST", body: "x" });
           if (res.status === 429) break;
           await new Promise((f) => setTimeout(f, 50));
         }
@@ -81,7 +81,7 @@ for (const [name, ex] of MAJORS) {
         hold.drop();
         let again = 0;
         for (let i = 0; i < 100 && again !== 200; i++) {
-          again = (await fetch(`${s.origin}${BASE}/v1/k:v`, { method: "POST", body: "x" })).status;
+          again = (await fetch(`${s.origin}${BASE}/act/k:v`, { method: "POST", body: "x" })).status;
           if (again !== 200) await new Promise((f) => setTimeout(f, 50));
         }
         assert.equal(again, 200, "the slot came back after the first request ended");

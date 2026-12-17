@@ -31,6 +31,18 @@ for (const [name, ex] of MAJORS) {
       assert.equal(((await got.json()) as { name?: string }).name, "Fido");
     });
 
+    // #717: /v1 is retired outright, so it is the same 404 as any unserved path, not a distinct refusal.
+    it("<base>/v1/pets/fido answers the same 404 as an unserved path", async () => {
+      const old = await fetch(`${srv.origin}${BASE}/v1/pets/fido`);
+      const other = await fetch(`${srv.origin}${BASE}/nope/pets/fido`);
+      assert.equal(old.status, 404);
+      assert.equal(old.status, other.status);
+      assert.equal(old.headers.get("content-type"), other.headers.get("content-type"));
+      const body = await old.text();
+      assert.equal(body, await other.text());
+      assert.equal(problemCode(body), "not-found");
+    });
+
     it("under a base mount a sibling prefix is Express's 404 and never reaches core.fetch", async () => {
       const n = r.fetched.length;
       const res = await fetch(`${srv.origin}/restactx/act/x`);

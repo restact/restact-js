@@ -31,6 +31,18 @@ describe("restact(core) on @hono/node-server", () => {
     assert.equal(((await got.json()) as { name?: string }).name, "Fido");
   });
 
+  // #717: /v1 is retired outright, so it is the same 404 as any unserved path, not a distinct refusal.
+  it("<base>/v1/pets/fido answers the same 404 as an unserved path", async () => {
+    const old = await fetch(`${srv.origin}${BASE}/v1/pets/fido`);
+    const other = await fetch(`${srv.origin}${BASE}/nope/pets/fido`);
+    assert.equal(old.status, 404);
+    assert.equal(old.status, other.status);
+    assert.equal(old.headers.get("content-type"), other.headers.get("content-type"));
+    const body = await old.text();
+    assert.equal(body, await other.text());
+    assert.equal(problemCode(body), "not-found");
+  });
+
   // ADR 0004 "Base path": a request outside the base is the core's 404, not the host's.
   it("a path outside the base is the core's 404 problem+json when mounted on *", async () => {
     const all = rig("all");

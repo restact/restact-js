@@ -14,6 +14,9 @@ const PAIRS: [string, string][] = [
   ["/v1/modules", "/nope/modules"],
   ["/v1/pets/fido:speak", "/nope/pets/fido:speak"],
   ["/v1/pets/fido:speak/code", "/nope/pets/fido:speak/code"],
+  // Look-alike prefixes of the live root: a loosened match must not serve these.
+  ["/actx/pets/fido", "/nope/pets/fido"],
+  ["/act2", "/nope"],
 ];
 
 async function snapshot(res: Response) {

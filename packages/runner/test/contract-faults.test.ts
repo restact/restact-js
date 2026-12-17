@@ -106,7 +106,7 @@ test("7i.01 runFaultChecks against createPool's MakeFaulty is ok with five passe
     const base = { wasm: wasmLoader() };
     switch (fault.kind) {
       case "exit-in-run":
-        return createPool({ ...base, size: 2, maxWorkers: 2, __crashFirstWorker: true } as never);
+        return createPool({ ...base, size: 2, maxWorkers: 2, __crashSecondJob: true } as never);
       case "exit-in-import":
         return createPool({ ...base, size: 1, maxWorkers: 1, __exitInImport: true } as never);
       case "fail-starts":
@@ -150,22 +150,35 @@ test("7i.01 runFaultChecks against createPool's MakeFaulty is ok with five passe
 test("7i.02 a driver that dispatches an import after it settled fails f3-exit-in-import", {
   timeout: 60_000,
 }, async () => {
-  let dispatched = 0;
-  const make: MakeFaulty = () =>
-    fake(async (_n, opts) => {
-      dispatched++;
-      dispatch(opts); // the import the executor exited under
-      setTimeout(() => {
-        dispatched++;
-        dispatch(opts); // after the call settled: the breach of promise 3
-      }, 50);
-      return hostError();
+  let stray = 0;
+  const inner = () =>
+    fake(async (n, opts) => {
+      const imp = opts.imports?.compose?.invoke;
+      assert.equal(typeof imp, "function", "the check gives the call a compose import");
+      if (n === 0) {
+        dispatch(opts); // the import the executor exited under
+        setTimeout(() => {
+          stray++;
+          dispatch(opts); // after the call settled: the breach of promise 3
+        }, 50);
+        return hostError();
+      }
+      // Everything else is right: the next call gets its own reply, so only the stray import can fail the check.
+      return ok(
+        new TextDecoder().decode((await imp?.("v", EMPTY, { remainingMs: 5_000 })) as Uint8Array),
+      );
     });
+  // Only the fault under test is answered, so the stray count is this check's.
+  const make = only("exit-in-import", inner);
   const r = await runOne("f3-exit-in-import", make);
-  assert.ok(dispatched >= 1, "the intercept fired: the fake ran the call");
+  assert.equal(stray, 1, "the intercept fired: the fake dispatched after the settle");
   assert.equal(r.status, "fail", r.message);
   assert.match(r.message, /promise 3/);
-  assert.match(r.message, /import/i, "the message names the observed import");
+  assert.match(
+    r.message,
+    /importsAfterSettle/,
+    "the message names the import seen after the settle",
+  );
 });
 
 test("7i.04 a driver that answers a failed start with host-error fails f1-fail-starts", {
@@ -276,10 +289,9 @@ const unavailable = (retryAfterMs: number): ContractOutcome<Uint8Array> =>
     ok: false,
     error: { code: "unavailable", message: "the start failed", minted: true, retryAfterMs },
   }) as never;
-const text = (o: ContractOutcome<Uint8Array>) => (o.ok ? new TextDecoder().decode(o.value) : "");
 
-// Review finding 1 and 2: f5 asks for a 3,000 ms late end. A fake that follows the late end gets its first call ended
-// timeout and its second call's first import after the end is observed (3,000 ms past the first settle).
+// f5 asks for a 4,000 ms late end. A fake that follows it ends its first call timeout and makes its second call's first
+// import after the end is observed (4,000 ms past the first settle).
 function lateFake(secondImportAfterMs: number | undefined, first = timeout, second = ok) {
   let settled = 0;
   const seen: Fault[] = [];
@@ -309,25 +321,35 @@ test("7i.03 a driver that reuses its slot 700 ms after the first call fails f5-l
   const { make, seen } = lateFake(700);
   const r = await runOne("f5-late-end", make);
   assert.equal(seen.length, 1, "the intercept fired: the make was asked for late-end");
-  assert.equal((seen[0] as { ms: number }).ms, 3_000, "the late end is 3,000 ms");
+  assert.equal((seen[0] as { ms: number }).ms, 4_000, "the late end is 4,000 ms");
   assert.equal(r.status, "fail", r.message);
   assert.match(r.message, /promise 5/);
   assert.match(r.message, /one executor slot|one slot|single slot|exactly one executor/i);
 });
 
-test("7i.07 a driver that reuses its slot 2,000 ms after the first call fails f5-late-end", {
+test("7i.07 a driver that reuses its slot 3,500 ms after the first call fails f5-late-end", {
   timeout: 60_000,
 }, async () => {
-  const { make, seen } = lateFake(2_000);
+  const { make, seen } = lateFake(3_500);
   const r = await runOne("f5-late-end", make);
   assert.equal(seen.length, 1);
-  assert.equal(r.status, "fail", r.message); // 2,000 ms is past 1,500 and short of 3,000
+  assert.equal(r.status, "fail", r.message); // 3,500 ms is short of the 4,000 ms the process pool's loss margin needs
 });
 
 test("7i.08 f5-late-end fails when the first call does not end timeout", {
   timeout: 60_000,
 }, async () => {
-  const { make, seen } = lateFake(3_200, () => ok());
+  // A timeout the host did not mint (a guest's own error) asks no end either.
+  const unminted = () =>
+    ({
+      ok: false,
+      error: { code: "timeout", message: "a guest error", minted: false },
+    }) as ContractOutcome<Uint8Array>;
+  const u = lateFake(4_200, unminted);
+  const ur = await runOne("f5-late-end", u.make);
+  assert.equal(u.seen.length, 1, "the intercept fired for the unminted timeout");
+  assert.equal(ur.status, "fail", ur.message);
+  const { make, seen } = lateFake(4_200, () => ok());
   const r = await runOne("f5-late-end", make);
   assert.equal(seen.length, 1);
   assert.equal(r.status, "fail", r.message); // no end was asked, so the order says nothing
@@ -336,7 +358,7 @@ test("7i.08 f5-late-end fails when the first call does not end timeout", {
 test("7i.09 f5-late-end fails when the second call makes no import or does not settle ok", {
   timeout: 60_000,
 }, async () => {
-  for (const fk of [lateFake(undefined), lateFake(3_200, timeout, hostError)]) {
+  for (const fk of [lateFake(undefined), lateFake(4_200, timeout, hostError)]) {
     const r = await runOne("f5-late-end", fk.make);
     assert.equal(fk.seen.length, 1);
     assert.equal(r.status, "fail", r.message);
@@ -344,34 +366,36 @@ test("7i.09 f5-late-end fails when the second call makes no import or does not s
   }
 });
 
-test("7i.10 a driver that waits out the late end passes f5-late-end, at any concurrency", {
+test("7i.10 a driver that waits out the late end passes f5-late-end at concurrency 1 and 2", {
   timeout: 60_000,
 }, async () => {
   for (const concurrency of [1, 2]) {
-    const { make } = lateFake(3_100);
+    const { make } = lateFake(4_100);
     const r = await runOne("f5-late-end", make, concurrency);
-    // One slot is the check's own need: it runs at one whatever the host asks, or says not-applicable.
-    assert.notEqual(r.status, "fail", r.message);
+    // The check needs one executor slot and runs at one whatever the host asks.
+    assert.equal(r.status, "pass", r.message);
   }
 });
 
-// Review finding 4: a second call waits in its own import while the first call's reply arrives about 2 s late.
-function staleFake(fresh: boolean, kind: "exit-in-import" | "breach") {
+// A second call waits in its own import while the first call's reply, still owed by its import, arrives about 2 s late.
+// "stale" is a value the driver gives the second call: the first call's reply, the second call's own, or a third.
+function staleFake(mode: "own" | "first" | "third", kind: "exit-in-import" | "breach") {
   let calls = 0;
   const make = only(kind, () => {
-    let stale: Promise<Uint8Array> | undefined;
+    let first: Promise<Uint8Array> | undefined;
     return fake(async (n, opts) => {
       calls++;
       const imp = opts.imports?.compose?.invoke;
       assert.equal(typeof imp, "function", "the check gives the call a compose import");
       if (n === 0) {
-        void Promise.resolve(imp?.("v", EMPTY, { remainingMs: 5_000 })).catch(() => {});
-        stale = new Promise((r) => setTimeout(() => r(bytes("stale")), 2_000));
+        first = Promise.resolve(imp?.("v", EMPTY, { remainingMs: 5_000 })) as Promise<Uint8Array>;
+        first.catch(() => {});
         return hostError();
       }
       const own = Promise.resolve(imp?.("v", EMPTY, { remainingMs: 5_000 }));
-      const got = fresh || !stale ? await own : await Promise.race([own, stale]);
-      return ok(new TextDecoder().decode(got as Uint8Array));
+      const got = mode === "own" || !first ? await own : await Promise.race([own, first]);
+      const out = mode === "third" ? bytes("third") : (got as Uint8Array);
+      return ok(new TextDecoder().decode(out));
     });
   });
   return { make, calls: () => calls };
@@ -383,7 +407,7 @@ for (const id of ["f3-exit-in-import", "f3-breach"] as const) {
     " fails a driver that hands the first call's stale reply to the second call", {
     timeout: 60_000,
   }, async () => {
-    const f = staleFake(false, kind);
+    const f = staleFake("first", kind);
     const r = await runOne(id, f.make);
     assert.ok(f.calls() >= 2, "the intercept fired: the check made a second call");
     assert.equal(r.status, "fail", r.message);
@@ -392,36 +416,37 @@ for (const id of ["f3-exit-in-import", "f3-breach"] as const) {
   test("7i.12 " + id + " passes a driver whose second call gets its own reply", {
     timeout: 60_000,
   }, async () => {
-    const f = staleFake(true, kind);
+    const f = staleFake("own", kind);
     const r = await runOne(id, f.make);
     assert.ok(f.calls() >= 2, "the check made a second call to see the reply of its own");
     assert.equal(r.status, "pass", r.message);
   });
+  test("7i.23 " + id + " fails a driver whose second call returns a third value", {
+    timeout: 60_000,
+  }, async () => {
+    const f = staleFake("third", kind);
+    const r = await runOne(id, f.make);
+    assert.ok(f.calls() >= 2, "the intercept fired: the check made a second call");
+    assert.equal(r.status, "fail", r.message);
+  });
 }
 
-// Review finding 5: the guests of the f3 checks stop on their own, so a driver that never ends the call leaves no
-// runaway executor behind.
+// The guests of the f3 checks stop on their own, so a driver that never ends a call leaves no runaway executor behind.
 test("7i.13 the f3 checks run guests that stop: no unbounded loop, and compose calls", {
   timeout: 60_000,
 }, async () => {
   for (const kind of ["exit-in-import", "breach"] as const) {
     const sources: string[] = [];
-    const make = only(kind, () =>
-      fake(async (_n, opts) => {
-        const src = opts as never;
-        void src;
-        return ok();
-      }),
-    );
-    const driver = (await make({ kind } as Fault)) as ContractDriver;
-    const invoke = driver.invoke.bind(driver);
-    driver.invoke = (source, input, opts) => {
-      sources.push(source);
-      return invoke(source, input, opts);
-    };
-    const id = kind === "breach" ? "f3-breach" : "f3-exit-in-import";
-    const r = await runOne(id, () => driver);
-    void r;
+    const make = only(kind, () => {
+      const d = fake(async () => ok());
+      const invoke = d.invoke.bind(d);
+      d.invoke = (source, input, opts) => {
+        sources.push(source);
+        return invoke(source, input, opts);
+      };
+      return d;
+    });
+    await runOne(kind === "breach" ? "f3-breach" : "f3-exit-in-import", make);
     assert.ok(sources.length >= 1, "the intercept fired: the check ran a guest for " + kind);
     for (const src of sources) {
       assert.doesNotMatch(src, /for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(true|1)\s*\)/, src);
@@ -430,7 +455,7 @@ test("7i.13 the f3 checks run guests that stop: no unbounded loop, and compose c
   }
 });
 
-// Review finding 6: one fake per mutant of the checks, each a driver the check must fail (or a path it must take).
+// Behaviour of one fake per mutant of the checks: each a driver the check must fail, or a path it must take.
 test("7i.14 a make that throws not-applicable gives that check not-applicable", async () => {
   const make: MakeFaulty = () => {
     throw declined("this driver cannot make the fault");
@@ -450,14 +475,20 @@ test("7i.15 f3-exit-in-import fails a driver that settles before any import was 
 }, async () => {
   let ran = 0;
   const make = only("exit-in-import", () =>
-    fake(async () => {
+    fake(async (n, opts) => {
       ran++;
-      return hostError(); // the fault was not the one asked for: the executor ended before its import
+      // The first call ends with no import; every other answer is right, so only that branch can fail the check.
+      if (n === 0) return hostError();
+      const imp = opts.imports?.compose?.invoke;
+      return ok(
+        new TextDecoder().decode((await imp?.("v", EMPTY, { remainingMs: 5_000 })) as Uint8Array),
+      );
     }),
   );
   const r = await runOne("f3-exit-in-import", make);
   assert.ok(ran >= 1, "the intercept fired");
   assert.equal(r.status, "fail", r.message);
+  assert.match(r.message, /before its first import/);
 });
 
 test("7i.16 f1-fail-starts fails an unavailable with retryAfterMs 0", {
@@ -510,39 +541,158 @@ test("7i.18 f1-fail-starts fails a driver whose call after the backoff does not 
   assert.equal(r.status, "fail", r.message);
 });
 
+// f4 posts A, whose compose import waits on a gate, and once that import arrives posts B, whose executor ends mid-run.
+// B must settle host-error while the gate is closed, and A must then settle ok. A is call 0 and B call 1.
+type F4Mode = "ok" | "serial" | "kills-a" | "no-fail";
+function f4Fake(mode: F4Mode) {
+  const state = { aImports: 0, inflight: 0, maxInflight: 0 };
+  let killA: (() => void) | undefined;
+  let chain: Promise<unknown> = Promise.resolve();
+  const make = only("exit-in-run", () => {
+    let n = -1;
+    return fake((_k, opts) => {
+      const me = ++n;
+      const imp = opts.imports?.compose?.invoke;
+      const body = async (): Promise<ContractOutcome<Uint8Array>> => {
+        state.maxInflight = Math.max(state.maxInflight, ++state.inflight);
+        try {
+          if (me === 0) {
+            state.aImports++;
+            const reply = Promise.resolve(
+              imp?.("v", EMPTY, { remainingMs: 5_000 }),
+            ) as Promise<Uint8Array>;
+            const killed = new Promise<"killed">((r) => {
+              killA = () => r("killed");
+            });
+            const got = mode === "kills-a" ? await Promise.race([reply, killed]) : await reply;
+            return got === "killed" ? hostError() : ok(new TextDecoder().decode(got));
+          }
+          await new Promise((r) => setTimeout(r, 100));
+          if (mode === "kills-a") killA?.(); // the end of B's executor takes A's with it
+          return mode === "no-fail" ? ok() : hostError();
+        } finally {
+          state.inflight--;
+        }
+      };
+      if (mode !== "serial") return body();
+      const run = chain.then(body);
+      chain = run.catch(() => {});
+      return run;
+    });
+  });
+  return { make, state };
+}
+
 test("7i.19 f4-exit-in-run fails when no call failed", { timeout: 60_000 }, async () => {
-  let ran = 0;
-  const make = only("exit-in-run", () =>
-    fake(async () => {
-      ran++;
-      return ok(); // the fault was not made
-    }),
-  );
-  const r = await runOne("f4-exit-in-run", make, 2);
-  assert.ok(ran >= 2);
+  const f = f4Fake("no-fail"); // A and B both answer ok: the fault was not made
+  const r = await runOne("f4-exit-in-run", f.make, 2);
+  assert.ok(f.state.aImports >= 1, "the intercept fired: A's import was dispatched");
+  assert.equal(r.status, "fail", r.message);
+  assert.match(r.message, /no call failed/);
+});
+
+test("7i.20 f4-exit-in-run fails a driver that runs one call at a time, imports and all", {
+  timeout: 60_000,
+}, async () => {
+  const f = f4Fake("serial");
+  const r = await runOne("f4-exit-in-run", f.make, 2);
+  assert.ok(f.state.aImports >= 1, "the intercept fired: A reached its import");
+  assert.equal(f.state.maxInflight, 1, "the fake ran one call at a time");
+  assert.equal(r.status, "fail", r.message); // B cannot settle while A waits on the gate
+});
+
+test("7i.21 f4-exit-in-run fails a driver whose executor end takes the other call with it", {
+  timeout: 60_000,
+}, async () => {
+  const f = f4Fake("kills-a");
+  const r = await runOne("f4-exit-in-run", f.make, 2);
+  assert.ok(f.state.aImports >= 1, "the intercept fired: A reached its import");
   assert.equal(r.status, "fail", r.message);
 });
 
-test("7i.20 f4-exit-in-run fails when the two calls were not in flight together", {
+test("7i.22 f4-exit-in-run passes a driver that ends B and lets A finish", {
   timeout: 60_000,
 }, async () => {
-  let inflight = 0;
-  let maxInflight = 0;
-  let chain: Promise<unknown> = Promise.resolve();
+  const f = f4Fake("ok");
+  const r = await runOne("f4-exit-in-run", f.make, 2);
+  assert.ok(f.state.aImports >= 1);
+  assert.equal(r.status, "pass", r.message);
+});
+
+test("7i.24 f4-exit-in-run passes against createPool through its own seam", {
+  timeout: 90_000,
+}, async () => {
   const make = only("exit-in-run", () =>
-    fake(async (n) => {
-      // One call at a time: the other call completing says nothing about isolation.
-      const run = chain.then(async () => {
-        maxInflight = Math.max(maxInflight, ++inflight);
-        await new Promise((r) => setTimeout(r, 150));
-        inflight--;
-        return n === 0 ? hostError() : ok();
-      });
-      chain = run.catch(() => {});
-      return run;
-    }),
+    createPool({ wasm: wasmLoader(), size: 2, maxWorkers: 2, __crashSecondJob: true } as never),
   );
   const r = await runOne("f4-exit-in-run", make, 2);
-  assert.equal(maxInflight, 1, "the intercept fired: the fake serialized the calls");
-  assert.equal(r.status, "fail", r.message);
+  assert.equal(r.status, "pass", r.message);
+});
+
+test("7i.25 __crashSecondJob set on a prototype ends no executor", {
+  timeout: 60_000,
+}, async () => {
+  // A seam is read from the options' own properties, so a polluted prototype cannot end a worker.
+  const opts = Object.assign(Object.create({ __crashSecondJob: true }), {
+    wasm: wasmLoader(),
+    size: 2,
+    maxWorkers: 2,
+  });
+  const pool = createPool(opts);
+  try {
+    const source = "function invoke(input) { return 1; }";
+    const calls = await Promise.all(
+      [0, 1, 2].map(() => pool.invoke(source, EMPTY, { deadlineMs: 20_000 })),
+    );
+    assert.deepEqual(
+      calls.map((c) => c.ok),
+      [true, true, true],
+    );
+  } finally {
+    await pool.close();
+  }
+});
+
+// Guests with a busy-wait end by themselves within the deadline the check gives them (2,000 ms at most), and f4's
+// guests wait only in an import.
+test("7i.26 no fault check runs a busy-wait guest past 2,000 ms, and f4 runs none", {
+  timeout: 120_000,
+}, async () => {
+  const seenBy: Record<string, { source: string; deadlineMs: number }[]> = {};
+  const make: MakeFaulty = (fault) => {
+    const list = seenBy[fault.kind] ?? [];
+    seenBy[fault.kind] = list;
+    const d = fake(async (_n, opts) => {
+      const imp = opts.imports?.compose?.invoke;
+      if (imp) await imp("v", EMPTY, { remainingMs: 5_000 });
+      return ok();
+    });
+    const invoke = d.invoke.bind(d);
+    d.invoke = (source, input, opts) => {
+      list.push({ source, deadlineMs: opts.deadlineMs });
+      return invoke(source, input, opts);
+    };
+    return d;
+  };
+  await (await faults()).runFaultChecks(make, { concurrency: 2 });
+  for (const kind of ["exit-in-run", "exit-in-import", "fail-starts", "late-end", "breach"]) {
+    assert.ok((seenBy[kind] ?? []).length >= 1, "the intercept fired: guests ran for " + kind);
+  }
+  for (const [kind, calls] of Object.entries(seenBy)) {
+    for (const { source, deadlineMs } of calls) {
+      if (/while\s*\(/.test(source)) {
+        assert.ok(
+          deadlineMs <= 2_000,
+          kind + " runs a busy-wait under a " + deadlineMs + " ms deadline",
+        );
+      }
+    }
+  }
+  for (const { source } of seenBy["exit-in-run"] ?? []) {
+    assert.doesNotMatch(
+      source,
+      /while\s*\(|for\s*\(\s*;\s*;\s*\)/,
+      "f4 guests wait in an import only",
+    );
+  }
 });

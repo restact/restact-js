@@ -1,7 +1,7 @@
 // What a runner executor does with one job and with each frame it writes (ADR 0024 sections 2 and 3). The pool worker and
 // the process child both call it, so a job runs the same way on either. No node: import, so it loads on any runtime.
 import type { Expect } from "../dispatch.ts";
-import { failed, type Imports, type Outcome, type Runner } from "../runner.ts";
+import type { Imports, Outcome, Runner } from "../runner.ts";
 import { cutRaw, type LogEntry } from "../stubs.ts";
 import type { WasmVerbs } from "../wasm.ts";
 import { encodeCall, encodeDone, encodeLog, OVER_CAP_TEXT } from "./frames.ts";
@@ -12,7 +12,10 @@ export function failureOutcome(why: "over-cap" | "type"): Outcome<never> {
   if (why === "over-cap") {
     return { ok: false, error: { code: "memory-limit", message: OVER_CAP_TEXT, minted: true } };
   }
-  return failed("host-error", "a value did not fit the channel's types");
+  return {
+    ok: false,
+    error: { code: "host-error", message: "a value did not fit the channel's types", minted: true },
+  };
 }
 
 // The done frame for an outcome. A result that cannot be framed is sent as its failure, which always fits.

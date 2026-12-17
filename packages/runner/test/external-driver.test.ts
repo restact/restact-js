@@ -893,7 +893,10 @@ test("X3b.14 no export and no entry reaches the external front", () => {
 test("X3b.15 the external front's closure loads no runner, loader, wasm engine, scheduler or gen glue", () => {
   // The front only dials a server; the options module it shares must not pull the in-process engine in (W5c's rule).
   const { files } = importClosure("src/workerd/external.ts");
-  assert.ok(files.includes("src/process/options.ts"), "the front reaches the shared options module");
+  assert.ok(
+    files.includes("src/process/options.ts"),
+    "the front reaches the shared options module",
+  );
   for (const banned of ["src/load.ts", "src/runner.ts", "src/wasm.ts", "src/scheduler.ts"])
     assert.equal(files.includes(banned), false, banned);
   const glue = files.filter(

@@ -1,10 +1,12 @@
 // The process executor's option rules (ADR 0024 sections 1, 4 and 5). Pure: no `node:` import, so the module loads on
 // every runtime.
 import type { ExecutorEvent } from "../events.ts";
-import { MIN_QUEUED_BYTES } from "../scheduler.ts";
+import { MIN_QUEUED_BYTES } from "../limits.ts";
 import type { LogEntry } from "../stubs.ts";
 import { MAX_MEMORY, MIN_MEMORY } from "../wasmFrame.ts";
-import { MAX_RANGE_SLOTS } from "./uid.ts";
+import { MAX_PROCESSES } from "./uid.ts";
+
+export { MAX_PROCESSES };
 
 export const MIB = 1_048_576;
 export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * MIB } as const;
@@ -12,11 +14,10 @@ export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * M
 // follows it and counts in a canary's data size, so the proof compares it as it compares the data limit.
 export const STACK_LIMIT_BYTES = 8 * 1024 * 1024;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
-// ADR 0024's pool defaults, read by the executor server's connection floor and by slice 7.
+// ADR 0024's pool defaults, read by the executor server's connection floor and by the pool's options below.
 export const POOL_DEFAULTS = { maxProcesses: 9, maxQueue: 64 } as const;
-// The uid range's slot bound, so one number caps both (#555). It is read from uid.ts, not the reverse: the uid helper
-// loads uid.ts under a read allowlist and must not pull this module's imports in.
-export const MAX_PROCESSES = MAX_RANGE_SLOTS;
+// maxProcesses and the uid range's slot bound are one number (#555). It lives in uid.ts, which imports nothing: the uid
+// helper loads uid.ts under a read allowlist and must not pull this module's imports in.
 export const POOL_RANGES = {
   size: { min: 1 },
   maxProcesses: { min: 1, max: MAX_PROCESSES },
@@ -26,8 +27,8 @@ const DEFAULT_SIZE = 2;
 const DEFAULT_QUEUED_BYTES = 256 * MIB;
 // The code range (512 MiB) and the share of one child's own memory (128 MiB) that the wasm limit does not cover.
 export const CHILD_BASE_BYTES = 640 * MIB;
-// A wasm memory can grow to four copies of its limit within a child (the engine's copy, the growth, the frame and
-// the result), so the clamp leaves a quarter of what is above the base, in whole wasm pages.
+// A runner holds just under four times a verb's wasm memory while it grows (ADR 0015 and ADR 0024 section 5), so the
+// clamp leaves a quarter of what is above the base, in whole wasm pages.
 export function wasmClamp(memoryLimitBytes: number): number {
   const room = Math.floor((memoryLimitBytes - CHILD_BASE_BYTES) / (4 * MIN_MEMORY)) * MIN_MEMORY;
   return Math.min(MAX_MEMORY, room);
@@ -60,7 +61,7 @@ export type CheckedProcessOptions = Readonly<{
 type Problem = { option: string; kind: "type" | "range"; message: string };
 
 // The one place that turns the problems found into an error. Every bad option is named, in ORDER (ADR 0024 section 4's
-// columns, then memoryLimitBytes), whatever order the keys were written or read in; any type error makes the whole a
+// columns, memoryLimitBytes, then the pool's options), whatever order the keys were written or read in; any type error makes the whole a
 // TypeError, else a RangeError.
 function assemble(problems: readonly Problem[]): TypeError | RangeError {
   const text = `restact: invalid process options: ${problems.map((p) => `${p.option}: ${p.message}`).join("; ")}.`;
@@ -243,8 +244,9 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     throw new TypeError(`restact: process options must be an object, not ${kindOf(o)}.`);
   }
   const problems: Problem[] = [];
-  // Read order: trustedLauncher and uncontained, then launcher, which needs trustedLauncher, then uidBase, taskLimit
-  // and memoryLimitBytes; the problems are named in ORDER.
+  // Read order: trustedLauncher and uncontained, then launcher, which needs trustedLauncher, then uidBase, taskLimit,
+  // memoryLimitBytes, the pool's bounds (maxProcesses before size, size before maxRunningPerKey), maxQueue,
+  // maxQueuedBytes, maxTicks, wasmMaxMemoryBytes, onLog and onEvent; the problems are named in ORDER.
   const trusted = readBoolean(o, "trustedLauncher", problems);
   const uncontained = readBoolean(o, "uncontained", problems);
   const launcher = readLauncher(o, trusted, problems);
@@ -275,7 +277,8 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     problems,
   );
 
-  // A bound that is itself bad gives its default to the checks that depend on it, so one mistake is named once.
+  // A bound that is itself bad gives its default to the checks that depend on it. The default can fail a second check,
+  // so one mistake can be named twice (size 5 with maxProcesses 0 names both).
   const mp = POOL_RANGES.maxProcesses;
   const maxProcesses =
     readWhole(o, "maxProcesses", mp.min, mp.max, String, problems) ?? POOL_DEFAULTS.maxProcesses;
@@ -298,15 +301,7 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   const maxRunningPerKey =
     readWhole(o, "maxRunningPerKey", 1, size, String, problems, `from 1 to size (${size})`) ??
     Math.max(1, size - 1);
-  const maxTicks = readWhole(
-    o,
-    "maxTicks",
-    1,
-    Number.MAX_SAFE_INTEGER,
-    String,
-    problems,
-    "of at least 1",
-  );
+  const maxTicks = readWhole(o, "maxTicks", 1, Number.MAX_SAFE_INTEGER, String, problems);
   const limit = memoryLimitBytes ?? MEMORY_LIMIT.default;
   const clamp = wasmClamp(limit);
   let wasmMaxMemoryBytes = readWhole(
@@ -318,11 +313,12 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     problems,
   );
   if (wasmMaxMemoryBytes !== undefined && wasmMaxMemoryBytes > clamp) {
+    const shown = limit % MIB === 0 ? `${limit / MIB} MiB` : `${limit} bytes`;
     const need = Math.ceil((CHILD_BASE_BYTES + 4 * wasmMaxMemoryBytes) / MIB);
     problems.push({
       option: "wasmMaxMemoryBytes",
       kind: "range",
-      message: `${wasmMaxMemoryBytes} needs a memoryLimitBytes of at least ${need} MiB (640 MiB plus four times it); at ${limit / MIB} MiB it can be at most ${clamp}`,
+      message: `${wasmMaxMemoryBytes} needs a memoryLimitBytes of at least ${need} MiB (640 MiB plus four times it); at ${shown} it can be at most ${clamp}`,
     });
     wasmMaxMemoryBytes = undefined;
   }

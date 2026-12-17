@@ -26,8 +26,8 @@ export type WasmJob = {
   call?: { expectedSha256: string; fuel: number; memoryBytes: number };
 };
 
-// The key of the forwarding mode (ADR 0042 section 10). A symbol no entry file names, so no option or call field of
-// a public pool reaches it; only the executor server's pool imports it.
+// The key of the forwarding mode (ADR 0042 section 10). No entry file names this symbol, so no option or call field of
+// a public pool reaches the mode; only the executor server's pool imports it.
 export const FORWARD: unique symbol = Symbol("restact.forward");
 
 export type SchedulerJob = {
@@ -586,7 +586,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         wasm: job.wasm,
         http: job.http,
         heapBytes: job.heapBytes,
-        log: (job.onLog ?? o.onLog) !== undefined,
+        log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
         ms: Math.max(0, job.deadlineAt - now()),
       });
     } catch {
@@ -767,12 +767,9 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         if (!fw && typeof f !== "function") {
           r = { k: "unsupported" };
         } else {
-          // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
-          const args = m.iface === "compose" ? [...m.args, { remainingMs: left }] : m.args;
           // Counted so a nested job's outcome waits for its import, and a frame composed meanwhile is refused (#593).
           const composing = m.iface === "compose";
           if (composing) job.composing++;
-          let v: unknown;
           try {
             if (fw) {
               // The front serves the import with its caller's authority; its Reply goes to the executor as it came.
@@ -780,12 +777,16 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
               r = await Promise.resolve()
                 .then(() => fw.forward(m.iface, m.fn, m.args))
                 .catch((): Reply => ({ k: "host" }));
-            } else v = await (f as (...a: unknown[]) => unknown).apply(target, args);
+            } else {
+              // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
+              const args = composing ? [...m.args, { remainingMs: left }] : m.args;
+              const v: unknown = await (f as (...a: unknown[]) => unknown).apply(target, args);
+              // Only the view's own bytes cross, never its parent buffer.
+              r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
+            }
           } finally {
             if (composing) importReturned(job);
           }
-          // Only the view's own bytes cross, never its parent buffer.
-          if (!fw) r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
         }
       } catch (e) {
         try {

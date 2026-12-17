@@ -784,11 +784,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         );
       }
 
-      const v1 = `${base}/v1/`;
-      // `<base>/v1/` names no object; it is answered like `<base>/v1`.
+      const root = `${base}/act/`;
+      // `<base>/act/` names no object; it is answered like `<base>/act`.
       const route =
-        url.pathname.startsWith(v1) && url.pathname !== v1
-          ? parseObjectPath(url.pathname.slice(v1.length - 1), maxPathBytes)
+        url.pathname.startsWith(root) && url.pathname !== root
+          ? parseObjectPath(url.pathname.slice(root.length - 1), maxPathBytes)
           : null;
       // Before authentication's 401 (§grammar, order of refusals).
       const refusal = grammarRefusal(route);

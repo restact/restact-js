@@ -37,7 +37,7 @@ export const storable = (s: string) => !s.includes("\0") && wellFormed(s);
 const pathDetail = (max: number) => `path is longer than ${max} bytes`;
 const nameDetail = `verb name is longer than ${MAX_NAME_BYTES} bytes`;
 
-// `rest` is the URL pathname after `<base>/v1`, still percent-encoded. §grammar lets a server decode first
+// `rest` is the URL pathname after `<base>/act`, still percent-encoded. §grammar lets a server decode first
 // and then split, which is what catches `a%2F..%2Fb`, `%40x` and `..:verb`, all verbatim in the raw target.
 export function parseObjectPath(rest: string, max: number): ObjectRoute {
   let decoded: string;

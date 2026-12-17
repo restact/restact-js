@@ -21,16 +21,25 @@ async function show(
 }
 
 async function run() {
-  await show("loans", "alice", "GET", "/v1/loans:mine");
-  await show("loans", "bob", "GET", "/v1/loans:mine");
-  await show("loans", null, "GET", "/v1/loans:mine");
-  await show("loans", "alice", "POST", "/v1/loans:return", { body: '{"loan":1}', type: JSON_TYPE });
-  await show("loans", "alice", "POST", "/v1/loans:return", { body: '{"loan":1}', type: JSON_TYPE });
-  await show("loans", "alice", "POST", "/v1/loans:return", { body: '{"loan":2}', type: JSON_TYPE });
-  await show("loans", "alice", "GET", "/v1/loans:mine");
+  await show("loans", "alice", "GET", "/act/loans:mine");
+  await show("loans", "bob", "GET", "/act/loans:mine");
+  await show("loans", null, "GET", "/act/loans:mine");
+  await show("loans", "alice", "POST", "/act/loans:return", {
+    body: '{"loan":1}',
+    type: JSON_TYPE,
+  });
+  await show("loans", "alice", "POST", "/act/loans:return", {
+    body: '{"loan":1}',
+    type: JSON_TYPE,
+  });
+  await show("loans", "alice", "POST", "/act/loans:return", {
+    body: '{"loan":2}',
+    type: JSON_TYPE,
+  });
+  await show("loans", "alice", "GET", "/act/loans:mine");
 
   // A member's verb hangs off an object the member owns: PUT the object, then deploy the verb at a route under it.
-  await show("loans", "alice", "PUT", "/v1/members/alice", {
+  await show("loans", "alice", "PUT", "/act/members/alice", {
     body: JSON.stringify({ name: "alice", $policy: { read: "owner", write: "owner" } }),
     type: JSON_TYPE,
   });
@@ -38,24 +47,24 @@ async function run() {
     "loans",
     "alice",
     "POST",
-    "/v1/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
+    "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
     {
       body: TITLES_SOURCE,
       type: "text/javascript",
     },
   );
-  await show("loans", "alice", "GET", "/v1/members/alice:titles");
-  await show("loans", "bob", "GET", "/v1/members/alice:titles");
+  await show("loans", "alice", "GET", "/act/members/alice:titles");
+  await show("loans", "bob", "GET", "/act/members/alice:titles");
 
-  const row = await show("games", "alice", "GET", "/v1/games/1");
-  await show("games", "alice", "GET", "/v1/games/1", {
+  const row = await show("games", "alice", "GET", "/act/games/1");
+  await show("games", "alice", "GET", "/act/games/1", {
     headers: { "if-none-match": row.headers.get("etag") ?? "" },
   });
-  await show("games", "alice", "PUT", "/v1/games/1", {
+  await show("games", "alice", "PUT", "/act/games/1", {
     body: '{"title":"Mine now"}',
     type: JSON_TYPE,
   });
-  await show("games", "alice", "GET", "/v1/games/9999");
+  await show("games", "alice", "GET", "/act/games/9999");
 }
 
 try {

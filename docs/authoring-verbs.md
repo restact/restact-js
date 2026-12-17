@@ -39,18 +39,18 @@ or [Express](../examples/express-node/README.md#run). Once you’ve set `BASE` a
 `games/kites`. Create it, then upload the file from the same directory.
 
 ```sh
-curl -sS -X PUT "$BASE/v1/games/kites" -H "Authorization: Bearer $TOKEN" \
+curl -sS -X PUT "$BASE/act/games/kites" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"plays":0}'
-curl -sS "$BASE/v1/modules?verb=games/kites:tally&kind=action&exec=owner&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner&produces=application/json" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' --data-binary @tally.js
 ```
 
 Call it twice and read the object.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/games/kites:tally"
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/games/kites:tally"
-curl -sS "$BASE/v1/games/kites"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites:tally"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites:tally"
+curl -sS "$BASE/act/games/kites"
 ```
 
 The first call returns `{"plays":1}`, the second `{"plays":2}`. The final read also
@@ -68,7 +68,7 @@ Send the file as the request body. Use `Content-Type: text/javascript` or
 `application/javascript`. You can omit the charset or specify UTF-8. A missing type or
 a different charset gives `415`. If you include `lang`, it must also name a JavaScript
 type or the server returns `400`. To target both restact-js and restactd, send both
-`Content-Type` and `lang` on `POST /v1/modules`.
+`Content-Type` and `lang` on `POST /act/modules`.
 
 The bundled runner parses the file before storing it. A syntax error gives `422 invalid-source`
 with the parser’s message in `detail`. The previous version stays in place. A script over
@@ -292,7 +292,7 @@ function handle(input) {
   obj.setAt(`notes/${note.id}`, "title", note.title);
   return {
     status: 201,
-    headers: { location: `/restact/v1/notes/${note.id}` },
+    headers: { location: `/restact/act/notes/${note.id}` },
     body: { id: note.id },
   };
 }
@@ -407,9 +407,9 @@ With Alice’s object `alice/notes` already created and separate tokens in `ALIC
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @note.js \
-  "$BASE/v1/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
+  "$BASE/act/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
 curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data '{"note":"hi"}' \
-  "$BASE/v1/alice/notes:touch"
+  "$BASE/act/alice/notes:touch"
 ```
 
 **Anyone, including an anonymous visitor, can now overwrite this message.** The server
@@ -439,7 +439,7 @@ restact-js uses [restactd’s JavaScript runner](../packages/runner/README.md#pr
 When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
-  `POST /v1/modules`.
+  `POST /act/modules`.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `caller.invoker()` and `caller.actor()`
   (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the

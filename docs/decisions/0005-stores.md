@@ -125,7 +125,7 @@ Objects:
 
 Path length (Nathan, 2026-11-17): the core refuses an object path or a verb pattern longer than `maxPathBytes` UTF-8
 bytes, default 1024. None of the refusals reaches a store first. A path in the request URL is `400`
-(`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /v1/modules` an
+(`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /act/modules` an
 over-long `verb` gets that answer after authentication, because the route refuses an anonymous caller before it reads
 any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. On a verb route in the
 request URL, the pattern and the part after the verb are each measured against `maxPathBytes` and the name against 256
@@ -204,7 +204,7 @@ The verb registry:
   Amended by ADR 0021 (2026-11-24): a database store no longer serves resolution from `list(name)`, which still read
   every header that shares the name. Resolution and `shape` call `candidates`, which returns the headers that can
   match the path. `list` is read in full by discovery and the deploy `calls` check only.
-- A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,
+- A registration is a write to the definition at one path pattern and verb name, through `POST /act/modules`,
   `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
   object write:
   1. Every refusal that does not depend on what is stored, before any store call: the route and name
@@ -297,7 +297,7 @@ Uploaded components:
   makes the call fail closed with `500` (`internal`).
 - The ArtifactStore is shared across isolates. A per-isolate map misses on every new workerd isolate, which
   would then load the compiler build (6.2 MiB) on the invocation path.
-- No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /v1/modules` take a component.
+- No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /act/modules` take a component.
 
 ## Threat model
 
@@ -408,7 +408,7 @@ Revisit when:
 The core refuses a key that no store can hold as text: one with U+0000 or a lone surrogate (`isWellFormed` false). One predicate in `path.ts` answers for every entry point, before any store call. A store keeps its own refusal as a second line.
 
 - Object path on the data plane and the MCP facet: `400` `invalid-input`.
-- `?verb=` and `calls` on `POST /v1/modules`, and a `PUT` of `:code`: `400` `invalid-input`. A `:code` refusal names no parameter. The refusal precedes every store call. Under strict binding, a bad `calls` edge can answer `409` (`object-binding`) first when the binding also fails.
+- `?verb=` and `calls` on `POST /act/modules`, and a `PUT` of `:code`: `400` `invalid-input`. A `:code` refusal names no parameter. The refusal precedes every store call. Under strict binding, a bad `calls` edge can answer `409` (`object-binding`) first when the binding also fails.
 - A path a verb names through an object import: not client-addressable. Reads return none, writes are forbidden, and `shapeAt` is empty.
 - A compose target: `403` `not-declared`. A `core.invoke` route: `400` `invalid-input`.
 

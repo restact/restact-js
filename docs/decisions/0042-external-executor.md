@@ -1043,7 +1043,7 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
 - X6b (or a leg of X6), conformance, before release: a `restact-conformance` leg against a workerd front with the
   external driver and a server under the bubblewrap preset. The binary is a black-box client configured by environment
   (research C5); the slice adds a second `startServer` to the harness (`packages/hono/test/conformance/harness.ts`) that
-  starts the executor server and workerd with the front, deploys the same ports through `/v1/modules`, and keeps
+  starts the executor server and workerd with the front, deploys the same ports through `/act/modules`, and keeps
   `REQUIRED_FEATURES` and the expected lists. An outcome that differs from ADR 0024 slice 9's process-pool leg fails the
   job, and `/.well-known/restact` from the two legs is compared, differing only in the base URL.
 - X7 (docs-keeper): the runner README's Runtime matrix row and option tables; the core's refusal text naming each

@@ -54,7 +54,7 @@ Issue #107's text proposed a separate package and per-verb tools; the draft supe
 What restact-js has, which bounds the design:
 
 - `createCore` returns `fetch` and `invoke`. `serve` (packages/core/src/core.ts) runs the Host check, the raw-target
-  check, the base path and the cross-site check (`isCrossSite`), refuses grammar errors under `/v1` (400, 501), then
+  check, the base path and the cross-site check (`isCrossSite`), refuses grammar errors under `/act` (400, 501), then
   calls `authenticate` for every request before it routes to discovery, `serveModules`, `serveVerb` or `serveObject`.
 - The discovery document's `verbs` array is `verbEntries(verbsCtx, principal)`.
 - `serveVerb` wraps `serveInvoke`'s answer in `tagged`, which adds `restact_verb` to a refusal (verbs.ts).
@@ -166,10 +166,10 @@ equivalent reaches, so policy, quota and refusal order are shared, not copied:
 - `list_verbs`: `verbEntries(verbsCtx, p)`, returned as `{ verbs }`.
 - `get_object`: the leading `/` of `path` is optional. The path is checked with the same grammar and length cap as a
   request path, without decoding, and read through `serveObject`'s `GET` with no conditional fields. A path that
-  names a verb (`a:v`, `a:v/code`) is `400 invalid-input`: an object read runs no verb. `""` and `/` name the `v1`
+  names a verb (`a:v`, `a:v/code`) is `400 invalid-input`: an object read runs no verb. `""` and `/` name the `act`
   root, answered after authentication as HTTP answers it.
 - `list_objects`: core lacks `object-listing`, so a tool error with `501 unsupported-feature`.
-- `invoke_verb`: `a/:x` is accepted as the route `a:x`, as on `/v1`. Refusals match HTTP: a `.` or `..` segment is
+- `invoke_verb`: `a/:x` is accepted as the route `a:x`, as on `/act`. Refusals match HTTP: a `.` or `..` segment is
   `400 invalid-input`, an over-long route `400 invalid-input` with the cap's `detail`, a route naming no addressable
   object `404 not-found`, a route with no verb the `404` core's HTTP gives for it (restactd says `verb-not-deployed`;
   core's HTTP answer wins, since parity is with this server). A route with a prop or extra segment (`a:v/x`,

@@ -249,7 +249,7 @@ The charged owner is the record's stored `owner`, which is fixed when the record
 | Data-plane `DELETE`                                                  | -1          | - its size     | the stored owner                               | never                        |
 | Object import: `set`, `setAt`, `setAtIf`, `remove`, `removeAt`       | as above    | as above       | the stored owner, or the caller at a free path | as above                     |
 | The core's `/@shared/<pattern>` records                              | not counted | not counted    | nobody                                         | never                        |
-| Deploy that creates a record (`POST /v1/modules`, `PUT :verb/code`)  | +1          | + code length  | the caller, who becomes the owner              | either would pass its cap    |
+| Deploy that creates a record (`POST /act/modules`, `PUT :verb/code`) | +1          | + code length  | the caller, who becomes the owner              | either would pass its cap    |
 | Redeploy that replaces the code                                      | 0           | the difference | the stored owner                               | the bytes would pass the cap |
 | `PUT :verb/policy`; `DELETE :verb/code`                              | 0; -1       | 0; - code      | the stored owner                               | never                        |
 | Strict binding's `DELETE` cascade of bound and anchored verbs        | -1 each     | - code each    | each verb's stored owner                       | never                        |

@@ -59,7 +59,7 @@ object value and a request are untrusted; host code is trusted.
 
 ### 1. Declared edges
 
-- `calls` is a recognised parameter of `POST /v1/modules` only where `composition` is advertised (section 7). Elsewhere
+- `calls` is a recognised parameter of `POST /act/modules` only where `composition` is advertised (section 7). Elsewhere
   it stays an unrecognised parameter, `400` naming it (l.973-979).
 - The raw value is split on `,`, then each entry is form-decoded once, as `verb` is, so a `,` inside a route is written
   `%2C` (§deployment "The `calls` parameter" at restact/restact ea71135). An empty value declares no edge. Each entry

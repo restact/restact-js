@@ -17,7 +17,7 @@ Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `ident
 and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
 
 Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
-advertised and `POST /v1/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
+advertised and `POST /act/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 2's single invocation path gains a branch
 at the driver call. A path that resolves to a native verb calls the host's handler there. The steps before it run as for
@@ -64,7 +64,7 @@ trusted.
 - `GET` and `HEAD` on `…:v/code`, `…:v/meta` and `…:v/policy` resolve the same way, with the request's object path
   as the concrete path, and the effective definition's `read` action decides them (l.795-796; restactd decides the
   three reads on the resolved definition too). When the definition's pattern is not the request's own path, the
-  answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
+  answer carries `Content-Location: <base>/act/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
   plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
   restact/restact 69adc27, restact/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
@@ -250,12 +250,12 @@ never tagged.
 
 - `/a/:x` is the verb `x` on `/a`: l.526-528 binds a verb with an empty name to the preceding object. It resolves as
   `/a:x` does, walking from `/a`. l.769 speaks only of `/:verb` at the root. The core accepts it on every verb path,
-  invocation and properties alike, and in `POST /v1/modules?verb=a/:x`, normalized to `a:x` before storage, so the
+  invocation and properties alike, and in `POST /act/modules?verb=a/:x`, normalized to `a:x` before storage, so the
   store and discovery hold one route. `/a//:x` stays `400` (an empty segment, l.519). Asked of the spec in
   restact/restact#127.
 - A space or `?` in a pattern is a name character sent percent-encoded (`pchar-nc` includes `pct-encoded`, l.522).
   The core decodes paths before splitting (l.553-558), so it stores and matches decoded names: `verb=a%20b:x`
-  deploys a verb that `POST /v1/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
+  deploys a verb that `POST /act/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
   is form-decoded, so a literal `+` is sent as `%2B`, as on restactd.
 
 ### 8. The success response
@@ -372,7 +372,7 @@ Resolution:
   may execute deployed (l.767-769).
 - stub: an unresolved route is `404` `not-found`; a throwing `list` or `get` is `503`.
 - stub: `GET /a/b:v/code`, `/meta` and `/policy` with `v` on `a` answer the ancestor's, with `Content-Location`
-  naming `<base>/v1/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
+  naming `<base>/act/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
 - stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790).
 
 Methods and input:
@@ -460,9 +460,9 @@ Features:
 
 Grammar:
 
-- stub: `POST /v1/a/:x` runs `a:x`; `GET /v1/a/:x/meta` reads it; `/v1/a//:x` is `400` (l.519, l.526-528).
-- stub: `POST /v1/modules?verb=a/:x` stores and lists `a:x`.
-- stub: `verb=a%20b:x` and `verb=a%3Fb:x` deploy, and `POST /v1/a%20b:x` and `POST /v1/a%3Fb:x` run them
+- stub: `POST /act/a/:x` runs `a:x`; `GET /act/a/:x/meta` reads it; `/act/a//:x` is `400` (l.519, l.526-528).
+- stub: `POST /act/modules?verb=a/:x` stores and lists `a:x`.
+- stub: `verb=a%20b:x` and `verb=a%3Fb:x` deploy, and `POST /act/a%20b:x` and `POST /act/a%3Fb:x` run them
   (l.522, l.553-558).
 
 Response:

@@ -312,7 +312,7 @@ The ceiling and the tier are read from the host for every decision and are never
 
 ### 6. Components
 
-At upload, on `POST /v1/modules` and `PUT …:verb/code` alike, before any store call:
+At upload, on `POST /act/modules` and `PUT …:verb/code` alike, before any store call:
 
 - In ADR 0015 section 3 step 4.1, an import of `rest-act:plugin/compose` on a host whose ceiling denies compose, and an
   import of `rest-act:plugin/object` on a host whose object is `none`, is `403` `disallowed-import`, "import <name> is
@@ -636,7 +636,7 @@ Deploy and the ceiling: on a compose-denied pool, `compose=allow` is `201`, stor
 and `compose=deny` stores its `grants`. A core over the same store without the ceiling then lists compose for the first
 verb only. The same holds for `object`.
 
-Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`, on `POST /v1/modules` and on `PUT …:verb/code`, with
+Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`, on `POST /act/modules` and on `PUT …:verb/code`, with
 nothing stored and no store call on a refusal:
 
 - Under a denying ceiling, a component importing compose, and one importing object, is `403` `disallowed-import` naming

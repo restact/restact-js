@@ -480,12 +480,12 @@ calling `obj.*` on the real runner.
 
 Reads and plumbing:
 
-- stub: `path` is `a/b` for `GET /v1/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
+- stub: `path` is `a/b` for `GET /act/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
   `a/x`, a composed child's own path, and none for `:v` or under `object=deny`; a function may call it (O l.477-489).
 - stub: `get` of a stored string is `text`; of `5`, `true`, `[1]` and `{"b":1,"a":2}` it is `json` `5`, `true`, `[1]`,
   `{"a":2,"b":1}`; of an unset property, an absent object or under `:v`, none (O l.490-497).
 - stub: with `read: "owner"` owned by alice, bob's `get` and `getAt` of a set property are none, as of an unset one.
-- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /v1/a/b` serves; `a%2Fb` reads the one `/v1/a%252Fb`
+- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /act/a/b` serves; `a%2Fb` reads the one `/act/a%252Fb`
   serves (l.589); the paths `""`, `a//b`, `a/./b`, `@x`, `a:b` and `a/{id}` are none with no store call, and the names
   `$policy` and `$owner` are none.
 - stub: a `get` the verb wraps in `try` ends `503` (`504` past the request deadline) when `getObject` throws or the

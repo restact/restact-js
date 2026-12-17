@@ -8,7 +8,7 @@ import { sleepMs } from "./end.ts";
 import { readProcEntries } from "./proof.ts";
 import type { Spawned } from "./spawn.ts";
 
-// The executor's shapes (Task 5 owns them; these are the parts this preset reads).
+// The executor's preset interface, declared here until the executor lands.
 export type RunningChild = Readonly<{
   slot: number;
   spawned: Spawned;
@@ -17,18 +17,23 @@ export type RunningChild = Readonly<{
 }>;
 export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?: number }>;
 export type PresetRuntime = Readonly<{
+  beforeStart?(slot: number): Refusal | undefined;
   afterHello?(c: RunningChild): Promise<Refusal | undefined>;
   end?(c: RunningChild): Promise<EndVerdict>;
+  blocked?(): { message: string; fix: string } | undefined;
 }>;
+
+// EndIo plus the one /proc scan afterHello judges the init from (default: the host's own).
+export type RunIo = EndIo & Readonly<{ procEntries?: (pids: readonly number[]) => ProcEntry[] }>;
 
 // The outer writes child-pid before the child runs, but the hello and the status come on two pipes, so the status can
 // arrive a moment after the hello.
 const STATUS_POLL_MS = 10;
 const STATUS_POLLS = 200;
 
-export function bwrapRuntime(io: EndIo = {}): PresetRuntime {
-  // The init as afterHello judged it, by child; end signals nothing it has not recorded.
-  const inits = new WeakMap<RunningChild, { pid: number; startTime: bigint }>();
+export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
+  // The init as afterHello judged it, by spawned child; end signals nothing it has not recorded.
+  const inits = new WeakMap<Spawned, { pid: number; startTime: bigint }>();
   const scan = io.procEntries ?? ((pids: readonly number[]): ProcEntry[] => readProcEntries(pids));
   return {
     async afterHello(c) {
@@ -43,13 +48,20 @@ export function bwrapRuntime(io: EndIo = {}): PresetRuntime {
         return { code: "bwrap-init", values: { childPid: 0, check: "status" } };
       }
       // The start time is read here, before the job is sent, so the end can tell a reused pid from the init.
-      const init = judgeInit(scan([c.helloPid]), c.spawned.pid, childPid, c.found.pid);
+      // No pids are asked for: the init is judged by pid, and no other guest's command line is read.
+      let entries: ProcEntry[];
+      try {
+        entries = scan([]);
+      } catch {
+        return { code: "bwrap-init", values: { childPid, check: "scan" } };
+      }
+      const init = judgeInit(entries, c.spawned.pid, childPid, c.found.pid);
       if ("code" in init) return init;
-      inits.set(c, init);
+      inits.set(c.spawned, init);
       return undefined;
     },
     async end(c) {
-      const init = inits.get(c);
+      const init = inits.get(c.spawned);
       if (init === undefined) {
         // No checked init: a pid from the stream is never signalled, so only the child's own group is.
         const sent = c.spawned.killGroup();
@@ -60,9 +72,11 @@ export function bwrapRuntime(io: EndIo = {}): PresetRuntime {
         };
       }
       const r = await endBubblewrap(c, { node: c.found, init }, io);
+      // An outer that left first, with the init and Node gone, is an end that worked; only the proof calls it lost.
+      const counted = r.refusal === undefined || r.refusal.code === "proof-canary-lost";
       return {
-        counted: r.refusal === undefined,
-        ...(r.refusal === undefined ? {} : { why: r.refusal.code }),
+        counted,
+        ...(counted || r.refusal === undefined ? {} : { why: r.refusal.code }),
         ...(r.fallbackAtMs === undefined ? {} : { fallbackAt: r.fallbackAtMs }),
       };
     },

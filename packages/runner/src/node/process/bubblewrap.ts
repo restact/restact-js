@@ -5,7 +5,6 @@ import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:f
 import type { HostUserns } from "../../process/bubblewrap.ts";
 import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { Reading } from "../../process/preconditions.ts";
-import type { ProcEntry } from "../../process/proof.ts";
 import { END_EXIT_GRACE_MS, END_WAIT_MS, judgeEnd, planEnd } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import { goneBy, readStatFile, statEntry, withinOrUndefined } from "./end.ts";
@@ -309,11 +308,9 @@ export async function probeRun(
 
 type Found = Readonly<{ pid: number; startTime: bigint }>;
 
-// readStat reads /proc/<pid>/stat; procEntries is the one /proc scan a running child's init is judged from; kill signals
-// the init. Each defaults to the host's own.
+// readStat reads /proc/<pid>/stat and kill signals the init; each defaults to the host's own.
 export type EndIo = Readonly<{
   readStat?: (pid: number) => string;
-  procEntries?: (pids: readonly number[]) => ProcEntry[];
   kill?: (pid: number, signal: "SIGKILL") => void;
 }>;
 
@@ -322,7 +319,8 @@ export type EndIo = Readonly<{
  * with it and the outer after it. Then the outer's exit, the init gone and Node gone are each needed within
  * END_WAIT_MS, by start time; past it the group is killed at END_WAIT_MS (ruling 7 of ADR 0024) and the end fails
  * proof-end, with fallback true when that kill sent a signal. An outer that exited or was reaped first gets no signal
- * at all: a pid read earlier may belong to someone else now.
+ * at all: a pid read earlier may belong to someone else now. fallbackAtMs is the time of that group kill, present only when
+ * it sent a signal.
  */
 export async function endBubblewrap(
   c: Readonly<{ spawned: Spawned }>,

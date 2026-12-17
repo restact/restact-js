@@ -2,7 +2,7 @@
 // PresetRuntime that Task 5's executor calls: afterHello reads the init from descriptor 4's stream and checks it, end
 // kills the init first.
 //
-// Pure tests (7f.01 to 7f.06) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
+// Pure tests (7f.01 to 7f.15) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
 // bwrapRuntime(io) takes the EndIo of bubblewrap.ts, widened by two optional members besides readStat:
 //   procEntries?(pids: readonly number[]): ProcEntry[]   the one scan afterHello judges (default: readProcEntries)
 //   kill?(pid: number, signal: "SIGKILL"): void          how the init is signalled (default: process.kill)
@@ -22,10 +22,14 @@ import type { ProcEntry } from "../src/process/proof.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import { loadBwrapHost, W2 } from "./process-bwrap-helpers.ts";
 
-const OUTER = 5_000_001;
-const INIT = 5_000_002;
-const NODE = 5_000_003;
-const STRANGER = 5_000_009;
+const OUTER0 = 5_000_001;
+const INIT0 = 5_000_002;
+const NODE0 = 5_000_003;
+const STRANGER0 = 5_000_009;
+// The pids of the default world, for the tests that use one.
+const INIT = INIT0;
+const NODE = NODE0;
+const STRANGER = STRANGER0;
 const FAKE_MIN = 5_000_000;
 const INIT_START = 4_000n;
 
@@ -33,8 +37,10 @@ type Found = { pid: number; startTime: bigint };
 type RunningChild = { slot: number; spawned: Spawned; helloPid: number; found: Found };
 type Verdict = { counted: boolean; why?: string; fallbackAt?: number };
 type Runtime = {
+  beforeStart?(slot: number): Refusal | undefined;
   afterHello?(c: RunningChild): Promise<Refusal | undefined>;
   end?(c: RunningChild): Promise<Verdict>;
+  blocked?(): { message: string; fix: string } | undefined;
 };
 type RunIo = {
   readStat?: (pid: number) => string;
@@ -70,7 +76,25 @@ const enoent = (): never => {
 type Proc = { startTime: bigint; ppid: number; nspid: number[] };
 
 // The fake host: a /proc of the three processes of one sandbox, a fake outer, and the record of every signal.
-function world(o: { childPid?: number | null; initPpid?: number; initDiesOnKill?: boolean } = {}) {
+function world(
+  o: {
+    childPid?: number | null;
+    initPpid?: number;
+    initDiesOnKill?: boolean;
+    // The status stream shows child-pid only from this read on (1 = the first read); never when childPid is null.
+    childPidFromRead?: number;
+    // Added to every fake pid, so two worlds can share one runtime.
+    off?: number;
+    scanThrows?: boolean;
+  } = {},
+) {
+  const off = o.off ?? 0;
+  const OUTER = OUTER0 + off;
+  const INIT = INIT0 + off;
+  const NODE = NODE0 + off;
+  const STRANGER = STRANGER0 + off;
+  let statusReads = 0;
+  const scans: (readonly number[])[] = [];
   const procs = new Map<number, Proc>([
     [INIT, { startTime: INIT_START, ppid: o.initPpid ?? OUTER, nspid: [INIT, 1] }],
     [NODE, { startTime: 4_100n, ppid: INIT, nspid: [NODE, 3] }],
@@ -96,8 +120,12 @@ function world(o: { childPid?: number | null; initPpid?: number; initDiesOnKill?
     procs.delete(NODE);
     exitOuter();
   };
-  const status: BwrapStatus =
-    o.childPid === null ? { k: "ok" } : { k: "ok", childPid: o.childPid ?? INIT };
+  const statusNow = (): BwrapStatus => {
+    statusReads += 1;
+    return o.childPid === null || statusReads < (o.childPidFromRead ?? 1)
+      ? { k: "ok" }
+      : { k: "ok", childPid: o.childPid ?? INIT };
+  };
   const spawned = {
     id: "fake-id",
     pid: OUTER,
@@ -113,8 +141,8 @@ function world(o: { childPid?: number | null; initPpid?: number; initDiesOnKill?
       return !reaped;
     },
     reaped: () => reaped,
-    status: async () => status,
-    statusNow: () => status,
+    status: async () => statusNow(),
+    statusNow,
   } as unknown as Spawned;
   const io: RunIo = {
     readStat(pid) {
@@ -122,8 +150,16 @@ function world(o: { childPid?: number | null; initPpid?: number; initDiesOnKill?
       const p = procs.get(pid);
       return p === undefined ? enoent() : statText(pid, p.startTime);
     },
-    procEntries: () =>
-      [...procs].map(([pid, p]) => ({ pid, ppid: p.ppid, nspid: p.nspid, startTime: p.startTime })),
+    procEntries: (pids) => {
+      scans.push(pids);
+      if (o.scanThrows) throw new Error("EIO");
+      return [...procs].map(([pid, p]) => ({
+        pid,
+        ppid: p.ppid,
+        nspid: p.nspid,
+        startTime: p.startTime,
+      }));
+    },
     kill(pid, signal) {
       kills.push({ pid, signal });
       // The kernel's reading of ADR 0024 section 8: the init's death ends the namespace and the outer after it.
@@ -144,6 +180,9 @@ function world(o: { childPid?: number | null; initPpid?: number; initDiesOnKill?
     groupKills: () => groupKills,
     exitOuter,
     sandboxDies,
+    pids: { OUTER, INIT, NODE, STRANGER },
+    statusReads: () => statusReads,
+    scans,
   };
 }
 
@@ -219,6 +258,27 @@ test("7f.03 an outer reaped before the kill gets no signal, and an init still in
   assert.deepEqual(stray, []);
   assert.equal(v?.counted, false, JSON.stringify(v));
   assert.equal(v?.fallbackAt, undefined, "killGroup sent nothing after the reap");
+  // The init leaves later: a second end counts, since the exit is seen and init and Node are gone.
+  w.sandboxDies();
+  const second = await rt.end?.(w.child);
+  assert.equal(second?.counted, true, JSON.stringify(second));
+  assert.deepEqual(w.kills, []);
+});
+
+// ADR 0024 section 8: an outer that left first with the init and Node gone by start time has ended the sandbox, so the
+// end counts without any signal (judgeEnd's proof-canary-lost is not a failure for a running child).
+test("7f.07 an outer reaped first with the init and Node already gone counts, with no signal and no fallbackAt", {
+  timeout: 10_000,
+}, async () => {
+  const w = world();
+  const rt = await runtimeOf(w.io);
+  assert.equal(await rt.afterHello?.(w.child), undefined);
+  w.sandboxDies();
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+  assert.equal(v?.counted, true, JSON.stringify(v));
+  assert.equal(v?.fallbackAt, undefined);
+  assert.deepEqual(w.kills, []);
+  assert.deepEqual(stray, []);
 });
 
 test("7f.04 an init whose start time changed since afterHello is not signalled", {
@@ -234,16 +294,19 @@ test("7f.04 an init whose start time changed since afterHello is not signalled",
     w.procs.delete(NODE);
     w.exitOuter();
   }, 100);
-  const { stray } = await guarded(async () => rt.end?.(w.child));
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
   assert.deepEqual(w.kills, [], "a reused pid is not ours to kill");
   assert.deepEqual(stray, []);
+  // The sandbox is gone by start time and the outer's exit is seen, so the end counts.
+  assert.equal(v?.counted, true, JSON.stringify(v));
+  assert.equal(v?.fallbackAt, undefined);
 });
 
 test("7f.05 endBubblewrap takes a running child's { spawned } as well as a canary", {
   timeout: 10_000,
 }, async () => {
-  // The outer is reaped, so the call signals nothing; the argument has no "started", which a LiveCanary requires. This
-  // passes at run time today and fails the typecheck until the parameter narrows to { spawned }.
+  // The outer is reaped, so the call signals nothing; the argument has no "started", which a running child does not
+  // have. The parameter is typed { spawned }, so the typecheck holds this call.
   const w = world();
   w.exitOuter();
   const m = await loadBwrapHost();
@@ -256,7 +319,7 @@ test("7f.05 endBubblewrap takes a running child's { spawned } as well as a canar
     assert.ok(r.refusal !== undefined, "an outer that left first is proof-canary-lost");
   });
   assert.deepEqual(stray, []);
-  // 6b's own end tests run unchanged against the changed signature: test/process-bwrap-end.test.ts (6b.E01 to 6b.E14).
+  // 6b's own end tests run unchanged against the changed signature: test/process-bwrap-end.test.ts (6b.E01 to 6b.E16).
 });
 
 // Negative: a forged child-pid naming a process that is not the outer's child must never be signalled.
@@ -266,9 +329,123 @@ test("7f.06 a child-pid naming a stranger is refused by afterHello and never sig
   const w = world({ childPid: STRANGER });
   const rt = await runtimeOf(w.io);
   assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
-  const { stray } = await guarded(async () => rt.end?.(w.child));
+  const t0 = Date.now();
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
   assert.deepEqual(w.kills, [], "no signal reached the stranger");
   assert.deepEqual(stray, []);
+  // With no checked init only the child's own group is signalled, once, and the end is not counted.
+  assert.equal(v?.counted, false);
+  assert.equal(v?.why, "no checked init");
+  assert.equal(w.groupKills(), 1);
+  assert.ok(v?.fallbackAt !== undefined && v.fallbackAt >= t0, "fallbackAt names the group kill");
+});
+
+test("7f.08 with no checked init and the outer reaped first, no group signal is sent and no fallbackAt", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ childPid: STRANGER });
+  const rt = await runtimeOf(w.io);
+  assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+  w.exitOuter();
+  const v = await rt.end?.(w.child);
+  assert.equal(v?.counted, false);
+  assert.equal(v?.fallbackAt, undefined);
+  assert.deepEqual(w.kills, []);
+});
+
+test("7f.09 an init that survives its kill gets one group kill at 1,000 ms, named by fallbackAt, and is not counted", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ initDiesOnKill: false });
+  const rt = await runtimeOf(w.io);
+  assert.equal(await rt.afterHello?.(w.child), undefined);
+  const t0 = Date.now();
+  const { value: v } = await guarded(async () => rt.end?.(w.child));
+  assert.deepEqual(w.kills, [{ pid: INIT, signal: "SIGKILL" }]);
+  assert.equal(w.groupKills(), 1);
+  assert.equal(v?.counted, false, JSON.stringify(v));
+  assert.ok(
+    v?.fallbackAt !== undefined && v.fallbackAt >= t0 + 1_000,
+    "the group kill is at 1,000 ms",
+  );
+});
+
+test("7f.10 a child-pid that arrives on a later status read is accepted", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ childPidFromRead: 5 });
+  const rt = await runtimeOf(w.io);
+  assert.equal(await rt.afterHello?.(w.child), undefined);
+  assert.ok(w.statusReads() >= 5, "afterHello read the stream again");
+});
+
+test("7f.11 a child-pid that never arrives is refused as check status after 200 reads", {
+  timeout: 15_000,
+}, async () => {
+  const w = world({ childPid: null });
+  const rt = await runtimeOf(w.io);
+  const r = await rt.afterHello?.(w.child);
+  assert.equal(codeOf(r), "bwrap-init");
+  assert.equal(((r as Refusal).values as Record<string, unknown>).check, "status");
+  assert.equal(w.statusReads(), 200);
+});
+
+test("7f.12 two children on one runtime: each end signals only its own init", {
+  timeout: 10_000,
+}, async () => {
+  const a = world();
+  const b = world({ off: 100 });
+  const kills: number[] = [];
+  const io: RunIo = {
+    readStat: (pid) =>
+      (pid >= FAKE_MIN + 100 ? b.io.readStat?.(pid) : a.io.readStat?.(pid)) as string,
+    procEntries: (pids) => [
+      ...(a.io.procEntries?.(pids) ?? []),
+      ...(b.io.procEntries?.(pids) ?? []),
+    ],
+    kill: (pid, signal) => {
+      kills.push(pid);
+      (pid >= FAKE_MIN + 100 ? b.io : a.io).kill?.(pid, signal);
+    },
+  };
+  const rt = await runtimeOf(io);
+  assert.equal(await rt.afterHello?.(a.child), undefined);
+  assert.equal(await rt.afterHello?.(b.child), undefined);
+  await guarded(async () => rt.end?.(b.child));
+  assert.deepEqual(kills, [b.pids.INIT]);
+  await guarded(async () => rt.end?.(a.child));
+  assert.deepEqual(kills, [b.pids.INIT, a.pids.INIT]);
+});
+
+// afterHello must not read other guests' command lines: the scan names no hello pid.
+test("7f.13 afterHello's /proc scan asks for no command lines", { timeout: 10_000 }, async () => {
+  const w = world();
+  const rt = await runtimeOf(w.io);
+  assert.equal(await rt.afterHello?.(w.child), undefined);
+  assert.deepEqual(w.scans, [[]]);
+});
+
+test("7f.14 a /proc scan that throws is a bwrap-init refusal with check scan", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ scanThrows: true });
+  const rt = await runtimeOf(w.io);
+  const r = await rt.afterHello?.(w.child);
+  assert.equal(codeOf(r), "bwrap-init");
+  assert.equal(((r as Refusal).values as Record<string, unknown>).check, "scan");
+  assert.equal(w.scans.length, 1, "the scan was called");
+});
+
+// The executor may hand end a different object for the same spawned child.
+test("7f.15 end finds the recorded init through a copy of the child object", {
+  timeout: 10_000,
+}, async () => {
+  const w = world();
+  const rt = await runtimeOf(w.io);
+  assert.equal(await rt.afterHello?.(w.child), undefined);
+  const { value: v } = await guarded(async () => rt.end?.({ ...w.child }));
+  assert.deepEqual(w.kills, [{ pid: INIT, signal: "SIGKILL" }]);
+  assert.equal(v?.counted, true, JSON.stringify(v));
 });
 
 // ---- 7f.L01: a real sandbox -----------------------------------------------------------------------------------------

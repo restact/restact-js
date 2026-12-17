@@ -8,8 +8,17 @@ import { codeExt, here } from "./located.ts";
 // Resolved at start, not at load: a bundled host must reach createPool's named refusal, not fail on import.
 const workerUrl = () => new URL(`./worker${codeExt()}`, here());
 
-// Internal test seams, owned by the pool (see __crashFirstWorker, __lateNotify, __extraReply there).
-export type ThreadSeams = { crashNext: boolean; lateNext: boolean; extraNext: boolean };
+// Internal test seams, owned by the pool (see __crashFirstWorker and the others there). Each one can only make a worker or
+// a start fail or an end late, never widen what a guest or an import can do.
+export type ThreadSeams = {
+  crashNext: boolean;
+  lateNext: boolean;
+  extraNext: boolean;
+  exitInImportNext: boolean;
+  breachNext: boolean;
+  failStarts: number; // the next this many starts throw
+  lateEndMs: number; // an asked end is observed this much later
+};
 export type ThreadConfig = {
   modules(): Record<string, WebAssembly.Module>; // the compiled runner, posted to each worker
   memoryCeiling: number;
@@ -20,6 +29,10 @@ export type ThreadConfig = {
 export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
   return {
     start(): Executor {
+      if (cfg.seams.failStarts > 0) {
+        cfg.seams.failStarts--;
+        throw new Error("test seam: the start fails");
+      }
       const ch = new MessageChannel();
       const sab = new SharedArrayBuffer(4);
       const seams = cfg.seams;
@@ -32,6 +45,8 @@ export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
             sab,
             port: ch.port2,
             crash: seams.crashNext,
+            exitInImport: seams.exitInImportNext,
+            breach: seams.breachNext,
             late: seams.lateNext,
             maxTicks: cfg.maxTicks,
           },
@@ -43,6 +58,8 @@ export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
         throw e;
       }
       seams.crashNext = false;
+      seams.exitInImportNext = false;
+      seams.breachNext = false;
       let late = seams.lateNext;
       seams.lateNext = false;
       return thread(
@@ -113,7 +130,8 @@ function thread(
   // The instant terminate()'s promise fulfils: the end is observed.
   w.on("exit", () => {
     report({ cause: "exit" });
-    gone();
+    if (ending && seams.lateEndMs > 0) setTimeout(gone, seams.lateEndMs).unref();
+    else gone();
   });
 
   return {

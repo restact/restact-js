@@ -201,9 +201,17 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  // Internal test seams, deliberately not in PoolOptions: the first worker exits on its first call; the first bridge
-  // reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice.
+  // Internal test seams, deliberately not in PoolOptions or the docs: the first worker exits on its first call; the first
+  // bridge reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice; the
+  // first worker exits with its first import outstanding; the first worker sends a message the protocol forbids; the next
+  // __failStarts starts fail; an asked end is observed __lateEnd ms late. Each can only make the pool fail.
+  const seamCount = (v: unknown, max: number) =>
+    typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
+    exitInImportNext: (opts as { __exitInImport?: unknown }).__exitInImport === true,
+    breachNext: (opts as { __breach?: unknown }).__breach === true,
+    failStarts: seamCount((opts as { __failStarts?: unknown }).__failStarts, 100),
+    lateEndMs: seamCount((opts as { __lateEnd?: unknown }).__lateEnd, 60_000),
     crashNext: (opts as { __crashFirstWorker?: unknown }).__crashFirstWorker === true,
     lateNext: (opts as { __lateNotify?: unknown }).__lateNotify === true,
     extraNext: (opts as { __extraReply?: unknown }).__extraReply === true,

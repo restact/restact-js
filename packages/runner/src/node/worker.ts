@@ -13,15 +13,18 @@ import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
 import { REPLY } from "./flag.ts";
 
-const { modules, memoryCeiling, sab, port, crash, late, maxTicks } = workerData as {
-  modules: Record<string, WebAssembly.Module>;
-  memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
-  sab: SharedArrayBuffer;
-  port: MessagePort;
-  crash: boolean;
-  maxTicks?: number;
-  late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
-};
+const { modules, memoryCeiling, sab, port, crash, exitInImport, breach, late, maxTicks } =
+  workerData as {
+    modules: Record<string, WebAssembly.Module>;
+    memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
+    sab: SharedArrayBuffer;
+    port: MessagePort;
+    crash: boolean;
+    exitInImport: boolean; // test seam: the worker exits with its first import outstanding, see __exitInImport in pool.ts
+    breach: boolean; // test seam: the worker sends a message the protocol forbids, see __breach in pool.ts
+    maxTicks?: number;
+    late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
+  };
 const port0 = parentPort as NonNullable<typeof parentPort>;
 const flag = new Int32Array(sab);
 
@@ -51,6 +54,11 @@ const bridge =
       fn,
       args: iface === "compose" ? args.slice(0, 2) : args,
     });
+    if (exitInImport) {
+      // Let the request leave the thread before it ends, so the main thread has the import outstanding.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      process.exit(7);
+    }
     if (slow) {
       slow = false;
       for (const until = performance.now() + 200; performance.now() < until; ) {}
@@ -113,6 +121,7 @@ port0.on(
   }) => {
     await warm;
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
+    if (breach) port0.postMessage({ t: "breach" }); // test-only hook, see __breach in pool.ts
     let outcome: unknown;
     try {
       if (m.wasm) {

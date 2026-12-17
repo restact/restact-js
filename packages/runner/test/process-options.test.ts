@@ -231,17 +231,9 @@ test("6a.O08 a getter runs once, a throwing getter is a TypeError naming it, and
     }
   }
 
-  // Unknown keys, slice 7's among them, are ignored: a getter on one that throws is never an error here.
+  // An unknown key is ignored: a getter on one that throws is never an error here.
   const noisy: Record<string, unknown> = {};
-  for (const k of [
-    "size",
-    "maxProcesses",
-    "maxQueue",
-    "maxQueuedBytes",
-    "maxTicks",
-    "onLog",
-    "extra",
-  ]) {
+  for (const k of ["extra"]) {
     Object.defineProperty(noisy, k, {
       enumerable: true,
       get() {

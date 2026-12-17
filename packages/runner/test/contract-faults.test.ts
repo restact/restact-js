@@ -3,7 +3,7 @@
 // hook is internal until slice 9: src/contract/faults.ts exists, and the ./contract entry does not reach it.
 //
 // createPool's fault seams are __exitInImport, __failStarts (a count), __lateEnd (milliseconds), __breach and
-// __crashSecondJob (the worker that takes the pool's second job exits mid-run), beside __crashFirstWorker. Each can only
+// __crashSecondJob (the worker exits mid-run when it takes the pool's second job), beside __crashFirstWorker. Each can only
 // make the pool fail.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -544,10 +544,11 @@ test("7i.18 f1-fail-starts fails a driver whose call after the backoff does not 
 
 // f4 posts A, whose compose import waits on a gate, and once that import arrives posts B, whose executor ends mid-run.
 // B must settle host-error while the gate is closed, and A must then settle ok. A is call 0 and B call 1.
-type F4Mode = "ok" | "serial" | "kills-a" | "no-fail" | "swap";
+type F4Mode = "ok" | "serial" | "kills-a" | "no-fail" | "swap" | "rerun";
 function f4Fake(mode: F4Mode) {
   const state = {
     aImports: 0,
+    aImportRuns: 0,
     bPostedAfterAImport: false,
     bGotImport: false,
     inflight: 0,
@@ -570,14 +571,24 @@ function f4Fake(mode: F4Mode) {
         state.maxInflight = Math.max(state.maxInflight, ++state.inflight);
         try {
           if (me === 0) {
+            // The import arrives after a turn of the clock, as a real executor's does.
+            await new Promise((r) => setTimeout(r, 50));
             state.aImports++;
+            state.aImportRuns++;
             const reply = Promise.resolve(
               imp?.("v", EMPTY, { remainingMs: 5_000 }),
             ) as Promise<Uint8Array>;
             const killed = new Promise<"killed">((r) => {
               killA = () => r("killed");
             });
-            const got = mode === "kills-a" ? await Promise.race([reply, killed]) : await reply;
+            const dies = mode === "kills-a" || mode === "rerun";
+            const got = dies ? await Promise.race([reply, killed]) : await reply;
+            if (got === "killed" && mode === "rerun") {
+              // The executor ended with the first call's import outstanding, and the driver runs the call again.
+              state.aImportRuns++;
+              const again = (await imp?.("v", EMPTY, { remainingMs: 5_000 })) as Uint8Array;
+              return ok(dec.decode(again));
+            }
             if (got === "killed") return hostError();
             return ok(mode === "swap" ? "b" : dec.decode(got)); // swap: A is handed B's reply
           }
@@ -585,7 +596,7 @@ function f4Fake(mode: F4Mode) {
           const reply =
             typeof imp === "function" ? await imp("v", EMPTY, { remainingMs: 5_000 }) : undefined;
           await new Promise((r) => setTimeout(r, 100));
-          if (mode === "kills-a") killA?.(); // the end of B's executor takes A's with it
+          if (mode === "kills-a" || mode === "rerun") killA?.(); // the end of B's executor takes A's with it
           return mode === "no-fail" ? ok(reply ? dec.decode(reply) : "") : hostError();
         } finally {
           state.inflight--;
@@ -628,6 +639,16 @@ test("7i.21 f4-exit-in-run fails a driver whose executor end takes the other cal
   assert.ok(f.state.aImports >= 1, "the intercept fired: the first call reached its import");
   assert.equal(r.status, "fail", r.message);
   assert.match(r.message, /ended the first call too/);
+});
+
+test("7i.31 f4-exit-in-run fails a driver that replays the first call after its executor ended", {
+  timeout: 60_000,
+}, async () => {
+  const f = f4Fake("rerun");
+  const r = await runOne("f4-exit-in-run", f.make, 2);
+  assert.equal(f.state.aImportRuns, 2, "the intercept fired: the first call's import ran twice");
+  assert.equal(r.status, "fail", r.message); // ADR 0023 section 5: a call whose executor made a bridge request is host-error
+  assert.match(r.message, /executor ended and the call ran again/);
 });
 
 test("7i.22 f4-exit-in-run passes a driver that ends B and lets A finish", {

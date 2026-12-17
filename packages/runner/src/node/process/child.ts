@@ -2,7 +2,7 @@
 // Node's permission flags. After its hello it answers the host's probes (a canary) or runs one job: the runner is built
 // from this package's own gen/, checked against gen/integrity.js, and its imports are served by the host over the
 // channel. Its import closure is pinned by test 6a.C16, so it never loads the refusal text, the options or the proof.
-import { pbkdf2 } from "node:crypto";
+import { createHash, pbkdf2 } from "node:crypto";
 import { closeSync, fstatSync, readFileSync, readSync, writeSync } from "node:fs";
 import * as gen from "../../../gen/integrity.js";
 import { MAX_INPUT_BYTES } from "../../frame.ts";
@@ -11,10 +11,7 @@ import { createChildChannel, type FromHost } from "../../process/channel.ts";
 import {
   CANARY_FINAL_BYTES,
   CANARY_STEP_BYTES,
-  encodeCall,
-  encodeDone,
   encodeHello,
-  encodeLog,
   encodeReport,
   encodeStartError,
   PROTOCOL_VERSION,
@@ -22,6 +19,13 @@ import {
   type Report,
   type WireJob,
 } from "../../process/frames.ts";
+import {
+  callFrameFor,
+  dispatchJob,
+  doneFrameFor,
+  expectOf,
+  logFrameFor,
+} from "../../process/job.ts";
 import { type Precompile, parseChildArgs } from "../../process/shell.ts";
 import {
   createRunner,
@@ -175,10 +179,13 @@ async function answer(p: Probe): Promise<void> {
 }
 
 // The runner's bytes come from this package's gen/, and load.ts hashes each one against gen/integrity.js before it
-// compiles it, so the child compiles the bytes it hashed.
+// compiles it, so the child compiles the bytes it hashed. The digest is synchronous: crypto.subtle would start libuv's
+// thread pool, and under the uid preset RLIMIT_NPROC counts threads (ADR 0042 R10).
 const GEN_DIR = new URL("../../../gen/", import.meta.url);
+const digest = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 const fromGen: NonNullable<RunnerOptions["wasm"]> = {
   bytes: async (name: string) => new Uint8Array(readFileSync(new URL(name, GEN_DIR))),
+  digest,
 };
 
 type RunnerWithWarm = Runner & { [warmUp]: () => Promise<void> };
@@ -214,9 +221,9 @@ async function precompileFor(p: Precompile): Promise<Warm> {
       return { runner };
     }
     case "wasm-run":
-      return { run: await compileModules(fromGen, gen.wasmRunner) };
+      return { run: await compileModules(fromGen, gen.wasmRunner, { digest }) };
     case "compile":
-      return { compile: await compileModules(fromGen, gen.wasmCompiler) };
+      return { compile: await compileModules(fromGen, gen.wasmCompiler, { digest }) };
     default:
       return {};
   }
@@ -228,12 +235,9 @@ async function precompileFor(p: Precompile): Promise<Warm> {
 let seq = 0;
 const desynced = (): never => process.exit(8);
 
-function awaitResult(
-  channel: ReturnType<typeof createChildChannel>,
-  id: number,
-  iface: string,
-  fn: string,
-): FromHost {
+type Channel = ReturnType<typeof createChildChannel>;
+
+function awaitResult(channel: Channel, id: number, iface: string, fn: string): FromHost {
   for (;;) {
     const r = channel.next({ k: "result", id, iface, fn });
     if (r.k !== "more") return r;
@@ -244,7 +248,11 @@ function awaitResult(
   }
 }
 
-function bridgeFor(channel: ReturnType<typeof createChildChannel>, iface: string, fn: string) {
+// A call that cannot be framed ends the job: the guest is unwound by the throw, and this outcome replaces whatever it
+// returns, so a verb that catches the throw cannot turn the limit into a result.
+let replaced: Outcome<never> | undefined;
+
+function bridgeFor(channel: Channel, iface: string, fn: string) {
   return (...args: unknown[]) => {
     const id = ++seq;
     // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it. A compose
@@ -257,10 +265,12 @@ function bridgeFor(channel: ReturnType<typeof createChildChannel>, iface: string
         sent[1] = input.subarray(0, MAX_INPUT_BYTES + 1);
       }
     }
-    const e = encodeCall(id, iface, fn, sent);
-    // A call that does not fit a frame is never written, so the host sees nothing of it.
-    if (!e.ok) throw new Error("bridge failed");
-    writeAll(e.bytes);
+    const c = callFrameFor(id, iface, fn, sent);
+    if (!c.ok) {
+      replaced ??= c.outcome;
+      throw new Error("bridge failed");
+    }
+    writeAll(c.bytes);
     const r = awaitResult(channel, id, iface, fn);
     if (r.k !== "result") return desynced();
     const reply = r.reply;
@@ -275,90 +285,49 @@ function bridgeFor(channel: ReturnType<typeof createChildChannel>, iface: string
 }
 
 const sink = (e: LogEntry): void => {
-  const f = encodeLog({ stream: e.stream, level: e.level, line: e.line });
-  if (f.ok) writeAll(f.bytes);
+  const f = logFrameFor(e);
+  if (f) writeAll(f);
 };
 
-// Runs the job and returns its outcome with the shape the done frame encodes.
-async function execute(
-  job: WireJob,
-  warm: Warm,
-  imports: Imports,
-): Promise<{ outcome: Outcome<unknown>; expect: "none" | "bytes" | "envelope" }> {
-  const onLog = job.log ? sink : undefined;
-  const w = job.wasm;
+async function execute(job: WireJob, warm: Warm, imports: Imports): Promise<Outcome<unknown>> {
   try {
-    if (w) {
+    return await dispatchJob(job, {
+      // The warm runner has no tick cap, so a job that sets one gets its own.
+      runner: () =>
+        warm.runner !== undefined && job.maxTicks === undefined
+          ? warm.runner
+          : makeRunner({ maxTicks: job.maxTicks }),
       // A build compiled before the hello is handed over as modules; the others load from gen/ on first use.
-      const modules = w.op === "compile" ? warm.compile : warm.run;
-      const v = makeRunner({
-        wasm: modules ? { modules } : fromGen,
-        component: w.cap,
-        memory: w.memoryCeiling,
-      }).wasmVerbs;
-      if (w.op === "compile") {
-        return {
-          outcome: await v.compile(w.bytes, { recompile: w.recompile === true }),
-          expect: "envelope",
-        };
-      }
-      const call = w.call as NonNullable<typeof w.call>;
-      return {
-        outcome: await v.invoke(w.bytes, job.input as Uint8Array, {
-          ...call,
-          deadlineMs: job.ms,
-          imports,
-          onLog,
-          http: job.http === true,
-        }),
-        expect: "bytes",
-      };
-    }
-    // The warm runner has no tick cap, so a job that sets one gets its own.
-    const runner =
-      warm.runner !== undefined && job.maxTicks === undefined
-        ? warm.runner
-        : makeRunner({ maxTicks: job.maxTicks });
-    if (job.kind === "run") {
-      return {
-        outcome: await runner.invoke(job.source, job.input as Uint8Array, {
-          deadlineMs: job.ms,
-          imports,
-          onLog,
-          http: job.http,
-          heapBytes: job.heapBytes,
-        }),
-        expect: "bytes",
-      };
-    }
-    return { outcome: await runner.validate(job.source), expect: "none" };
+      verbs: () => {
+        const w = job.wasm as NonNullable<WireJob["wasm"]>;
+        const modules = w.op === "compile" ? warm.compile : warm.run;
+        return makeRunner({
+          wasm: modules ? { modules } : fromGen,
+          component: w.cap,
+          memory: w.memoryCeiling,
+        }).wasmVerbs;
+      },
+      imports,
+      onLog: job.log ? sink : undefined,
+    });
   } catch {
-    return { outcome: failed("host-error", "the child failed"), expect: "none" };
+    return failed("host-error", "the child failed");
   }
 }
 
 // Runs the one job, writes its done frame, then holds until the host closes the channel. Any byte after the job is a
 // second request or a desync: the child ends with nothing written.
-async function runJob(
-  channel: ReturnType<typeof createChildChannel>,
-  job: WireJob,
-  warm: Warm,
-): Promise<never> {
+async function runJob(channel: Channel, job: WireJob, warm: Warm): Promise<never> {
   const imports = Object.fromEntries(
     Object.entries(pluginFunctions).map(([iface, fns]) => [
       iface,
       Object.fromEntries(fns.map((fn) => [fn, bridgeFor(channel, iface, fn)])),
     ]),
   ) as Imports;
-  const { outcome, expect } = await execute(job, warm, imports);
+  const outcome = replaced ?? (await execute(job, warm, imports));
   // Bytes the host sent beyond what the run read are not this job's.
   if (channel.buffered > 0) return desynced();
-  let done = encodeDone(outcome, expect);
-  if (!done.ok) {
-    done = encodeDone(failed("host-error", "the result could not be sent"), "none");
-  }
-  if (!done.ok) return fail(1, "done-failed");
-  writeAll(done.bytes);
+  writeAll(doneFrameFor(replaced ?? outcome, expectOf(job)));
   for (;;) {
     const chunk = readChunk();
     if (chunk.length === 0) process.exit(0);

@@ -7,6 +7,7 @@ import {
   workerData,
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
+import { dispatchJob } from "../process/job.ts";
 import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WasmJob } from "../scheduler.ts";
@@ -102,7 +103,7 @@ const warm = runner[warmUp]().then(
 port0.on(
   "message",
   async (m: {
-    kind: string;
+    kind: "run" | "validate";
     source: string;
     input: Uint8Array;
     log: boolean;
@@ -115,36 +116,19 @@ port0.on(
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
     try {
-      if (m.wasm) {
+      outcome = await dispatchJob(m, {
+        runner: () => runner,
         // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
-        const w = m.wasm;
         // poolCap is a symbol key, so it is outside createRunner's public option type.
-        const v = createRunner({
-          wasm: { modules: w.mods },
-          asyncImports: false,
-          [poolCap]: { component: w.cap, memory: memoryCeiling, rawLog: true },
-        } as never).wasmVerbs;
-        outcome =
-          w.op === "compile"
-            ? await v.compile(w.bytes, { recompile: w.recompile === true })
-            : await v.invoke(w.bytes, m.input as Uint8Array, {
-                ...(w.call as NonNullable<typeof w.call>),
-                deadlineMs: m.ms,
-                imports,
-                onLog: m.log ? sink : undefined,
-                http: m.http === true,
-              });
-      } else
-        outcome =
-          m.kind === "run"
-            ? await runner.invoke(m.source, m.input, {
-                deadlineMs: m.ms,
-                imports,
-                onLog: m.log ? sink : undefined,
-                http: m.http,
-                heapBytes: m.heapBytes,
-              })
-            : await runner.validate(m.source);
+        verbs: () =>
+          createRunner({
+            wasm: { modules: (m.wasm as WasmJob).mods },
+            asyncImports: false,
+            [poolCap]: { component: (m.wasm as WasmJob).cap, memory: memoryCeiling, rawLog: true },
+          } as never).wasmVerbs,
+        imports,
+        onLog: m.log ? sink : undefined,
+      });
     } catch {
       outcome = failed("host-error", "the worker failed");
     }

@@ -12,7 +12,12 @@ import { createWasiStubs, type LogEntry } from "./stubs.ts";
 export { RunnerIntegrityError };
 
 export type RunnerSource =
-  | { bytes(name: string): Promise<Uint8Array> }
+  | {
+      bytes(name: string): Promise<Uint8Array>;
+      // Lowercase hex SHA-256 of a module's bytes. Absent: crypto.subtle, which a runtime with a thread pool starts
+      // threads for; the process child passes a synchronous one.
+      digest?(bytes: Uint8Array): string | Promise<string>;
+    }
   | { modules: Record<string, WebAssembly.Module> };
 
 export type RunnerComponent = {
@@ -61,6 +66,7 @@ const pluginStandIns: PluginImports = Object.fromEntries(
 export async function compileModules(
   source: RunnerSource = { bytes: fetchBytes },
   integrityMap: Record<string, string> = integrity,
+  o: { digest?: (bytes: Uint8Array) => string | Promise<string> } = {},
 ): Promise<Record<string, WebAssembly.Module>> {
   const names = Object.keys(integrityMap).sort();
   let modules: Record<string, WebAssembly.Module>;
@@ -85,13 +91,17 @@ export async function compileModules(
         : Object.fromEntries(names.map((n) => [n, source.modules[n] as WebAssembly.Module]));
   } else {
     const { bytes } = source;
+    // The option wins over the source's own digest; read once.
+    const digest = o.digest ?? source.digest;
     const entries = await Promise.all(
       names.map(async (name) => {
         // Copy first: a source that keeps its buffer could swap the bytes between the hash and the compile.
         // A fresh copy: Buffer.slice() would share memory with the source.
         const b = new Uint8Array(await bytes(name));
         // Hash before compile: refused bytes never reach the WebAssembly compiler.
-        const got = hex(await crypto.subtle.digest("SHA-256", b as BufferSource));
+        const got = digest
+          ? await digest(b)
+          : hex(await crypto.subtle.digest("SHA-256", b as BufferSource));
         if (got !== integrityMap[name]) {
           throw new RunnerIntegrityError(`${name} does not match gen/integrity.js`);
         }

@@ -169,7 +169,9 @@ test("7b.03 a forwarded refusal gives the reply and the outcome an import that t
   assert.deepEqual(viaForward.outcome, viaImport.outcome);
 });
 
-async function failureScenario(route: "throw" | "reject" | "reject-refusal" | "import") {
+async function failureScenario(
+  route: "throw" | "throw-refusal" | "reject" | "reject-refusal" | "import",
+) {
   const r = await rig();
   const extra: Record<string | symbol, unknown> =
     route === "import"
@@ -188,10 +190,15 @@ async function failureScenario(route: "throw" | "reject" | "reject-refusal" | "i
               ? () => {
                   throw new Error("boom");
                 }
-              : route === "reject"
-                ? () => Promise.reject(new Error("boom"))
-                : // A refusal-shaped value from a forwarder is a host failure, never the child's refusal.
-                  () => Promise.reject({ code: "not-found", message: "x" }),
+              : route === "throw-refusal"
+                ? () => {
+                    // Thrown synchronously, as a refusal-shaped value: still a host failure.
+                    throw { code: "not-found", message: "x" };
+                  }
+                : route === "reject"
+                  ? () => Promise.reject(new Error("boom"))
+                  : // A refusal-shaped value from a forwarder is a host failure, never the child's refusal.
+                    () => Promise.reject({ code: "not-found", message: "x" }),
           ),
         };
   const w = r.submit(extra);
@@ -206,7 +213,7 @@ async function failureScenario(route: "throw" | "reject" | "reject-refusal" | "i
 test("7b.04 a forwarder that throws or rejects gives the child host and the outcome an import that throws gives", async () => {
   const base = await failureScenario("import");
   assert.deepEqual(base.reply, { k: "host" });
-  for (const route of ["throw", "reject", "reject-refusal"] as const) {
+  for (const route of ["throw", "throw-refusal", "reject", "reject-refusal"] as const) {
     const got = await failureScenario(route);
     assert.deepEqual(got.reply, { k: "host" }, route);
     assert.deepEqual(got.outcome, base.outcome, route);
@@ -634,7 +641,7 @@ test("7b.09 FORWARD is declared in src/scheduler.ts and named in no entry file",
   }
 });
 
-// Finding 1: the child is told to send log lines when the job forwards them, with no onLog anywhere.
+// The child is told to send log lines when the job forwards them, with no onLog anywhere.
 test("7b.05 a forwarded job asks its executor for log lines although no onLog is set", async () => {
   const raw: LogLine[] = [];
   const r = await rig();
@@ -657,7 +664,7 @@ test("7b.05 a forwarded job asks its executor for log lines although no onLog is
   await r.finish();
 });
 
-// Finding 4: a job cannot carry both a forwarder and imports.
+// A job cannot carry both a forwarder and imports.
 test("7b.11 a job with a forwarder and imports is host-error, starts no executor, also after close", async () => {
   const r = await rig();
   const w = r.submit({ [FORWARD]: forwarding(async () => ({ k: "host" })), imports: {} });
@@ -671,14 +678,14 @@ test("7b.11 a job with a forwarder and imports is host-error, starts no executor
   assert.equal(r.f.execs.length, 0);
 });
 
-// Finding 7: the symbol is not in the global registry, so no code can rebuild it with Symbol.for.
+// The symbol is not in the global registry, so no code can rebuild it with Symbol.for.
 test("7b.12 FORWARD is a local symbol, not one of the global registry", () => {
   assert.equal(typeof FORWARD, "symbol");
   assert.equal(Symbol.keyFor(FORWARD), undefined);
   assert.notEqual(FORWARD, Symbol.for(FORWARD.description ?? ""));
 });
 
-// Finding 8: the refusal of a wasm verb on a closed pool is tagged too.
+// The refusal of a wasm verb on a closed pool is tagged too.
 test("7b.08 a wasm verb on a closed pool is refused closed, tagged and unchanged in shape", async () => {
   const p = await makePool({ size: 1 });
   await p.close();

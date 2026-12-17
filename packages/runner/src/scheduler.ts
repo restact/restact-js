@@ -27,7 +27,7 @@ export type WasmJob = {
 };
 
 // The key of the forwarding mode (ADR 0042 section 10). No entry file names this symbol, so no option or call field of
-// a public pool reaches the mode; only the executor server's pool imports it.
+// a public pool reaches the mode; only the executor server's pool may import it.
 export const FORWARD: unique symbol = Symbol("restact.forward");
 
 export type SchedulerJob = {

@@ -201,7 +201,15 @@ test("X1a.01 tags, ranges and caps are the spec's", () => {
     assert.ok(t < 0x40 || (t > 0x4f && t < 0xc0) || t > 0xcf, "tag " + t);
   assert.deepEqual(
     [...REFUSED_REASONS],
-    ["closed", "queue-full", "backoff", "child-start-failed", "operator", "bad-job"],
+    [
+      "closed",
+      "queue-full",
+      "backoff",
+      "child-start-failed",
+      "operator",
+      "bad-job",
+      "parent-ended",
+    ],
   );
 });
 
@@ -512,7 +520,8 @@ function canonicalJson(v: unknown): string {
 // Pinned by the implementer from the first run (plan Task 2 Step 3). A change to the wire changes WIRE_SHAPE or the WIT
 // tables, fails this test, and needs a new WIRE number with a new row here.
 const GOLDEN: Record<number, string> = {
-  1: "bdff42e4527952216578c476fd4af43a174a0d7d2d73ab8d4a6dab44f3a5b670",
+  // Recomputed when parent-ended joined the refused reasons (ruling 3 of 2026-12-17); the old digest was bdff42e4....
+  1: "e5159d03b05e00a6f3b2bbed1816a04f51a5bd6b451b2c6f833e0a6348b71443",
 };
 
 test("X1a.14 the wire's shape digest is the golden for its version", () => {
@@ -566,7 +575,7 @@ test("X1a.17 a polluted Object.prototype does not give a decoded job a tree", ()
 });
 
 test("X1a.18 a refused with an unknown reason or trailing bytes is a breach", () => {
-  assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "06"))), { k: "breach", why: "bad-frame" });
+  assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "07"))), { k: "breach", why: "bad-frame" });
   assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "ff"))), { k: "breach", why: "bad-frame" });
   assert.deepEqual(plain(selectFromServer(raw(0x42, 0, "0000"))), {
     k: "breach",

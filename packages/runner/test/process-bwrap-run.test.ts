@@ -3,10 +3,10 @@
 // kills the init first.
 //
 // Pure tests (7f.01 to 7f.15) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
-// bwrapRuntime(io) takes the EndIo of bubblewrap.ts, widened by two optional members besides readStat:
+// bwrapRuntime(io) takes a RunIo: the EndIo of bubblewrap.ts plus one optional member.
 //   procEntries?(pids: readonly number[]): ProcEntry[]   the one scan afterHello judges (default: readProcEntries)
+// endBubblewrap takes the EndIo (readStat, kill) and "{ spawned }" in place of a LiveCanary:
 //   kill?(pid: number, signal: "SIGKILL"): void          how the init is signalled (default: process.kill)
-// endBubblewrap takes the same io and "{ spawned }" in place of a LiveCanary.
 // Every pid below is above the kernel's pid_max (4,194,304), so a signal that escapes the seam reaches nothing; the tests
 // also wrap process.kill for the span of a test and fail when a fake pid is signalled through it.
 //
@@ -206,7 +206,7 @@ async function guarded<T>(fn: () => Promise<T>): Promise<{ value: T; stray: numb
 
 const codeOf = (r: Refusal | undefined): string | undefined => r?.code;
 
-// ---- 7f.01 to 7f.06: pure --------------------------------------------------------------------------------------------
+// ---- 7f.01 to 7f.15: pure --------------------------------------------------------------------------------------------
 
 test("7f.01 afterHello passes an init that is the outer's child with NSpid ending in 1, and refuses a wrong parent or a missing child-pid", {
   timeout: 15_000,
@@ -276,6 +276,7 @@ test("7f.07 an outer reaped first with the init and Node already gone counts, wi
   w.sandboxDies();
   const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
   assert.equal(v?.counted, true, JSON.stringify(v));
+  assert.equal(v?.why, undefined);
   assert.equal(v?.fallbackAt, undefined);
   assert.deepEqual(w.kills, []);
   assert.deepEqual(stray, []);
@@ -384,10 +385,12 @@ test("7f.11 a child-pid that never arrives is refused as check status after 200 
 }, async () => {
   const w = world({ childPid: null });
   const rt = await runtimeOf(w.io);
+  const t0 = Date.now();
   const r = await rt.afterHello?.(w.child);
   assert.equal(codeOf(r), "bwrap-init");
   assert.equal(((r as Refusal).values as Record<string, unknown>).check, "status");
   assert.equal(w.statusReads(), 200);
+  assert.ok(Date.now() - t0 >= 1_500, "the reads are spaced, not a tight loop");
 });
 
 test("7f.12 two children on one runtime: each end signals only its own init", {

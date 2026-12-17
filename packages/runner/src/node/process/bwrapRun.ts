@@ -72,7 +72,8 @@ export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
         };
       }
       const r = await endBubblewrap(c, { node: c.found, init }, io);
-      // An outer that left first, with the init and Node gone, is an end that worked; only the proof calls it lost.
+      // An end that sent no signal and saw the outer exit, the init gone and Node gone within the wait has ended the
+      // sandbox (ADR 0024 section 8); only the proof calls that lost.
       const counted = r.refusal === undefined || r.refusal.code === "proof-canary-lost";
       return {
         counted,

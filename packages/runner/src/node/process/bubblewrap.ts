@@ -319,8 +319,8 @@ export type EndIo = Readonly<{
  * with it and the outer after it. Then the outer's exit, the init gone and Node gone are each needed within
  * END_WAIT_MS, by start time; past it the group is killed at END_WAIT_MS (ruling 7 of ADR 0024) and the end fails
  * proof-end, with fallback true when that kill sent a signal. An outer that exited or was reaped first gets no signal
- * at all: a pid read earlier may belong to someone else now. fallbackAtMs is the time of that group kill, present only when
- * it sent a signal.
+ * at all: a pid read earlier may belong to someone else now. fallbackAtMs is the time of that group kill, present
+ * only when it sent a signal.
  */
 export async function endBubblewrap(
   c: Readonly<{ spawned: Spawned }>,

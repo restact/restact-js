@@ -5,11 +5,12 @@ import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:f
 import type { HostUserns } from "../../process/bubblewrap.ts";
 import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { Reading } from "../../process/preconditions.ts";
+import type { ProcEntry } from "../../process/proof.ts";
 import { END_EXIT_GRACE_MS, END_WAIT_MS, judgeEnd, planEnd } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import { goneBy, readStatFile, statEntry, withinOrUndefined } from "./end.ts";
-import type { LiveCanary } from "./proof.ts";
 import { read, realIo, type StaticIo } from "./readings.ts";
+import type { Spawned } from "./spawn.ts";
 
 const errnoOf = (e: unknown): string => {
   const c = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
@@ -308,7 +309,13 @@ export async function probeRun(
 
 type Found = Readonly<{ pid: number; startTime: bigint }>;
 
-export type EndIo = Readonly<{ readStat?: (pid: number) => string }>;
+// readStat reads /proc/<pid>/stat; procEntries is the one /proc scan a running child's init is judged from; kill signals
+// the init. Each defaults to the host's own.
+export type EndIo = Readonly<{
+  readStat?: (pid: number) => string;
+  procEntries?: (pids: readonly number[]) => ProcEntry[];
+  kill?: (pid: number, signal: "SIGKILL") => void;
+}>;
 
 /**
  * Ends a bubblewrap sandbox by its init: SIGKILL to the init, whose death takes the pid namespace (Node included)
@@ -318,10 +325,10 @@ export type EndIo = Readonly<{ readStat?: (pid: number) => string }>;
  * at all: a pid read earlier may belong to someone else now.
  */
 export async function endBubblewrap(
-  c: LiveCanary,
+  c: Readonly<{ spawned: Spawned }>,
   f: Readonly<{ node: Found; init: Found }>,
   io: EndIo = {},
-): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
+): Promise<{ refusal?: Refusal; ms: number; fallback: boolean; fallbackAtMs?: number }> {
   const read = io.readStat ?? readStatFile;
   // The start time is read and the SIGKILL sent with no await between them. The outer can still reap the init in that
   // gap; a pid reused there is the residual ADR 0024 section 8 names. The outer's exit promise settles up to 200 ms
@@ -341,7 +348,7 @@ export async function endBubblewrap(
   const sent = plan === "kill-init";
   if (sent) {
     try {
-      process.kill(f.init.pid, "SIGKILL");
+      (io.kill ?? process.kill.bind(process))(f.init.pid, "SIGKILL");
     } catch {
       // Gone since the read; the waits below prove it.
     }
@@ -357,6 +364,7 @@ export async function endBubblewrap(
   // Anything not seen by END_WAIT_MS gets the group kill now; the grace below only waits longer for the exit's report.
   const late =
     exitedByDeadline === undefined || goneAtMs === undefined || initGoneAtMs === undefined;
+  const fallbackAtMs = Date.now();
   const fallback = late ? c.spawned.killGroup() : false;
   const exitedAtMs = exitedByDeadline ?? (await withinOrUndefined(exitSeen, END_EXIT_GRACE_MS));
   const refusal = judgeEnd({
@@ -372,5 +380,7 @@ export async function endBubblewrap(
     t === undefined ? END_WAIT_MS : Math.max(0, t - killedAtMs),
   );
   const ms = Math.max(0, ...taken);
-  return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
+  return refusal === undefined
+    ? { ms, fallback: false }
+    : { refusal, ms, fallback, ...(fallback ? { fallbackAtMs } : {}) };
 }

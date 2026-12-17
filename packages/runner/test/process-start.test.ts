@@ -514,8 +514,8 @@ function closure(entries: readonly string[]): string[] {
 test("6a.C16 the child's import closure is exactly the note's list", () => {
   const child = join(PKG, "src/node/process/child.ts");
   assert.ok(existsSync(child), "src/node/process/child.ts exists");
-  // Slice 7 task 4 (7d): the child builds the runner from its own gen/, so the runner's closure joins the canary's. The
-  // refusal text, the options and the proof stay out (7d.10 names them).
+  // The child's closure: the canary's modules, the job helpers and the runner with its glue. The refusal text, the
+  // options and the proof stay out (7d.10 names them).
   assert.deepEqual(closure([child]), [
     "gen/integrity.js",
     "gen/js_runner.js",
@@ -532,6 +532,7 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
     "src/plugin.ts",
     "src/process/channel.ts",
     "src/process/frames.ts",
+    "src/process/job.ts",
     "src/process/reader.ts",
     "src/process/shell.ts",
     "src/process/wire.ts",

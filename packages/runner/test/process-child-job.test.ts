@@ -11,8 +11,8 @@
 //  - Files only in a mkdtemp directory under the OS temp directory (7d.07's package copy), removed in after().
 //  - 7d.L01 starts the real bubblewrap and is skipped unless RESTACT_BWRAP=1; it starts 1 sandbox at a time.
 //
-// The child's job mode does not exist yet, so each test fails because the child ends after its hello (exit 1) with no
-// done frame; 7d.08 pure and 7d.10 fail on what parseChildArgs and the closure return today.
+// Each test speaks the host side of the job protocol, so a child that runs no job, runs two, or answers a frame it must
+// refuse fails here by its exit status or its missing done frame.
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -65,14 +65,13 @@ async function host(): Promise<HostFacts> {
   return facts;
 }
 
-// Spawns one child with the given precompile and pumps its stdout through the host channel. The spec's precompile field is
-// slice 7's; spawnChild reads it into the child's argument list.
+// Spawns one child with the given precompile and pumps its stdout through the host channel.
 async function begin(
   o: { precompile?: Precompile; host?: HostFacts; launcher?: Launcher; taskLimit?: number } = {},
 ): Promise<Session> {
   const h = o.host ?? (await host());
   const { spawnChild } = await import("../src/node/process/spawn.ts");
-  const spec: SpawnSpec & { precompile: Precompile } = {
+  const spec: SpawnSpec = {
     launcher: o.launcher ?? { prefix: [], node: h.node, root: h.root },
     host: h,
     mode: "skip",
@@ -502,7 +501,7 @@ function processArgv(argv: readonly string[], entry: string): string[] {
   return [argv[0] as string, entry, ...argv.slice(at + 1), "--restact-fds="];
 }
 
-test("7d.08 pure: parseChildArgs accepts the four precompile values and refuses all", () => {
+test("7d.08 pure: parseChildArgs accepts the four precompile values", () => {
   const base = {
     node: "/usr/bin/node",
     root: "/srv/pkg",
@@ -510,22 +509,41 @@ test("7d.08 pure: parseChildArgs accepts the four precompile values and refuses 
     id: ID,
   };
   for (const precompile of PRECOMPILE) {
-    const argv = childArgv({ ...base, precompile } as never);
+    const argv = childArgv({ ...base, precompile });
     const parsed = parseChildArgs(processArgv(argv, base.entry));
-    assert.equal(
-      (parsed as { precompile?: string } | undefined)?.precompile,
-      precompile,
-      "the child reads " + precompile + " from its argument list",
-    );
+    assert.equal(parsed?.precompile, precompile, "the child reads " + precompile);
   }
-  // The host never builds a list with another value (childArgv may throw); a list that has one is a setup error.
-  let argv: readonly string[];
-  try {
-    argv = childArgv({ ...base, precompile: "all" } as never);
-  } catch {
-    return;
-  }
-  assert.equal(parseChildArgs(processArgv(argv, base.entry)), undefined);
+});
+
+test("7d.08 pure: a hand-built list with precompile all is refused by parseChildArgs, and childArgv throws on it", () => {
+  const entry = "/srv/pkg/src/node/process/child.ts";
+  const list = (...mid: string[]) => [
+    "/usr/bin/node",
+    entry,
+    "--restact-id=" + ID,
+    ...mid,
+    "--restact-fds=",
+  ];
+  assert.equal(parseChildArgs(list("--restact-precompile=all")), undefined);
+  // A repeat or a swapped order is not the host's list either.
+  assert.equal(
+    parseChildArgs(list("--restact-precompile=js", "--restact-precompile=js")),
+    undefined,
+  );
+  assert.equal(
+    parseChildArgs([
+      "/usr/bin/node",
+      entry,
+      "--restact-precompile=js",
+      "--restact-id=" + ID,
+      "--restact-fds=",
+    ]),
+    undefined,
+  );
+  assert.throws(() =>
+    // @ts-expect-error "all" is not a Precompile: the host never builds a list that names it.
+    childArgv({ node: "/usr/bin/node", root: "/srv/pkg", entry, id: ID, precompile: "all" }),
+  );
 });
 
 test(
@@ -631,3 +649,145 @@ test("7d.L01 bubblewrap, 1 sandbox at a time: a JS run and a compile of identity
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.match(out.value.artifactSha256, /^[0-9a-f]{64}$/);
 });
+
+// ---- 7d.17 to 7d.20: what the review's probes pinned -------------------------------------------------------------------
+
+// Like serve, but a test that expects the child to end without a done frame reads the exit instead of failing on it.
+// An answer of "close" closes the child's input.
+async function drive(
+  s: Session,
+  answer: (m: {
+    id: number;
+    iface: string;
+    fn: string;
+    args: unknown[];
+  }) => Reply | Uint8Array | "close",
+): Promise<{ done?: Extract<ChildMessage, { t: "done" }>; exit?: Session["exit"] }> {
+  const deadline = Date.now() + CALL_MS;
+  for (;;) {
+    while (s.taken < s.messages.length) {
+      const m = s.messages[s.taken++] as ChildMessage;
+      if (m.t === "done") return { done: m };
+      if (m.t === "bridge") {
+        const call = { id: m.id, iface: m.iface, fn: m.fn, args: m.args };
+        s.calls.push(call);
+        const r = answer(call);
+        if (r === "close") s.spawned.closeStdin();
+        else if (r instanceof Uint8Array) s.spawned.write(r);
+        else s.spawned.write(s.channel.reply(m.id, r).bytes);
+      }
+    }
+    if (s.exit) {
+      await sleep(50); // the last chunk of stdout lands just after the exit
+      if (s.taken >= s.messages.length) return { exit: s.exit };
+      continue;
+    }
+    if (Date.now() > deadline) assert.fail("the child neither finished nor exited in time");
+    await sleep(5);
+  }
+}
+
+const GET = "function invoke(input) { return [obj.get('k')].join('|'); }";
+
+test(
+  "7d.17 B2, 1 child: a result and a second frame in one write end the child with exit 8 and no done",
+  OPTS,
+  async () => {
+    let s: Session | undefined;
+    try {
+      s = await begin();
+      await ready(s);
+      send(s, runJob(GET));
+      const r = await drive(s, (m) => {
+        const a = encodeResult(
+          m.id,
+          { k: "ok", v: { tag: "text", val: "x" } },
+          "object",
+          "get",
+        ).bytes;
+        const b = encodeResult(
+          m.id + 1,
+          { k: "ok", v: { tag: "text", val: "y" } },
+          "object",
+          "get",
+        ).bytes;
+        const both = new Uint8Array(a.length + b.length);
+        both.set(a);
+        both.set(b, a.length);
+        return both;
+      });
+      assert.equal(r.done, undefined, "a run that read bytes beyond its result gives no done");
+      assert.equal(r.exit?.code, 8);
+    } finally {
+      await reap(s);
+    }
+  },
+);
+
+test(
+  "7d.18 B2, 1 child at a time: maxTicks ends a loop cpu-budget under precompile none and js",
+  OPTS,
+  async () => {
+    const loop =
+      "function invoke(input) { let x = 0; for (let i = 0; i < 3000000; i++) { x += i; } return input; }";
+    for (const precompile of ["none", "js"] as const) {
+      // The warm runner has no tick cap, so a job that sets one must not run on it.
+      const capped = await oneJob(
+        runJob(loop, new Uint8Array(), { maxTicks: 100, ms: 2_000 }),
+        undefined,
+        {
+          precompile,
+        },
+      );
+      const o = plain(capped.done.outcome) as { ok: boolean; error?: { code: string } };
+      assert.equal(o.error?.code, "cpu-budget", precompile);
+      // The same verb with no cap finishes, so the cap above is what ended the first.
+      const free = await oneJob(runJob(loop, new Uint8Array(), { ms: 10_000 }), undefined, {
+        precompile,
+      });
+      assert.equal((plain(free.done.outcome) as { ok: boolean }).ok, true, precompile);
+    }
+  },
+);
+
+test(
+  "7d.19 B2, 1 child at a time: a compile job and a run job give the same outcome under every precompile value",
+  OPTS,
+  async () => {
+    const env = await childCompile();
+    const call = (sha: string) => wasmRunJob(env.artifact, sha);
+    const bob = () => ({ k: "ok", v: "bob" }) as const;
+    for (const precompile of PRECOMPILE) {
+      const c = await oneJob(compileJob(fixture("identity")), undefined, { precompile });
+      assert.deepEqual(
+        plain(c.done.outcome),
+        { ok: true, value: plain(env) },
+        "compile under " + precompile,
+      );
+      const r = await oneJob(call(env.artifactSha256), bob, { precompile });
+      assert.deepEqual(
+        plain(r.done.outcome),
+        { ok: true, value: new TextEncoder().encode("bob") },
+        "run under " + precompile,
+      );
+    }
+  },
+);
+
+test(
+  "7d.20 B2, 1 child: end of input while a call waits ends the child with exit 0 and no done",
+  OPTS,
+  async () => {
+    let s: Session | undefined;
+    try {
+      s = await begin();
+      await ready(s);
+      send(s, runJob(GET));
+      const r = await drive(s, () => "close");
+      assert.equal(r.done, undefined);
+      assert.equal(r.exit?.code, 0, "no one is left to answer the call");
+    } finally {
+      await reap(s);
+    }
+  },
+);

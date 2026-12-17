@@ -405,8 +405,29 @@ test(
   },
 );
 
-// 6a.C08 (a job frame first ends the child with status 1) is retired: slice 7 task 4 makes a job frame run a job.
-// test/process-child-job.test.ts (7d.01, 7d.09) holds the job-first and the frame-after-done cases.
+// A job frame first runs a job (test/process-child-job.test.ts). After a probe the child is a canary, and a job frame is
+// not one it serves.
+test(
+  "6a.C08 B2, 1 canary: a ping, then a job frame ends the child with status 1 and nothing after the pong",
+  OPTS,
+  async () => {
+    let c: Canary | undefined;
+    try {
+      c = await begin();
+      await ready(c);
+      assert.deepEqual(plain(await ask(c, { k: "ping" })), { k: "pong", heldBytes: 0 });
+      const written = Buffer.concat(c.stdout).length;
+      const job = encodeJob({ kind: "run", source: "1", http: false, log: false, ms: 1_000 });
+      assert.ok(job.ok);
+      c.spawned.write(job.bytes);
+      const exit = await until(() => c?.exit, 5_000, "the exit");
+      assert.deepEqual({ code: exit.code, signal: exit.signal }, { code: 1, signal: null });
+      assert.equal(Buffer.concat(c.stdout).length, written, "nothing is written after the pong");
+    } finally {
+      await reap(c);
+    }
+  },
+);
 
 // ---- 6a.C09, 6a.C10: a process that never becomes Node ----------------------------------------------------------
 

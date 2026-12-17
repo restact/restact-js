@@ -3,7 +3,13 @@
 import type { PendingEvent } from "../../events.ts";
 import { type Refusal, refuse } from "../../process/refusals.ts";
 import type { Clock } from "./spawn.ts";
-import { type Helper, type StartHelperOptions, startHelper } from "./uid.ts";
+import {
+  type Helper,
+  holdersNow,
+  holdersOfIds,
+  type StartHelperOptions,
+  startHelper,
+} from "./uid.ts";
 
 export type RuntimeHelper = Readonly<{
   /** The helper while it is up, undefined while it is down. */
@@ -21,6 +27,8 @@ export type RuntimeHelper = Readonly<{
 
 export type RuntimeHelperDeps = Readonly<{
   start?: (o: StartHelperOptions) => Promise<Helper | Refusal>;
+  /** The scan of the spare uid after each start, as holdersOfIds(lo, hi). */
+  holders?: (lo: number, hi: number) => readonly number[];
 }>;
 
 const RESTART_FIRST_MS = 1000;
@@ -74,16 +82,33 @@ export async function startRuntimeHelper(
     ...(fix === undefined ? {} : { fix }),
   });
 
+  const scan = deps.holders ?? ((lo: number, hi: number) => holdersOfIds(lo, hi));
+  const spare = opts.range.uidBase + opts.range.slots;
+  // A process other than the new helper under the spare uid belongs to another pool or a survivor. The helper's kill(-1)
+  // as the spare would reach it, so the helper is abandoned (no kill line, no close) and the start is refused.
+  const spareBusy = async (h: Helper): Promise<Refusal | undefined> => {
+    const pids = holdersNow(() => scan(spare, spare)).filter((p) => p !== h.pid);
+    if (pids.length === 0) return undefined;
+    dead.add(h);
+    await h.abandon().catch(() => undefined);
+    return {
+      code: "uid-range-busy",
+      values: { ids: String(spare), pids: [...pids].sort((a, b) => a - b).join(",") },
+    };
+  };
+
+  // A helper's death is reported once, whether the refused line or its exit comes first.
+  const dead = new WeakSet<Helper>();
   const first = await start(opts);
   if ("code" in first) throw refuse([first]);
+  const busy = await spareBusy(first);
+  if (busy !== undefined) throw refuse([busy]);
 
   let cur: Helper | undefined = first;
   let closing: Promise<void> | undefined;
   let delay = RESTART_FIRST_MS;
   let attempt: Promise<void> | undefined;
   let cancelTimer: (() => void) | undefined;
-  // A helper's death is reported once, whether the refused line or its exit comes first.
-  const dead = new WeakSet<Helper>();
 
   const down = (h: Helper, classification: string): void => {
     if (dead.has(h)) return;
@@ -124,6 +149,10 @@ export async function startRuntimeHelper(
       // The pool closed while this helper started: it has no slot to end, so it is closed at once.
       dead.add(next);
       await next.close().catch(() => undefined);
+      return;
+    }
+    if ((await spareBusy(next)) !== undefined) {
+      arm();
       return;
     }
     cur = next;

@@ -652,7 +652,7 @@ export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readon
   return out;
 }
 
-const holdersNow = (read: () => readonly number[]): readonly number[] => {
+export const holdersNow = (read: () => readonly number[]): readonly number[] => {
   try {
     return read();
   } catch {
@@ -673,7 +673,7 @@ export type UidEndIo = Readonly<{
  * helper ends every slot of a pool, and reapUid closes it.
  */
 export async function endUid(
-  c: Pick<LiveCanary, "spawned">,
+  c: { spawned: Pick<Spawned, "exited" | "killGroup"> },
   f: Readonly<{
     node: { pid: number; startTime: bigint };
     slot: number;

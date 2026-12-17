@@ -5,7 +5,7 @@ import type { Refusal } from "../../process/refusals.ts";
 import { goneBy, readStatFile, sleepMs, withinOrUndefined } from "./end.ts";
 import type { RuntimeHelper } from "./helperRuntime.ts";
 import type { Spawned } from "./spawn.ts";
-import { endUid, holdersOfIds, type UidEndIo } from "./uid.ts";
+import { endUid, holdersNow, holdersOfIds, type UidEndIo } from "./uid.ts";
 
 export type RunningChild = Readonly<{
   slot: number;
@@ -23,15 +23,6 @@ export type PresetRuntime = Readonly<{
   blocked?(): { message: string; fix: string } | undefined;
 }>;
 
-// A /proc that cannot be read counts as a holder (pid 0), so the check fails closed.
-const holdersNow = (read: () => readonly number[]): readonly number[] => {
-  try {
-    return read();
-  } catch {
-    return [0];
-  }
-};
-
 export function uidRuntime(o: {
   range: { uidBase: number; slots: number };
   helper: RuntimeHelper;
@@ -41,7 +32,9 @@ export function uidRuntime(o: {
   const holders = io.holders ?? ((uid: number) => holdersOfIds(uid, uid));
   const read = io.readStat ?? readStatFile;
 
-  // The helper is down: nothing can ask it to kill the uid, so the group goes at once and only the host's own scan counts.
+  // The helper is down: the group SIGKILL goes at once, but nothing proves the uid was swept (ADR 0024 section 8: only a
+  // scan begun after the helper's kill answered ok counts), so the end is not counted and a rerun through the restarted
+  // helper counts it.
   const endBlocked = async (c: RunningChild): Promise<EndVerdict> => {
     const uid = range.uidBase + c.slot;
     const sent = c.spawned.killGroup();
@@ -60,14 +53,13 @@ export function uidRuntime(o: {
         await sleepMs(END_POLL_MS);
       }
     };
-    const [exited, gone, clean] = await Promise.all([
+    const [, , clean] = await Promise.all([
       withinOrUndefined(exitSeen, deadline - Date.now()),
       goneBy(c.found, deadline, read),
       clear(),
     ]);
     const stamp = sent ? { fallbackAt } : {};
-    if (clean && exited !== undefined && gone !== undefined) return { counted: true, ...stamp };
-    return { counted: false, why: clean ? "not-ended" : "uid-holders", ...stamp };
+    return { counted: false, why: clean ? "helper-down" : "uid-holders", ...stamp };
   };
 
   return {
@@ -83,24 +75,47 @@ export function uidRuntime(o: {
     blocked: () => helper.blocked(),
     async end(c) {
       if (helper.current() === undefined) return endBlocked(c);
+      // The time the group SIGKILL went out, not the time the end finished.
+      let sentAt: number | undefined;
+      let answeredOk = false;
+      const spawned = {
+        exited: c.spawned.exited,
+        killGroup: (): boolean => {
+          const sent = c.spawned.killGroup();
+          if (sent) sentAt = Date.now();
+          return sent;
+        },
+      };
       const r = await endUid(
-        { spawned: c.spawned },
+        { spawned },
         {
           node: c.found,
           slot: c.slot,
           uid: range.uidBase + c.slot,
-          helper: { kill: (slot) => helper.kill(slot) },
+          helper: {
+            kill: async (slot) => {
+              const a = await helper.kill(slot);
+              answeredOk = !("code" in a);
+              return a;
+            },
+          },
         },
         io,
       );
-      const fallbackAt = r.fallback ? { fallbackAt: Date.now() } : {};
+      const fallbackAt = sentAt === undefined ? {} : { fallbackAt: sentAt };
       // A child that exited before its end was asked reads as "lost" to the proof's judge once everything is gone and the
       // uid is clear; at run time that is a counted end.
       if (r.refusal === undefined || r.refusal.code === "proof-canary-lost") {
         return { counted: true, ...fallbackAt };
       }
-      const check = (r.refusal.values as Record<string, unknown>)["check"];
-      return { counted: false, why: check === "uid" ? "uid-holders" : "not-ended", ...fallbackAt };
+      const values = r.refusal.values as Record<string, unknown>;
+      // Without an ok answer no scan began after the kill, so the holders say nothing.
+      const why = !answeredOk
+        ? "helper-answer"
+        : values.check === "uid"
+          ? "uid-holders"
+          : "not-ended";
+      return { counted: false, why, ...fallbackAt };
     },
   };
 }

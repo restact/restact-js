@@ -1,12 +1,19 @@
-// Process executor options (ADR 0024 sections 1, 4 and 5; design note task 6a.2). Pure: no process is spawned and no
-// /proc file is read. The numbers in the test names are the note's (6a.O01 to 6a.O08).
+// Process executor options (ADR 0024 sections 1, 4 and 5; design note task 6a.2, and slice 7's task 7a). Pure: no
+// process is spawned and no /proc file is read. The numbers in the test names are the note's (6a.O01 to 6a.O08) and the
+// plan's (7a.01 on).
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-// A namespace import: a named import of a symbol that does not exist yet would fail the whole file at link time and
-// turn this file's older tests red too, for the wrong reason.
-import * as slice7 from "../src/process/options.ts";
-import { checkProcessOptions, MEMORY_LIMIT, MIB, TASK_LIMIT } from "../src/process/options.ts";
-import { MAX_RANGE_SLOTS } from "../src/process/uid.ts";
+import {
+  CHILD_BASE_BYTES,
+  checkProcessOptions,
+  MAX_PROCESSES,
+  MEMORY_LIMIT,
+  MIB,
+  TASK_LIMIT,
+  wasmClamp,
+} from "../src/process/options.ts";
+import { MAX_PROCESSES as UID_MAX_PROCESSES } from "../src/process/uid.ts";
+import { importClosure } from "./helpers.ts";
 
 const OPERATOR = { argv: ["/usr/local/bin/operator-launch"] };
 const check = (o: unknown) => checkProcessOptions(o);
@@ -233,7 +240,7 @@ test("6a.O08 a getter runs once, a throwing getter is a TypeError naming it, and
 
   // An unknown key is ignored: a getter on one that throws is never an error here.
   const noisy: Record<string, unknown> = {};
-  for (const k of ["extra"]) {
+  for (const k of ["extra", "forwarding", "__forwarding", "rawLog"]) {
     Object.defineProperty(noisy, k, {
       enumerable: true,
       get() {
@@ -463,18 +470,8 @@ describe("6a.O23 the checked options are frozen", () => {
   }
 });
 
-// Slice 7's options (task 7a). The message texts are the plan's; the numbers are read from one constant where the
-// maintainer's ruling of 2026-12-17 fixes them (POOL_RANGES), so a later change edits one place.
-const S7 = slice7 as unknown as {
-  MAX_PROCESSES: number;
-  POOL_RANGES: {
-    size: { min: number };
-    maxProcesses: { min: number; max: number };
-    maxQueue: { min: number; max: number };
-  };
-  CHILD_BASE_BYTES: number;
-  wasmClamp: (memoryLimitBytes: number) => number;
-};
+// Slice 7's options (task 7a). The message texts are the plan's; the ranges are the maintainer's ruling of 2026-12-17
+// (issue 247, comment 7816222482), written as literals so a changed constant cannot move them unseen.
 const U = { uncontained: true } as const;
 const fields = (o: unknown) => check(o) as unknown as Record<string, unknown>;
 
@@ -490,6 +487,10 @@ describe("slice 7 options", () => {
     for (const k of ["maxTicks", "onLog", "onEvent"]) assert.equal(d[k], undefined, k);
     assert.equal(fields({ ...U, size: 5 }).maxRunningPerKey, 4);
     assert.equal(fields({ ...U, size: 1 }).maxRunningPerKey, 1);
+    // size's default is min(2, maxProcesses), so a pool of one process is valid without naming size.
+    const one = fields({ ...U, maxProcesses: 1 });
+    assert.equal(one.size, 1);
+    assert.equal(one.maxRunningPerKey, 1);
   });
 
   test("7a.02 size", () => {
@@ -506,7 +507,7 @@ describe("slice 7 options", () => {
   });
 
   test("7a.03 maxProcesses", () => {
-    assert.equal(S7.POOL_RANGES.maxProcesses.max, 1024);
+    assert.equal(MAX_PROCESSES, 1024);
     for (const maxProcesses of [0, 1025])
       assert.throws(() => check({ ...U, maxProcesses }), isRange);
     assert.ok(
@@ -521,10 +522,9 @@ describe("slice 7 options", () => {
   });
 
   test("7a.04 maxQueue", () => {
-    const { min, max } = S7.POOL_RANGES.maxQueue;
-    for (const maxQueue of [min - 1, max + 1])
-      assert.throws(() => check({ ...U, maxQueue }), isRange);
-    assert.ok(messageOf({ ...U, maxQueue: max + 1 }).includes(`from ${min} to ${max}`));
+    for (const maxQueue of [-1, 4097]) assert.throws(() => check({ ...U, maxQueue }), isRange);
+    assert.ok(messageOf({ ...U, maxQueue: 4097 }).includes("from 0 to 4096"));
+    assert.equal(fields({ ...U, maxQueue: 4096 }).maxQueue, 4096);
     assert.equal(fields({ ...U, maxQueue: 0 }).maxQueue, 0);
   });
 
@@ -553,23 +553,27 @@ describe("slice 7 options", () => {
     for (const maxTicks of [0, 1.5, 2 ** 53]) {
       assert.throws(() => check({ ...U, maxTicks }), isRange);
       assert.ok(
-        messageOf({ ...U, maxTicks }).includes("maxTicks: must be a whole number of at least 1"),
+        messageOf({ ...U, maxTicks }).includes(
+          "maxTicks: must be a whole number from 1 to 9007199254740991",
+        ),
       );
     }
     assert.equal(fields({ ...U, maxTicks: 1 }).maxTicks, 1);
   });
 
   test("7a.08 the clamp", () => {
-    assert.equal(S7.CHILD_BASE_BYTES, 640 * MIB);
+    assert.equal(CHILD_BASE_BYTES, 640 * MIB);
     const cases: [number, number][] = [
       [939524096, 67108864],
       [939524097, 67108864],
+      [939720704, 67108864], // 896 MiB plus 192 KiB: one wasm page short of the next step
+
       [1048576000, 94371840],
       [1073741824, 100663296],
       [2818572288, 536870912],
     ];
     for (const [limit, want] of cases) {
-      const got = S7.wasmClamp(limit);
+      const got = wasmClamp(limit);
       assert.equal(got, want, String(limit));
       assert.equal(got % 65536, 0);
     }
@@ -585,6 +589,22 @@ describe("slice 7 options", () => {
       ),
       true,
     );
+    // The clamp follows memoryLimitBytes at both ends of its range.
+    assert.equal(fields({ ...U, memoryLimitBytes: 896 * MIB }).wasmMaxMemoryBytes, 67108864);
+    assert.equal(fields({ ...U, memoryLimitBytes: 2688 * MIB }).wasmMaxMemoryBytes, 536870912);
+    const low = { ...U, memoryLimitBytes: 896 * MIB, wasmMaxMemoryBytes: 100663296 };
+    assert.throws(() => check(low), isRange);
+    assert.ok(
+      messageOf(low).includes(
+        "wasmMaxMemoryBytes: 100663296 needs a memoryLimitBytes of at least 1024 MiB (640 MiB plus four times it); at 896 MiB it can be at most 67108864",
+      ),
+    );
+    // A limit that is not a whole number of MiB is named in bytes, not rounded into a wrong MiB figure.
+    const odd = { ...U, memoryLimitBytes: 1073741825, wasmMaxMemoryBytes: 100728832 };
+    assert.throws(() => check(odd), isRange);
+    const oddText = messageOf(odd);
+    assert.ok(oddText.includes("at 1073741825 bytes it can be at most 100663296"), oddText);
+    assert.equal(oddText.includes("MiB it can be at most"), false, oddText);
     assert.throws(() => check({ ...U, wasmMaxMemoryBytes: 65535 }), isRange);
     assert.ok(messageOf({ ...U, wasmMaxMemoryBytes: 65535 }).includes("from 65536 to 536870912"));
     assert.throws(() => check({ ...U, wasmMaxMemoryBytes: "x" }), isType);
@@ -600,12 +620,19 @@ describe("slice 7 options", () => {
   });
 
   test("7a.11 one error names every bad option, in order", () => {
-    const m = messageOf({ ...U, onLog: 1, size: 0, maxQueue: -1 });
+    const bad = { ...U, onLog: 1, size: 0, maxQueue: -1, memoryLimitBytes: 1, maxProcesses: 0 };
+    const m = messageOf(bad);
     assert.ok(m.startsWith("restact: invalid process options: "));
-    const at: number[] = ["size", "maxQueue", "onLog"].map((n) => m.indexOf(`${n}: `));
+    // ORDER puts memoryLimitBytes before the pool's options.
+    const names = ["memoryLimitBytes", "size", "maxProcesses", "maxQueue", "onLog"];
+    const at: number[] = names.map((n) => m.indexOf(`${n}: `));
     for (const i of at) assert.ok(i >= 0, m);
-    assert.ok((at[0] ?? 0) < (at[1] ?? 0) && (at[1] ?? 0) < (at[2] ?? 0), m);
-    assert.throws(() => check({ ...U, onLog: 1, size: 0, maxQueue: -1 }), isType);
+    assert.deepEqual(
+      [...at].sort((a, b) => a - b),
+      at,
+      m,
+    );
+    assert.throws(() => check(bad), isType);
   });
 
   test("7a.12 own properties, each read once", () => {
@@ -642,7 +669,52 @@ describe("slice 7 options", () => {
     assert.ok(
       messageOf(o).includes("maxProcesses: must be a whole number from 1 to 1024, not 1025"),
     );
-    assert.equal(MAX_RANGE_SLOTS, S7.MAX_PROCESSES);
+    assert.equal(UID_MAX_PROCESSES, 1024);
+    assert.equal(MAX_PROCESSES, UID_MAX_PROCESSES, "one constant, re-exported");
+  });
+
+  test("7a.15 forwarding, __forwarding and rawLog are not options, own or inherited", () => {
+    const names = ["forwarding", "__forwarding", "rawLog"];
+    const traps: Record<string, unknown> = {};
+    for (const k of names) {
+      Object.defineProperty(traps, k, {
+        enumerable: true,
+        get() {
+          throw new Error(`read ${k}`);
+        },
+      });
+    }
+    assert.deepEqual(check(Object.assign(traps, U)), check(U));
+    const proto = Object.prototype as Record<string, unknown>;
+    try {
+      for (const k of names) proto[k] = true;
+      const r = check(U) as unknown as Record<string, unknown>;
+      for (const k of names) assert.equal(Object.hasOwn(r, k), false, k);
+    } finally {
+      for (const k of names) delete proto[k];
+    }
+  });
+
+  test("7a.16 the checker's import closure is a leaf set with no runner, scheduler or gen glue", () => {
+    // The external front imports this module; pulling the scheduler in would load the runner and about 2 MB of gen/.
+    const { files } = importClosure("src/process/options.ts");
+    const known = [
+      "src/frame.ts",
+      "src/process/options.ts",
+      "src/process/uid.ts",
+      "src/wasmFrame.ts",
+    ];
+    for (const k of known) assert.ok(files.includes(k), `${k} is in the closure`);
+    const extra = files.filter((f) => !known.includes(f));
+    // At most one more file, the leaf that holds MIN_QUEUED_BYTES, and it imports nothing.
+    assert.ok(extra.length <= 1, `unexpected files: ${extra.join(", ")}`);
+    for (const e of extra) assert.deepEqual(importClosure(e).files, [e]);
+    for (const banned of ["load.ts", "runner.ts", "wasm.ts", "scheduler.ts", "stubs.ts"])
+      assert.equal(files.includes(`src/${banned}`), false, banned);
+    assert.equal(
+      files.some((f) => f.startsWith("gen/")),
+      false,
+    );
   });
 
   test("7a.14 only the fifteen options are read", () => {

@@ -28,7 +28,7 @@
 // Choices where the note leaves room:
 //  - launcherFor(o, host, layout, maxProcesses): a fourth argument, the number of slots. The options do not carry
 //    maxProcesses (slice 7 reads it), and the note makes range.slots the proof's maxProcesses. Under uid a missing,
-//    non-integer or above-MAX_RANGE_SLOTS maxProcesses throws a TypeError whose message starts "restact: " and names
+//    non-integer or above-MAX_PROCESSES maxProcesses throws a TypeError whose message starts "restact: " and names
 //    maxProcesses; under none and bubblewrap the argument is not read.
 //  - launcherFor with uid gives { prefix: [], node: host.node, root: host.root, preset: { k: "uid", range: { uidBase,
 //    slots }, slotPrefix } } and nothing else in preset (no layout, no statusFd). slotPrefix(uid) is the argv before
@@ -423,7 +423,7 @@ test(
 
 // A refused spec or proof starts nothing: no spawn call and no descriptor left open.
 test(
-  "6c.C02 pure: a launcher whose preset kind is unknown throws and starts nothing, and a range above MAX_RANGE_SLOTS is a TypeError naming maxProcesses",
+  "6c.C02 pure: a launcher whose preset kind is unknown throws and starts nothing, and a range above MAX_PROCESSES is a TypeError naming maxProcesses",
   UNGATED,
   async () => {
     const { launcherFor } = await loadLaunchers();
@@ -440,10 +440,10 @@ test(
       assert.equal(i.calls.length, 0, "no process was started");
       assert.equal(openFds(), before, "no descriptor is left open");
     });
-    const { MAX_RANGE_SLOTS } = await import("../src/process/uid.ts");
-    assert.doesNotThrow(() => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_RANGE_SLOTS));
+    const { MAX_PROCESSES } = await import("../src/process/uid.ts");
+    assert.doesNotThrow(() => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_PROCESSES));
     assert.throws(
-      () => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_RANGE_SLOTS + 1),
+      () => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, MAX_PROCESSES + 1),
       (e: unknown) => e instanceof TypeError && /^restact: .*maxProcesses/.test(e.message),
     );
   },

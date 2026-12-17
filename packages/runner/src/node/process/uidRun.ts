@@ -2,7 +2,7 @@
 // Node-only, so it lives under src/node/ (ADR 0001).
 import { END_POLL_MS, END_WAIT_MS } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
-import { goneBy, readStatFile, sleepMs, withinOrUndefined } from "./end.ts";
+import { sleepMs } from "./end.ts";
 import type { RuntimeHelper } from "./helperRuntime.ts";
 import type { Spawned } from "./spawn.ts";
 import { endUid, holdersNow, holdersOfIds, type UidEndIo } from "./uid.ts";
@@ -30,7 +30,6 @@ export function uidRuntime(o: {
 }): PresetRuntime {
   const { range, helper, io = {} } = o;
   const holders = io.holders ?? ((uid: number) => holdersOfIds(uid, uid));
-  const read = io.readStat ?? readStatFile;
 
   // The helper is down: the group SIGKILL goes at once, but nothing proves the uid was swept (ADR 0024 section 8: only a
   // scan begun after the helper's kill answered ok counts), so the end is not counted and a rerun through the restarted
@@ -40,24 +39,13 @@ export function uidRuntime(o: {
     const sent = c.spawned.killGroup();
     const fallbackAt = Date.now();
     const deadline = fallbackAt + END_WAIT_MS;
-    const exitSeen = c.spawned.exited.then(
-      (x) => x.atMs,
-      () => undefined,
-    );
-    let left: readonly number[] = [];
-    const clear = async (): Promise<boolean> => {
-      for (;;) {
-        left = holdersNow(() => holders(uid));
-        if (left.length === 0) return true;
-        if (Date.now() >= deadline) return false;
-        await sleepMs(END_POLL_MS);
-      }
-    };
-    const [, , clean] = await Promise.all([
-      withinOrUndefined(exitSeen, deadline - Date.now()),
-      goneBy(c.found, deadline, read),
-      clear(),
-    ]);
+    // The scan only tells a left-over holder from a clear uid; the verdict is not counted either way.
+    let clean = false;
+    for (;;) {
+      clean = holdersNow(() => holders(uid)).length === 0;
+      if (clean || Date.now() >= deadline) break;
+      await sleepMs(END_POLL_MS);
+    }
     const stamp = sent ? { fallbackAt } : {};
     return { counted: false, why: clean ? "helper-down" : "uid-holders", ...stamp };
   };
@@ -110,11 +98,12 @@ export function uidRuntime(o: {
       }
       const values = r.refusal.values as Record<string, unknown>;
       // Without an ok answer no scan began after the kill, so the holders say nothing.
-      const why = !answeredOk
-        ? "helper-answer"
-        : values.check === "uid"
-          ? "uid-holders"
-          : "not-ended";
+      const why =
+        !answeredOk || values.pid === "none"
+          ? "helper-answer"
+          : values.check === "uid"
+            ? "uid-holders"
+            : "not-ended";
       return { counted: false, why, ...fallbackAt };
     },
   };

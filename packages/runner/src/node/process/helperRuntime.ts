@@ -145,14 +145,15 @@ export async function startRuntimeHelper(
       arm();
       return;
     }
-    if (closing !== undefined) {
-      // The pool closed while this helper started: it has no slot to end, so it is closed at once.
-      dead.add(next);
-      await next.close().catch(() => undefined);
-      return;
-    }
+    // The scan comes first: a helper that finds a holder is abandoned, never closed, because its sweep would reach the holder.
     if ((await spareBusy(next)) !== undefined) {
       arm();
+      return;
+    }
+    // The pool may have closed during the start or the scan; this helper has no slot to end, so it is closed at once.
+    if (closing !== undefined) {
+      dead.add(next);
+      await next.close().catch(() => undefined);
       return;
     }
     cur = next;

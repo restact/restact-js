@@ -23,4 +23,6 @@ export const REFUSED_TEXT: Readonly<Record<RefusedReason, string>> = {
   "child-start-failed": "the executor server's pool could not start a child, and nothing ran",
   operator: "operator: " + OPERATOR_FIX,
   "bad-job": "operator: the executor server rejected the job this front built, and nothing ran",
+  "parent-ended":
+    "the frame that composed this call has ended on the executor server, and nothing ran",
 };

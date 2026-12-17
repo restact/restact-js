@@ -55,6 +55,7 @@ export const REFUSED_REASONS = [
   "child-start-failed",
   "operator",
   "bad-job",
+  "parent-ended",
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 export type Preset = "bubblewrap" | "uid" | "operator" | "none";

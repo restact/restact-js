@@ -3,8 +3,9 @@
 // one-request-at-a-time rule, the WIT names and argument types, log lines, and the outcome's shape and `minted` bit.
 // It has no node: import, so every transport (thread, child, Worker) shares it.
 import { isU8, RUNNER_CODES } from "./call.ts";
+import type { LogLine } from "./process/frames.ts";
 import type { Outcome } from "./runner.ts";
-import { escapeAndCut, type LogEntry, MAX_LINE_BYTES } from "./stubs.ts";
+import { cutRaw, escapeAndCut, type LogEntry, MAX_LINE_BYTES } from "./stubs.ts";
 import { WASM_CODES } from "./wasmCodes.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_TYPES, type WitType } from "./wit.ts";
 
@@ -28,7 +29,7 @@ export type Breach =
 export type Verdict =
   | { k: "ignore" }
   | { k: "breach"; why: Breach }
-  | { k: "log"; entry: LogEntry }
+  | { k: "log"; entry: LogEntry; raw: LogLine }
   | { k: "bridge"; id: number; iface: string; fn: string; args: unknown[] }
   | { k: "done"; outcome: Outcome<Uint8Array>; stray: boolean };
 
@@ -298,8 +299,14 @@ export function createDispatch(): Dispatch {
       return breach("bad-log-field");
     // The executor sends the raw text, cut just past 4 KiB; the host escapes it, once.
     const c = escapeAndCut(line);
+    // The raw form is for a forwarding job, whose front escapes it once; it has passed the same checks as the entry.
     return {
       k: "log",
+      raw: {
+        stream: stream as LogLine["stream"],
+        ...(level === undefined ? {} : { level: level as string }),
+        line: cutRaw(line).line,
+      },
       entry: {
         stream: stream as LogEntry["stream"],
         ...(level === undefined ? {} : { level: level as string }),

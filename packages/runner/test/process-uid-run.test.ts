@@ -1,4 +1,4 @@
-// Task 7 (slice 7, 7g): the uid preset at run time (ADR 0024 sections 7 and 8, issue #560). Ids 7g.01 to 7g.08 are pure
+// Task 7 (slice 7, 7g): the uid preset at run time (ADR 0024 sections 7 and 8, issue #560). Ids 7g.01 to 7g.12 (some with a letter suffix) are pure
 // and run under the plain command; 7g.K01 to 7g.K03 start the helper, whose program calls kill(-1), so they skip unless
 // RESTACT_UID=1 and run only in the orchestrator's container lines and in CI's uid job, never on the host.
 //
@@ -691,7 +691,7 @@ test(
   },
 );
 
-// ---- review round 1 -----------------------------------------------------------------------------------------------------------
+// ---- the end through a restarted helper, the spare scan and the close during a restart -----------------------------------------------------------------------------------------------------------
 
 test(
   "7g.05 a rerun after the helper restarts counts the end through the helper",
@@ -977,6 +977,164 @@ test(
     const r = await rig(fakeHelper(log), [], { ...w.io, holders });
     const busy = r.rt.beforeStart?.(1);
     assert.equal(busy?.code, "uid-range-busy", show(busy));
+  },
+);
+
+test(
+  "7g.11 a spare scan that finds a holder while close() is pending abandons the new helper and does not close it",
+  PURE,
+  async () => {
+    const startRuntime = await startRuntimeX();
+    const clock = fakeClock();
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    let release: (h: Helper) => void = () => undefined;
+    let n = 0;
+    let scans = 0;
+    const helper = await startRuntime(
+      { ...OPTS, emit: () => undefined, clock },
+      {
+        holders: () => (++scans === 2 ? [7777] : []),
+        start: () => {
+          if (++n === 1) return Promise.resolve(h1.helper);
+          return new Promise<Helper>((r) => {
+            release = r;
+          });
+        },
+      },
+    );
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await clock.advance(1000);
+    assert.equal(n, 2, "the restart's start is pending (the intercept fired)");
+    const closing = helper.close();
+    release(h2.helper);
+    await closing;
+    await flush();
+    assert.equal(scans, 2, "the new helper was scanned (the intercept fired)");
+    assert.equal(
+      log.filter((l) => l === "abandon").length,
+      1,
+      "abandoned once: its sweep would reach the holder",
+    );
+    assert.equal(
+      h2.calls.close,
+      0,
+      "not closed: close sweeps every uid of the range, the holder's too",
+    );
+  },
+);
+
+test(
+  "7g.11 a close() asked while the new helper's spare scan runs gives no helper-restarted",
+  PURE,
+  async () => {
+    const startRuntime = await startRuntimeX();
+    const clock = fakeClock();
+    const events: Ev[] = [];
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    let n = 0;
+    let scans = 0;
+    let closing: Promise<void> | undefined;
+    // eslint-free hook: the scan itself asks for the close, the moment after the start resolved.
+    let helperRef: { close(): Promise<void> } | undefined;
+    const helper = await startRuntime(
+      { ...OPTS, emit: (e) => events.push(e), clock },
+      {
+        holders: () => {
+          if (++scans === 2) closing = helperRef?.close();
+          return [];
+        },
+        start: async () => (++n === 1 ? h1.helper : h2.helper),
+      },
+    );
+    helperRef = helper;
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await clock.advance(1000);
+    assert.ok(closing !== undefined, "the close was asked during the scan (the intercept fired)");
+    await closing;
+    await flush();
+    assert.equal(kinds(events, "helper-restarted").length, 0, show(events));
+    assert.equal(helper.current(), undefined, "a closed pool has no current helper");
+    assert.equal(h2.calls.close, 1, "the helper is closed once");
+  },
+);
+
+test(
+  "7g.09 a spare scan that throws at the first start is uid-range-busy and abandons the helper",
+  PURE,
+  async () => {
+    const startRuntime = await startRuntimeX();
+    const log: string[] = [];
+    const fh = fakeHelper(log);
+    const err = await startRuntime(
+      { ...OPTS, emit: () => undefined, clock: fakeClock() },
+      {
+        start: async () => fh.helper,
+        holders: () => {
+          throw new Error("EIO");
+        },
+      },
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.ok(
+      err instanceof ProcessPoolRefusedError,
+      "a /proc that cannot be read fails closed: " + String(err),
+    );
+    assert.equal((err as ProcessPoolRefusedError).code, "uid-range-busy");
+    assert.ok(log.includes("abandon"), log.join(","));
+    assert.equal(fh.calls.close + fh.calls.kill.length, 0);
+  },
+);
+
+test(
+  "7g.09 a spare scan that throws at a restart counts as a failed restart, with no unhandled rejection",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    const h3 = fakeHelper(log, { pid: 4_194_309 });
+    const unhandled: unknown[] = [];
+    const on = (e: unknown): void => {
+      unhandled.push(e);
+    };
+    process.on("unhandledRejection", on);
+    let scan = 0;
+    try {
+      const r = await rig(h1, [h2, h3], undefined, () => {
+        if (++scan === 2) throw new Error("EIO");
+        return [];
+      });
+      const t0 = r.clock.now();
+      h1.exit({ code: null, signal: "SIGKILL" });
+      await flush();
+      await r.clock.advance(1000);
+      assert.equal(r.starts(), 2, "the restart ran (the intercept fired)");
+      assert.equal(
+        kinds(r.events, "helper-restarted").length,
+        0,
+        "a scan that cannot read /proc is a holder",
+      );
+      assert.equal(log.filter((l) => l === "abandon").length, 1);
+      await r.clock.advance(2000);
+      assert.deepEqual(
+        r.startedAt.slice(1).map((t) => t - t0),
+        [1000, 3000],
+        "a failed restart doubles the delay",
+      );
+      assert.equal(r.helper.current(), h3.helper);
+      await flush();
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", on);
+    }
   },
 );
 

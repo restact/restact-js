@@ -185,7 +185,6 @@ const GEN_DIR = new URL("../../../gen/", import.meta.url);
 const digest = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 const fromGen: NonNullable<RunnerOptions["wasm"]> = {
   bytes: async (name: string) => new Uint8Array(readFileSync(new URL(name, GEN_DIR))),
-  digest,
 };
 
 type RunnerWithWarm = Runner & { [warmUp]: () => Promise<void> };
@@ -202,7 +201,7 @@ function makeRunner(o: {
     wasm: o.wasm ?? fromGen,
     maxTicks: o.maxTicks,
     asyncImports: false,
-    [poolCap]: { rawLog: true, component: o.component, memory: o.memory },
+    [poolCap]: { rawLog: true, component: o.component, memory: o.memory, digest },
   } as never) as RunnerWithWarm;
 }
 
@@ -248,8 +247,8 @@ function awaitResult(channel: Channel, id: number, iface: string, fn: string): F
   }
 }
 
-// A call that cannot be framed ends the job: the guest is unwound by the throw, and this outcome replaces whatever it
-// returns, so a verb that catches the throw cannot turn the limit into a result.
+// A call that cannot be framed ends the job: the throw unwinds the guest, whose recorded host-error this outcome relabels as
+// memory-limit. The verb cannot catch the abort, so it cannot turn the limit into a result.
 let replaced: Outcome<never> | undefined;
 
 function bridgeFor(channel: Channel, iface: string, fn: string) {
@@ -324,7 +323,7 @@ async function runJob(channel: Channel, job: WireJob, warm: Warm): Promise<never
       Object.fromEntries(fns.map((fn) => [fn, bridgeFor(channel, iface, fn)])),
     ]),
   ) as Imports;
-  const outcome = replaced ?? (await execute(job, warm, imports));
+  const outcome = await execute(job, warm, imports);
   // Bytes the host sent beyond what the run read are not this job's.
   if (channel.buffered > 0) return desynced();
   writeAll(doneFrameFor(replaced ?? outcome, expectOf(job)));

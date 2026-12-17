@@ -11,13 +11,10 @@ import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
 export { RunnerIntegrityError };
 
+export type Digest = (bytes: Uint8Array) => string | Promise<string>;
+
 export type RunnerSource =
-  | {
-      bytes(name: string): Promise<Uint8Array>;
-      // Lowercase hex SHA-256 of a module's bytes. Absent: crypto.subtle, which a runtime with a thread pool starts
-      // threads for; the process child passes a synchronous one.
-      digest?(bytes: Uint8Array): string | Promise<string>;
-    }
+  | { bytes(name: string): Promise<Uint8Array> }
   | { modules: Record<string, WebAssembly.Module> };
 
 export type RunnerComponent = {
@@ -66,7 +63,9 @@ const pluginStandIns: PluginImports = Object.fromEntries(
 export async function compileModules(
   source: RunnerSource = { bytes: fetchBytes },
   integrityMap: Record<string, string> = integrity,
-  o: { digest?: (bytes: Uint8Array) => string | Promise<string> } = {},
+  // Lowercase hex SHA-256 of a module's bytes. Absent: crypto.subtle, which starts libuv threads where there are any; the
+  // process child passes a synchronous one through the runner's internal seam.
+  o: { digest?: Digest } = {},
 ): Promise<Record<string, WebAssembly.Module>> {
   const names = Object.keys(integrityMap).sort();
   let modules: Record<string, WebAssembly.Module>;
@@ -91,8 +90,7 @@ export async function compileModules(
         : Object.fromEntries(names.map((n) => [n, source.modules[n] as WebAssembly.Module]));
   } else {
     const { bytes } = source;
-    // The option wins over the source's own digest; read once.
-    const digest = o.digest ?? source.digest;
+    const digest = o.digest;
     const entries = await Promise.all(
       names.map(async (name) => {
         // Copy first: a source that keeps its buffer could swap the bytes between the hash and the compile.
@@ -135,9 +133,12 @@ export type JspiRunnerComponent = {
   ): Promise<{ invoke(input: Uint8Array): Promise<Uint8Array>; end(): void }>;
 };
 
-export async function loadJspiRunner(source?: RunnerSource): Promise<JspiRunnerComponent> {
+export async function loadJspiRunner(
+  source?: RunnerSource,
+  digest?: Digest,
+): Promise<JspiRunnerComponent> {
   const [modules, glue] = await Promise.all([
-    compileModules(source, jspiRunner),
+    compileModules(source, jspiRunner, { digest }),
     import("../gen/js_runner_jspi/js_runner_jspi.js"),
   ]);
   return {
@@ -156,8 +157,8 @@ export async function loadJspiRunner(source?: RunnerSource): Promise<JspiRunnerC
   };
 }
 
-export async function loadRunner(source?: RunnerSource): Promise<RunnerComponent> {
-  const modules = await compileModules(source);
+export async function loadRunner(source?: RunnerSource, digest?: Digest): Promise<RunnerComponent> {
+  const modules = await compileModules(source, undefined, { digest });
   // jco's instantiate is a generator driven by runNext: when getCoreModule and instantiateCore return plain
   // values (not promises) it finishes in one turn and returns the root synchronously. The default
   // instantiateCore is the async WebAssembly.instantiate, so the sync path passes new WebAssembly.Instance.

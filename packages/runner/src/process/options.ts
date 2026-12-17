@@ -16,9 +16,9 @@ export const STACK_LIMIT_BYTES = 8 * 1024 * 1024;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
 // ADR 0024's pool defaults, read by the executor server's connection floor and by the pool's options below.
 export const POOL_DEFAULTS = { maxProcesses: 9, maxQueue: 64 } as const;
-// maxProcesses and the uid range's slot bound are one number (#555). It lives in uid.ts, which imports nothing: the uid
+// maxProcesses and the uid range's slot bound are one number (#555). It lives in uid.ts, which imports nothing at run time: the uid
 // helper loads uid.ts under a read allowlist and must not pull this module's imports in.
-export const POOL_RANGES = {
+const POOL_RANGES = {
   size: { min: 1 },
   maxProcesses: { min: 1, max: MAX_PROCESSES },
   maxQueue: { min: 0, max: 4096 },
@@ -61,8 +61,8 @@ export type CheckedProcessOptions = Readonly<{
 type Problem = { option: string; kind: "type" | "range"; message: string };
 
 // The one place that turns the problems found into an error. Every bad option is named, in ORDER (ADR 0024 section 4's
-// columns, memoryLimitBytes, then the pool's options), whatever order the keys were written or read in; any type error makes the whole a
-// TypeError, else a RangeError.
+// columns, memoryLimitBytes, then the pool's options), whatever order the keys were written or read in; any type
+// error makes the whole a TypeError, else a RangeError.
 function assemble(problems: readonly Problem[]): TypeError | RangeError {
   const text = `restact: invalid process options: ${problems.map((p) => `${p.option}: ${p.message}`).join("; ")}.`;
   return problems.some((p) => p.kind === "type") ? new TypeError(text) : new RangeError(text);
@@ -244,9 +244,9 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     throw new TypeError(`restact: process options must be an object, not ${kindOf(o)}.`);
   }
   const problems: Problem[] = [];
-  // Read order: trustedLauncher and uncontained, then launcher, which needs trustedLauncher, then uidBase, taskLimit,
-  // memoryLimitBytes, the pool's bounds (maxProcesses before size, size before maxRunningPerKey), maxQueue,
-  // maxQueuedBytes, maxTicks, wasmMaxMemoryBytes, onLog and onEvent; the problems are named in ORDER.
+  // Read order: trustedLauncher, uncontained, launcher (which needs trustedLauncher), uidBase, taskLimit,
+  // memoryLimitBytes, maxProcesses, size (which needs maxProcesses), maxQueue, maxQueuedBytes, maxRunningPerKey (which
+  // needs size), maxTicks, wasmMaxMemoryBytes (which needs memoryLimitBytes), onLog, onEvent; the problems are named in ORDER.
   const trusted = readBoolean(o, "trustedLauncher", problems);
   const uncontained = readBoolean(o, "uncontained", problems);
   const launcher = readLauncher(o, trusted, problems);
@@ -278,7 +278,7 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   );
 
   // A bound that is itself bad gives its default to the checks that depend on it. The default can fail a second check,
-  // so one mistake can be named twice (size 5 with maxProcesses 0 names both).
+  // so one mistake can be named twice (size 12 with maxProcesses 0 names both).
   const mp = POOL_RANGES.maxProcesses;
   const maxProcesses =
     readWhole(o, "maxProcesses", mp.min, mp.max, String, problems) ?? POOL_DEFAULTS.maxProcesses;

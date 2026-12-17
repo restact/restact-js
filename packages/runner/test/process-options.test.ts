@@ -471,7 +471,7 @@ describe("6a.O23 the checked options are frozen", () => {
 });
 
 // Slice 7's options (task 7a). The message texts are the plan's; the ranges are the maintainer's ruling of 2026-12-17
-// (issue 247, comment 7816222482), written as literals so a changed constant cannot move them unseen.
+// (https://github.com/restact/restact-js/issues/247#issuecomment-7816222482), written as literals so a changed constant cannot move them unseen.
 const U = { uncontained: true } as const;
 const fields = (o: unknown) => check(o) as unknown as Record<string, unknown>;
 
@@ -567,7 +567,6 @@ describe("slice 7 options", () => {
       [939524096, 67108864],
       [939524097, 67108864],
       [939720704, 67108864], // 896 MiB plus 192 KiB: one wasm page short of the next step
-
       [1048576000, 94371840],
       [1073741824, 100663296],
       [2818572288, 536870912],
@@ -673,50 +672,6 @@ describe("slice 7 options", () => {
     assert.equal(MAX_PROCESSES, UID_MAX_PROCESSES, "one constant, re-exported");
   });
 
-  test("7a.15 forwarding, __forwarding and rawLog are not options, own or inherited", () => {
-    const names = ["forwarding", "__forwarding", "rawLog"];
-    const traps: Record<string, unknown> = {};
-    for (const k of names) {
-      Object.defineProperty(traps, k, {
-        enumerable: true,
-        get() {
-          throw new Error(`read ${k}`);
-        },
-      });
-    }
-    assert.deepEqual(check(Object.assign(traps, U)), check(U));
-    const proto = Object.prototype as Record<string, unknown>;
-    try {
-      for (const k of names) proto[k] = true;
-      const r = check(U) as unknown as Record<string, unknown>;
-      for (const k of names) assert.equal(Object.hasOwn(r, k), false, k);
-    } finally {
-      for (const k of names) delete proto[k];
-    }
-  });
-
-  test("7a.16 the checker's import closure is a leaf set with no runner, scheduler or gen glue", () => {
-    // The external front imports this module; pulling the scheduler in would load the runner and about 2 MB of gen/.
-    const { files } = importClosure("src/process/options.ts");
-    const known = [
-      "src/frame.ts",
-      "src/process/options.ts",
-      "src/process/uid.ts",
-      "src/wasmFrame.ts",
-    ];
-    for (const k of known) assert.ok(files.includes(k), `${k} is in the closure`);
-    const extra = files.filter((f) => !known.includes(f));
-    // At most one more file, the leaf that holds MIN_QUEUED_BYTES, and it imports nothing.
-    assert.ok(extra.length <= 1, `unexpected files: ${extra.join(", ")}`);
-    for (const e of extra) assert.deepEqual(importClosure(e).files, [e]);
-    for (const banned of ["load.ts", "runner.ts", "wasm.ts", "scheduler.ts", "stubs.ts"])
-      assert.equal(files.includes(`src/${banned}`), false, banned);
-    assert.equal(
-      files.some((f) => f.startsWith("gen/")),
-      false,
-    );
-  });
-
   test("7a.14 only the fifteen options are read", () => {
     const seen = new Set<string>();
     const note = (k: string | symbol) => {
@@ -757,5 +712,47 @@ describe("slice 7 options", () => {
       "uncontained",
       "wasmMaxMemoryBytes",
     ]);
+  });
+
+  test("7a.15 forwarding, __forwarding and rawLog are not options, own or inherited", () => {
+    const names = ["forwarding", "__forwarding", "rawLog"];
+    const traps: Record<string, unknown> = {};
+    for (const k of names) {
+      Object.defineProperty(traps, k, {
+        enumerable: true,
+        get() {
+          throw new Error(`read ${k}`);
+        },
+      });
+    }
+    assert.deepEqual(check(Object.assign(traps, U)), check(U));
+    const proto = Object.prototype as Record<string, unknown>;
+    try {
+      for (const k of names) proto[k] = true;
+      const r = check(U) as unknown as Record<string, unknown>;
+      for (const k of names) assert.equal(Object.hasOwn(r, k), false, k);
+    } finally {
+      for (const k of names) delete proto[k];
+    }
+  });
+
+  test("7a.16 the checker's import closure is a leaf set with no runner, scheduler or gen glue", () => {
+    // The external front imports this module; pulling the scheduler in would load the runner and about 2 MB of gen/.
+    const { files } = importClosure("src/process/options.ts");
+    assert.deepEqual(files, [
+      "src/frame.ts",
+      "src/limits.ts",
+      "src/process/options.ts",
+      "src/process/uid.ts",
+      "src/wasmFrame.ts",
+    ]);
+    // The leaf that holds MIN_QUEUED_BYTES imports nothing.
+    assert.deepEqual(importClosure("src/limits.ts").files, ["src/limits.ts"]);
+    for (const banned of ["load.ts", "runner.ts", "wasm.ts", "scheduler.ts", "stubs.ts"])
+      assert.equal(files.includes(`src/${banned}`), false, banned);
+    assert.equal(
+      files.some((f) => f.startsWith("gen/")),
+      false,
+    );
   });
 });

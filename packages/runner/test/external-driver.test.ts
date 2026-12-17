@@ -871,7 +871,7 @@ test("X3b.13 a call in flight at close() completes ok", async () => {
   assert.ok(res.ok && res.value.ok === true, "the in-flight call finished ok");
 });
 
-// ---- X3b.14 and X3b.15 nothing is exported yet, and the entry loads nothing from node: ----
+// ---- X3b.14 and X3b.15 nothing is exported yet, and the entry loads nothing from node: or the in-process engine ----
 
 test("X3b.14 no export and no entry reaches the external front", () => {
   const pkg = JSON.parse(readFileSync(PKG + "/package.json", "utf8")) as {
@@ -890,9 +890,9 @@ test("X3b.14 no export and no entry reaches the external front", () => {
     );
   }
 });
-test("X3b.15 the external front's closure loads no runner, loader, wasm engine, scheduler or gen glue", () => {
+test("X3b.15 the workerd entry's closure holds no node: or cloudflare: specifier, runner, loader, wasm engine, scheduler or gen glue", () => {
+  const { files, specifiers } = importClosure("src/workerd/external.ts");
   // The front only dials a server; the options module it shares must not pull the in-process engine in (W5c's rule).
-  const { files } = importClosure("src/workerd/external.ts");
   assert.ok(
     files.includes("src/process/options.ts"),
     "the front reaches the shared options module",
@@ -903,9 +903,6 @@ test("X3b.15 the external front's closure loads no runner, loader, wasm engine, 
     (f) => f.startsWith("gen/") && f !== "gen/integrity.js" && f !== "gen/version.js",
   );
   assert.deepEqual(glue, [], "no generated runner glue");
-});
-test("X3b.15 the workerd entry's closure holds no node: or cloudflare: specifier", () => {
-  const { files, specifiers } = importClosure("src/workerd/external.ts");
   assert.ok(files.includes("src/external/driver.ts"), "the entry reaches the driver");
   assert.deepEqual(
     specifiers.filter((s) => s.startsWith("node:") || s.startsWith("cloudflare:")),

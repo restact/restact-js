@@ -26,8 +26,8 @@
 //    checked clear after.
 //
 // Choices where the note leaves room:
-//  - launcherFor(o, host, layout, maxProcesses): a fourth argument, the number of slots. The options do not carry
-//    maxProcesses (slice 7 reads it), and the note makes range.slots the proof's maxProcesses. Under uid a missing,
+//  - launcherFor(o, host, layout, maxProcesses): a fourth argument, the number of slots, which the pool passes
+//    from the checked options' maxProcesses; the note makes range.slots the proof's maxProcesses. Under uid a missing,
 //    non-integer or above-MAX_PROCESSES maxProcesses throws a TypeError whose message starts "restact: " and names
 //    maxProcesses; under none and bubblewrap the argument is not read.
 //  - launcherFor with uid gives { prefix: [], node: host.node, root: host.root, preset: { k: "uid", range: { uidBase,

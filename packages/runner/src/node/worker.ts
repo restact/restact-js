@@ -118,9 +118,10 @@ port0.on(
     http?: boolean;
     heapBytes?: number;
     wasm?: WasmJob;
+    crashJob?: boolean; // test seam: see __crashSecondJob in pool.ts
   }) => {
     await warm;
-    if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
+    if (crash || m.crashJob === true) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     if (breach) port0.postMessage({ t: "breach" }); // test-only hook, see __breach in pool.ts
     let outcome: unknown;
     try {

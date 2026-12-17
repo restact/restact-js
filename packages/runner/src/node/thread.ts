@@ -16,6 +16,8 @@ export type ThreadSeams = {
   extraNext: boolean;
   exitInImportNext: boolean;
   breachNext: boolean;
+  crashSecondJob: boolean; // the pool's second job makes its worker exit mid-run
+  jobsSent: number; // jobs sent through this pool's executors
   failStarts: number; // the next this many starts throw
   lateEndMs: number; // an asked end is observed this much later
 };
@@ -138,7 +140,11 @@ function thread(
     reusable: true,
     ready,
     ended,
-    send: (job: WorkerJob) => w.postMessage(job),
+    // The flag rides beside the job, in a field the guest cannot reach.
+    send: (job: WorkerJob) =>
+      w.postMessage(
+        seams.crashSecondJob && seams.jobsSent++ === 1 ? { ...job, crashJob: true } : job,
+      ),
     onMessage: (cb) => {
       onMsg = cb;
     },

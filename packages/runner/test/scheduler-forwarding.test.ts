@@ -1,14 +1,14 @@
 // ADR 0042 section 10, R6 and R9 (ADR 0024 slice 7, task 2): the scheduler's internal forwarding mode and the reason it
 // tags on each unavailable it mints. Fake executors and a fake clock, as scheduler-helpers.ts builds them; 7b.08 and 7b.09
 // start a worker thread on a real createPool (no child process). The mode is reached through a symbol only
-// src/scheduler.ts exports, so the tests read it by name from the module and fail with a plain message while it is missing.
+// src/scheduler.ts exports.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { REFUSED_REASONS } from "../src/external/wire.ts";
-import * as sched from "../src/scheduler.ts";
+import { FORWARD, unavailableReason } from "../src/scheduler.ts";
 import { cutRaw } from "../src/stubs.ts";
 import type { Outcome } from "./contract.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
@@ -26,20 +26,9 @@ type Forwarding = { forward: Forwarder; rawLog: (l: LogLine) => void };
 type Out = Outcome<Uint8Array>;
 type Tree = { token: string; tenant: string; nested?: boolean };
 
-// The module's own export, read by name. A missing one fails the test that needs it, not the file's load.
-function mod<T>(name: string): T {
-  const v = (sched as unknown as Record<string, unknown>)[name];
-  assert.notEqual(v, undefined, "src/scheduler.ts must export " + name);
-  return v as T;
-}
-// While the module lacks the symbol a stand-in key is used, so the tests run their fixtures and fail on the missing
-// behaviour; 7b.09's source test fails on the missing export itself.
-const STAND_IN = Symbol("stand-in for FORWARD");
-const FORWARD = (): symbol =>
-  ((sched as unknown as Record<string, unknown>).FORWARD as symbol | undefined) ?? STAND_IN;
 const reasonOf = (o: Out | undefined): string | undefined => {
   assert.ok(o && !o.ok, "expected a refusal, got " + JSON.stringify(o));
-  return mod<(e: object) => string | undefined>("unavailableReason")(o.error);
+  return unavailableReason(o.error);
 };
 
 const forwarding = (forward: Forwarder, rawLog: (l: LogLine) => void = () => {}): Forwarding => ({
@@ -115,7 +104,7 @@ test("7b.01 a job with the forwarding field reaches the forwarder with the child
     calls.push({ iface, fn, args: [...args] });
     return reply;
   });
-  const w = r.submit({ [FORWARD()]: fw });
+  const w = r.submit({ [FORWARD]: fw });
   await flush();
   const e = await request(r);
   assert.deepEqual(calls, [{ iface: "object", fn: "get", args: ["k"] }]);
@@ -134,7 +123,7 @@ test("7b.02 compose reaches the forwarder with exactly the child's arguments, no
     seen.push([...args]);
     return { k: "ok", v: bytes("v") };
   });
-  r.submit({ [FORWARD()]: fw });
+  r.submit({ [FORWARD]: fw });
   await flush();
   const e = r.f.busy();
   assert.ok(e);
@@ -153,7 +142,7 @@ async function refusalScenario(route: "forward" | "import") {
   const refusal = { code: "not-found", message: "x" };
   const extra: Record<string | symbol, unknown> =
     route === "forward"
-      ? { [FORWARD()]: forwarding(async () => ({ k: "refuse", ...refusal })) }
+      ? { [FORWARD]: forwarding(async () => ({ k: "refuse", ...refusal })) }
       : {
           imports: {
             object: {
@@ -180,7 +169,7 @@ test("7b.03 a forwarded refusal gives the reply and the outcome an import that t
   assert.deepEqual(viaForward.outcome, viaImport.outcome);
 });
 
-async function failureScenario(route: "throw" | "reject" | "import") {
+async function failureScenario(route: "throw" | "reject" | "reject-refusal" | "import") {
   const r = await rig();
   const extra: Record<string | symbol, unknown> =
     route === "import"
@@ -194,12 +183,15 @@ async function failureScenario(route: "throw" | "reject" | "import") {
           },
         }
       : {
-          [FORWARD()]: forwarding(
+          [FORWARD]: forwarding(
             route === "throw"
               ? () => {
                   throw new Error("boom");
                 }
-              : () => Promise.reject(new Error("boom")),
+              : route === "reject"
+                ? () => Promise.reject(new Error("boom"))
+                : // A refusal-shaped value from a forwarder is a host failure, never the child's refusal.
+                  () => Promise.reject({ code: "not-found", message: "x" }),
           ),
         };
   const w = r.submit(extra);
@@ -214,7 +206,7 @@ async function failureScenario(route: "throw" | "reject" | "import") {
 test("7b.04 a forwarder that throws or rejects gives the child host and the outcome an import that throws gives", async () => {
   const base = await failureScenario("import");
   assert.deepEqual(base.reply, { k: "host" });
-  for (const route of ["throw", "reject"] as const) {
+  for (const route of ["throw", "reject", "reject-refusal"] as const) {
     const got = await failureScenario(route);
     assert.deepEqual(got.reply, { k: "host" }, route);
     assert.deepEqual(got.outcome, base.outcome, route);
@@ -229,7 +221,7 @@ async function logScenario(mode: "forward" | "plain", lines: Record<string, unkn
   const r = await rig({ onLog: (e) => void poolLog.push(e) });
   const extra: Record<string | symbol, unknown> = { onLog: (e: unknown) => void jobLog.push(e) };
   if (mode === "forward")
-    extra[FORWARD()] = forwarding(
+    extra[FORWARD] = forwarding(
       async () => ({ k: "host" }),
       (l) => void raw.push(l),
     );
@@ -294,7 +286,7 @@ test("7b.06 a nested job's outcome waits for its forwarded compose, as it waits 
     return { k: "ok", v: bytes("v") };
   });
   const tree: Tree = { token: "token-7b06", tenant: "tenant-7b06", nested: true };
-  const w = r.submit({ [FORWARD()]: fw, tree, deadlineMs: 10_000 });
+  const w = r.submit({ [FORWARD]: fw, tree, deadlineMs: 10_000 });
   await flush();
   const e = r.f.busy();
   assert.ok(e);
@@ -521,7 +513,6 @@ test("7b.08 the tag is not a property of the outcome on a real createPool", asyn
     shape(full);
     await busy;
     await queued;
-    // Last, so the shapes above are checked before the missing function fails the test.
     assert.equal(reasonOf(a), "closed");
     assert.equal(reasonOf(full), "queue-full");
   } finally {
@@ -620,7 +611,7 @@ test("7b.09 FORWARD is declared in src/scheduler.ts and named in no entry file",
     .map(rel)
     .sort();
   assert.ok(naming.includes("src/scheduler.ts"), "src/scheduler.ts does not name FORWARD");
-  // src/node/process/pool.ts joins the list when Task 8 lands.
+  // Only the scheduler and the process pool (src/node/process/pool.ts) may name it.
   assert.deepEqual(
     naming.filter((f) => f !== "src/node/process/pool.ts"),
     ["src/scheduler.ts"],
@@ -640,5 +631,77 @@ test("7b.09 FORWARD is declared in src/scheduler.ts and named in no entry file",
   for (const entry of ["../src/index.ts", "../src/node/index.ts", "../src/contract/index.ts"]) {
     const ns = (await import(entry)) as Record<string, unknown>;
     assert.ok(!("FORWARD" in ns) && !("unavailableReason" in ns), entry + " exports an internal");
+  }
+});
+
+// Finding 1: the child is told to send log lines when the job forwards them, with no onLog anywhere.
+test("7b.05 a forwarded job asks its executor for log lines although no onLog is set", async () => {
+  const raw: LogLine[] = [];
+  const r = await rig();
+  const w = r.submit({
+    [FORWARD]: forwarding(
+      async () => ({ k: "host" }),
+      (l) => void raw.push(l),
+    ),
+  });
+  await flush();
+  const e = r.f.busy();
+  assert.ok(e);
+  assert.equal((e.sent[0] as { log?: boolean }).log, true, "the job was sent with log off");
+  e.post({ t: "log", e: { stream: "log", line: "hello" } });
+  await flush();
+  assert.deepEqual(raw, [{ stream: "log", line: "hello" }]);
+  e.done();
+  await flush();
+  assert.equal(code(w.value), "ok");
+  await r.finish();
+});
+
+// Finding 4: a job cannot carry both a forwarder and imports.
+test("7b.11 a job with a forwarder and imports is host-error, starts no executor, also after close", async () => {
+  const r = await rig();
+  const w = r.submit({ [FORWARD]: forwarding(async () => ({ k: "host" })), imports: {} });
+  await flush();
+  assert.equal(code(w.value), "host-error");
+  assert.equal(r.f.execs.length, 0, "an executor started for a job that was refused");
+  await r.finish();
+  const late = r.submit({ [FORWARD]: forwarding(async () => ({ k: "host" })), imports: {} });
+  await flush();
+  assert.equal(code(late.value), "host-error", "after close the refusal changed");
+  assert.equal(r.f.execs.length, 0);
+});
+
+// Finding 7: the symbol is not in the global registry, so no code can rebuild it with Symbol.for.
+test("7b.12 FORWARD is a local symbol, not one of the global registry", () => {
+  assert.equal(typeof FORWARD, "symbol");
+  assert.equal(Symbol.keyFor(FORWARD), undefined);
+  assert.notEqual(FORWARD, Symbol.for(FORWARD.description ?? ""));
+});
+
+// Finding 8: the refusal of a wasm verb on a closed pool is tagged too.
+test("7b.08 a wasm verb on a closed pool is refused closed, tagged and unchanged in shape", async () => {
+  const p = await makePool({ size: 1 });
+  await p.close();
+  const v = (
+    p as unknown as {
+      wasmVerbs: {
+        compile(c: Uint8Array, o: unknown): Promise<Out>;
+        invoke(a: Uint8Array, i: Uint8Array, o: unknown): Promise<Out>;
+      };
+    }
+  ).wasmVerbs;
+  const outs = [
+    await v.compile(fixture("probe"), { recompile: false }),
+    await v.invoke(fixture("probe"), new Uint8Array([0]), {
+      expectedSha256: "0".repeat(64),
+      fuel: 1000,
+      memoryBytes: 32 * MiB,
+      deadlineMs: 5000,
+    }),
+  ];
+  for (const o of outs) {
+    assert.ok(!o.ok);
+    assert.deepEqual(Object.keys(o.error).sort(), ["code", "message", "minted"]);
+    assert.equal(reasonOf(o), "closed");
   }
 });

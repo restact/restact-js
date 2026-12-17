@@ -14,8 +14,8 @@ References: [restact/restact#296](https://github.com/restact/restact/issues/296)
 Object, verb and verb-property paths were served under a fixed first segment, `/v1`. The segment read as a version and
 was none. What a server serves under it is whatever is deployed, capability is stated by feature tokens in discovery,
 and an incompatible revision of the protocol would not have to move the root. The segment has one job: it separates the
-object tree from the server's other paths (`/modules` is not an object, `/mcp` and `/.well-known/restact` are not
-objects). `/act` names the protocol and is the grammar's act-path production.
+object tree from the server's other paths (`<base>/mcp` and `<base>/.well-known/restact` are not objects). `/act`
+carries the protocol's name, which is also the name of the grammar's `act-path` production.
 
 ## Decision
 
@@ -49,4 +49,4 @@ These strings are not the API root and do not change:
 - Every path literal in the README, the package READMEs, the guides and the other records names `/act`. Records keep
   their dates and rulings; only their example paths follow the server.
 - The examples, the conformance harness and the tests address `/act`.
-- The origin's own paths are unchanged: discovery at `/.well-known/restact` and `<base>/mcp`.
+- The paths outside the root are unchanged: `<base>/.well-known/restact` and `<base>/mcp`.

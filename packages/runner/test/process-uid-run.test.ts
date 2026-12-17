@@ -2,12 +2,13 @@
 // and run under the plain command; 7g.K01 to 7g.K03 start the helper, whose program calls kill(-1), so they skip unless
 // RESTACT_UID=1 and run only in the orchestrator's container lines and in CI's uid job, never on the host.
 //
-// The modules under test do not exist yet. Each test loads them inside its body and fails with a message naming the
-// missing export, so a missing module fails the test that needs it and not the whole file (as process-uid-end.test.ts does).
+// Each test loads the modules under test inside its body, so a missing module or export fails the test that needs it with a
+// message that names it, and not the whole file (as process-uid-end.test.ts does).
 //
 // Seams this file fixes (the plan's signatures are illustrative; an implementer follows these or changes the test with a reason):
-//   startRuntimeHelper(o, deps?: { start?(o: StartHelperOptions): Promise<Helper | Refusal> })   the second argument is new:
-//       the stand-in for startHelper, so a restart can fail without a process. It is called for the first start and each restart.
+//   startRuntimeHelper(o, deps?: { start?(o: StartHelperOptions): Promise<Helper | Refusal>; holders?(lo, hi): readonly number[] })
+//       the second argument is new: start stands in for startHelper, so a restart can fail without a process, and holders for
+//       holdersOfIds, which the spare-uid scan after each start reads as holders(spare, spare).
 //   uidRuntime({ range, helper, io? }).end(c) reads the helper through helper.current() at each call.
 //   A refused first start rejects startRuntimeHelper with a ProcessPoolRefusedError (helper-start); no run-time path throws one.
 //   The stand-in pid 4194306 is above Linux's largest pid_max. Every stand-in test blocks process.kill, and the tests that
@@ -68,9 +69,10 @@ type EndIo = {
   holders?: (uid: number) => readonly number[];
 };
 type StartFn = (o: StartHelperOptions) => Promise<Helper | Refusal>;
+type SpareScan = (lo: number, hi: number) => readonly number[];
 type StartRuntime = (
   o: StartHelperOptions & { emit(e: Ev): void; clock?: Clock },
-  deps?: { start?: StartFn },
+  deps?: { start?: StartFn; holders?: SpareScan },
 ) => Promise<RuntimeHelper>;
 type MakeRuntime = (o: {
   range: { uidBase: number; slots: number };
@@ -78,7 +80,7 @@ type MakeRuntime = (o: {
   io?: EndIo;
 }) => UidRuntime;
 
-// A variable specifier keeps tsc from resolving the modules that are not written yet.
+// A variable specifier keeps tsc from resolving the modules, so a missing one is a failed test and not a type error.
 const HELPER_RUNTIME = "../src/node/process/helperRuntime.ts";
 const UID_RUN = "../src/node/process/uidRun.ts";
 async function startRuntimeX(): Promise<StartRuntime> {
@@ -111,7 +113,6 @@ const OPTS: StartHelperOptions = {
   id: "7g",
 };
 const FAKE = { pid: 4_194_306, startTime: 777n };
-const NEVER = new Promise<never>(() => undefined);
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 const BLOCKED = {
@@ -204,7 +205,7 @@ function fakeHelper(
 type FakeHelper = ReturnType<typeof fakeHelper>;
 
 // The child's side: alive until it dies; its uid is held while it lives and while "held" lists others.
-function world(log: string[], o: { slot?: number; groupKillDies?: boolean } = {}) {
+function world(log: string[], o: { slot?: number; dieAfterMs?: number } = {}) {
   let alive = true;
   let resolveExit: (x: { code: number | null; signal: string | null; atMs: number }) => void = () =>
     undefined;
@@ -214,6 +215,7 @@ function world(log: string[], o: { slot?: number; groupKillDies?: boolean } = {}
   const w = {
     held: [] as number[],
     groupKills: 0,
+    groupKillAt: undefined as number | undefined,
     holderReads: [] as number[],
     die(): void {
       if (!alive) return;
@@ -234,8 +236,10 @@ function world(log: string[], o: { slot?: number; groupKillDies?: boolean } = {}
         killGroup(): boolean {
           log.push("group");
           w.groupKills++;
+          w.groupKillAt = Date.now();
           const was = alive;
-          if (o.groupKillDies !== false) setImmediate(() => w.die());
+          // The child outlives the signal by dieAfterMs, so an end that stamps its time late is caught.
+          setTimeout(() => w.die(), o.dieAfterMs ?? 0);
           return was;
         },
       } as unknown as Spawned,
@@ -265,10 +269,14 @@ function world(log: string[], o: { slot?: number; groupKillDies?: boolean } = {}
   };
   return w;
 }
-type World = ReturnType<typeof world>;
 
 // The runtime helper over a scripted start; the first start gives h1 and each later one the next of "later".
-async function rig(first: FakeHelper | Refusal, later: (Refusal | FakeHelper)[] = [], io?: EndIo) {
+async function rig(
+  first: FakeHelper | Refusal,
+  later: (Refusal | FakeHelper)[] = [],
+  io?: EndIo,
+  holders: SpareScan = () => [],
+) {
   const startRuntime = await startRuntimeX();
   const make = await uidRuntimeX();
   const clock = fakeClock();
@@ -282,7 +290,10 @@ async function rig(first: FakeHelper | Refusal, later: (Refusal | FakeHelper)[] 
     if (next === undefined || "code" in next) return next ?? NO_START;
     return next.helper;
   };
-  const helper = await startRuntime({ ...OPTS, emit: (e) => events.push(e), clock }, { start });
+  const helper = await startRuntime(
+    { ...OPTS, emit: (e) => events.push(e), clock },
+    { start, holders },
+  );
   const rt = make({ range: RANGE, helper, ...(io === undefined ? {} : { io }) });
   return { clock, events, startedAt, helper, rt, starts: () => startedAt.length };
 }
@@ -462,7 +473,7 @@ test(
 // ---- 7g.05 ------------------------------------------------------------------------------------------------------------------
 
 test(
-  "7g.05 blocked end: the group SIGKILL first and no kill line; counted once holders are [] and the exit is seen",
+  "7g.05 blocked end: the group SIGKILL first, no kill line, and counted false why helper-down (ADR 0024 section 8)",
   PURE,
   async () => {
     const log: string[] = [];
@@ -490,13 +501,16 @@ test(
       "number",
       "the verdict reports when the group kill went: " + show(v),
     );
-    assert.equal(v.counted, true, show(v));
+    // ADR 0024 section 8: with no helper nothing proves the uid was swept, so the end is not counted; a rerun through the
+    // restarted helper counts it.
+    assert.equal(v.counted, false, show(v));
+    assert.equal(v.why, "helper-down");
     assert.deepEqual(sent, [], "no signal by pid: the group kill is the spawned process's own");
   },
 );
 
 test(
-  "7g.05 blocked end: an exit seen with a process still holding the uid is not counted",
+  "7g.05 blocked end: an exit seen with a process still holding the uid is not counted either",
   PURE,
   async () => {
     const log: string[] = [];
@@ -674,6 +688,295 @@ test(
     await clock.advance(120_000);
     assert.equal(calls, 1, "no restart loop behind a pool that never started");
     assert.deepEqual(events, [], "no run-time event for a startup refusal");
+  },
+);
+
+// ---- review round 1 -----------------------------------------------------------------------------------------------------------
+
+test(
+  "7g.05 a rerun after the helper restarts counts the end through the helper",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const w = world(log, { slot: 3 });
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    const r = await rig(h1, [h2], w.io);
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    const first = await (r.rt.end?.(w.child) as Promise<EndVerdict>);
+    assert.equal(first.counted, false, show(first));
+    await r.clock.advance(1000);
+    assert.equal(r.helper.current(), h2.helper, "the helper is back");
+    const again = await (r.rt.end?.(w.child) as Promise<EndVerdict>);
+    assert.deepEqual(h2.calls.kill, [3], "the rerun asks the new helper");
+    assert.equal(again.counted, true, show(again));
+  },
+);
+
+test(
+  "7g.10 a child that exited before its end was asked: the helper's ok and holders [] count; holders [5556] do not",
+  PURE,
+  async () => {
+    for (const [held, counted, why] of [
+      [[], true, undefined],
+      [[5556], false, "uid-holders"],
+    ] as const) {
+      const log: string[] = [];
+      const w = world(log, { slot: 3 });
+      w.held = [...held];
+      w.die();
+      const fh = fakeHelper(log);
+      const r = await rig(fh, [], w.io);
+      const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+      assert.deepEqual(fh.calls.kill, [3], "the helper was asked (the intercept fired)");
+      assert.equal(v.counted, counted, show(v));
+      assert.equal(v.why, why);
+    }
+  },
+);
+
+test(
+  "7g.09 spare scan: a holder of the spare uid after the first start abandons the helper and rejects uid-range-busy",
+  PURE,
+  async () => {
+    const startRuntime = await startRuntimeX();
+    const log: string[] = [];
+    const fh = fakeHelper(log);
+    const scans: [number, number][] = [];
+    const err = await startRuntime(
+      { ...OPTS, emit: () => undefined, clock: fakeClock() },
+      {
+        start: async () => fh.helper,
+        holders: (lo, hi) => {
+          scans.push([lo, hi]);
+          return [7777];
+        },
+      },
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.deepEqual(
+      scans,
+      [[BASE + 4, BASE + 4]],
+      "the spare uid is scanned once (the intercept fired)",
+    );
+    assert.ok(err instanceof ProcessPoolRefusedError, "the pool's start refusal: " + String(err));
+    assert.equal((err as ProcessPoolRefusedError).code, "uid-range-busy");
+    const values = (err as ProcessPoolRefusedError).refusals[0]?.values as Record<string, unknown>;
+    assert.match(String(values["pids"]), /\b7777\b/);
+    assert.ok(log.includes("abandon"), "the helper is abandoned: " + log.join(","));
+    assert.deepEqual(fh.calls.kill, [], "no kill line: it would reach the other pool's processes");
+    assert.equal(fh.calls.close, 0, "no close: its sweep would reach them too");
+  },
+);
+
+test("7g.09 spare scan: the new helper's own pid is not a holder", PURE, async () => {
+  const log: string[] = [];
+  const fh = fakeHelper(log, { pid: 4_194_309 });
+  const r = await rig(fh, [], undefined, () => [4_194_309]);
+  assert.equal(r.helper.current(), fh.helper, "started");
+  assert.ok(!log.includes("abandon"));
+});
+
+test(
+  "7g.09 spare scan: a restart that finds a holder is abandoned, counts as failed and backs off",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    const h3 = fakeHelper(log, { pid: 4_194_309 });
+    let scan = 0;
+    const r = await rig(h1, [h2, h3], undefined, () => (++scan === 2 ? [7777] : []));
+    const t0 = r.clock.now();
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await r.clock.advance(1000);
+    assert.equal(r.starts(), 2);
+    assert.equal(
+      kinds(r.events, "helper-restarted").length,
+      0,
+      "no restart while a holder is there",
+    );
+    assert.ok(r.helper.blocked() !== undefined);
+    assert.equal(
+      h2.calls.kill.length + h2.calls.close,
+      0,
+      "no kill line and no close for the abandoned helper",
+    );
+    assert.equal(log.filter((l) => l === "abandon").length, 1);
+    await r.clock.advance(2000);
+    assert.deepEqual(
+      r.startedAt.slice(1).map((t) => t - t0),
+      [1000, 3000],
+      "the failed restart doubled the delay",
+    );
+    assert.equal(r.helper.current(), h3.helper);
+    assert.equal(kinds(r.events, "helper-restarted").length, 1);
+  },
+);
+
+test(
+  "7g.11 close while a restart's start is pending closes the new helper once and emits no helper-restarted",
+  PURE,
+  async () => {
+    const startRuntime = await startRuntimeX();
+    const clock = fakeClock();
+    const events: Ev[] = [];
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    let release: (h: Helper) => void = () => undefined;
+    let n = 0;
+    const helper = await startRuntime(
+      { ...OPTS, emit: (e) => events.push(e), clock },
+      {
+        holders: () => [],
+        start: () => {
+          if (++n === 1) return Promise.resolve(h1.helper);
+          return new Promise<Helper>((r) => {
+            release = r;
+          });
+        },
+      },
+    );
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await clock.advance(1000);
+    assert.equal(n, 2, "the restart's start is pending (the intercept fired)");
+    const closing = helper.close();
+    release(h2.helper);
+    await closing;
+    await flush();
+    assert.equal(h2.calls.close, 1, "the helper that started during the close is closed once");
+    assert.equal(kinds(events, "helper-restarted").length, 0, show(events));
+    assert.equal(helper.current(), undefined);
+  },
+);
+
+test("7g.11 close while the restart timer is armed: no start", PURE, async () => {
+  const log: string[] = [];
+  const h1 = fakeHelper(log);
+  const r = await rig(h1, [fakeHelper(log)]);
+  h1.exit({ code: null, signal: "SIGKILL" });
+  await flush();
+  assert.equal(r.clock.timers(), 1, "a restart is armed (the intercept fired)");
+  await r.helper.close();
+  await r.clock.advance(120_000);
+  assert.equal(r.starts(), 1, "the armed restart did not start a helper");
+  assert.equal(r.clock.timers(), 0, "the timer is cancelled");
+});
+
+test("7g.12 with the default clock a death leaves no ref'd timer behind", PURE, async () => {
+  const startRuntime = await startRuntimeX();
+  const log: string[] = [];
+  const h1 = fakeHelper(log);
+  const count = (): number =>
+    process.getActiveResourcesInfo().filter((n) => n === "Timeout").length;
+  // Self-check: a ref'd timer shows in the count, so the count can see what it is asked to see.
+  const before = count();
+  const probe = setTimeout(() => undefined, 60_000);
+  assert.equal(count(), before + 1, "a ref'd timer is counted");
+  clearTimeout(probe);
+  const helper = await startRuntime(
+    { ...OPTS, emit: () => undefined },
+    { start: async () => h1.helper, holders: () => [] },
+  );
+  try {
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    assert.ok(helper.blocked() !== undefined, "the helper is down (the intercept fired)");
+    assert.equal(count(), before, "the restart timer does not keep the host alive");
+  } finally {
+    await helper.close();
+  }
+});
+
+test(
+  "7g.04 the restart delay resets on the first success: a later death restarts after 1,000 ms again",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308 });
+    const h3 = fakeHelper(log, { pid: 4_194_309 });
+    const r = await rig(h1, [NO_START, h2, h3]);
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await r.clock.advance(3000);
+    assert.equal(r.helper.current(), h2.helper, "restarted at 3,000 ms after one failure");
+    const t1 = r.clock.now();
+    h2.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await r.clock.advance(1000);
+    assert.equal(r.startedAt[r.startedAt.length - 1], t1 + 1000, "1,000 ms, not 4,000");
+    assert.equal(r.helper.current(), h3.helper);
+  },
+);
+
+test(
+  "7g.06b fallbackAt is when the group SIGKILL was sent, not when the end finished",
+  PURE,
+  async () => {
+    for (const mode of ["blocked", "refused"] as const) {
+      const log: string[] = [];
+      const w = world(log, { slot: 3, dieAfterMs: 150 });
+      const h1 = fakeHelper(log, { kill: async () => REFUSED });
+      const r = await rig(h1, [NO_START], w.io);
+      if (mode === "blocked") {
+        h1.exit({ code: null, signal: "SIGKILL" });
+        await flush();
+      }
+      const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+      assert.equal(w.groupKills, 1, mode + ": one group kill (the intercept fired)");
+      assert.ok(w.groupKillAt !== undefined && v.fallbackAt !== undefined, mode + ": " + show(v));
+      assert.ok(
+        Math.abs((v.fallbackAt ?? 0) - (w.groupKillAt ?? 0)) <= 5,
+        mode + ": fallbackAt " + String(v.fallbackAt) + " vs sent " + String(w.groupKillAt),
+      );
+    }
+  },
+);
+
+test(
+  "7g.12b a refused or missing helper answer is why helper-answer, not uid-holders",
+  PURE,
+  async () => {
+    {
+      const log: string[] = [];
+      const w = world(log, { slot: 3 });
+      const fh = fakeHelper(log, { kill: async () => REFUSED });
+      const r = await rig(fh, [NO_START], w.io);
+      const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+      assert.equal(v.counted, false, show(v));
+      assert.equal(v.why, "helper-answer", "refused answer: " + show(v));
+    }
+    {
+      const log: string[] = [];
+      const w = world(log, { slot: 3 });
+      const fh = fakeHelper(log, { kill: () => new Promise(() => undefined) });
+      const r = await rig(fh, [], w.io);
+      const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+      assert.equal(v.counted, false, show(v));
+      assert.equal(v.why, "helper-answer", "missing answer: " + show(v));
+    }
+  },
+);
+
+test(
+  "7g.01b beforeStart fails closed: a /proc read that throws refuses the start",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const w = world(log);
+    const holders = (): readonly number[] => {
+      throw new Error("EIO");
+    };
+    const r = await rig(fakeHelper(log), [], { ...w.io, holders });
+    const busy = r.rt.beforeStart?.(1);
+    assert.equal(busy?.code, "uid-range-busy", show(busy));
   },
 );
 

@@ -3,7 +3,7 @@
 // hook is internal until slice 9: src/contract/faults.ts exists, and the ./contract entry does not reach it.
 //
 // createPool's fault seams are __exitInImport, __failStarts (a count), __lateEnd (milliseconds), __breach and
-// __crashSecondJob (the worker exits mid-run when it takes the pool's second job), beside __crashFirstWorker. Each can only
+// __crashSecondJob (the worker exits when it takes the pool's second job), beside __crashFirstWorker. Each can only
 // make the pool fail.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";

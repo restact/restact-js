@@ -17,7 +17,7 @@ export type ThreadSeams = {
   exitInImportNext: boolean;
   breachNext: boolean;
   crashSecondJob: boolean; // the pool's second job makes its worker exit when it takes the job
-  jobsSent: number; // jobs sent through this pool's executors
+  jobsSent: number; // jobs sent so far; counts only while crashSecondJob is on
   failStarts: number; // the next this many starts throw
   lateEndMs: number; // an asked end is observed this much later
 };

@@ -71,6 +71,7 @@ const SECOND_IMPORT_MS = 3_000; // the second call waits in its own import while
 const START_BOUND_MS = 10_000; // an executor that is not up by then is a failed start (the pool's READY_MS)
 const SECOND_BACKSTOP_MS = START_BOUND_MS + BACKSTOP_SLACK_MS; // the second call may wait out a start, then ends
 const GATE_MS = SECOND_BACKSTOP_MS + 3_000; // past that, so a second call that settles never races the gate
+const SECOND_DEADLINE_MS = SECOND_BACKSTOP_MS; // the second call ends long before it
 const FIRST_DEADLINE_MS = GATE_MS + SECOND_BACKSTOP_MS + 5_000; // the first call only waits in an import
 // Guests that stop on their own: a driver that never ends a call leaves no runaway executor behind. The first compose
 // result is the call's output, so a reply that reached the wrong call shows in it.
@@ -173,6 +174,7 @@ async function otherCallCompletes(c: Ctx): Promise<Verdict> {
   let gateTimer: ReturnType<typeof setTimeout> | undefined;
   let openedAt: number | undefined;
   let openedByTimer = false;
+  let firstImports = 0; // a second one means the call ran again after its executor ended
   const openGate = (byTimer: boolean) => {
     if (openedAt !== undefined) return;
     openedAt = performance.now();
@@ -193,7 +195,8 @@ async function otherCallCompletes(c: Ctx): Promise<Verdict> {
             compose: {
               invoke: async () => {
                 // The bound starts here, so a slow start of the first call does not use it up.
-                gateTimer ??= setTimeout(() => openGate(true), GATE_MS);
+                firstImports++;
+                if (openedAt === undefined) gateTimer ??= setTimeout(() => openGate(true), GATE_MS);
                 arrived();
                 await gate;
                 return enc.encode("a");
@@ -213,7 +216,7 @@ async function otherCallCompletes(c: Ctx): Promise<Verdict> {
     const second = await observe(
       () =>
         c.driver.invoke(COMPOSE, EMPTY, {
-          deadlineMs: FIRST_DEADLINE_MS,
+          deadlineMs: SECOND_DEADLINE_MS,
           imports: { compose: { invoke: () => enc.encode("b") } },
         }),
       SECOND_BACKSTOP_MS,
@@ -233,6 +236,14 @@ async function otherCallCompletes(c: Ctx): Promise<Verdict> {
       return fail({
         secondCall: view(second),
         note: `the gate timer opened the gate ${GATE_MS} ms after the first call's import, before the second call settled`,
+      });
+    }
+    // A call whose executor made a request first is host-error and never replayed (ADR 0023 section 5).
+    if (firstImports > 1) {
+      return fail({
+        firstCall: view(firstSeen),
+        firstCallImports: firstImports,
+        note: "the first call's executor ended and the call ran again",
       });
     }
     // The gate was closed while the second call ended, so a first call that is not ok ended with it.

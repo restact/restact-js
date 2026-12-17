@@ -1,5 +1,5 @@
-// Task 7 (slice 7, 7g): the uid preset at run time (ADR 0024 sections 7 and 8, issue #560). Ids 7g.01 to 7g.12 (some with a letter suffix) are pure
-// and run under the plain command; 7g.K01 to 7g.K03 start the helper, whose program calls kill(-1), so they skip unless
+// Task 7 (slice 7, 7g): the uid preset at run time (ADR 0024 sections 7 and 8, issue #560). Ids 7g.01 to 7g.12 (some with a letter suffix)
+// are pure and run under the plain command; 7g.K01 to 7g.K03 start the helper, whose program calls kill(-1), so they skip unless
 // RESTACT_UID=1 and run only in the orchestrator's container lines and in CI's uid job, never on the host.
 //
 // Each test loads the modules under test inside its body, so a missing module or export fails the test that needs it with a
@@ -691,7 +691,7 @@ test(
   },
 );
 
-// ---- the end through a restarted helper, the spare scan and the close during a restart -----------------------------------------------------------------------------------------------------------
+// ---- the end through a restarted helper, the spare scan, the close during a restart and the end's verdict fields ----
 
 test(
   "7g.05 a rerun after the helper restarts counts the end through the helper",
@@ -1039,7 +1039,7 @@ test(
     let n = 0;
     let scans = 0;
     let closing: Promise<void> | undefined;
-    // eslint-free hook: the scan itself asks for the close, the moment after the start resolved.
+    // The scan itself asks for the close, the moment after the start resolved.
     let helperRef: { close(): Promise<void> } | undefined;
     const helper = await startRuntime(
       { ...OPTS, emit: (e) => events.push(e), clock },
@@ -1135,6 +1135,86 @@ test(
     } finally {
       process.off("unhandledRejection", on);
     }
+  },
+);
+
+test(
+  "7g.12c a kill answer ok just after 1,000 ms with the child exited in time is why helper-answer",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const w = world(log, { slot: 3 });
+    w.die();
+    const fh = fakeHelper(log, {
+      kill: async () => {
+        await sleep(1100);
+        return { ok: true };
+      },
+    });
+    const r = await rig(fh, [], w.io);
+    const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+    assert.deepEqual(fh.calls.kill, [3], "the helper was asked (the intercept fired)");
+    assert.equal(v.counted, false, show(v));
+    assert.equal(v.why, "helper-answer", show(v));
+  },
+);
+
+test(
+  "7g.06c a blocked end whose child is already reaped sends no group kill and reports no fallbackAt",
+  PURE,
+  async () => {
+    const log: string[] = [];
+    const w = world(log, { slot: 3 });
+    w.die();
+    const h1 = fakeHelper(log);
+    const r = await rig(h1, [NO_START], w.io);
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+    assert.equal(w.groupKills, 1, "the group kill was tried (the intercept fired)");
+    assert.equal(v.counted, false, show(v));
+    assert.equal(v.fallbackAt, undefined, show(v));
+  },
+);
+
+test(
+  "7g.11c a close during a restart whose new helper's close is refused is helper-died close-refused",
+  PURE,
+  async () => {
+    const startRuntime = await startRuntimeX();
+    const clock = fakeClock();
+    const events: Ev[] = [];
+    const log: string[] = [];
+    const h1 = fakeHelper(log);
+    const h2 = fakeHelper(log, { pid: 4_194_308, close: async () => CLOSE_REFUSED });
+    let release: (h: Helper) => void = () => undefined;
+    let n = 0;
+    const helper = await startRuntime(
+      { ...OPTS, emit: (e) => events.push(e), clock },
+      {
+        holders: () => [],
+        start: () => {
+          if (++n === 1) return Promise.resolve(h1.helper);
+          return new Promise<Helper>((r) => {
+            release = r;
+          });
+        },
+      },
+    );
+    h1.exit({ code: null, signal: "SIGKILL" });
+    await flush();
+    await clock.advance(1000);
+    assert.equal(n, 2, "the restart's start is pending (the intercept fired)");
+    const closing = helper.close();
+    release(h2.helper);
+    await closing;
+    await flush();
+    assert.equal(h2.calls.close, 1);
+    const refused = kinds(events, "helper-died").filter(
+      (e) => e.classification === "close-refused",
+    );
+    assert.equal(refused.length, 1, show(events));
+    assert.ok(refused[0]?.fix?.includes(CLOSE_FIX), show(refused[0]));
   },
 );
 

@@ -133,6 +133,16 @@ export async function startRuntimeHelper(
       attempt = restart();
     });
   };
+  // A refused or failed close may leave slots with processes; that is reported, and the caller still resolves.
+  const closeHelper = async (h: Helper): Promise<void> => {
+    let refused = false;
+    try {
+      refused = "code" in (await h.close());
+    } catch {
+      refused = true;
+    }
+    if (refused) say(event("helper-died", "close-refused", CLOSE_FIX));
+  };
   const restart = async (): Promise<void> => {
     if (closing !== undefined) return;
     let next: Helper | Refusal | undefined;
@@ -153,7 +163,7 @@ export async function startRuntimeHelper(
     // The pool may have closed during the start or the scan; this helper has no slot to end, so it is closed at once.
     if (closing !== undefined) {
       dead.add(next);
-      await next.close().catch(() => undefined);
+      await closeHelper(next);
       return;
     }
     cur = next;
@@ -184,13 +194,7 @@ export async function startRuntimeHelper(
         if (h === undefined) return;
         dead.add(h);
         cur = undefined;
-        let refused = false;
-        try {
-          refused = "code" in (await h.close());
-        } catch {
-          refused = true;
-        }
-        if (refused) say(event("helper-died", "close-refused", CLOSE_FIX));
+        await closeHelper(h);
       })();
       return closing;
     },

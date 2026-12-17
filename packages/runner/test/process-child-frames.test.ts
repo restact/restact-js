@@ -1,13 +1,7 @@
-// Pure tests of what the child writes when a result does not fit a frame (ADR 0024 sections 2 and 3, slice 7, task 4 /
-// 7d review): the data cap, the call path, a raw log line over its cap, and the digest seam that keeps the child's
-// module hashing off libuv's thread pool. The seams are named here for the implementation to create:
-//   src/process/job.ts (no node: import, shared by worker.ts and the child):
-//     failureOutcome(why: "over-cap" | "type"): Outcome<never>
-//     doneFrameFor(outcome: Outcome<unknown>, expect: "bytes" | "none" | "envelope"): Uint8Array
-//     callFrameFor(id, iface, fn, args): { ok: true; bytes: Uint8Array } | { ok: false; outcome: Outcome<never> }
-//     logFrameFor(e: LogEntry): Uint8Array | undefined
-//   src/load.ts: compileModules(source, map, { digest }) with digest(bytes) a string or a promise of one (lowercase hex).
-// job.ts is loaded inside each test, so a missing module fails that test and not the file.
+// Pure tests of what the child writes when a result does not fit a frame (ADR 0024 sections 2 and 3, slice 7, task 4):
+// the data cap, the call path, a raw log line over its cap, and the digest option that keeps the child's module hashing
+// off libuv's thread pool. The frame helpers are src/process/job.ts (no node: import, shared by worker.ts and the child);
+// the digest option is the third parameter of compileModules in src/load.ts.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,10 +15,10 @@ import {
   OVER_CAP_TEXT,
   PROTOCOL_VERSION,
 } from "../src/process/frames.ts";
+import { callFrameFor, doneFrameFor, failureOutcome, logFrameFor } from "../src/process/job.ts";
 import { cutRaw } from "../src/stubs.ts";
 import { plain } from "./process-helpers.ts";
 
-const loadJob = () => import("../src/process/job.ts");
 const PIN = "a".repeat(64);
 const DIGEST = "b".repeat(64);
 
@@ -38,7 +32,6 @@ function decode(frame: Uint8Array) {
 }
 
 test("7d.12 pure: over-cap data is memory-limit, minted, with the channel's text (ADR 0024 section 3)", async () => {
-  const { failureOutcome } = await loadJob();
   assert.deepEqual(plain(failureOutcome("over-cap")), {
     ok: false,
     error: { code: "memory-limit", message: OVER_CAP_TEXT, minted: true },
@@ -50,7 +43,6 @@ test("7d.12 pure: over-cap data is memory-limit, minted, with the channel's text
 });
 
 test("7d.13 pure: a result of 67,108,851 bytes is a memory-limit done frame; 67,108,850 bytes is a result", async () => {
-  const { doneFrameFor } = await loadJob();
   const over = decode(
     doneFrameFor({ ok: true, value: new Uint8Array(MAX_OUTPUT_BYTES + 1) }, "bytes"),
   );
@@ -67,7 +59,6 @@ test("7d.13 pure: a result of 67,108,851 bytes is a memory-limit done frame; 67,
 });
 
 test("7d.14 pure: a call that does not fit a frame gives the outcome the done path gives", async () => {
-  const { callFrameFor } = await loadJob();
   // object.set with a 67,108,851-byte text value: the frame is over the cap.
   const big = callFrameFor(1, "object", "set", ["k", { tag: "text", val: "x".repeat(67_108_851) }]);
   assert.equal(big.ok, false);
@@ -87,7 +78,6 @@ test("7d.14 pure: a call that does not fit a frame gives the outcome the done pa
 });
 
 test("7d.15 pure: a raw log line over its cap is cut with cutRaw before it is framed, as the thread path cuts it", async () => {
-  const { logFrameFor } = await loadJob();
   // A component's line can be as long as its memory; the frame cap is 64 MiB, so one of 67,108,900 bytes cannot be framed whole.
   for (const n of [100_000, 67_108_900]) {
     const line = "x".repeat(n);

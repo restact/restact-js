@@ -1,20 +1,29 @@
 // B2 tests of the process child's job mode (ADR 0024 sections 2 and 3, slice 7, task 4 / 7d; ADR 0002's hash check, ADR 0042 R10).
 // Each test starts the real child entry through the real limit shell with no wrapper in skip mode ("uncontained", test
 // code only), speaks the host side of the job protocol over createHostChannel, and ends the child in finally by a group
-// SIGKILL. The names are the plan's: 7d.01 to 7d.10 are pure or B2; 7d.L01 is the bubblewrap test.
+// SIGKILL. The names are the plan's: the 7d tests are pure or B2; 7d.L01 is the bubblewrap test.
 //
 // Bounds, by construction:
 //  - At most 1 child alive at once (the plan allows 2): every test starts its children one after another and ends each
 //    before the next. A child is the shell, then Node; the runner it builds is about 100 MiB under the shell's RLIMIT_DATA
 //    (1 GiB, the default memoryLimitBytes) and --max-old-space-size=128. No test grows memory beyond a 12 MiB verb string.
-//  - No verb loops: each returns at once. A call has a 20 s deadline; a test has a 60 s timeout.
+//  - Verbs return at once, except 7d.18's tick-capped loop, which a 2 s deadline bounds. A call has a 20 s deadline; a
+//    test has a 60 s timeout.
 //  - Files only in a mkdtemp directory under the OS temp directory (7d.07's package copy), removed in after().
 //  - 7d.L01 starts the real bubblewrap and is skipped unless RESTACT_BWRAP=1; it starts 1 sandbox at a time.
 //
 // Each test speaks the host side of the job protocol, so a child that runs no job, runs two, or answers a frame it must
 // refuse fails here by its exit status or its missing done frame.
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -650,7 +659,7 @@ test("7d.L01 bubblewrap, 1 sandbox at a time: a JS run and a compile of identity
   assert.match(out.value.artifactSha256, /^[0-9a-f]{64}$/);
 });
 
-// ---- 7d.17 to 7d.20: what the review's probes pinned -------------------------------------------------------------------
+// ---- 7d.17 to 7d.21: stray frames, tick caps, wasm builds, end of input and threads -------------------------------------------------------------------
 
 // Like serve, but a test that expects the child to end without a done frame reads the exit instead of failing on it.
 // An answer of "close" closes the child's input.
@@ -729,7 +738,7 @@ test(
   OPTS,
   async () => {
     const loop =
-      "function invoke(input) { let x = 0; for (let i = 0; i < 3000000; i++) { x += i; } return input; }";
+      "function invoke(input) { let x = 0; for (let i = 0; i < 1000000; i++) { x += i; } return input; }";
     for (const precompile of ["none", "js"] as const) {
       // The warm runner has no tick cap, so a job that sets one must not run on it.
       const capped = await oneJob(
@@ -742,7 +751,7 @@ test(
       const o = plain(capped.done.outcome) as { ok: boolean; error?: { code: string } };
       assert.equal(o.error?.code, "cpu-budget", precompile);
       // The same verb with no cap finishes, so the cap above is what ended the first.
-      const free = await oneJob(runJob(loop, new Uint8Array(), { ms: 10_000 }), undefined, {
+      const free = await oneJob(runJob(loop, new Uint8Array(), { ms: 2_000 }), undefined, {
         precompile,
       });
       assert.equal((plain(free.done.outcome) as { ok: boolean }).ok, true, precompile);
@@ -788,6 +797,46 @@ test(
       assert.equal(r.exit?.code, 0, "no one is left to answer the call");
     } finally {
       await reap(s);
+    }
+  },
+);
+
+// ---- 7d.21: no libuv thread ------------------------------------------------------------------------------------------
+
+// crypto.subtle.digest starts libuv's four worker threads, and under the uid preset RLIMIT_NPROC counts threads (ADR 0042
+// R10), so a child that hashes its modules before the hello must do it synchronously. Each thread's name is in /proc.
+const threadNames = (pid: number): string[] =>
+  readdirSync("/proc/" + String(pid) + "/task").map((t) =>
+    readFileSync("/proc/" + String(pid) + "/task/" + t + "/comm", "utf8").trim(),
+  );
+
+test(
+  "7d.21 B2, 1 child at a time: no libuv worker thread exists after the hello under any precompile value",
+  OPTS,
+  async () => {
+    // The control: the reader sees libuv's workers once a digest has started them in this process.
+    await crypto.subtle.digest("SHA-256", new Uint8Array(8));
+    assert.ok(
+      threadNames(process.pid).includes("libuv-worker"),
+      "the reader finds libuv-worker threads",
+    );
+    for (const precompile of PRECOMPILE) {
+      let s: Session | undefined;
+      try {
+        s = await begin({ precompile });
+        await ready(s);
+        const pid = s.spawned.pid;
+        assert.match(
+          readFileSync("/proc/" + String(pid) + "/cmdline", "utf8"),
+          /child\.[tj]s/,
+          "the pid is the child's",
+        );
+        const names = threadNames(pid);
+        assert.ok(names.length > 0);
+        assert.equal(names.includes("libuv-worker"), false, precompile + ": " + names.join(","));
+      } finally {
+        await reap(s);
+      }
     }
   },
 );

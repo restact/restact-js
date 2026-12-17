@@ -405,39 +405,8 @@ test(
   },
 );
 
-test(
-  "6a.C08 B2, 1 canary: a job frame first ends the child with status 1 and nothing after the hello",
-  OPTS,
-  async () => {
-    let c: Canary | undefined;
-    try {
-      c = await begin();
-      await ready(c);
-      const job = encodeJob({ kind: "run", source: "1", http: false, log: false, ms: 1_000 });
-      assert.ok(job.ok);
-      c.spawned.write(job.bytes);
-      const exit = await until(() => c?.exit, 5_000, "the exit");
-      assert.deepEqual({ code: exit.code, signal: exit.signal }, { code: 1, signal: null });
-      const hello = encodeHello({
-        version: PROTOCOL_VERSION,
-        pid: c.spawned.pid,
-        pin: c.host.pin,
-        integrity: c.host.integrity,
-      });
-      assert.equal(
-        Buffer.concat(c.stdout).length,
-        hello.length,
-        "stdout holds the hello and nothing else",
-      );
-      assert.deepEqual(
-        c.events.map((e) => e.k),
-        ["ready"],
-      );
-    } finally {
-      await reap(c);
-    }
-  },
-);
+// 6a.C08 (a job frame first ends the child with status 1) is retired: slice 7 task 4 makes a job frame run a job.
+// test/process-child-job.test.ts (7d.01, 7d.09) holds the job-first and the frame-after-done cases.
 
 // ---- 6a.C09, 6a.C10: a process that never becomes Node ----------------------------------------------------------
 

@@ -30,7 +30,8 @@ import { childArgv, type Precompile, parseChildArgs } from "../src/process/shell
 import { ensureGen, GEN, importClosure, PKG } from "./helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 import { layoutOf, needBwrap, WSKIP } from "./process-bwrap-helpers.ts";
-import { hostFacts, LINUX, plain, sleep } from "./process-proof-helpers.ts";
+import { plain } from "./process-helpers.ts";
+import { hostFacts, LINUX, sleep } from "./process-proof-helpers.ts";
 import { fixture, type WasmRunner, wasmVerbsOf } from "./wasm-contract.ts";
 
 const OPTS = { skip: LINUX, timeout: 60_000 };

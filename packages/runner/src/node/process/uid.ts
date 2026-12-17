@@ -673,17 +673,17 @@ export type UidEndIo = Readonly<{
  * helper ends every slot of a pool, and reapUid closes it.
  */
 export async function endUid(
-  c: LiveCanary,
+  c: Pick<LiveCanary, "spawned">,
   f: Readonly<{
     node: { pid: number; startTime: bigint };
     slot: number;
     uid: number;
-    helper: Helper;
+    helper: Pick<Helper, "kill">;
   }>,
   io: UidEndIo = {},
 ): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
   // A uid canary reaching its end without its helper is the proof's own fault, as one without its init is under 6b.
-  if ((f.helper as Helper | undefined) === undefined) {
+  if ((f.helper as Pick<Helper, "kill"> | undefined) === undefined) {
     throw new Error("restact: internal error: a uid canary reached its end without its helper");
   }
   const read = io.readStat ?? readStatFile;

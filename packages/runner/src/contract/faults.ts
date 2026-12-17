@@ -34,7 +34,7 @@ export type ContractFault =
   | { kind: "exit-in-run" } // the next call's executor ends mid-run, no import served
   | { kind: "exit-in-import" } // ... ends while its first import is outstanding
   | { kind: "fail-starts"; count: number } // the next count starts fail before ready
-  | { kind: "late-end"; ms: number } // an asked end is observed ms later
+  | { kind: "late-end"; ms: number } // an asked end is observed ms later; the driver has exactly one executor slot and no spare
   | { kind: "breach" }; // the next call's executor sends a message the protocol forbids
 
 /** Builds a driver in which the fault will happen. Throw notApplicable(reason) when the driver cannot make it. */
@@ -47,21 +47,38 @@ export function notApplicable(reason: string): Error {
 }
 const isNotApplicable = (e: unknown) => isObj(e) && e.code === NOT_APPLICABLE;
 
-const R_IMPORTS = "§composition rule 3, no import after the call settled";
-const R_SLOTS = "§isolation between calls; §limits, one executor's end touches no other call";
-const R_END = "§limits wall clock, a slot is held until its end is observed";
-const R_START = "§limits, a refused call has run nothing and says when to retry";
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const outText = (o: unknown) =>
+  isObj(o) && o.ok === true && o.value instanceof Uint8Array ? dec.decode(o.value) : undefined;
+const isTimeout = (o: unknown) =>
+  isObj(o) &&
+  o.ok === false &&
+  isObj(o.error) &&
+  o.error.code === "timeout" &&
+  o.error.minted === true;
 
-const LATE_END_MS = 1_500;
+const R_LIMIT = "§limits, no host call started after the limit takes effect; ADR 0023 promise 3";
+const R_SLOTS = "§security, isolation between tenants; ADR 0023 promise 4";
+const R_END = "ADR 0023 promise 5; the draft has no slot rule";
+const R_START = "§errors unavailable, a later retry may succeed; ADR 0023 section 5";
+
+const LATE_END_MS = 3_000;
 const SLACK_MS = 50; // the clocks of two calls are read at different points
 const SILENCE_MS = 1_000; // how long a settled call is watched for a stray import
-const IMPORT_MS = 300; // how long a test import takes, so its reply can arrive late
-const BUSY = "var t = Date.now(); while (Date.now() - t < 20) {} ";
-const LOOP = "function invoke(input) { for (;;) {} }";
-const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BUSY}} }`;
+const FIRST_IMPORT_MS = 2_000; // the first call's reply comes due this long after its import
+const SECOND_IMPORT_MS = 3_000; // the second call waits in its own import while that reply arrives
+const BUSY_MS = 1_500;
+// Guests that stop on their own: a driver that never ends a call leaves no runaway executor behind. The first compose
+// result is the call's output, so a reply that reached the wrong call shows in it.
+const THREE_COMPOSES =
+  "function invoke(input) { var a = compose('v', ''); compose('v', ''); compose('v', ''); return a; }";
+// f5 needs a call that only its deadline ends; it stops by itself 3 s after the deadline.
+const OVERRUN =
+  "function invoke(input) { compose('v', ''); var t = Date.now(); while (Date.now() - t < 5000) {} return 'late'; }";
 const COMPOSE = "function invoke(input) { return compose('v', ''); }";
-const SLOW =
-  "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
+const START_THEN_BUSY = `function invoke(input) { compose('v', ''); var t = Date.now(); while (Date.now() - t < ${BUSY_MS}) {} return 'b'; }`;
+const ONE_SLOT = "the check needs a driver with exactly one executor slot and no spare";
 
 type Verdict = { ok: true; note: string } | { ok: false; observed: unknown };
 const pass = (note: string): Verdict => ({ ok: true, note });
@@ -81,68 +98,135 @@ type Spec = {
 
 const settleBackstop = (deadlineMs: number) => deadlineMs + BACKSTOP_SLACK_MS;
 
-// One call whose executor is made to fail while a compose import is outstanding or before it: the call settles
-// host-error, and a settled call is silent, so no import is dispatched after it (promise 3).
-async function failsOnce(c: Ctx, source: string, needsImport: boolean): Promise<Verdict> {
-  let dispatched = 0;
+// The first call's executor is made to fail, with its first import outstanding or before it. The call settles host-error
+// and no import follows it (promise 3). A second call then waits in its own import while the first call's reply comes
+// due, and must get its own reply: a driver that reuses the dead executor's channel hands it the stale one.
+async function failsOnce(c: Ctx, needsImport: boolean): Promise<Verdict> {
+  let first = 0;
+  let second = 0;
   const deadlineMs = 10_000; // a cold load counts against it; the fault ends the call long before
-  const s = await observe(
+  const a = await observe(
     () =>
-      c.driver.invoke(source, EMPTY, {
+      c.driver.invoke(THREE_COMPOSES, EMPTY, {
         deadlineMs,
         imports: {
           compose: {
             invoke: async () => {
-              dispatched++;
-              await sleep(IMPORT_MS); // the reply comes due after the executor is gone
-              return EMPTY;
+              if (first++ === 0) await sleep(FIRST_IMPORT_MS); // due after the executor is gone
+              return enc.encode("stale");
             },
           },
         },
       }),
     settleBackstop(deadlineMs),
   );
-  const atSettle = dispatched;
-  if (!(s.kind === "value" && isHostError(s.value))) return fail({ call: view(s) });
-  await sleep(SILENCE_MS);
-  if (dispatched !== atSettle) {
-    return fail({
-      importsAtSettle: atSettle,
-      importsAfterSettle: dispatched,
-      waitedMs: SILENCE_MS,
-    });
-  }
+  const atSettle = first;
+  if (!(a.kind === "value" && isHostError(a.value))) return fail({ call: view(a) });
   if (needsImport && atSettle === 0) {
     return fail({ note: "the executor ended before its first import was dispatched" });
   }
-  return pass(`host-error, ${atSettle} imports before the settle, none after`);
+  const b = await observe(
+    () =>
+      c.driver.invoke(THREE_COMPOSES, EMPTY, {
+        deadlineMs: 15_000,
+        imports: {
+          compose: {
+            invoke: async () => {
+              if (second++ === 0) await sleep(SECOND_IMPORT_MS);
+              return enc.encode("fresh");
+            },
+          },
+        },
+      }),
+    settleBackstop(15_000),
+  );
+  await sleep(SILENCE_MS);
+  if (first !== atSettle) {
+    return fail({ importsAtSettle: atSettle, importsAfterSettle: first, waitedMs: SILENCE_MS });
+  }
+  if (b.kind === "value" && isOk(b.value) && outText(b.value) === "stale") {
+    return fail({
+      note: "the first call's stale reply reached the second call",
+      secondCall: "stale",
+    });
+  }
+  if (!(b.kind === "value" && isOk(b.value) && outText(b.value) === "fresh")) {
+    return fail({ secondCall: view(b), expected: "ok with its own reply, fresh" });
+  }
+  return pass(
+    `host-error, ${atSettle} imports before the settle, none after; the next call got its own reply`,
+  );
 }
 
-// Two calls at once: the executor that fails takes one of them, and the other, on another executor, completes.
+// Two calls at once: the executor that fails takes one of them, and the other, on another executor, completes. The
+// other call's guest must have started before the failed call settled, so the two were in flight together.
 async function otherCallCompletes(c: Ctx): Promise<Verdict> {
   const deadlineMs = 10_000;
+  const started: (number | undefined)[] = [undefined, undefined];
   const seen = await Promise.all(
-    [0, 1].map(() =>
-      observe(() => c.driver.invoke(SLOW, EMPTY, { deadlineMs }), settleBackstop(deadlineMs)),
+    [0, 1].map((i) =>
+      observe(
+        () =>
+          c.driver.invoke(START_THEN_BUSY, EMPTY, {
+            deadlineMs,
+            imports: {
+              compose: {
+                invoke: () => {
+                  started[i] ??= performance.now();
+                  return EMPTY;
+                },
+              },
+            },
+          }),
+        settleBackstop(deadlineMs),
+      ),
     ),
   );
-  const good = seen.filter((s) => s.kind === "value" && isOk(s.value));
+  const good = [0, 1].filter((i) => {
+    const s = seen[i];
+    return s?.kind === "value" && isOk(s.value);
+  });
   if (seen.some((s) => s.kind === "hung") || good.length === 0)
     return fail({ calls: seen.map(view) });
   if (good.length === seen.length)
     return fail({ note: "no call failed, so the fault was not made" });
-  return pass("one call ended with the executor, the other completed");
+  const g = good[0] as number;
+  const bad = seen[1 - g];
+  const goodStart = started[g];
+  const goodSeen = seen[g];
+  if (
+    goodStart === undefined ||
+    bad === undefined ||
+    goodSeen === undefined ||
+    goodSeen.end <= bad.end
+  ) {
+    return fail({
+      note: "the completed call did not run its guest while the other call was in flight, so isolation was not shown",
+    });
+  }
+  return pass("one call ended with the executor, the other was running and completed");
 }
 
-// The first call ends its executor at its deadline, with the end observed ms late. The next call must not reach an
-// executor before that, and its first import shows when it did.
+// The first call ends its executor at its deadline, with the end observed LATE_END_MS late. The next call must not reach
+// the executor before that: its first import shows when it did, so a call that waits out the end is the only pass.
 async function lateEnd(c: Ctx): Promise<Verdict> {
+  const miss = (observed: Record<string, unknown>) => fail({ ...observed, needs: ONE_SLOT });
   const first = await observe(
-    () => c.driver.invoke(LOOP, EMPTY, { deadlineMs: 500 }),
-    settleBackstop(500),
+    () =>
+      c.driver.invoke(OVERRUN, EMPTY, {
+        deadlineMs: 2_000,
+        imports: { compose: { invoke: () => EMPTY } },
+      }),
+    settleBackstop(2_000),
   );
+  if (!(first.kind === "value" && isTimeout(first.value))) {
+    return miss({
+      firstCall: view(first),
+      note: "the first call did not end as a timeout, so no end was asked",
+    });
+  }
   const settledAt = first.end;
-  const deadlineMs = 5_000;
+  const deadlineMs = 10_000;
   let firstImportAt: number | undefined;
   const second = await observe(
     () =>
@@ -159,18 +243,21 @@ async function lateEnd(c: Ctx): Promise<Verdict> {
       }),
     settleBackstop(deadlineMs),
   );
-  if (second.kind === "hung") return fail({ secondCall: view(second) });
-  if (firstImportAt !== undefined && firstImportAt < settledAt + LATE_END_MS - SLACK_MS) {
-    return fail({
-      firstCall: view(first),
-      secondCallFirstImportAfterMs: Math.round(firstImportAt - settledAt),
+  if (firstImportAt === undefined || !(second.kind === "value" && isOk(second.value))) {
+    return miss({
+      secondCall: view(second),
+      note: "the order cannot be judged: the second call made no import or did not settle ok",
+    });
+  }
+  const after = firstImportAt - settledAt;
+  if (after < LATE_END_MS - SLACK_MS) {
+    return miss({
+      secondCallFirstImportAfterMs: Math.round(after),
       endObservedAfterMs: LATE_END_MS,
     });
   }
   return pass(
-    firstImportAt === undefined
-      ? "the next call reached no executor before the end was observed"
-      : `the next call's first import came ${Math.round(firstImportAt - settledAt)} ms after the first call settled`,
+    `the next call's first import came ${Math.round(after)} ms after the first call settled`,
   );
 }
 
@@ -219,11 +306,11 @@ const SPECS: readonly Spec[] = [
   {
     id: "f3-exit-in-import",
     promises: [3],
-    rule: R_IMPORTS,
+    rule: R_LIMIT,
     title:
       "an executor that ends with an import outstanding settles the call host-error once and no import follows",
     fault: { kind: "exit-in-import" },
-    body: (c) => failsOnce(c, LOOP_COMPOSE, true),
+    body: (c) => failsOnce(c, true),
   },
   {
     id: "f4-exit-in-run",
@@ -254,11 +341,11 @@ const SPECS: readonly Spec[] = [
   {
     id: "f3-breach",
     promises: [3],
-    rule: R_IMPORTS,
+    rule: R_LIMIT,
     title:
       "an executor that breaks the protocol settles the call host-error once and no import follows",
     fault: { kind: "breach" },
-    body: (c) => failsOnce(c, LOOP_COMPOSE, false),
+    body: (c) => failsOnce(c, false),
   },
 ];
 

@@ -18,10 +18,10 @@ const R1 = "§limits wall clock; §composition rule 3, termination at the tree d
 const R4 = "§security, isolation between tenants";
 
 const LIMIT_MS = 500; // the deadline every timed call gets
-const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
+export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
 // Every await on the driver gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, validate and compile 16 s,
 // warm-up 36 s, make 30 s, close 5 s.
-const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
+export const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
 const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
 const WARM_MS = 30_000; // generous: a warm-up call is not under test
 const WARM_BACKSTOP_MS = WARM_MS + BACKSTOP_SLACK_MS;
@@ -29,15 +29,15 @@ const VALIDATE_LIMIT_MS = 10_000; // the driver's validate and compile limit
 const VALIDATE_BOUND_MS = VALIDATE_LIMIT_MS + GRACE_MS;
 const VALIDATE_BACKSTOP_MS = VALIDATE_LIMIT_MS + BACKSTOP_SLACK_MS;
 const FILLER_MS = 13_000; // outlasts the validate limit, so the queue stays full while the limit runs
-const CLOSE_BACKSTOP_MS = 5_000;
-const MAKE_BACKSTOP_MS = 30_000;
+export const CLOSE_BACKSTOP_MS = 5_000;
+export const MAKE_BACKSTOP_MS = 30_000;
 const SILENCE_MS = 1_500; // how long a settled call is watched for stray activity
 const FUEL = 100_000_000_000;
 const MiB = 1024 * 1024;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const EMPTY = new Uint8Array();
+export const EMPTY = new Uint8Array();
 
 // Each guest holds the substrings the fakes in test/contract-suite.test.ts look for.
 const WARM = "function invoke(input) { return 1; }";
@@ -52,23 +52,23 @@ const SLOW_B =
   "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
-type Seen<T> =
+export type Seen<T> =
   | { kind: "value"; value: T; ms: number; end: number }
   | { kind: "rejected"; error: string; ms: number; end: number }
   | { kind: "hung"; after: number; ms: number; end: number };
 
 // Total: String() throws for an object with no prototype, and a thrown value is the driver's, not ours.
-const message = (e: unknown): string => {
+export const message = (e: unknown): string => {
   try {
     return e instanceof Error ? e.message : String(e);
   } catch {
     return "a value that cannot be printed";
   }
 };
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Awaits one driver call; settles with how it ended, never rejects, and gives up after backstopMs. */
-function observe<T>(
+export function observe<T>(
   call: () => T | Promise<T>,
   backstopMs: number,
   late?: (value: T) => void, // gets a value that arrives after the backstop gave up on it
@@ -97,26 +97,27 @@ function observe<T>(
 }
 
 type Out = ContractOutcome<Uint8Array>;
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+export const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null;
 const isTimeout = (o: unknown) =>
   isObj(o) &&
   o.ok === false &&
   isObj(o.error) &&
   o.error.code === "timeout" &&
   o.error.minted === true;
-const isHostError = (o: unknown) =>
+export const isHostError = (o: unknown) =>
   isObj(o) && o.ok === false && isObj(o.error) && o.error.code === "host-error";
-const isOk = (o: unknown) => isObj(o) && o.ok === true;
+export const isOk = (o: unknown) => isObj(o) && o.ok === true;
 const outText = (o: unknown) =>
   isObj(o) && o.ok === true && o.value instanceof Uint8Array ? dec.decode(o.value) : undefined;
 
 /** What the failure line shows of a call. */
-function view(s: Seen<unknown>): unknown {
+export function view(s: Seen<unknown>): unknown {
   if (s.kind === "value") return s.value;
   if (s.kind === "rejected") return { rejected: s.error };
   return { hung: `no settle within ${s.after} ms` };
 }
-function show(v: unknown): string {
+export function show(v: unknown): string {
   let s: string;
   try {
     s = JSON.stringify(v, (_k, x) =>
@@ -829,14 +830,14 @@ function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string 
   return undefined;
 }
 
-const isDriver = (d: unknown): d is ContractDriver =>
+export const isDriver = (d: unknown): d is ContractDriver =>
   isObj(d) &&
   typeof d.invoke === "function" &&
   typeof d.validate === "function" &&
   typeof d.close === "function";
 
 /** Closes a driver nobody will use again; a failure to close it is not ours to report. */
-function closeQuietly(d: unknown): void {
+export function closeQuietly(d: unknown): void {
   try {
     if (isObj(d) && typeof d.close === "function") Promise.resolve(d.close()).catch(() => {});
   } catch {

@@ -972,3 +972,178 @@ test("7c.29 job.compile, job.wasm, job.http and job.heapBytes on Object.prototyp
     for (const k of Object.keys(seams)) delete proto[k];
   }
 });
+
+// A job that is killed, whose executor owns lost; returns the pieces the lost tests below need.
+async function killedWithLost() {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f, { lost: true });
+  const t = await build(f, clock);
+  t.run("a", { deadlineMs: 100 });
+  await flush();
+  await clock.advance(100);
+  return { clock, execs, t };
+}
+
+test("7c.30 memoryLimitBytes on Object.prototype is not the host's limit in the compile text", async () => {
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  assert.equal(Object.hasOwn(proto, "memoryLimitBytes"), false);
+  try {
+    proto.memoryLimitBytes = 2 * 1024 ** 3;
+    const w = await oomRun((t) =>
+      t.run("a", {
+        kind: "validate",
+        wasm: { op: "compile", mods: {}, cap: 1024, bytes: new Uint8Array(8), recompile: false },
+      }),
+    );
+    const message = (w.w.value as Fail).error.message;
+    assert.ok(!message.includes("2048"), message);
+    assert.ok(!message.includes("2147483648"), message);
+  } finally {
+    delete proto.memoryLimitBytes;
+  }
+});
+
+test("7c.31 a lost pid that is not a positive safe integer gives an event with no own pid", async () => {
+  for (const bad of [-1, 0, 1.5, Number.NaN, 2 ** 53]) {
+    const { execs, t } = await killedWithLost();
+    execs[0]?.loseWith({ pid: bad });
+    await flush();
+    const e = t.kindsOf("slot-lost")[0];
+    assert.ok(e, `no slot-lost for ${bad}`);
+    assert.equal(Object.hasOwn(e, "pid"), false, String(bad));
+  }
+});
+
+test("7c.32 an own fix that is not a string is not printed", () => {
+  const line = formatEvent({
+    kind: "slot-lost",
+    slot: 3,
+    correlationId: "c1",
+    classification: "end-not-observed",
+    security: false,
+    dropped: 0,
+    fix: { toString: () => "forged" },
+  } as unknown as ExecutorEvent);
+  assert.equal(line, "restact: slot-lost slot=3 correlation=c1 classification=end-not-observed");
+});
+
+test("7c.33 http, heapBytes and input on Object.prototype are not sent to the executor", async () => {
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  try {
+    proto.http = true;
+    proto.heapBytes = 1;
+    proto.input = new Uint8Array(3);
+    const clock = new FakeClock();
+    const f = fakeFactory({ endMode: "manual" });
+    const t = await build(f, clock);
+    // No own input, http or heapBytes on the job.
+    t.s.submit({ kind: "run", source: "a", correlationId: "a", deadlineMs: 60_000 });
+    await flush();
+    const sent = f.execs[0]?.sent[0] as Record<string, unknown> | undefined;
+    assert.ok(sent, "the job was not sent");
+    assert.equal(sent.http, undefined);
+    assert.equal(sent.heapBytes, undefined);
+    assert.equal(sent.input, undefined);
+  } finally {
+    for (const k of ["http", "heapBytes", "input"]) delete proto[k];
+  }
+});
+
+test("7c.34 lost clears the backstop timer, and a lost after the backstop reports nothing more", async () => {
+  const first = await killedWithLost();
+  assert.equal(first.clock.pending, 1, "the backstop timer is not the only timer left");
+  first.execs[0]?.loseWith({ pid: 5 });
+  await flush();
+  assert.equal(first.clock.pending, 0, "a lost that settled left the backstop armed");
+  const late = await killedWithLost();
+  await late.clock.advance(10_000);
+  late.execs[0]?.loseWith({ pid: 77 });
+  await flush();
+  assert.equal(late.t.kindsOf("slot-lost").length, 1);
+});
+
+test("7c.35 an oom that is truthy but not true is not an oom", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f);
+  const t = await build(f, clock);
+  const a = t.run("a");
+  await flush();
+  execs[0]?.exitWith({ cause: "exit", oom: 1 as never });
+  await flush();
+  assert.equal((a.value as Fail).error.code, "host-error");
+  assert.equal(t.kindsOf("executor-lost")[0]?.classification, "exit");
+});
+
+test("7c.36 the backstop timer is not unref'd while close() waits", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f, { lost: true });
+  const unref: number[] = [];
+  const handles = new Map<unknown, number>();
+  const { createScheduler } = await loadScheduler();
+  const s = createScheduler({
+    factory: f,
+    size: 1,
+    maxWorkers: 1,
+    now: clock.now,
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = clock.setTimeout(fn, ms);
+      const h = { unref: () => void unref.push(ms) };
+      handles.set(h, id);
+      return h;
+    },
+    clearTimeout: (h: unknown) => clock.clearTimeout(handles.get(h)),
+    onEvent: () => {},
+  }) as unknown as {
+    submit(j: Record<string, unknown>): Promise<unknown>;
+    close(): Promise<void>;
+  };
+  s.submit({ kind: "run", source: "a", input: bytes(""), correlationId: "a", deadlineMs: 100 });
+  await flush();
+  await clock.advance(100);
+  let closed = false;
+  const closing = s.close().then(() => {
+    closed = true;
+  });
+  await clock.advance(9000);
+  assert.equal(closed, false);
+  assert.ok(clock.pending > 0 && execs.length > 0, "no timer is armed: the spy proves nothing");
+  assert.deepEqual(
+    unref.filter((ms) => ms >= 10_000),
+    [],
+    "the backstop timer was unref'd",
+  );
+  await clock.advance(1000);
+  await closing;
+});
+
+test("7c.37 an own lost getter that throws falls back to the 1 s timer; nothing throws or rejects", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  prepare(f);
+  const start = f.start.bind(f);
+  f.start = (slot: number) => {
+    const e = start(slot);
+    Object.defineProperty(e, "lost", {
+      get() {
+        throw new Error("secret detail");
+      },
+    });
+    return e;
+  };
+  const t = await build(f, clock, { size: 2, maxWorkers: 2 });
+  const a = t.run("a", { deadlineMs: 100 });
+  await flush();
+  await clock.advance(100);
+  assert.ok(a.done, "the deadline did not settle the call");
+  assert.deepEqual(t.kindsOf("slot-lost"), []);
+  await clock.advance(1000);
+  const lost = t.kindsOf("slot-lost");
+  assert.equal(lost.length, 1, "no 1 s fallback after a throwing getter");
+  assert.equal(lost[0]?.pid, undefined);
+  await (t.s as unknown as { close(): Promise<void> }).close().catch((e: unknown) => {
+    assert.fail(`close() rejected: ${String(e)}`);
+  });
+});

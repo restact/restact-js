@@ -803,7 +803,8 @@ const ALL_LOST = "operator: every executor slot is lost; restart the host proces
 test("7c.24 a backstop marks an executor that owns lost and settles nothing, 10 s after the kill", async () => {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });
-  prepare(f, { lost: true });
+  // The replacement started after the kill ends when killed, so the test pins slot 0's backstop alone.
+  prepare(f, { lost: true, endsOnKill: (n) => n > 0 });
   const t = await build(f, clock, { size: 2, maxWorkers: 2 });
   t.run("a", { deadlineMs: 100 });
   await flush();
@@ -865,7 +866,7 @@ test("7c.26 pid and fix are read as own properties: a prototype's never reaches 
     execs[0]?.loseWith({} as Pid);
     await flush();
     const line = warned.find((l) => l.startsWith("restact: slot-lost"));
-    assert.ok(line, "no slot-lost line was printed: " + warned.join("|"));
+    assert.ok(line, `no slot-lost line was printed: ${warned.join("|")}`);
     assert.ok(!line.includes("pid="), line);
     assert.ok(!line.includes("forged"), line);
     const base = {
@@ -896,7 +897,7 @@ test("7c.26 pid and fix are read as own properties: a prototype's never reaches 
       dropped: 0,
       pid: bad,
     } as unknown as ExecutorEvent);
-    assert.ok(!line.includes("pid="), String(bad) + ": " + line);
+    assert.ok(!line.includes("pid="), `${String(bad)}: ${line}`);
   }
 });
 

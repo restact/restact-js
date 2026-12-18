@@ -24,7 +24,12 @@ type Exit = {
 };
 type Pid = { pid: number };
 // A fake executor that can exit with the new fields and can carry a lost promise.
-type X = FakeExec & { lost?: Promise<Pid>; loseWith(p: Pid): void; exitWith(e: Exit): void };
+type X = FakeExec & {
+  lost?: Promise<Pid>;
+  loseWith(p: Pid): void;
+  exitWith(e: Exit): void;
+  exitOnly(e: Exit): void;
+};
 type Ev = ExecutorEvent & { at: number; pid?: number };
 
 const EXECUTOR_OOM = "the executor ran out of memory during the call";
@@ -54,6 +59,11 @@ function prepare(f: Factory, o: { lost?: boolean; endsOnKill?: (n: number) => bo
       exit = cb;
       onExit(cb as never);
     }) as never;
+    // An exit report with no observed end: a child that is gone but whose reaper has not answered.
+    e.exitOnly = (x) => {
+      assert.ok(exit, "the scheduler never registered onExit");
+      exit(x);
+    };
     // The exit is a report and then the observed end, as FakeExec.crash does.
     e.exitWith = (x) => {
       assert.ok(exit, "the scheduler never registered onExit");
@@ -494,7 +504,7 @@ test("7c.12 EXECUTOR_OOM is exported with the text the outcomes carry", async ()
 
 const MESSAGE =
   "operator: the process pool cannot start a child while its helper is down; read the host's log";
-const BLOCKED_THROWS = "operator: the process pool cannot start a child now; read the host's log";
+const BLOCKED_THROWS = "operator: the process pool cannot start a child now";
 type Blocked = () => { message: string; fix: string } | undefined;
 const withBlocked = (f: Factory, b: Blocked) => {
   (f as unknown as { blocked: Blocked }).blocked = b;
@@ -511,8 +521,10 @@ test("7c.13 close() waits for a lost promise, not for 1 s, and reports the loss 
   await clock.advance(100);
   const sched = t.s as unknown as { close(): Promise<void> };
   let closed = false;
+  let lostAtClose = -1;
   const closing = sched.close().then(() => {
     closed = true;
+    lostAtClose = t.kindsOf("slot-lost").length;
   });
   await clock.advance(1000);
   assert.equal(closed, false, "close() gave up 1 s after the kill although the child may live");
@@ -521,6 +533,7 @@ test("7c.13 close() waits for a lost promise, not for 1 s, and reports the loss 
   execs[0]?.loseWith({ pid: 4242 });
   await flush();
   await closing;
+  assert.equal(lostAtClose, 1, "close() resolved before the loss was reported");
   const lost = t.kindsOf("slot-lost");
   assert.equal(lost.length, 1, "close() settled without the loss being reported");
   assert.equal(lost[0]?.pid, 4242);
@@ -724,8 +737,8 @@ test("7c.21 three reach refusals through the timer deliver one, then one with dr
   }
 });
 
-// close() retires idle executors itself; Task 8 closes the uid helper only after every end is known, so none that owns
-// lost may be given up on at 1 s.
+// close() retires idle executors itself. A caller that tears down shared state after close() needs every end known, so
+// close() must not give up at 1 s on an executor that owns lost.
 test("7c.22 close() of an idle executor that owns lost waits past 1 s; slot-lost comes first when lost wins", async () => {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });
@@ -740,8 +753,10 @@ test("7c.22 close() of an idle executor that owns lost waits past 1 s; slot-lost
   await flush();
   assert.equal(t.s.executors.spare, 2);
   let closed = false;
+  let lostAtClose = -1;
   const closing = (t.s as unknown as { close(): Promise<void> }).close().then(() => {
     closed = true;
+    lostAtClose = t.kindsOf("slot-lost").length;
   });
   await clock.advance(1000);
   await clock.advance(5000);
@@ -756,12 +771,13 @@ test("7c.22 close() of an idle executor that owns lost waits past 1 s; slot-lost
   execs[1]?.settleEnd();
   await flush();
   await closing;
+  assert.equal(lostAtClose, 1, "close() resolved before the loss was reported");
   const lost = t.kindsOf("slot-lost");
   assert.equal(lost.length, 1);
   assert.equal(lost[0]?.pid, 4242);
 });
 
-test("7c.22 close() resolves when an idle executor's end is observed, with no loss reported", async () => {
+test("7c.23 close() resolves when an idle executor's end is observed, with no loss reported", async () => {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });
   const execs = prepare(f, { lost: true });
@@ -780,4 +796,178 @@ test("7c.22 close() resolves when an idle executor's end is observed, with no lo
   await flush();
   await closing;
   assert.deepEqual(t.kindsOf("slot-lost"), []);
+});
+
+const ALL_LOST = "operator: every executor slot is lost; restart the host process";
+
+test("7c.24 a backstop marks an executor that owns lost and settles nothing, 10 s after the kill", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  prepare(f, { lost: true });
+  const t = await build(f, clock, { size: 2, maxWorkers: 2 });
+  t.run("a", { deadlineMs: 100 });
+  await flush();
+  await clock.advance(100);
+  let lostAtClose = -1;
+  const closing = (t.s as unknown as { close(): Promise<void> }).close().then(() => {
+    lostAtClose = t.kindsOf("slot-lost").length;
+  });
+  await clock.advance(1000);
+  assert.deepEqual(t.kindsOf("slot-lost"), [], "the 1 s bound applied to an executor with lost");
+  await clock.advance(8999);
+  assert.deepEqual(t.kindsOf("slot-lost"), [], "the backstop came before 10 s");
+  await clock.advance(1);
+  const lost = t.kindsOf("slot-lost");
+  assert.equal(lost.length, 1);
+  assert.equal(lost[0]?.classification, "end-not-observed");
+  assert.equal(lost[0]?.pid, undefined);
+  await closing;
+  assert.equal(lostAtClose, 1, "close() did not resolve after the backstop's loss");
+});
+
+test("7c.25 an unasked exit with neither lost nor ended settling is a lost slot at 10 s, and the next call is refused", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f, { lost: true });
+  const t = await build(f, clock);
+  t.run("a");
+  await flush();
+  execs[0]?.exitOnly({ cause: "exit" });
+  await clock.advance(9999);
+  assert.deepEqual(t.kindsOf("slot-lost"), []);
+  await clock.advance(1);
+  assert.equal(t.kindsOf("slot-lost").length, 1);
+  assert.equal(t.s.executors.lost, 1);
+  const b = t.run("b");
+  await flush();
+  const out = b.value as Fail;
+  assert.equal(out.error.code, "unavailable");
+  assert.equal(out.error.message, ALL_LOST);
+});
+
+test("7c.26 pid and fix are read as own properties: a prototype's never reaches an event or the default line", async () => {
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  assert.equal(Object.hasOwn(proto, "pid"), false);
+  assert.equal(Object.hasOwn(proto, "fix"), false);
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+  try {
+    proto.pid = 4242;
+    proto.fix = "forged";
+    const clock = new FakeClock();
+    const f = fakeFactory({ endMode: "manual" });
+    const execs = prepare(f, { lost: true });
+    const t = await build(f, clock, { size: 2, maxWorkers: 2, subscribe: false });
+    t.run("a", { deadlineMs: 100 });
+    await flush();
+    await clock.advance(100);
+    execs[0]?.loseWith({} as Pid);
+    await flush();
+    const line = warned.find((l) => l.startsWith("restact: slot-lost"));
+    assert.ok(line, "no slot-lost line was printed: " + warned.join("|"));
+    assert.ok(!line.includes("pid="), line);
+    assert.ok(!line.includes("forged"), line);
+    const base = {
+      kind: "slot-lost",
+      slot: 3,
+      correlationId: "c1",
+      classification: "end-not-observed",
+      security: false,
+      dropped: 0,
+    };
+    assert.equal(
+      formatEvent(base as unknown as ExecutorEvent),
+      "restact: slot-lost slot=3 correlation=c1 classification=end-not-observed",
+    );
+  } finally {
+    delete proto.pid;
+    delete proto.fix;
+    console.warn = warn;
+  }
+  // An own pid that is not a positive safe integer is not printed either.
+  for (const bad of [0, -1, 1.5, Number.NaN, 2 ** 53, "7"]) {
+    const line = formatEvent({
+      kind: "slot-lost",
+      slot: 3,
+      correlationId: "c1",
+      classification: "end-not-observed",
+      security: false,
+      dropped: 0,
+      pid: bad,
+    } as unknown as ExecutorEvent);
+    assert.ok(!line.includes("pid="), String(bad) + ": " + line);
+  }
+});
+
+test("7c.27 classification and reach on Object.prototype do not turn an ordinary start failure into a reach refusal", async () => {
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  assert.equal(Object.hasOwn(proto, "classification"), false);
+  assert.equal(Object.hasOwn(proto, "reach"), false);
+  try {
+    proto.classification = "forged-class";
+    proto.reach = true;
+    const clock = new FakeClock();
+    const f = fakeFactory({ endMode: "manual", autoReady: false });
+    const execs = prepare(f);
+    const t = await build(f, clock);
+    const a = t.run("a");
+    await flush();
+    execs[0]?.exitWith({ cause: "exit", start: {} as never });
+    await flush();
+    assert.deepEqual(t.kindsOf("reach-failed"), []);
+    assert.equal(t.kindsOf("start-failed")[0]?.classification, "exited-before-ready");
+    assert.equal((a.value as Fail).error.code, "unavailable");
+  } finally {
+    delete proto.classification;
+    delete proto.reach;
+  }
+});
+
+test("7c.28 an own reach without a classification is still reach-failed, security, exited-before-ready", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual", autoReady: false });
+  const execs = prepare(f);
+  const t = await build(f, clock);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    t.run("a");
+    await flush();
+    execs[0]?.exitWith({ cause: "exit", start: { reach: true } as never });
+    await flush();
+  } finally {
+    console.warn = warn;
+  }
+  const r = t.kindsOf("reach-failed");
+  assert.equal(r.length, 1);
+  assert.equal(r[0]?.security, true);
+  assert.equal(r[0]?.classification, "exited-before-ready");
+  assert.deepEqual(t.kindsOf("start-failed"), []);
+});
+
+test("7c.29 job.compile, job.wasm, job.http and job.heapBytes on Object.prototype do not change what an oom means", async () => {
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  const seams: Record<string, unknown> = {
+    compile: true,
+    wasm: { op: "compile", mods: {}, cap: 1, bytes: new Uint8Array(1), recompile: false },
+    http: true,
+    heapBytes: 1,
+  };
+  for (const k of Object.keys(seams)) assert.equal(Object.hasOwn(proto, k), false);
+  try {
+    for (const [k, v] of Object.entries(seams)) proto[k] = v;
+    const run = await oomRun((t) => t.run("a"), { memoryLimitBytes: 1073741824 });
+    assert.deepEqual((run.w.value as Fail).error, OOM_OUTCOME.error);
+    // A JS validate that exits with its own oom is a lost executor, not a compile.
+    const validate = await oomRun((t) => t.run("a", { kind: "validate" }), {
+      memoryLimitBytes: 1073741824,
+    });
+    assert.deepEqual(validate.w.value, {
+      ok: false,
+      error: { code: "host-error", message: "the worker failed during the call", minted: true },
+    });
+  } finally {
+    for (const k of Object.keys(seams)) delete proto[k];
+  }
 });

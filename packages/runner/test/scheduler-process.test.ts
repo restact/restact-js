@@ -97,7 +97,8 @@ async function build(f: Factory, clock: FakeClock, o: Opts = {}) {
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
   };
-  if (o.memoryLimitBytes !== undefined) opts.memoryLimitBytes = o.memoryLimitBytes;
+  // Own only: a test that pollutes Object.prototype.memoryLimitBytes must not get it as an option.
+  if (Object.hasOwn(o, "memoryLimitBytes")) opts.memoryLimitBytes = o.memoryLimitBytes;
   if (o.subscribe !== false) {
     opts.onEvent = (e: ExecutorEvent) => {
       events.push({ ...e, at: clock.now() } as Ev);
@@ -1143,7 +1144,19 @@ test("7c.37 an own lost getter that throws falls back to the 1 s timer; nothing 
   const lost = t.kindsOf("slot-lost");
   assert.equal(lost.length, 1, "no 1 s fallback after a throwing getter");
   assert.equal(lost[0]?.pid, undefined);
-  await (t.s as unknown as { close(): Promise<void> }).close().catch((e: unknown) => {
-    assert.fail(`close() rejected: ${String(e)}`);
-  });
+  let rejected: unknown;
+  let closed = false;
+  const closing = (t.s as unknown as { close(): Promise<void> }).close().then(
+    () => {
+      closed = true;
+    },
+    (e: unknown) => {
+      rejected = e;
+    },
+  );
+  // The replacement never ends (manual end mode) and has the same throwing getter: the 1 s bound ends the wait.
+  await clock.advance(1000);
+  await closing;
+  assert.equal(rejected, undefined, `close() rejected: ${String(rejected)}`);
+  assert.equal(closed, true);
 });

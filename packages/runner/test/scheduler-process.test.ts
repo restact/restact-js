@@ -333,6 +333,8 @@ test("7c.09 a reach refusal is reach-failed, security, printed with a subscriber
     assert.equal(one.length, 1);
     assert.equal(one[0]?.security, true);
     assert.equal(one[0]?.classification, "reach-host-environ");
+    assert.equal(one[0]?.slot, 0, "the event names another slot");
+    assert.equal(one[0]?.correlationId, "a", "the event names another call");
     assert.ok(
       warned.some((l) => l.startsWith("restact: reach-failed ")),
       `reach-failed was not printed although a subscriber exists: ${warned.join("|")}`,
@@ -351,7 +353,7 @@ test("7c.09 a reach refusal is reach-failed, security, printed with a subscriber
       1,
       "three in one second delivered more than one",
     );
-    // Past the window with no timer run (workerd drops timers): the next carries what was held back.
+    // Past the window with no timer run (the clock reopens it, as on a runtime that drops timers): the next carries the count.
     clock.t += 1000;
     refuse(3);
     await flush();
@@ -466,9 +468,244 @@ test("7c.12 the default line appends the pid after the classification, and only 
     formatEvent(base as ExecutorEvent),
     "restact: slot-lost slot=3 correlation=c1 classification=end-not-observed",
   );
+  // pid sits right after the classification, before the dropped count and the fix.
+  assert.equal(
+    formatEvent({ ...base, pid: 4242, dropped: 2, fix: "f" } as unknown as ExecutorEvent),
+    "restact: slot-lost slot=3 correlation=c1 classification=end-not-observed pid=4242 dropped=2: f",
+  );
 });
 
 test("7c.12 EXECUTOR_OOM is exported with the text the outcomes carry", async () => {
   const ns = (await import("../src/scheduler.ts")) as Record<string, unknown>;
   assert.equal(ns.EXECUTOR_OOM, EXECUTOR_OOM);
+});
+
+const MESSAGE =
+  "operator: the process pool cannot start a child while its helper is down; read the host's log";
+const BLOCKED_THROWS = "operator: the process pool cannot start a child now; read the host's log";
+type Blocked = () => { message: string; fix: string } | undefined;
+const withBlocked = (f: Factory, b: Blocked) => {
+  (f as unknown as { blocked: Blocked }).blocked = b;
+};
+type Fail = { ok: false; error: { code: string; message: string; retryAfterMs?: number } };
+
+test("7c.13 close() waits for a lost promise, not for 1 s, and reports the loss first", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f, { lost: true });
+  const t = await build(f, clock, { size: 2, maxWorkers: 2 });
+  t.run("a", { deadlineMs: 100 });
+  await flush();
+  await clock.advance(100);
+  const sched = t.s as unknown as { close(): Promise<void> };
+  let closed = false;
+  const closing = sched.close().then(() => {
+    closed = true;
+  });
+  await clock.advance(1000);
+  assert.equal(closed, false, "close() gave up 1 s after the kill although the child may live");
+  await clock.advance(5000);
+  assert.equal(closed, false);
+  execs[0]?.loseWith({ pid: 4242 });
+  await flush();
+  await closing;
+  const lost = t.kindsOf("slot-lost");
+  assert.equal(lost.length, 1, "close() settled without the loss being reported");
+  assert.equal(lost[0]?.pid, 4242);
+});
+
+test("7c.14 a name on Object.prototype is not a seam: no reach-failed, no minted oom, no refusal, a timer loss", async () => {
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  const seams: Record<string, unknown> = {
+    lost: Promise.resolve({ pid: 1 }),
+    start: { classification: "reach-host-environ", reach: true },
+    oom: true,
+    blocked: () => ({ message: "from the prototype", fix: "x" }),
+    compile: true,
+  };
+  for (const k of Object.keys(seams)) assert.equal(Object.hasOwn(proto, k), false);
+  try {
+    for (const [k, v] of Object.entries(seams)) proto[k] = v;
+    const clock = new FakeClock();
+    const f = fakeFactory({ endMode: "manual" });
+    const execs = prepare(f);
+    const t = await build(f, clock, { size: 3, maxWorkers: 3 });
+    const a = t.run("a");
+    const b = t.run("b");
+    const d = t.run("d", { deadlineMs: 100 });
+    await flush();
+    assert.equal(execs.length, 3, "a blocked() on the prototype refused a start");
+    await clock.advance(100);
+    await clock.advance(999);
+    assert.deepEqual(
+      t.kindsOf("slot-lost"),
+      [],
+      "a lost on the prototype was read before the timer",
+    );
+    await clock.advance(1);
+    const lost = t.kindsOf("slot-lost");
+    assert.equal(lost.length, 1);
+    assert.equal(lost[0]?.pid, undefined);
+    assert.ok(d.done);
+    execs[0]?.exitWith({ cause: "exit" });
+    execs[1]?.done();
+    await flush();
+    assert.equal((a.value as Fail).error.code, "host-error", "an oom on the prototype was read");
+    assert.equal((b.value as { ok: boolean }).ok, true);
+    assert.equal(t.kindsOf("executor-lost")[0]?.classification, "exit");
+    // A validate that a prototype 'compile' could make a compile job: a plain exit stays a lost executor.
+    const v = t.run("v", { kind: "validate" });
+    await flush();
+    execs[1]?.exitWith({ cause: "exit" });
+    await flush();
+    assert.equal((v.value as Fail).error.code, "host-error");
+    assert.deepEqual(t.kindsOf("reach-failed"), []);
+    // A start that exits before ready is an ordinary failed start.
+    f.autoReady = false;
+    const c = t.run("c");
+    await flush();
+    execs.at(-1)?.exitWith({ cause: "exit" });
+    await flush();
+    assert.equal(t.kindsOf("start-failed")[0]?.classification, "exited-before-ready");
+    assert.deepEqual(t.kindsOf("reach-failed"), []);
+    assert.equal((c.value as Fail).error.code, "unavailable");
+  } finally {
+    for (const k of Object.keys(seams)) delete proto[k];
+  }
+});
+
+test("7c.15 a start classification that is not a plain word is not printed or sent", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual", autoReady: false });
+  const execs = prepare(f);
+  const t = await build(f, clock);
+  t.run("a");
+  await flush();
+  execs[0]?.exitWith({ cause: "exit", start: { classification: "x\ny=1 injected" } });
+  await flush();
+  assert.equal(t.kindsOf("start-failed")[0]?.classification, "exited-before-ready");
+});
+
+test("7c.16 the compile text names bytes when the limit is not whole MiB", async () => {
+  const w = await oomRun(
+    (t) =>
+      t.run("a", {
+        kind: "validate",
+        wasm: { op: "compile", mods: {}, cap: 1024, bytes: new Uint8Array(8), recompile: false },
+      }),
+    { memoryLimitBytes: 1_000_000_000 },
+  );
+  assert.equal(
+    (w.w.value as Fail).error.message,
+    "compiling the component needs more memory than this host allows (memoryLimitBytes = 1000000000 bytes)",
+  );
+});
+
+test("7c.17 a blocked factory still refuses with the operator's message during a backoff", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual", autoReady: false });
+  const execs = prepare(f);
+  let state: ReturnType<Blocked>;
+  withBlocked(f, () => state);
+  const t = await build(f, clock);
+  t.run("a");
+  await flush();
+  execs[0]?.exitWith({ cause: "exit", start: { classification: "shell-ulimit" } });
+  await flush();
+  assert.equal(t.kindsOf("backoff-entered").length, 1);
+  state = { message: MESSAGE, fix: "f" };
+  const b = t.run("b");
+  await flush();
+  const out = b.value as Fail;
+  assert.equal(out.error.message, MESSAGE, "the backoff's text hid the operator's");
+  assert.equal(out.error.retryAfterMs, undefined);
+});
+
+test("7c.18 a blocked factory is not asked to warm a replacement, and one starts when the block lifts", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  prepare(f);
+  let state: ReturnType<Blocked>;
+  withBlocked(f, () => state);
+  const t = await build(f, clock, { size: 1, maxWorkers: 2 });
+  t.run("a", { deadlineMs: 100 });
+  await flush();
+  assert.equal(f.attempts, 1);
+  state = { message: MESSAGE, fix: "f" };
+  await clock.advance(100);
+  await clock.advance(2000);
+  assert.equal(f.attempts, 1, "a blocked factory was asked to start a replacement");
+  assert.deepEqual(t.kindsOf("start-failed"), []);
+  assert.deepEqual(t.kindsOf("backoff-entered"), []);
+  state = undefined;
+  const b = t.run("b");
+  await flush();
+  assert.equal(f.attempts, 2, "no replacement started once the block lifted");
+  assert.equal(b.done, false);
+});
+
+test("7c.19 a rejected lost marks the slot lost at once, without a pid", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f);
+  const start = f.start.bind(f);
+  f.start = (slot: number) => {
+    const e = start(slot) as X;
+    const p = Promise.reject(new Error("probe failed"));
+    p.catch(() => {});
+    e.lost = p as never;
+    return e;
+  };
+  const t = await build(f, clock, { size: 2, maxWorkers: 2 });
+  t.run("a", { deadlineMs: 100 });
+  await flush();
+  assert.equal(execs.length, 1);
+  await clock.advance(100);
+  await clock.advance(10);
+  const lost = t.kindsOf("slot-lost");
+  assert.equal(lost.length, 1, "a rejected lost left the slot unreported");
+  assert.equal(lost[0]?.pid, undefined);
+  assert.equal(t.s.executors.lost, 1);
+});
+
+test("7c.20 a blocked() that throws counts as blocked, with a fixed message", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  prepare(f);
+  withBlocked(f, () => {
+    throw new Error("secret detail");
+  });
+  const t = await build(f, clock);
+  const a = t.run("a");
+  await flush();
+  assert.equal(f.attempts, 0, "a throwing blocked() let a start through");
+  const out = a.value as Fail;
+  assert.equal(out.error.code, "unavailable");
+  assert.equal(out.error.message, BLOCKED_THROWS);
+  assert.equal(out.error.retryAfterMs, undefined);
+  assert.deepEqual(t.kindsOf("start-failed"), []);
+  assert.deepEqual(t.kindsOf("backoff-entered"), []);
+});
+
+test("7c.21 three reach refusals through the timer deliver one, then one with dropped 1", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual", autoReady: false });
+  const execs = prepare(f);
+  const t = await build(f, clock, { size: 3, maxWorkers: 3 });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const n of ["a", "b", "c"]) t.run(n);
+    await flush();
+    for (const e of execs)
+      e.exitWith({ cause: "exit", start: { classification: "reach-host-environ", reach: true } });
+    await flush();
+    assert.equal(t.kindsOf("reach-failed").length, 1);
+    await clock.advance(1000);
+    const all = t.kindsOf("reach-failed");
+    assert.equal(all.length, 2);
+    assert.equal(all[1]?.dropped, 1);
+  } finally {
+    console.warn = warn;
+  }
 });

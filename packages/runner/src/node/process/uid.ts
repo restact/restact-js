@@ -33,7 +33,6 @@ import {
   realProbeIo,
 } from "./bubblewrap.ts";
 import { goneBy, readStatFile, sleepMs, TIMED_OUT, within, withinOrUndefined } from "./end.ts";
-import type { LiveCanary } from "./proof.ts";
 import { errnoOf, read, realIo, type StaticIo } from "./readings.ts";
 import type { Spawned } from "./spawn.ts";
 
@@ -652,7 +651,8 @@ export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readon
   return out;
 }
 
-const holdersNow = (read: () => readonly number[]): readonly number[] => {
+// A /proc that cannot be read counts as a holder (pid 0), so the check fails closed.
+export const holdersNow = (read: () => readonly number[]): readonly number[] => {
   try {
     return read();
   } catch {
@@ -670,20 +670,20 @@ export type UidEndIo = Readonly<{
  * helper's answer is not the verdict. Within END_WAIT_MS of the request the spawned process must have exited, the process
  * found for it must be gone by start time, and no process in /proc may hold the slot's id; past it the group SIGKILL of
  * the spawned process goes out (ruling 7 of ADR 0024) and the end fails proof-end. The helper is never closed here: one
- * helper ends every slot of a pool, and reapUid closes it.
+ * helper ends every slot of a pool, and the proof's reapUid closes its own (the run-time helper closes at the pool's close).
  */
 export async function endUid(
-  c: LiveCanary,
+  c: { spawned: Pick<Spawned, "exited" | "killGroup"> },
   f: Readonly<{
     node: { pid: number; startTime: bigint };
     slot: number;
     uid: number;
-    helper: Helper;
+    helper: Pick<Helper, "kill">;
   }>,
   io: UidEndIo = {},
 ): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
   // A uid canary reaching its end without its helper is the proof's own fault, as one without its init is under 6b.
-  if ((f.helper as Helper | undefined) === undefined) {
+  if ((f.helper as Pick<Helper, "kill"> | undefined) === undefined) {
     throw new Error("restact: internal error: a uid canary reached its end without its helper");
   }
   const read = io.readStat ?? readStatFile;

@@ -87,7 +87,10 @@ export type WireJob = {
     call?: { expectedSha256: string; fuel: number; memoryBytes: number };
   };
 };
-export type LogLine = { stream: "log" | "stderr"; level?: string; line: string };
+
+import type { LogLine } from "../forwarding.ts";
+
+export type { LogLine };
 // What a worker thread posts, so dispatch.accept takes it unchanged. Null prototypes throughout.
 export type ChildMessage =
   | { t: "bridge"; id: number; iface: string; fn: string; args: unknown[] }

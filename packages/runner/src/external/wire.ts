@@ -2,6 +2,7 @@
 // decide which frames each half accepts. It reuses the process executor's frame header, field codecs and call, log, done
 // and result frames; only the three records below are new. No node: import, so the core and the Worker front load it.
 import type { Reply } from "../dispatch.ts";
+import { REFUSED_REASONS, type RefusedReason } from "../forwarding.ts";
 import {
   build,
   type ChildMessage,
@@ -49,16 +50,7 @@ export const CAP = {
 } as const;
 export const MAX_JOB_MS = 2_147_483_647;
 export const MAX_CORRELATION_BYTES = 256;
-export const REFUSED_REASONS = [
-  "closed",
-  "queue-full",
-  "backoff",
-  "child-start-failed",
-  "operator",
-  "bad-job",
-  "parent-ended",
-] as const;
-export type RefusedReason = (typeof REFUSED_REASONS)[number];
+export { REFUSED_REASONS, type RefusedReason };
 export type Preset = "bubblewrap" | "uid" | "operator" | "none";
 export type Containment = Readonly<{
   preset: Preset;

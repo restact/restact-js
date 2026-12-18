@@ -3,7 +3,7 @@
 // one-request-at-a-time rule, the WIT names and argument types, log lines, and the outcome's shape and `minted` bit.
 // It has no node: import, so every transport (thread, child, Worker) shares it.
 import { isU8, RUNNER_CODES } from "./call.ts";
-import type { LogLine } from "./process/frames.ts";
+import type { LogLine } from "./forwarding.ts";
 import type { Outcome } from "./runner.ts";
 import { cutRaw, escapeAndCut, type LogEntry, MAX_LINE_BYTES } from "./stubs.ts";
 import { WASM_CODES } from "./wasmCodes.ts";

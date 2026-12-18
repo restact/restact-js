@@ -1,15 +1,12 @@
 // The forwarding pool the front calls (ADR 0042 section 10). Types only: the external driver and a local process pool
 // both implement it, and nothing here runs.
-import type { Reply } from "../dispatch.ts";
-import type { LogLine } from "../process/frames.ts";
+import type { Forwarder, Forwarding, UnavailableReason } from "../forwarding.ts";
 import type { RunnerError } from "../runner.ts";
 import type { Envelope } from "../wasm.ts";
 import type { Tree } from "../workerd/slots.ts";
-import type { Containment, RefusedReason } from "./wire.ts";
+import type { Containment } from "./wire.ts";
 
-export type Forwarder = (iface: string, fn: string, args: readonly unknown[]) => Promise<Reply>;
-export type Forwarding = { forward: Forwarder; rawLog: (line: LogLine) => void };
-export type UnavailableReason = Exclude<RefusedReason, "bad-job">;
+export type { Forwarder, Forwarding, UnavailableReason };
 export type PoolOutcome<T> =
   | { ok: true; value: T }
   | { ok: false; error: RunnerError & { reason?: UnavailableReason } };

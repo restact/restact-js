@@ -70,7 +70,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseStat, parseStatus, type Status } from "../src/process/procfs.ts";
 import { END_WAIT_MS } from "../src/process/proof.ts";
-import { HELPER_CAPS, helperArgv, judgeIdState, MAX_RANGE_SLOTS } from "../src/process/uid.ts";
+import { HELPER_CAPS, helperArgv, judgeIdState, MAX_PROCESSES } from "../src/process/uid.ts";
 import { show, sleep } from "./process-proof-helpers.ts";
 import {
   holdersOfRange,
@@ -987,9 +987,9 @@ test("6c.P03 B2: startHelper reads the start time before and after the status, a
   assert.ok(isRefusal(none) && none.values.step === "start-time", show(none));
 });
 
-test("6c.P03 B2: startHelper with 0 slots, more than MAX_RANGE_SLOTS or no whole number throws a TypeError and spawns nothing", async () => {
+test("6c.P03 B2: startHelper with 0 slots, more than MAX_PROCESSES or no whole number throws a TypeError and spawns nothing", async () => {
   const { startHelper } = await uidMod();
-  for (const slots of [MAX_RANGE_SLOTS + 1, 0, -1, 1.5]) {
+  for (const slots of [MAX_PROCESSES + 1, 0, -1, 1.5]) {
     const f = fakeIo({});
     await assert.rejects(
       startHelper({ ...START, range: { uidBase: 2000, slots } }, f.io),
@@ -1063,17 +1063,17 @@ test("6c.P03 B2: Helper.close after a failed kill gives the refusal and sends no
   assert.deepEqual(f.signals(), ["signal:SIGKILL"]);
 });
 
-test("6c.P03 B2: a slots count above MAX_RANGE_SLOTS gives exit 2 and no id change, and the largest count is read", async () => {
+test("6c.P03 B2: a slots count above MAX_PROCESSES gives exit 2 and no id change, and the largest count is read", async () => {
   const { runHelper } = await program();
-  const f = fakeSys({ real: 2000 + MAX_RANGE_SLOTS + 1, input: ["0"] });
-  const argv = ["restact-helper", "1", "2000", String(MAX_RANGE_SLOTS + 1), "id"];
+  const f = fakeSys({ real: 2000 + MAX_PROCESSES + 1, input: ["0"] });
+  const argv = ["restact-helper", "1", "2000", String(MAX_PROCESSES + 1), "id"];
   assert.equal(await runHelper(argv, f.sys), 2);
   assert.deepEqual(f.events, ['write "refuse args\\n"']);
   assert.equal(f.pulled(), 0);
-  const ok = fakeSys({ real: 2000 + MAX_RANGE_SLOTS, input: ["0"] });
-  const top = ["restact-helper", "1", "2000", String(MAX_RANGE_SLOTS), "id"];
+  const ok = fakeSys({ real: 2000 + MAX_PROCESSES, input: ["0"] });
+  const top = ["restact-helper", "1", "2000", String(MAX_PROCESSES), "id"];
   assert.equal(await runHelper(top, ok.sys), 0, "1024 slots is accepted");
-  assert.equal(ok.kills(), 1 + MAX_RANGE_SLOTS, "one line, then one kill of each slot");
+  assert.equal(ok.kills(), 1 + MAX_PROCESSES, "one line, then one kill of each slot");
 });
 
 test("6c.P03 B2: a stdin error is read as end of file: each slot is swept, nothing more is written, exit 2", async () => {

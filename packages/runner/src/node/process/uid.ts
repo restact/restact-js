@@ -20,7 +20,7 @@ import {
   HELPER_CAPS,
   helperArgv,
   judgeIdState,
-  MAX_RANGE_SLOTS,
+  MAX_PROCESSES,
   parseHelperLine,
   parseIdFile,
   SETPRIV,
@@ -454,15 +454,15 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
  * Starts the helper as the spare uid (uidBase + slots) and returns it after hello and a read of its own ids and
  * capability sets, or a refusal with the helper ended by SIGKILL to its group. setpriv ignores a failure of its
  * ambient-capability step, so the host reads the status itself before it sends the first line. A range of more than
- * MAX_RANGE_SLOTS slots is a TypeError before anything spawns.
+ * MAX_PROCESSES slots is a TypeError before anything spawns.
  */
 export async function startHelper(
   o: StartHelperOptions,
   io: HelperIo = realHelperIo(),
 ): Promise<Helper | Refusal> {
   const { slots } = o.range;
-  if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_RANGE_SLOTS) {
-    throw new TypeError("restact: slots is a whole number from 1 to " + MAX_RANGE_SLOTS);
+  if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_PROCESSES) {
+    throw new TypeError("restact: slots is a whole number from 1 to " + MAX_PROCESSES);
   }
   const spare = o.range.uidBase + slots;
   const replyMs = o.replyMs ?? REPLY_MS;

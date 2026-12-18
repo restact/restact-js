@@ -42,12 +42,25 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     ["nope/", []],
     ["ws/a@b/", []],
     [`${"a".repeat(MAX - 1)}/`, []],
+    // one leading "/" is read as absent: the same rows, and no row's path has one
+    ["/", TREE],
+    ["/ws/1/", ["ws/1/a", "ws/1/b/c"]],
+    ["/ws/10/", ["ws/10/x"]],
   ];
   // a well-formed prefix, at its length cap in bytes too, reaches the store
-  const READS = ["ws/a@b/", `${"a".repeat(MAX - 1)}/`, `${"é".repeat(15)}/`];
-  const MALFORMED = [
+  const READS = [
+    "ws/a@b/",
+    `${"a".repeat(MAX - 1)}/`,
+    `${"é".repeat(15)}/`,
     "/ws/1/",
-    "/",
+    // the cap counts the prefix without its leading "/"
+    `/${"a".repeat(MAX - 1)}/`,
+  ];
+  const MALFORMED = [
+    "//ws/1/",
+    "///",
+    "/ws/1",
+    `/${"a".repeat(MAX)}/`,
     "ws/1",
     "ws",
     "ws//1/",

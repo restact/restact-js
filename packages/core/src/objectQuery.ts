@@ -90,10 +90,11 @@ function decodeKey(t: string): Key | undefined {
   }
 }
 
-// A prefix is empty or ends in "/", with no leading "/", no empty segment and none beginning with "@" (ADR 0031
-// section 3). The store's key form is "/" and then the prefix.
-export function prefixKey(raw: unknown, maxPathBytes: number): string | undefined {
-  if (typeof raw !== "string") return undefined;
+// A prefix is empty or ends in "/", with no empty segment and none beginning with "@" (ADR 0031 section 3). One
+// leading "/" is read as absent, so "/" alone is the empty prefix. The store's key form is "/" and then the prefix.
+export function prefixKey(given: unknown, maxPathBytes: number): string | undefined {
+  if (typeof given !== "string") return undefined;
+  const raw = given.startsWith("/") ? given.slice(1) : given;
   if (raw === "") return "/";
   if (!raw.endsWith("/") || !storable(raw) || overBytes(raw, maxPathBytes)) return undefined;
   const ok = raw

@@ -1030,6 +1030,7 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `fuel`                                                  | Positive integer compute budget for WebAssembly components. JavaScript gets `501`. |
 | `requires`                                              | Comma-separated feature tokens the server must support.                            |
 | `object`, `compose`                                     | `allow` (default) or `deny`. These can narrow the [host’s grants](#grant-ceiling). |
+| `event`, `llm`, `webhook`                               | `deny` only. This core has none of the three, so `allow` gets `400`.               |
 | `calls`                                                 | Routes the verb may call. Requires [composition](#composition).                    |
 | `runs_as`                                               | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
 | `http`, `request_headers`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
@@ -1053,6 +1054,29 @@ gets a refusal naming `redirects`.
 `allow` stores no extra grant. The host still decides what the verb can use.
 With `object=deny`, `obj.path()` and reads return no value, and writes fail with
 `forbidden`. Discovery and `meta` show the resulting interfaces without a `grants` field.
+
+A request that denies every capability the verb does not need works here and on any
+other REST:ACT server:
+
+```sh
+curl -X POST -H 'content-type: text/javascript' \
+  --data 'function invoke() { return 1; }' \
+  "$BASE/v1/modules?verb=demo:one&kind=function&compose=deny&object=deny&event=deny&llm=deny&webhook=deny"
+```
+
+The core has no `event`, `llm` or `webhook` capability. It accepts `deny` for each and
+stores nothing, because there is nothing to withhold. `allow` for one of them is
+`400` `invalid-input` naming the parameter, and nothing is deployed: a verb that needs
+the capability cannot work on this server.
+
+The answer to a deploy carries `imports`, the gated capabilities the verb was granted,
+as the interface ids `capabilities.interfaces` uses. It is
+`["rest-act:plugin/compose", "rest-act:plugin/object"]` on a host that grants both and
+`[]` for the request above. The answer of a `PUT …:verb/code` carries it too.
+
+A redeploy that leaves a flag out keeps what the verb's record holds. A verb deployed
+with `object=deny` stays without `object` until a redeploy says `object=allow`.
+Replacing the code alone changes no grant.
 
 Use lower kebab-case tokens in `requires`. An invalid entry, including an empty entry
 in a list, gives `400`. The core removes duplicates, sorts the tokens and returns
@@ -1545,7 +1569,7 @@ takes the kind of the definition its route resolves to when the verb is deployed
 edge of a function is `function`, and a function with an edge to a deployed action is `400` `invalid-call-graph`,
 checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
 
-`compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny`
+`compose=allow` stores nothing; redeploying with it lifts a stored `deny`, and a redeploy without the flag keeps one. `compose=deny`
 withholds compose from the verb on a host that grants it: each compose call it makes is `403` `forbidden`, checked before
 the declared edge. Discovery and `meta` show no `grants`; each verb carries `capabilities.interfaces`, computed when
 the core answers (a stored `interfaces` is replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose`

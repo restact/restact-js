@@ -1190,10 +1190,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         await Promise.allSettled([...inflight]); // each job ends at its own deadline; a held nested outcome is not awaited
         const waits: Promise<void>[] = [];
         for (const s of occupied()) {
-          // An executor that owns its loss and was killed before close is waited on until its end or its loss, whichever
-          // comes first: its own clock decides, and a bound here would give up on a child that may still run. Any other
-          // end is bounded at a second: not observed by then it is a lost slot, not a hung close.
-          const owned = s.state === "ending" ? lostOf(s.exec) : undefined;
+          // An executor that owns its loss is waited on until its end or its loss, whichever comes first: its own clock
+          // decides, and a bound here would give up on a child that may still run. Any other end is bounded at a second:
+          // not observed by then it is a lost slot, not a hung close.
+          const owned = lostOf(s.exec);
           if (s.state === "live") retire(s, null, true);
           if (s.lost) continue; // its end may never come
           waits.push(

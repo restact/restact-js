@@ -186,6 +186,37 @@ export const COMPOSE_STALLED_MESSAGE =
   "the pool is at capacity: every executor waits on a composed call";
 export const COMPOSE_STALLED_FIX = "raise maxWorkers: every executor waits on a composed call";
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
+const BLOCKED_MESSAGE = "operator: the process pool cannot start a child now; read the host's log";
+const START_CLASS = /^[a-z][a-z0-9-]{0,63}$/;
+// The executor's own lost promise, read as an own property of the right shape.
+const lostOf = (exec: Executor): Promise<{ pid: number }> | undefined => {
+  if (!Object.hasOwn(exec, "lost")) return undefined;
+  const l: unknown = exec.lost;
+  return l !== null &&
+    typeof l === "object" &&
+    typeof (l as PromiseLike<unknown>).then === "function"
+    ? Promise.resolve(l as PromiseLike<{ pid: number }>)
+    : undefined;
+};
+const own = (o: object, k: string): unknown =>
+  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+// An exit report, reduced to the words the scheduler acts on.
+const readExit = (r: ExecutorExit | { cause: string; message?: string }) => {
+  const start = own(r, "start");
+  const cls =
+    start !== null && typeof start === "object" ? own(start, "classification") : undefined;
+  return {
+    cause: r.cause,
+    message: own(r, "message") as string | undefined,
+    oom: own(r, "oom") === true,
+    startClass: typeof cls === "string" && START_CLASS.test(cls) ? cls : undefined,
+    reach:
+      start !== null &&
+      typeof start === "object" &&
+      cls !== undefined &&
+      own(start, "reach") === true,
+  };
+};
 const START_FAILED = "the pool could not start a worker";
 
 // One caller key's standing (ADR 0023 amendment 2026-12-04). It exists while the key has a queued job, a job holding an
@@ -251,6 +282,20 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const setT = o.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearT =
     o.clearTimeout ?? ((t) => globalThis.clearTimeout(t as ReturnType<typeof setTimeout>));
+  // Taken once, as an own function of the factory: nothing set on Object.prototype blocks a start.
+  const blockedFn =
+    Object.hasOwn(factory, "blocked") && typeof factory.blocked === "function"
+      ? factory.blocked.bind(factory)
+      : undefined;
+  const blockedNow = (): { message: string; fix: string } | undefined => {
+    if (!blockedFn) return undefined;
+    try {
+      return blockedFn();
+    } catch {
+      // Fail closed: a check that throws leaves the start blocked.
+      return { message: BLOCKED_MESSAGE, fix: "read the host's log" };
+    }
+  };
   const emitter = createEmitter({
     onEvent: o.onEvent,
     now,
@@ -378,13 +423,15 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       }
       pump(); // a lost slot counts as stuck, which can complete a stall
     };
-    // An executor that owns its loss decides when; a lost that settles after the end finds the slot gone.
-    if (slot.exec.lost)
-      slot.exec.lost.then(
-        (l) => markLost(l.pid),
-        () => {},
+    // An executor that owns its loss decides when; a lost that settles after the end finds the slot gone. A lost that
+    // rejects fails closed: the slot is lost, without a pid.
+    const owned = lostOf(slot.exec);
+    if (owned) {
+      owned.then(
+        (l) => markLost(typeof l?.pid === "number" ? l.pid : undefined),
+        () => markLost(),
       );
-    else slot.endTimer = setT(() => markLost(), END_MS);
+    } else slot.endTimer = setT(() => markLost(), END_MS);
     if (callEnd) {
       try {
         slot.exec.end();
@@ -415,16 +462,18 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.readyTimer = undefined;
   };
 
-  // An end nobody asked for, or a start that did not finish.
   // What a call gets when its executor ran out of memory. The flag is one executor's and reaches only its own call; a JS
   // validate has no outcome of its own to give, so it is a lost executor.
   const oomOutcome = (job: Job | undefined): Outcome<never> => {
     if (job?.compile !== undefined) {
       if (job.compile === "recompile")
         return failed(VALIDATE_TRAP.recompile.code, VALIDATE_TRAP.recompile.message);
-      const mib =
-        o.memoryLimitBytes === undefined ? undefined : Math.round(o.memoryLimitBytes / 1048576);
-      const limit = mib === undefined ? "" : ` (memoryLimitBytes = ${mib} MiB)`;
+      // Whole MiB when exact, else bytes, as the option's own messages say it.
+      const n = o.memoryLimitBytes;
+      const limit =
+        n === undefined
+          ? ""
+          : ` (memoryLimitBytes = ${n % 1048576 === 0 ? `${n / 1048576} MiB` : `${n} bytes`})`;
       return failed(
         VALIDATE_TRAP.outOfMemory.code,
         `compiling the component needs more memory than this host allows${limit}`,
@@ -434,8 +483,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return failed("host-error", WORKER_FAILED);
   };
 
-  const exited = (slot: Slot, e: Omit<ExecutorExit, "cause"> & { cause: string }) => {
+  // An end nobody asked for, or a start that did not finish. The executor's report is read as own properties only, so
+  // nothing set on Object.prototype reaches it, and an escaped child's text decides only the words below.
+  const exited = (slot: Slot, report: Omit<ExecutorExit, "cause"> & { cause: string }) => {
     if (slots[slot.idx] !== slot || slot.state !== "live") return;
+    const e = readExit(report);
     if (e.cause === "messageerror") started(slot); // it posted something, so it is up
     const job = slot.job;
     slot.job = undefined;
@@ -446,9 +498,9 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (!slot.started) {
       startFailed(
         slot.idx,
-        e.start?.classification ?? (e.cause === "ready-timeout" ? e.cause : "exited-before-ready"),
+        e.startClass ?? (e.cause === "ready-timeout" ? e.cause : "exited-before-ready"),
         job,
-        e.start?.reach === true,
+        e.reach,
       );
     } else {
       const head =
@@ -699,14 +751,15 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       leaveQueue(job);
       if (!slot) {
         // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
-        if (inBackoff) {
-          job.settle(refusedForBackoff());
-          continue;
-        }
         // A blocked factory is no failed start: no event, no backoff, and the job is told what the operator must do.
-        const blocked = factory.blocked?.();
+        // It comes before the backoff, so the operator's message is the one a caller reads.
+        const blocked = blockedNow();
         if (blocked) {
           job.settle(unavailable(blocked.message, "operator"));
+          continue;
+        }
+        if (inBackoff) {
+          job.settle(refusedForBackoff());
           continue;
         }
         slot = startExecutor(job);
@@ -718,7 +771,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       while (
         !closed &&
         !inBackoff &&
-        !factory.blocked?.() &&
+        !blockedNow() &&
         live().length < size &&
         occupied().length < maxWorkers
       ) {
@@ -1034,6 +1087,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       done: false,
       logFailed: false,
       composing: 0,
+      compile: undefined, // own, so nothing on Object.prototype answers for it
       settle: () => {},
     };
     // Settles when the job ends, not when a held nested outcome is delivered: close() must not wait on the core's import.
@@ -1136,17 +1190,21 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         await Promise.allSettled([...inflight]); // each job ends at its own deadline; a held nested outcome is not awaited
         const waits: Promise<void>[] = [];
         for (const s of occupied()) {
+          // An executor that owns its loss and was killed before close is waited on until its end or its loss, whichever
+          // comes first: its own clock decides, and a bound here would give up on a child that may still run. Any other
+          // end is bounded at a second: not observed by then it is a lost slot, not a hung close.
+          const owned = s.state === "ending" ? lostOf(s.exec) : undefined;
           if (s.state === "live") retire(s, null, true);
           if (s.lost) continue; // its end may never come
-          // Bounded: an end that is not observed in a second leaves a lost slot, not a hung close.
           waits.push(
             new Promise<void>((res) => {
-              const t = setT(res, END_MS);
+              const t = owned ? undefined : setT(res, END_MS);
               const done = () => {
-                clearT(t);
+                if (t !== undefined) clearT(t);
                 res();
               };
               s.exec.ended.then(done, done);
+              owned?.then(done, done);
             }),
           );
         }

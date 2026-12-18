@@ -145,7 +145,9 @@ A host store without `scan` keeps working; it does not get `verb-object-query` (
 ### 3. The prefix
 
 The `prefix` argument uses the object-listing grammar (O l.199-216): empty, or a client-addressable path prefix
-ending in `/` with no leading `/`, no `//` and no segment beginning with `@`. It holds no U+0000 and is well-formed
+ending in `/` with no `//` and no segment beginning with `@`. One leading `/` is removed first ("A leading `/` in a
+name" in the core draft's "API root" section), so `/ws/1/` is the prefix `ws/1/`, `/` alone is the empty prefix and
+`//ws/1/` is outside the grammar; the length cap counts the prefix without it. It holds no U+0000 and is well-formed
 text (#162), and is at most `ctx.maxPathBytes` bytes. It is compared code point by code point, case-sensitive, with
 no normalization. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself; the empty prefix finds every
 client-addressable object.

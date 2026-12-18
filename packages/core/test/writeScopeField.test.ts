@@ -24,6 +24,19 @@ describe("an accepted Restact-Write-Scope value is applied and echoed (P l.1775-
     // maxPathBytes counts the decoded path: 1024 bytes pass, and 512 two-byte characters are 1024 bytes
     ["a member of exactly maxPathBytes", q("x".repeat(1024)), q("x".repeat(1024))],
     ["512 percent-escaped two-byte characters", q("%C3%A9".repeat(512)), q("%C3%A9".repeat(512))],
+    // One leading slash is read as absent and is never written back.
+    ["a leading slash, echoed without it", q("/ws/1"), q("ws/1")],
+    [
+      "a leading slash on each member",
+      `${q("/ws/1")}, ${q("/ws/2")}`,
+      `${q("ws/1")}, ${q("ws/2")}`,
+    ],
+    [
+      "a leading slash beside a member without one",
+      `${q("/ws/1")}, ${q("ws/2")}`,
+      `${q("ws/1")}, ${q("ws/2")}`,
+    ],
+    ["a leading slash before exactly maxPathBytes", q(`/${"x".repeat(1024)}`), q("x".repeat(1024))],
   ];
   for (const [name, value, echo] of accepted) {
     it(name, async () => {
@@ -59,7 +72,13 @@ describe("a Restact-Write-Scope value that is refused is 400 invalid-input and n
     ["a string holding U+00E9", q("\xe9")],
   ];
   const member: [string, string][] = [
-    ["a leading slash", q("/ws/1")],
+    ["two leading slashes", q("//ws/1")],
+    ["a slash alone", q("/")],
+    ["two slashes alone", q("//")],
+    ["an escaped leading slash", q("%2Fws/1")],
+    ["a leading slash before an escaped slash", q("/%2Fws/1")],
+    ["a leading slash before the deploy endpoint", q("/modules")],
+    ["a leading slash before a path over maxPathBytes", q(`/${"x".repeat(1025)}`)],
     ["a trailing slash", q("ws/1/")],
     ["an empty segment", q("ws//1")],
     ["an empty member", '""'],
@@ -121,6 +140,29 @@ describe("a Restact-Write-Scope value that is refused is 400 invalid-input and n
     };
     assert.ok(!body.detail.includes("secret-path"));
   });
+});
+
+describe("a member with one leading slash is the member without it", () => {
+  for (const [name, inside, outside] of [
+    ["without the slash", q("ws"), q("other")],
+    ["with the slash", q("/ws"), q("/other")],
+  ] as const) {
+    it(`${name}: a write inside is admitted, a write outside is 403, and neither echo has a slash`, async () => {
+      const r = await wsRig();
+      const put = await scoped(r, "PUT", "/ws/new", inside, { body: { n: 1 } });
+      assert.equal(put.status, 201);
+      assert.equal(put.headers.get(FIELD), q("ws"));
+      assert.notEqual(await r.inner.getObject("/ws/new"), undefined);
+      const refused = await scoped(r, "PUT", "/ws/other", outside, { body: { n: 1 } });
+      await assertProblem(refused, 403, "forbidden");
+      assert.equal(refused.headers.get(FIELD), q("other"));
+      assert.equal(
+        await r.inner.getObject("/ws/other"),
+        undefined,
+        "the refused PUT created nothing",
+      );
+    });
+  }
 });
 
 // The value is trimmed before it is parsed; a trailing-space scan that backtracks is quadratic before authentication.

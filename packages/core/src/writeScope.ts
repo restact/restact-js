@@ -6,7 +6,7 @@ export const WRITE_SCOPE_HEADER = "restact-write-scope";
 export const MAX_SCOPE_MEMBERS = 16;
 
 // `paths` are decoded and start with `/`, the storage-key form both enforcement sites compare in. `echo` is the
-// text the response carries: each member as received, or `none`.
+// text the response carries: each member as received without a leading `/`, or `none`.
 export type ParsedScope = { readonly paths: readonly string[]; readonly echo: string };
 // `by` is the scoping caller's subject, null when anonymous; a verb that runs as another principal is refused under it.
 export type WriteScope = ParsedScope & { readonly by: string | null };
@@ -63,7 +63,8 @@ export function readWriteScope(value: string, maxPathBytes: number): ScopeRead {
         i++;
       } else s += c;
     }
-    raw.push(s);
+    // A member is a name, not a URL: one leading `/` is read as absent, before any check, and is never echoed.
+    raw.push(s.startsWith("/") ? s.slice(1) : s);
     while (sp(value[i])) i++;
     if (i === value.length) break;
     if (value[i] !== ",") return { detail: SCOPE_DETAIL.value };

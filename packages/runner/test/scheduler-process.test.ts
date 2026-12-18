@@ -32,10 +32,22 @@ const COMPILE_OOM =
   "compiling the component needs more memory than this host allows (memoryLimitBytes = 1024 MiB)";
 
 // Wraps the factory so each executor takes an exit with oom or start, and, when asked, a lost promise.
-function prepare(f: Factory, o: { lost?: boolean } = {}) {
+// o.lost is read as an own property: a test that pollutes Object.prototype.lost must not give every executor one.
+// endsOnKill(n): the n-th executor started (0-based) ends when killed, as a real child does; the others hold.
+function prepare(f: Factory, o: { lost?: boolean; endsOnKill?: (n: number) => boolean } = {}) {
   const start = f.start.bind(f);
+  let n = 0;
   f.start = (slot: number) => {
     const e = start(slot) as X;
+    const mine = n++;
+    if (o.endsOnKill?.(mine)) {
+      const end = e.end.bind(e);
+      e.end = () => {
+        end();
+        queueMicrotask(() => e.settleEnd());
+      };
+    }
+    const wantsLost = Object.hasOwn(o, "lost") && o.lost;
     let exit: ((x: Exit) => void) | undefined;
     const onExit = e.onExit.bind(e);
     e.onExit = ((cb: (x: Exit) => void) => {
@@ -48,7 +60,7 @@ function prepare(f: Factory, o: { lost?: boolean } = {}) {
       exit(x);
       e.settleEnd();
     };
-    if (o.lost) {
+    if (wantsLost) {
       e.lost = new Promise<Pid>((r) => {
         e.loseWith = r;
       });
@@ -492,7 +504,7 @@ type Fail = { ok: false; error: { code: string; message: string; retryAfterMs?: 
 test("7c.13 close() waits for a lost promise, not for 1 s, and reports the loss first", async () => {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });
-  const execs = prepare(f, { lost: true });
+  const execs = prepare(f, { lost: true, endsOnKill: (n) => n > 0 });
   const t = await build(f, clock, { size: 2, maxWorkers: 2 });
   t.run("a", { deadlineMs: 100 });
   await flush();
@@ -547,6 +559,8 @@ test("7c.14 a name on Object.prototype is not a seam: no reach-failed, no minted
     assert.equal(lost.length, 1);
     assert.equal(lost[0]?.pid, undefined);
     assert.ok(d.done);
+    // Replacements from here on are not ready, so a later job meets a start.
+    f.autoReady = false;
     execs[0]?.exitWith({ cause: "exit" });
     execs[1]?.done();
     await flush();
@@ -556,15 +570,15 @@ test("7c.14 a name on Object.prototype is not a seam: no reach-failed, no minted
     // A validate that a prototype 'compile' could make a compile job: a plain exit stays a lost executor.
     const v = t.run("v", { kind: "validate" });
     await flush();
-    execs[1]?.exitWith({ cause: "exit" });
+    // A warm replacement may have taken the job: crash whichever executor holds it.
+    (f.busy() as X | undefined)?.exitWith({ cause: "exit" });
     await flush();
     assert.equal((v.value as Fail).error.code, "host-error");
     assert.deepEqual(t.kindsOf("reach-failed"), []);
     // A start that exits before ready is an ordinary failed start.
-    f.autoReady = false;
     const c = t.run("c");
     await flush();
-    execs.at(-1)?.exitWith({ cause: "exit" });
+    (f.busy() as X | undefined)?.exitWith({ cause: "exit" });
     await flush();
     assert.equal(t.kindsOf("start-failed")[0]?.classification, "exited-before-ready");
     assert.deepEqual(t.kindsOf("reach-failed"), []);
@@ -708,4 +722,62 @@ test("7c.21 three reach refusals through the timer deliver one, then one with dr
   } finally {
     console.warn = warn;
   }
+});
+
+// close() retires idle executors itself; Task 8 closes the uid helper only after every end is known, so none that owns
+// lost may be given up on at 1 s.
+test("7c.22 close() of an idle executor that owns lost waits past 1 s; slot-lost comes first when lost wins", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f, { lost: true });
+  const t = await build(f, clock, { size: 2, maxWorkers: 2 });
+  t.run("a");
+  t.run("b");
+  await flush();
+  assert.equal(execs.length, 2);
+  execs[0]?.done();
+  execs[1]?.done();
+  await flush();
+  assert.equal(t.s.executors.spare, 2);
+  let closed = false;
+  const closing = (t.s as unknown as { close(): Promise<void> }).close().then(() => {
+    closed = true;
+  });
+  await clock.advance(1000);
+  await clock.advance(5000);
+  assert.ok(
+    execs.every((e) => e.endCalls > 0),
+    "close() did not kill the idle executors",
+  );
+  assert.equal(closed, false, "close() gave up on an idle executor that owns lost");
+  execs[0]?.loseWith({ pid: 4242 });
+  await flush();
+  assert.equal(closed, false, "close() resolved with one end still unknown");
+  execs[1]?.settleEnd();
+  await flush();
+  await closing;
+  const lost = t.kindsOf("slot-lost");
+  assert.equal(lost.length, 1);
+  assert.equal(lost[0]?.pid, 4242);
+});
+
+test("7c.22 close() resolves when an idle executor's end is observed, with no loss reported", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const execs = prepare(f, { lost: true });
+  const t = await build(f, clock);
+  t.run("a");
+  await flush();
+  execs[0]?.done();
+  await flush();
+  let closed = false;
+  const closing = (t.s as unknown as { close(): Promise<void> }).close().then(() => {
+    closed = true;
+  });
+  await clock.advance(6000);
+  assert.equal(closed, false, "close() gave up on an idle executor that owns lost");
+  execs[0]?.settleEnd();
+  await flush();
+  await closing;
+  assert.deepEqual(t.kindsOf("slot-lost"), []);
 });

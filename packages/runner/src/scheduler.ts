@@ -7,6 +7,7 @@ import { PARENT_ENDED } from "./call.ts";
 import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
 import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events.ts";
 import type { Forwarding, UnavailableReason } from "./external/pool.ts";
+import { MIN_QUEUED_BYTES } from "./limits.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
@@ -56,7 +57,7 @@ export type SchedulerJob = {
 // release() is idempotent; enter() ends the transit between reserve and submit and leaves the bytes held.
 export type Reservation = { release(): void; enter(): void };
 
-export const MIN_QUEUED_BYTES = 16 * 1024 * 1024; // a 12 MiB input with a 2 MiB component fits an empty pool
+export { MIN_QUEUED_BYTES };
 export const DEFAULT_QUEUED_BYTES = 256 * 1024 * 1024;
 
 // Read once at construction. Undefined takes the default.

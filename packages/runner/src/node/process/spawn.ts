@@ -12,7 +12,13 @@ import {
   STATUS_FD,
 } from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
-import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
+import {
+  childArgv,
+  type Precompile,
+  type ShellInput,
+  shellArgs,
+  spawnArgv,
+} from "../../process/shell.ts";
 import { STDERR_HEAD_BYTES, type StartOutcome } from "../../process/start.ts";
 import type { HostFacts } from "./host.ts";
 import type { Launcher, UidPreset } from "./launchers.ts";
@@ -26,6 +32,7 @@ export type SpawnSpec = Readonly<{
   helperPid?: number;
   slot?: number; // the slot's index from 0, required under the uid preset; the caller gives a slot whose processes have all ended
   extraDescriptor: boolean; // section 6 step 4: canaries only
+  precompile?: Precompile; // what the child compiles before its hello; absent is none
 }>;
 
 export type Exit = { code: number | null; signal: string | null; atMs: number };
@@ -133,6 +140,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     root: s.launcher.root,
     entry: childPath(s, s.host.entry),
     id,
+    ...(s.precompile === undefined ? {} : { precompile: s.precompile }),
   });
   const input = shellInputOf(s);
   const argv = spawnArgv(prefix, limitShellText(), shellArgs(input), child);

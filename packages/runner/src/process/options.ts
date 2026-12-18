@@ -1,5 +1,12 @@
 // The process executor's option rules (ADR 0024 sections 1, 4 and 5). Pure: no `node:` import, so the module loads on
-// every runtime. Slice 7's options (size, maxProcesses, ...) are not read here.
+// every runtime.
+import type { ExecutorEvent } from "../events.ts";
+import { MIN_QUEUED_BYTES } from "../limits.ts";
+import type { LogEntry } from "../stubs.ts";
+import { MAX_MEMORY, MIN_MEMORY } from "../wasmFrame.ts";
+import { MAX_PROCESSES } from "./uid.ts";
+
+export { MAX_PROCESSES };
 
 export const MIB = 1_048_576;
 export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * MIB } as const;
@@ -7,8 +14,25 @@ export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * M
 // follows it and counts in a canary's data size, so the proof compares it as it compares the data limit.
 export const STACK_LIMIT_BYTES = 8 * 1024 * 1024;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
-// ADR 0024's pool defaults, read by the executor server's connection floor and by slice 7.
+// ADR 0024's pool defaults, read by the executor server's connection floor and by the pool's options below.
 export const POOL_DEFAULTS = { maxProcesses: 9, maxQueue: 64 } as const;
+// maxProcesses and the uid range's slot bound are one number (#555). It lives in uid.ts, which imports nothing at run time: the uid
+// helper loads uid.ts under a read allowlist and must not pull this module's imports in.
+const POOL_RANGES = {
+  size: { min: 1 },
+  maxProcesses: { min: 1, max: MAX_PROCESSES },
+  maxQueue: { min: 0, max: 4096 },
+} as const;
+const DEFAULT_SIZE = 2;
+const DEFAULT_QUEUED_BYTES = 256 * MIB;
+// The code range (512 MiB) and the share of one child's own memory (128 MiB) that the wasm limit does not cover.
+export const CHILD_BASE_BYTES = 640 * MIB;
+// A runner holds just under four times a verb's wasm memory while it grows (ADR 0015 and ADR 0024 section 5), so the
+// clamp leaves a quarter of what is above the base, in whole wasm pages.
+export function wasmClamp(memoryLimitBytes: number): number {
+  const room = Math.floor((memoryLimitBytes - CHILD_BASE_BYTES) / (4 * MIN_MEMORY)) * MIN_MEMORY;
+  return Math.min(MAX_MEMORY, room);
+}
 
 export type Wrapper =
   | { k: "bubblewrap" }
@@ -23,13 +47,22 @@ export type CheckedProcessOptions = Readonly<{
   trustedLauncher: boolean;
   memoryLimitBytes: number;
   taskLimit?: number; // present exactly when a preset applies
+  size: number;
+  maxProcesses: number;
+  maxQueue: number;
+  maxQueuedBytes: number;
+  maxRunningPerKey: number;
+  maxTicks?: number;
+  wasmMaxMemoryBytes: number;
+  onLog?: (e: LogEntry) => void;
+  onEvent?: (e: ExecutorEvent) => unknown;
 }>;
 
 type Problem = { option: string; kind: "type" | "range"; message: string };
 
 // The one place that turns the problems found into an error. Every bad option is named, in ORDER (ADR 0024 section 4's
-// columns, then memoryLimitBytes), whatever order the keys were written or read in; any type error makes the whole a
-// TypeError, else a RangeError.
+// columns, memoryLimitBytes, then the pool's options), whatever order the keys were written or read in; any type
+// error makes the whole a TypeError, else a RangeError.
 function assemble(problems: readonly Problem[]): TypeError | RangeError {
   const text = `restact: invalid process options: ${problems.map((p) => `${p.option}: ${p.message}`).join("; ")}.`;
   return problems.some((p) => p.kind === "type") ? new TypeError(text) : new RangeError(text);
@@ -174,6 +207,7 @@ function readWhole(
   max: number,
   show: (n: number) => string,
   problems: Problem[],
+  span = `from ${show(min)} to ${show(max)}`,
 ): number | undefined {
   const r = readOwn(o, key, problems);
   if (!r.present || r.value === undefined) return undefined;
@@ -186,11 +220,23 @@ function readWhole(
     problems.push({
       option: key,
       kind: "range",
-      message: `must be a whole number from ${show(min)} to ${show(max)}, not ${String(v)}`,
+      message: `must be a whole number ${span}, not ${String(v)}`,
     });
     return undefined;
   }
   return v;
+}
+
+function readFunction<F>(o: object, key: string, problems: Problem[]): F | undefined {
+  const r = readOwn(o, key, problems);
+  if (!r.present || r.value === undefined) return undefined;
+  if (typeof r.value === "function") return r.value as F;
+  problems.push({
+    option: key,
+    kind: "type",
+    message: `must be a function, not ${kindOf(r.value)}`,
+  });
+  return undefined;
 }
 
 export function checkProcessOptions(o: unknown): CheckedProcessOptions {
@@ -198,8 +244,9 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     throw new TypeError(`restact: process options must be an object, not ${kindOf(o)}.`);
   }
   const problems: Problem[] = [];
-  // Read order: trustedLauncher and uncontained, then launcher, which needs trustedLauncher, then uidBase, taskLimit
-  // and memoryLimitBytes; the problems are named in ORDER.
+  // Read order: trustedLauncher, uncontained, launcher (which needs trustedLauncher), uidBase, taskLimit,
+  // memoryLimitBytes, maxProcesses, size (which needs maxProcesses), maxQueue, maxQueuedBytes, maxRunningPerKey (which
+  // needs size), maxTicks, wasmMaxMemoryBytes (which needs memoryLimitBytes), onLog, onEvent; the problems are named in ORDER.
   const trusted = readBoolean(o, "trustedLauncher", problems);
   const uncontained = readBoolean(o, "uncontained", problems);
   const launcher = readLauncher(o, trusted, problems);
@@ -230,6 +277,54 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     problems,
   );
 
+  // A bound that is itself bad gives its default to the checks that depend on it. The default can fail a second check,
+  // so one mistake can be named twice (size 12 with maxProcesses 0 names both).
+  const mp = POOL_RANGES.maxProcesses;
+  const maxProcesses =
+    readWhole(o, "maxProcesses", mp.min, mp.max, String, problems) ?? POOL_DEFAULTS.maxProcesses;
+  const size =
+    readWhole(
+      o,
+      "size",
+      POOL_RANGES.size.min,
+      maxProcesses,
+      String,
+      problems,
+      `from ${POOL_RANGES.size.min} to maxProcesses (${maxProcesses})`,
+    ) ?? Math.min(DEFAULT_SIZE, maxProcesses);
+  const mq = POOL_RANGES.maxQueue;
+  const maxQueue =
+    readWhole(o, "maxQueue", mq.min, mq.max, String, problems) ?? POOL_DEFAULTS.maxQueue;
+  const maxQueuedBytes =
+    readWhole(o, "maxQueuedBytes", MIN_QUEUED_BYTES, Number.MAX_SAFE_INTEGER, String, problems) ??
+    DEFAULT_QUEUED_BYTES;
+  const maxRunningPerKey =
+    readWhole(o, "maxRunningPerKey", 1, size, String, problems, `from 1 to size (${size})`) ??
+    Math.max(1, size - 1);
+  const maxTicks = readWhole(o, "maxTicks", 1, Number.MAX_SAFE_INTEGER, String, problems);
+  const limit = memoryLimitBytes ?? MEMORY_LIMIT.default;
+  const clamp = wasmClamp(limit);
+  let wasmMaxMemoryBytes = readWhole(
+    o,
+    "wasmMaxMemoryBytes",
+    MIN_MEMORY,
+    MAX_MEMORY,
+    String,
+    problems,
+  );
+  if (wasmMaxMemoryBytes !== undefined && wasmMaxMemoryBytes > clamp) {
+    const shown = limit % MIB === 0 ? `${limit / MIB} MiB` : `${limit} bytes`;
+    const need = Math.ceil((CHILD_BASE_BYTES + 4 * wasmMaxMemoryBytes) / MIB);
+    problems.push({
+      option: "wasmMaxMemoryBytes",
+      kind: "range",
+      message: `${wasmMaxMemoryBytes} needs a memoryLimitBytes of at least ${need} MiB (640 MiB plus four times it); at ${shown} it can be at most ${clamp}`,
+    });
+    wasmMaxMemoryBytes = undefined;
+  }
+  const onLog = readFunction<(e: LogEntry) => void>(o, "onLog", problems);
+  const onEvent = readFunction<(e: ExecutorEvent) => unknown>(o, "onEvent", problems);
+
   if (problems.length > 0) throw assemble(sortByOption(problems));
 
   const wrapper: Wrapper = operator
@@ -245,8 +340,17 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     reach,
     uncontained,
     trustedLauncher: trusted,
-    memoryLimitBytes: memoryLimitBytes ?? MEMORY_LIMIT.default,
+    memoryLimitBytes: limit,
     ...(preset ? { taskLimit: taskLimit ?? TASK_LIMIT.default } : {}),
+    size,
+    maxProcesses,
+    maxQueue,
+    maxQueuedBytes,
+    maxRunningPerKey,
+    ...(maxTicks === undefined ? {} : { maxTicks }),
+    wasmMaxMemoryBytes: wasmMaxMemoryBytes ?? clamp,
+    ...(onLog === undefined ? {} : { onLog }),
+    ...(onEvent === undefined ? {} : { onEvent }),
   });
 }
 
@@ -257,6 +361,15 @@ const ORDER = [
   "taskLimit",
   "uidBase",
   "memoryLimitBytes",
+  "size",
+  "maxProcesses",
+  "maxQueue",
+  "maxQueuedBytes",
+  "maxRunningPerKey",
+  "maxTicks",
+  "wasmMaxMemoryBytes",
+  "onLog",
+  "onEvent",
 ];
 function sortByOption(problems: readonly Problem[]): Problem[] {
   return [...problems].sort((a, b) => ORDER.indexOf(a.option) - ORDER.indexOf(b.option));

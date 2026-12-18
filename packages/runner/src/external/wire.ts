@@ -28,6 +28,7 @@ import {
 } from "../process/wire.ts";
 import { parseTree, type Tree } from "../workerd/slots.ts";
 
+// The wire changes in place at 1 until a release ships it (ADR 0042).
 export const WIRE = 1;
 export const TAGS = { hello: 0x41, refused: 0x42, job: 0xc1 } as const;
 export const REUSED = {
@@ -177,7 +178,8 @@ const SHARED_FIELDS = [
 const SHARED_TYPE = record(...SHARED_FIELDS);
 const JOB_TYPE = record(...SHARED_FIELDS, ["op", { k: "variant", cases: OP_CASES }]);
 
-// Reviewed input of the golden digest: a change to any record or tag changes it and needs a new WIRE number.
+// Reviewed input of the golden digest: a change to any record or tag changes it. The wire changes in place at 1 until a
+// release ships it (ADR 0042).
 export const WIRE_SHAPE: Readonly<Record<string, unknown>> = {
   wire: WIRE,
   tags: TAGS,

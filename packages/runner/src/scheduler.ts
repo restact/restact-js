@@ -130,7 +130,7 @@ export type ExecutorFactory = {
   start(slot: number): Executor;
   // Set while no executor may start; a job that needs a start is refused with its message. Read once, as an own
   // function of the factory: a class-prototype method is ignored.
-  blocked?(): { message: string; fix: string } | undefined;
+  blocked?(): { message: string } | undefined;
 };
 
 export type SchedulerOptions = {
@@ -293,13 +293,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     Object.hasOwn(factory, "blocked") && typeof factory.blocked === "function"
       ? factory.blocked.bind(factory)
       : undefined;
-  const blockedNow = (): { message: string; fix: string } | undefined => {
+  const blockedNow = (): { message: string } | undefined => {
     if (!blockedFn) return undefined;
     try {
       return blockedFn();
     } catch {
       // Fail closed: a check that throws leaves the start blocked.
-      return { message: BLOCKED_MESSAGE, fix: "restore the helper of the process pool" };
+      return { message: BLOCKED_MESSAGE };
     }
   };
   const emitter = createEmitter({
@@ -433,7 +433,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     };
     // An executor that owns its loss decides when; a lost that settles after the end finds the slot gone. A lost that
     // rejects fails closed: the slot is lost, without a pid.
-    const owned = lostOf(slot.exec);
+    let owned: ReturnType<typeof lostOf>;
+    try {
+      owned = lostOf(slot.exec);
+    } catch {
+      // a getter that throws is no lost promise: the 1 s timer decides
+    }
     if (owned) {
       owned.then(
         (l) => markLost(pidOf(l)),
@@ -479,7 +484,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       if (job.compile === "recompile")
         return failed(VALIDATE_TRAP.recompile.code, VALIDATE_TRAP.recompile.message);
       // Whole MiB when exact, else bytes, as the option's own messages say it.
-      const n = o.memoryLimitBytes;
+      const v = own(o, "memoryLimitBytes");
+      const n = typeof v === "number" ? v : undefined;
       const limit =
         n === undefined
           ? ""
@@ -1204,7 +1210,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
           // An executor that owns its loss is waited on until its end or its loss, whichever comes first: its own clock
           // decides, and a bound here would give up on a child that may still run. Any other end is bounded at a second:
           // not observed by then it is a lost slot, not a hung close.
-          const owned = lostOf(s.exec);
+          let owned: ReturnType<typeof lostOf>;
+          try {
+            owned = lostOf(s.exec);
+          } catch {
+            // as in retire: no lost promise, the 1 s bound
+          }
           if (s.state === "live") retire(s, null, true);
           if (s.lost) continue; // its end may never come
           waits.push(

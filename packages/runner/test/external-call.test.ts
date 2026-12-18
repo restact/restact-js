@@ -302,6 +302,7 @@ for (const reason of [
   "child-start-failed",
   "operator",
   "bad-job",
+  "parent-ended", // answered as closed is: nothing ran, no retryAfterMs, so the core's 503 carries Retry-After 1
 ] as const) {
   test(`X2c.12 refused ${reason} after the job is unavailable with the front's text and never a retryAfterMs`, async () => {
     const T = await loadTexts();
@@ -770,7 +771,18 @@ test("X2c.38 a text message, a 1,048,577-byte message and a Blob are breaches", 
   }
 });
 
-test("X2c.39 frames the phase does not allow, a second hello and a refused with reason 6 are breaches", async () => {
+test("X2c.12b the parent-ended text is the front's own, is not an operator case and names no internals", async () => {
+  const T = await loadTexts();
+  const text = T.REFUSED_TEXT["parent-ended"] as string;
+  assert.equal(typeof text, "string");
+  assert.ok(text.length > 0 && text.endsWith("and nothing ran"), text);
+  assert.ok(!text.startsWith("operator: "), "an operator text would drop Retry-After");
+  assert.equal(text, text.replace(/[^\x20-\x7e]/g, ""), "printable ASCII only");
+  // The text says what happened to the call; no pid, slot, path, token or tree name belongs in it.
+  assert.ok(!/\b(pid|slot|token|tenant|socket|\/)\b|[0-9]|\//i.test(text), text);
+});
+
+test("X2c.39 frames the phase does not allow, a second hello and a refused with reason 7 are breaches", async () => {
   const U8 = { k: "u8" } as const;
   const frame = (type: number, parts: any[] = [[U8, 0]]) => okBytes(build(type, 0, parts));
   const second = okBytes(encodeServerHello(HELLO));
@@ -781,7 +793,7 @@ test("X2c.39 frames the phase does not allow, a second hello and a refused with 
     ["0x82", frame(0x82)],
     ["0xc1", frame(0xc1)],
     ["second hello", second],
-    ["refused reason 6", frame(0x42, [[U8, 6]])],
+    ["refused reason 7", frame(0x42, [[U8, 7]])],
   ];
   for (const [name, bytes] of frames) {
     const { out, events } = await run({ onJob: (c) => c.sendFrame(bytes) });

@@ -21,6 +21,7 @@ import {
   createScheduler,
   type SchedulerImports,
   type WasmJob as SchedulerWasmJob,
+  unavailable,
 } from "../scheduler.ts";
 import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
@@ -306,7 +307,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       tree?: Tree; // already parsed
     } = {},
   ): Promise<Outcome<T>> => {
-    if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    if (closed) return Promise.resolve(unavailable("the pool is closed", "closed"));
     // #240: an aborted request never takes a queue slot or a worker.
     if (isAborted(signal)) return Promise.resolve(aborted());
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
@@ -340,7 +341,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     );
     if (!reservation) {
       startLoads(wasm?.build);
-      return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+      return Promise.resolve(unavailable("the pool is at capacity", "queue-full"));
     }
     // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
     // not `wasm`, so they do not keep the caller's view of the component alive.
@@ -417,7 +418,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     return p;
   };
 
-  const gone = () => failed("unavailable", "the pool is closed");
+  const gone = () => unavailable("the pool is closed", "closed");
   const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES

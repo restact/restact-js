@@ -55,9 +55,12 @@ const PER_CALL: ReadonlySet<string> = new Set([
 // The default sink's one line (ruling 20).
 export function formatEvent(e: ExecutorEvent): string {
   let line = `restact: ${e.kind} slot=${e.slot ?? "-"} correlation=${e.correlationId ?? "-"} classification=${e.classification}`;
-  if (e.pid !== undefined) line += ` pid=${e.pid}`;
+  // Own properties only: nothing set on Object.prototype reaches the line.
+  const pid = Object.hasOwn(e, "pid") ? e.pid : undefined;
+  if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0) line += ` pid=${pid}`;
   if (e.dropped > 0) line += ` dropped=${e.dropped}`;
-  if (e.fix !== undefined) line += `: ${e.fix}`;
+  const fix = Object.hasOwn(e, "fix") ? e.fix : undefined;
+  if (typeof fix === "string") line += `: ${fix}`;
   return line;
 }
 

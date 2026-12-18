@@ -121,12 +121,15 @@ export type Executor = {
   // True for a thread (it serves many jobs), false for a child that serves one.
   readonly reusable: boolean;
   // Resolves when the executor knows its end cannot be observed (a child whose process outlives the kill). Absent: the
-  // scheduler marks the slot lost 1 s after the kill.
+  // scheduler marks the slot lost 1 s after the kill. Read as an own property: a class-prototype getter is ignored.
+  // Contract: `lost` or `ended` settles within a bound after end() and after any exit, a failed start included. The
+  // scheduler's 10 s backstop marks the slot lost, without a pid, for an executor that breaks this.
   readonly lost?: Promise<{ pid: number }>;
 };
 export type ExecutorFactory = {
   start(slot: number): Executor;
-  // Set while no executor may start; a job that needs a start is refused with its message.
+  // Set while no executor may start; a job that needs a start is refused with its message. Read once, as an own
+  // function of the factory: a class-prototype method is ignored.
   blocked?(): { message: string; fix: string } | undefined;
 };
 
@@ -165,6 +168,7 @@ export type Scheduler = {
 };
 
 export const READY_MS = 10_000; // an executor that is not up by then is a failed start
+const LOST_BACKSTOP_MS = 10_000; // an executor that owns its loss and settles neither by then is a lost slot
 const END_MS = 1000; // a killed executor whose end is not observed by then is a lost slot
 const BACKOFF_FIRST_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
@@ -186,7 +190,7 @@ export const COMPOSE_STALLED_MESSAGE =
   "the pool is at capacity: every executor waits on a composed call";
 export const COMPOSE_STALLED_FIX = "raise maxWorkers: every executor waits on a composed call";
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
-const BLOCKED_MESSAGE = "operator: the process pool cannot start a child now; read the host's log";
+const BLOCKED_MESSAGE = "operator: the process pool cannot start a child now";
 const START_CLASS = /^[a-z][a-z0-9-]{0,63}$/;
 // The executor's own lost promise, read as an own property of the right shape.
 const lostOf = (exec: Executor): Promise<{ pid: number }> | undefined => {
@@ -210,12 +214,13 @@ const readExit = (r: ExecutorExit | { cause: string; message?: string }) => {
     message: own(r, "message") as string | undefined,
     oom: own(r, "oom") === true,
     startClass: typeof cls === "string" && START_CLASS.test(cls) ? cls : undefined,
-    reach:
-      start !== null &&
-      typeof start === "object" &&
-      cls !== undefined &&
-      own(start, "reach") === true,
+    reach: start !== null && typeof start === "object" && own(start, "reach") === true,
   };
+};
+// A pid the host read: a positive safe integer, else none.
+const pidOf = (l: unknown): number | undefined => {
+  const p = l !== null && typeof l === "object" ? own(l, "pid") : undefined;
+  return typeof p === "number" && Number.isSafeInteger(p) && p > 0 ? p : undefined;
 };
 const START_FAILED = "the pool could not start a worker";
 
@@ -267,6 +272,7 @@ type Slot = {
   readyTimer?: unknown;
   endTimer?: unknown;
   lost: boolean;
+  onLost: (() => void)[]; // close() waiting for this slot's loss
   correlationId: string | null; // the call this slot last ended, for slot-lost
 };
 
@@ -293,7 +299,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       return blockedFn();
     } catch {
       // Fail closed: a check that throws leaves the start blocked.
-      return { message: BLOCKED_MESSAGE, fix: "read the host's log" };
+      return { message: BLOCKED_MESSAGE, fix: "restore the helper of the process pool" };
     }
   };
   const emitter = createEmitter({
@@ -407,9 +413,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
     slot.readyTimer = undefined;
     const markLost = (pid?: number) => {
+      if (slot.endTimer !== undefined) clearT(slot.endTimer);
       slot.endTimer = undefined;
-      if (slots[slot.idx] !== slot) return;
+      if (slots[slot.idx] !== slot || slot.lost) return;
       slot.lost = true;
+      for (const w of slot.onLost.splice(0)) w();
       emit(
         "slot-lost",
         slot.idx,
@@ -428,9 +436,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     const owned = lostOf(slot.exec);
     if (owned) {
       owned.then(
-        (l) => markLost(typeof l?.pid === "number" ? l.pid : undefined),
+        (l) => markLost(pidOf(l)),
         () => markLost(),
       );
+      // Fail closed: an executor that settles neither is lost after the backstop.
+      slot.endTimer = setT(() => markLost(), LOST_BACKSTOP_MS);
     } else slot.endTimer = setT(() => markLost(), END_MS);
     if (callEnd) {
       try {
@@ -534,6 +544,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       compose: false,
       d: createDispatch(),
       lost: false,
+      onLost: [],
       correlationId: null,
     };
     slots[idx] = slot;
@@ -702,18 +713,18 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.job = job;
     slot.served = false;
     job.slot = slot;
-    if (job.wasm?.op === "compile") job.compile = job.wasm.recompile ? "recompile" : "first";
-    slot.d.begin(
-      job.wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
-    );
+    // Own properties: nothing set on Object.prototype may turn a JS job into a wasm one.
+    const wasm = own(job, "wasm") as WasmJob | undefined;
+    if (wasm?.op === "compile") job.compile = wasm.recompile ? "recompile" : "first";
+    slot.d.begin(wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes");
     try {
       slot.exec.send({
         kind: job.kind,
         source: job.source,
-        input: job.input,
-        wasm: job.wasm,
-        http: job.http,
-        heapBytes: job.heapBytes,
+        input: own(job, "input") as Uint8Array | undefined,
+        wasm,
+        http: own(job, "http") as boolean | undefined,
+        heapBytes: own(job, "heapBytes") as number | undefined,
         log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
         ms: Math.max(0, job.deadlineAt - now()),
       });
@@ -1205,6 +1216,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
               };
               s.exec.ended.then(done, done);
               owned?.then(done, done);
+              if (owned) s.onLost.push(done);
             }),
           );
         }

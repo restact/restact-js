@@ -396,7 +396,8 @@ else `createPool` throws a `TypeError`. An event is
 worker slot, or `null` for the whole pool; `correlationId` is the id of the call it concerns, or `null`;
 `classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`;
 `dropped` counts events of this kind held back (below). `pid` is set by the process executor (not exported yet)
-on `slot-lost`. `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only and is never printed.
+on `slot-lost`. `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches
+`onEvent` only and is never printed.
 
 | `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |

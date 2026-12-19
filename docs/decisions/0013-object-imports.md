@@ -7,6 +7,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
+Amended by ADR 0025 section 5 (2026-12-19, #729): `object=allow` is `400` naming `object` on a host that grants no
+object, and an omitted flag still deploys there.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 6 gains the write scope check, step 5a of ADR 0018 section 7, after the path and name check and before the value check.
 

@@ -329,9 +329,11 @@ The option rules:
 - `createCore` reads each member once and keeps a frozen copy, so a getter or a Proxy cannot answer differently later.
 - Absent, `{}` and every member `"allow"` build the same core with the same discovery.
 
-The ceiling only withholds. `"allow"` leaves the kind to what the runner and the stores can do, and a deploy never asks
-for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
-The ceiling and the tier are read from the host for every decision and are never stored in a record.
+The ceiling only withholds. `"allow"` leaves the kind to what the runner and the stores can do. A deploy that states
+`compose=allow` on a host that grants no compose, or `object=allow` on one that grants no object, is `400`
+`invalid-input` naming the parameter, and nothing is deployed; see
+[Grants and requirements](#grants-and-requirements). A deploy that leaves the flag out is accepted, and the verb gets
+none of that kind. The ceiling and the tier are read from the host for every decision and are never stored in a record.
 
 What the host can grant depends on the runner and the stores. For compose, the pool on every runtime grants it, and
 no in-process runner does. For object, "in process,
@@ -1029,7 +1031,7 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `mem_mb`                                                | Positive integer MiB. See the language limits below.                               |
 | `fuel`                                                  | Positive integer compute budget for WebAssembly components. JavaScript gets `501`. |
 | `requires`                                              | Comma-separated feature tokens the server must support.                            |
-| `object`, `compose`                                     | `allow` (default) or `deny`. These can narrow the [host’s grants](#grant-ceiling). |
+| `object`, `compose`                                     | `allow` or `deny`. `allow` is `400` where the [host grants none](#grant-ceiling).  |
 | `event`, `llm`, `webhook`                               | `deny` only. This core has none of the three, so `allow` gets `400`.               |
 | `calls`                                                 | Routes the verb may call. Requires [composition](#composition).                    |
 | `runs_as`                                               | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
@@ -1068,6 +1070,13 @@ The core has no `event`, `llm` or `webhook` capability. It accepts `deny` for ea
 stores nothing, because there is nothing to withhold. `allow` for one of them is
 `400` `invalid-input` naming the parameter, and nothing is deployed: a verb that needs
 the capability cannot work on this server.
+
+The same answer meets `compose=allow` on a host that grants no compose (a
+[`grants` ceiling](#grant-ceiling) that denies it, or a runner that cannot run a child,
+as in process) and `object=allow` on a host that grants no object (a ceiling that denies
+it, or a runner and stores over which no read binds). Leave the flag out, or send
+`deny`, to deploy there. On a host with the read tier `object=allow` deploys and the
+verb gets the read tier.
 
 The answer to a deploy carries `imports`, the gated capabilities the verb was granted,
 as the interface ids `capabilities.interfaces` uses. It is

@@ -9,6 +9,8 @@ for #296: a failed read is `504`, not `503`, once the request deadline has passe
 add an `identity` grant and list `rest-act:plugin/identity`, and `object-set-subject` is advertised with `object-data-access`
 while the `identity` option is configured. Amended 2026-12-17 for #719, after restact/restact#295: section 5 for the
 `event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
+Amended 2026-12-19 for #729 (ruling: Nathan, 2026-12-19): section 5 refuses `compose=allow` and `object=allow` on a
+host that grants none of the kind.
 
 ## Context
 
@@ -301,13 +303,26 @@ record this core wrote, it equals the stored member byte for byte.
 
 ### 5. A deploy and the ceiling
 
-A deploy cannot ask for more than the ceiling allows, so the core neither refuses nor clamps. The `compose` and
-`object` flags only withhold: `allow`, the default, stores nothing, and `deny` withholds an otherwise granted import
-(l.1061-1062, l.1068-1070). On a host whose ceiling denies compose, `compose=allow` deploys, and the verb gets no
-compose because the host grants none, which discovery shows by the missing token and the missing interface
-(l.2140-2143). `compose=deny` is stored there as anywhere, so a host over the same store without the ceiling still
-withholds what the deployer withheld. The `object` flag works the same way, and on a read-tier host `allow` leaves the
-verb the read tier.
+The `compose` and `object` flags only withhold: `allow` stores nothing, and `deny` withholds an otherwise granted
+import (l.1061-1062, l.1068-1070). A deploy therefore cannot ask for more than the host grants, and the core never
+clamps one.
+
+A host that grants none of a kind does not implement that capability in the sense of the draft's "Capability grants"
+paragraph, which has a server refuse `allow` for a capability it does not implement. The host grants none of compose
+when section 2 gives `denied` or `unadvertised`: the ceiling denies it, or the runner cannot run a child. It grants
+none of object when section 2 gives `none`: the ceiling denies it, or no read binds over the runner and the stores.
+There a stated `compose=allow` or `object=allow` is `400` `invalid-input` naming the parameter, with the detail the
+`event`, `llm` and `webhook` flags get below, and nothing is deployed. A replacement is refused the same way and the
+stored verb stays as it was. The deployer learns at deploy that the verb cannot have the capability on this host, where
+discovery shows it only by the missing token and the missing interface (l.2140-2143).
+
+An omitted flag is not a request for the grant, so it deploys on every host: the verb gets what the host grants, which
+there is nothing. `compose=deny` and `object=deny` are stored there as anywhere, so a host over the same store that
+grants the kind still withholds what the deployer withheld. A read-tier host implements object, so `object=allow`
+deploys there and leaves the verb the read tier.
+
+The refusal reads the host, not the record. A record deployed on a host that grants the kind, and read by one that
+grants none, is still judged by section 3 and gets nothing.
 
 The ceiling and the tier are read from the host for every decision and are never written into a record.
 
@@ -331,10 +346,6 @@ gives the rule for each. Three points of it are decided here.
   never widened. Only a stated `allow` lifts a `deny`. The kept value is decided inside the write attempt, after
   every authority decision, so a retry reads the record it replaces. A code write copies the declarations and
   changes no grant.
-
-Whether `compose=allow` or `object=allow` should be refused on a host that grants none of that capability (a ceiling
-that denies it, or a runner or store that cannot serve it) is not decided here. The first paragraph of this section
-stands: such a deploy is accepted and the verb is granted nothing.
 
 ### 6. Components
 
@@ -478,8 +489,9 @@ B1 to B4 gain a token, C3 changes only a detail, and A3, A6, B12 and the ceiling
 - The ceiling as a withholding added to every record, with the tokens kept. Every verb would list no compose while the
   server advertises `composition`, and `requires=composition` would deploy and run on a server where no verb may
   compose, which l.340-343 forbids.
-- A refusal of a deploy above the ceiling. A `compose` or `object` flag cannot ask above it, since it only withholds
-  (l.1061-1062), and refusing `allow` would refuse the default.
+- A refusal of every deploy on a host that grants none of a kind. A `compose` or `object` flag cannot ask above the
+  ceiling, since it only withholds (l.1061-1062), and an omitted flag asks for nothing. Only a stated `allow` is
+  refused (section 5).
 - A redirect ceiling. It needs H§http-location to change first, letting a server bound the grant a deployment may
   declare and show the bound. An operator who must forbid same-origin redirects would raise it at restact/restact.
 - A ceiling that defaults to `deny`. Every host, example and the conformance harness would need the option, and the
@@ -509,7 +521,7 @@ B1 to B4 gain a token, C3 changes only a detail, and A3, A6, B12 and the ceiling
 | Attacker controls   | Gains                                                                              | Why it stays within the caller's authority                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | a verb's code       | the functions its bindings give                                                    | each given function decides for the frame's principal as on main (ruling 5); a `none` one is the runner's refusal and reaches no store; a withheld one refuses before any store read; on the read tier a read is decided as under the full one, and every other function answers the same for every argument and reaches no store, so it tells the verb nothing of an object or its policy (O l.1256-1258) |
-| a verb, as deployer | `compose=deny`, `object=deny`, `http`, `redirects`, `calls`, a component's imports | the flags only withhold; the ceiling, the tier and the tokens are the operator's and are never read from a deploy; a component import the host does not grant is refused before any store call, with a detail of bounded length                                                                                                                                                                            |
+| a verb, as deployer | `compose=deny`, `object=deny`, `http`, `redirects`, `calls`, a component's imports | the flags only withhold, and an `allow` the host cannot honor is refused before any store call; the ceiling, the tier and the tokens are the operator's and are never read from a deploy; a component import the host does not grant is refused before any store call, with a detail of bounded length                                                                                                     |
 | a stored record     | any `grants`, `httpVerb`, `imports` or `lang`                                      | the ceiling and the runner's and stores' abilities come from the host; a malformed `grants`, or any stored value for a known kind, withholds; a component stored by a full host gets this host's tier; a descriptor shows what the frame enforces; a verify-gated or mismatched record never runs                                                                                                          |
 | a request           | nothing new                                                                        | `effectiveGrants` reads no request                                                                                                                                                                                                                                                                                                                                                                         |
 | an object value     | nothing new                                                                        | `effectiveGrants` reads no object                                                                                                                                                                                                                                                                                                                                                                          |
@@ -658,9 +670,13 @@ without `children`, and a `sync` writable store beside an async VerbStore in pro
   request deadline is pinned in `deadlineObjectRead.test.ts`.
 - Under `object=deny` the reads are none with no store call and the verb does not list `object`.
 
-Deploy and the ceiling: on a compose-denied pool, `compose=allow` is `201`, stores no `grants` and lists no compose,
-and `compose=deny` stores its `grants`. A core over the same store without the ceiling then lists compose for the first
-verb only. The same holds for `object`.
+Deploy and the ceiling, in `composeDeploy.test.ts`: on a compose-denied pool, and on a runner that cannot compose,
+`compose=allow` is `400` `invalid-input` naming `compose` with nothing stored, alone, beside `object=deny` and on a
+replacement, which leaves the stored verb as it was. A deploy with no flag is `201`, stores no `grants` and lists no
+compose, and `compose=deny` stores its `grants`. A core over the same store without the ceiling then lists compose for
+the first verb only, and accepts `compose=allow` for the second. The same holds for `object`, under the ceiling and in
+process over an async store, and on a read-tier host `object=allow` is `201`. The parity test deploys a row whose host
+grants none of a kind without that flag, and holds `allow` to `400` there.
 
 Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`, on `POST /act/modules` and on `PUT …:verb/code`, with
 nothing stored and no store call on a refusal:

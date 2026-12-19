@@ -11,7 +11,9 @@ export type PoolEventKind =
   | "all-slots-lost"
   | "compose-stalled"
   | "helper-died"
-  | "helper-restarted";
+  | "helper-restarted"
+  | "end-rerun"
+  | "reach-failed";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;
@@ -25,6 +27,8 @@ export type ExecutorEvent = {
   readonly fix?: string;
   // The executor's own text, escaped and cut to 4 KiB. For a subscriber only.
   readonly untrustedHead?: string;
+  // The process executor's reading of its child's pid, never the child's own text.
+  readonly pid?: number;
 };
 
 export type ExecutorCounts = Readonly<{
@@ -44,13 +48,19 @@ const PER_CALL: ReadonlySet<string> = new Set([
   "executor-lost",
   "protocol-breach",
   "compose-stalled",
+  "end-rerun",
+  "reach-failed",
 ]);
 
 // The default sink's one line (ruling 20).
 export function formatEvent(e: ExecutorEvent): string {
   let line = `restact: ${e.kind} slot=${e.slot ?? "-"} correlation=${e.correlationId ?? "-"} classification=${e.classification}`;
+  // Own properties only: nothing set on Object.prototype reaches the line.
+  const pid = Object.hasOwn(e, "pid") ? e.pid : undefined;
+  if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0) line += ` pid=${pid}`;
   if (e.dropped > 0) line += ` dropped=${e.dropped}`;
-  if (e.fix !== undefined) line += `: ${e.fix}`;
+  const fix = Object.hasOwn(e, "fix") ? e.fix : undefined;
+  if (typeof fix === "string") line += `: ${fix}`;
   return line;
 }
 

@@ -216,6 +216,12 @@ All of the writes need a store that can write and list children (`memoryStore()`
 On a read-only store the reads work, `obj.shape()` answers empty lists and every write throws `forbidden`; see
 [Grant ceiling](../packages/core/README.md#grant-ceiling).
 
+A verb that needs no objects can be deployed with `object=deny`, and one that calls no other verb with
+`compose=deny`. `event=deny`, `llm=deny` and `webhook=deny` are accepted too, so one deploy request that denies
+everything the verb does not use works on this server and on any other. The deploy answer lists what the verb was
+granted in `imports`, and a later redeploy keeps a `deny` until it says `allow`; see
+[Grants and requirements](../packages/core/README.md#grants-and-requirements).
+
 #### Query
 
 `obj.query(options)` reads a page of objects under a path prefix, filtered to the ones the caller may read. It

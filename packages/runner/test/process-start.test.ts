@@ -514,17 +514,39 @@ function closure(entries: readonly string[]): string[] {
 test("6a.C16 the child's import closure is exactly the note's list", () => {
   const child = join(PKG, "src/node/process/child.ts");
   assert.ok(existsSync(child), "src/node/process/child.ts exists");
+  // The child's closure: the canary's modules, the job helpers and the runner with its glue. The refusal text, the
+  // options and the proof stay out (7d.10 names them).
   assert.deepEqual(closure([child]), [
     "gen/integrity.js",
+    "gen/js_runner.js",
+    "gen/js_runner_jspi/js_runner_jspi.js",
+    "gen/wasm_compiler/wasm_compiler.js",
+    "gen/wasm_runner/wasm_runner.js",
+    "gen/wasm_runner_jspi/wasm_runner_jspi.js",
+    "src/call.ts",
+    "src/frame.ts",
+    "src/integrityError.ts",
+    "src/load.ts",
     "src/node/process/child.ts",
     "src/node/process/integrity.ts",
+    "src/plugin.ts",
     "src/process/channel.ts",
     "src/process/frames.ts",
+    "src/process/job.ts",
     "src/process/reader.ts",
     "src/process/shell.ts",
     "src/process/wire.ts",
+    "src/runner.ts",
+    "src/signal.ts",
+    "src/stubs.ts",
+    "src/suspend.ts",
+    "src/tree.ts",
+    "src/wasm.ts",
+    "src/wasmCodes.ts",
+    "src/wasmFrame.ts",
     "src/wit.ts",
     "src/workerd/digest.ts",
+    "src/workerd/slots.ts",
   ]);
 });
 

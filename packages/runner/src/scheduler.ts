@@ -6,6 +6,8 @@
 import { PARENT_ENDED } from "./call.ts";
 import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
 import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events.ts";
+import type { Forwarding, UnavailableReason } from "./forwarding.ts";
+import { MIN_QUEUED_BYTES } from "./limits.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
@@ -25,7 +27,12 @@ export type WasmJob = {
   call?: { expectedSha256: string; fuel: number; memoryBytes: number };
 };
 
+// The key of the forwarding mode (ADR 0042 section 10). No entry file names this symbol, so no option or call field of
+// a public pool reaches the mode; only the executor server's pool may import it.
+export const FORWARD: unique symbol = Symbol("restact.forward");
+
 export type SchedulerJob = {
+  [FORWARD]?: Forwarding; // imports and logs go to the front, not to the embedder
   kind: "run" | "validate";
   source: string;
   input?: Uint8Array;
@@ -50,7 +57,7 @@ export type SchedulerJob = {
 // release() is idempotent; enter() ends the transit between reserve and submit and leaves the bytes held.
 export type Reservation = { release(): void; enter(): void };
 
-export const MIN_QUEUED_BYTES = 16 * 1024 * 1024; // a 12 MiB input with a 2 MiB component fits an empty pool
+export { MIN_QUEUED_BYTES };
 export const DEFAULT_QUEUED_BYTES = 256 * 1024 * 1024;
 
 // Read once at construction. Undefined takes the default.
@@ -135,6 +142,18 @@ const END_MS = 1000; // a killed executor whose end is not observed by then is a
 const BACKOFF_FIRST_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
 const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
+// Why an unavailable outcome was minted, for the executor server's refusal. Kept off the error, so no outcome of either
+// pool changes shape.
+const reasons = new WeakMap<object, UnavailableReason>();
+export function unavailableReason(error: object): UnavailableReason | undefined {
+  return reasons.get(error);
+}
+export const unavailable = (message: string, reason: UnavailableReason): Outcome<never> => {
+  const out = failed("unavailable", message);
+  reasons.set(out.error, reason);
+  return out;
+};
+
 export const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart the host process";
 export const COMPOSE_STALLED_MESSAGE =
   "the pool is at capacity: every executor waits on a composed call";
@@ -260,15 +279,19 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   };
 
   // A call refused for the backoff ran nothing; it is told when the period ends (#262).
-  const refusedForBackoff = () => ({
-    ok: false as const,
-    error: {
-      code: "unavailable",
-      message: START_FAILED,
-      minted: true,
-      retryAfterMs: Math.max(0, backoffEnds - now()),
-    },
-  });
+  const refusedForBackoff = (): Outcome<never> => {
+    const out = {
+      ok: false as const,
+      error: {
+        code: "unavailable",
+        message: START_FAILED,
+        minted: true,
+        retryAfterMs: Math.max(0, backoffEnds - now()),
+      },
+    };
+    reasons.set(out.error, "backoff");
+    return out;
+  };
 
   // Nothing ran for a job posted to a start that failed, unless the executor made a bridge request for it (`ran`).
   const reportStartFailed = (
@@ -285,7 +308,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         ? failed("host-error", WORKER_FAILED)
         : inBackoff
           ? refusedForBackoff()
-          : failed("unavailable", START_FAILED),
+          : unavailable(START_FAILED, "child-start-failed"),
     );
   };
 
@@ -541,7 +564,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     }
     if (!victim) return false;
     leaveQueue(victim);
-    victim.settle(failed("unavailable", COMPOSE_STALLED_MESSAGE));
+    victim.settle(unavailable(COMPOSE_STALLED_MESSAGE, "queue-full"));
     // After the refusal settles, so a subscriber that submits from inside the event meets a queue without the child.
     emit("compose-stalled", null, victim.correlationId ?? null, "every-slot-waiting", {
       fix: COMPOSE_STALLED_FIX,
@@ -564,7 +587,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         wasm: job.wasm,
         http: job.http,
         heapBytes: job.heapBytes,
-        log: (job.onLog ?? o.onLog) !== undefined,
+        log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
         ms: Math.max(0, job.deadlineAt - now()),
       });
     } catch {
@@ -689,7 +712,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       if (job?.logFailed) return; // the call has failed; the worker records any other failure itself
       try {
         // Routed by the executor's current job, never by arrival order across executors.
-        const r: unknown = (job?.onLog ?? o.onLog)?.(v.entry);
+        const fw = job?.[FORWARD];
+        const r: unknown = fw ? fw.rawLog(v.raw) : (job?.onLog ?? o.onLog)?.(v.entry);
         if (r && typeof (r as PromiseLike<unknown>).then === "function")
           (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash the host
       } catch {
@@ -738,24 +762,32 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (!job.done && !job.logFailed && left > 0) {
       try {
         // m.iface and m.fn are WIT names the dispatch module checked against its own table.
+        const fw = job[FORWARD];
         const target = job.imports?.[m.iface as keyof SchedulerImports];
         const f = target?.[m.fn];
-        if (typeof f !== "function") {
+        if (!fw && typeof f !== "function") {
           r = { k: "unsupported" };
         } else {
-          // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
-          const args = m.iface === "compose" ? [...m.args, { remainingMs: left }] : m.args;
           // Counted so a nested job's outcome waits for its import, and a frame composed meanwhile is refused (#593).
           const composing = m.iface === "compose";
           if (composing) job.composing++;
-          let v: unknown;
           try {
-            v = await f.apply(target, args);
+            if (fw) {
+              // The front serves the import with its caller's authority; its Reply goes to the executor as it came.
+              // A forwarder's failure is never read as a refusal.
+              r = await Promise.resolve()
+                .then(() => fw.forward(m.iface, m.fn, m.args))
+                .catch((): Reply => ({ k: "host" }));
+            } else {
+              // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
+              const args = composing ? [...m.args, { remainingMs: left }] : m.args;
+              const v: unknown = await (f as (...a: unknown[]) => unknown).apply(target, args);
+              // Only the view's own bytes cross, never its parent buffer.
+              r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
+            }
           } finally {
             if (composing) importReturned(job);
           }
-          // Only the view's own bytes cross, never its parent buffer.
-          r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
         }
       } catch (e) {
         try {
@@ -809,7 +841,9 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       if (!d || d.done) continue;
       // A queued one whose own deadline has come ends timeout, as its own timer would end it at that instant.
       d.expire?.(
-        queue.includes(d) && now() < d.deadlineAt ? failed("unavailable", PARENT_ENDED) : undefined,
+        queue.includes(d) && now() < d.deadlineAt
+          ? unavailable(PARENT_ENDED, "parent-ended")
+          : undefined,
       );
     }
     pruneTree(job);
@@ -881,7 +915,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       held?.release();
       return Promise.resolve(outcome);
     };
-    if (closed) return refuse(failed("unavailable", "the pool is closed"));
+    // The forwarding mode replaces the import lookup, so a job that brings imports too has no meaning.
+    if (spec[FORWARD] !== undefined && spec.imports !== undefined)
+      return refuse(failed("host-error", WORKER_FAILED));
+    if (closed) return refuse(unavailable("the pool is closed", "closed"));
     // #240: an aborted request never takes a queue slot or an executor.
     if (isAborted(signal)) return refuse(aborted());
     // #593: a frame composed while a settled frame of its tree still has its import running is a late frame.
@@ -890,12 +927,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       spec.tree?.nested === true &&
       (trees.get(spec.tree.token)?.orphans ?? 0) > 0
     )
-      return refuse(failed("unavailable", PARENT_ENDED));
+      return refuse(unavailable(PARENT_ENDED, "parent-ended"));
     // With every slot lost no call can be served until the operator acts.
-    if (lostCount() === maxWorkers) return refuse(failed("unavailable", ALL_LOST_MESSAGE));
+    if (lostCount() === maxWorkers) return refuse(unavailable(ALL_LOST_MESSAGE, "operator"));
     // A job that took no reservation on the way in takes its bytes now, before it is queued.
     const reservation = held ?? reserve(spec.bytes ?? 0, false);
-    if (!reservation) return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+    if (!reservation) return Promise.resolve(unavailable("the pool is at capacity", "queue-full"));
     // The tenant's record is held by the queue before the reservation lets go of it, so its order survives.
     const tenant = tenantOf(spec.tree && keyOf(spec.tree));
     tenant.queued++;
@@ -979,7 +1016,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       // the executor count.
       if (queue.length + waitPlaces > maxQueue && queue.includes(job)) {
         leaveQueue(job);
-        job.settle(failed("unavailable", "the pool is at capacity"));
+        job.settle(unavailable("the pool is at capacity", "queue-full"));
       }
     });
     inflight.add(endedP);
@@ -1006,7 +1043,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         closed = true;
         for (const j of [...queue]) {
           leaveQueue(j);
-          j.settle(failed("unavailable", "the pool is closed"));
+          j.settle(unavailable("the pool is closed", "closed"));
         }
         await Promise.allSettled([...inflight]); // each job ends at its own deadline; a held nested outcome is not awaited
         const waits: Promise<void>[] = [];

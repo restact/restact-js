@@ -161,7 +161,7 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
 // maps, be none of the host's own ids (a slot holding the host's uid could signal it, and the helper's kill(-1) for that
 // slot would reach it; one holding its gid gets its group's files), and be named by no account file and no subordinate
 // span. The loop runs slots + 1 times; 1024 bounds it.
-export const MAX_RANGE_SLOTS = 1024;
+export const MAX_PROCESSES = 1024;
 
 export function judgeRange(
   range: { uidBase: number; slots: number },
@@ -175,7 +175,7 @@ export function judgeRange(
       "uidBase is a whole number from 1 below 2^53 and slots a whole number from 0",
     );
   }
-  if (slots > MAX_RANGE_SLOTS) throw restactError("slots is at most " + MAX_RANGE_SLOTS);
+  if (slots > MAX_PROCESSES) throw restactError("slots is at most " + MAX_PROCESSES);
   if (uidBase + slots > MAX_SLOT_ID) {
     const id = Math.max(uidBase, MAX_SLOT_ID + 1);
     return [{ code: "uid-range", values: { id, place: "past 4294967294" } }];

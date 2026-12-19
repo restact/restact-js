@@ -148,6 +148,12 @@ export function shellArgs(i: ShellInput): readonly string[] {
 
 const CHILD_ID = /^[0-9a-f]{32}$/;
 
+// What a child compiles before its hello: nothing, the JS runner, the wasm runner or the wasm compiler. A start that
+// cannot compile it answers with a start error, so a bad runner is refused before any job is sent.
+export type Precompile = "none" | "js" | "wasm-run" | "compile";
+const PRECOMPILE: readonly string[] = ["none", "js", "wasm-run", "compile"];
+const isPrecompile = (v: string): v is Precompile => PRECOMPILE.includes(v);
+
 // Node's flags: the package tree and /proc/self/limits are the only reads the permission model grants. The shell
 // appends --restact-fds, so the child's command line begins with this list.
 export function childArgv(c: {
@@ -155,9 +161,15 @@ export function childArgv(c: {
   root: string;
   entry: string;
   id: string;
+  precompile?: Precompile;
 }): readonly string[] {
   if (!CHILD_ID.test(c.id)) {
     throw new Error("restact: internal error: a child id is 32 lowercase hexadecimal characters");
+  }
+  if (c.precompile !== undefined && !isPrecompile(c.precompile)) {
+    throw new Error(
+      "restact: internal error: a child's precompile is none, js, wasm-run or compile",
+    );
   }
   return [
     c.node,
@@ -170,6 +182,7 @@ export function childArgv(c: {
     "--openssl-config=/dev/null",
     c.entry,
     "--restact-id=" + c.id,
+    ...(c.precompile === undefined ? [] : ["--restact-precompile=" + c.precompile]),
   ];
 }
 
@@ -317,23 +330,30 @@ export function parseFdList(list: string): readonly number[] | undefined {
   return list === "" ? [] : list.split(",").map(Number);
 }
 
-// The child's id and the descriptor list the shell appended, from process.argv: exactly those two arguments, in that
-// order, and undefined for anything else. The child closes the listed descriptors before it reads a byte, so 0 to 2
+// The child's id, an optional precompile and the descriptor list the shell appended, from process.argv: exactly those
+// arguments, in that order, and undefined for anything else. A list without a precompile has no precompile key, which
+// the child reads as none. The child closes the listed descriptors before it reads a byte, so 0 to 2
 // (its channel and stderr), a repeat and a number over 2^31 - 1 are never valid.
 export function parseChildArgs(
   argv: readonly string[],
-): { id: string; fds: readonly number[] } | undefined {
+): { id: string; fds: readonly number[]; precompile?: Precompile } | undefined {
   const rest = argv.slice(2);
   const idArg = rest[0];
-  const listArg = rest[1];
-  if (rest.length !== 2 || idArg === undefined || listArg === undefined) return undefined;
+  const listArg = rest.at(-1);
+  const preArg = rest.length === 3 ? rest[1] : undefined;
+  if (rest.length !== 2 && rest.length !== 3) return undefined;
+  if (idArg === undefined || listArg === undefined) return undefined;
   if (!idArg.startsWith("--restact-id=") || !listArg.startsWith("--restact-fds=")) return undefined;
   const id = idArg.slice("--restact-id=".length);
   const list = listArg.slice("--restact-fds=".length);
   const fds = parseFdList(list);
   if (!CHILD_ID.test(id) || fds === undefined) return undefined;
   if (fds.some((n) => n < 3 || n > MAX_FD) || new Set(fds).size !== fds.length) return undefined;
-  return { id, fds };
+  if (rest.length === 2) return { id, fds };
+  const prefix = "--restact-precompile=";
+  if (preArg === undefined || !preArg.startsWith(prefix)) return undefined;
+  const precompile = preArg.slice(prefix.length);
+  return isPrecompile(precompile) ? { id, fds, precompile } : undefined;
 }
 
 // The files the shell tests: package.json at the root and everything under gen/ and under dist/ (or src/), sorted. A

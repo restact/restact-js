@@ -9,7 +9,9 @@ export type PoolEventKind =
   | "slot-recovered"
   | "protocol-breach"
   | "all-slots-lost"
-  | "compose-stalled";
+  | "compose-stalled"
+  | "helper-died"
+  | "helper-restarted";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;

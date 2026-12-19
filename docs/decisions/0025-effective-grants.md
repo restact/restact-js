@@ -7,7 +7,8 @@ by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the
 for #296: a failed read is `504`, not `503`, once the request deadline has passed. Amended 2026-11-29 by ADR 0031, for
 #132: sections 2 and 3 for `query`, `getBytes` and `getBytesAt`. Amended 2026-11-30 by ADR 0028: sections 2 and 3
 add an `identity` grant and list `rest-act:plugin/identity`, and `object-set-subject` is advertised with `object-data-access`
-while the `identity` option is configured.
+while the `identity` option is configured. Amended 2026-12-17 for #719, after restact/restact#295: section 5 for the
+`event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
 
 ## Context
 
@@ -309,6 +310,31 @@ withholds what the deployer withheld. The `object` flag works the same way, and 
 verb the read tier.
 
 The ceiling and the tier are read from the host for every decision and are never written into a record.
+
+The draft's "Capability grants" paragraph (section "Verb declaration (deployment profile)") defines five flags and
+gives the rule for each. Three points of it are decided here.
+
+- The core has no `event`, `llm` or `webhook` capability. It recognizes the three flags all the same: `deny` is
+  accepted and stores nothing, since there is nothing to withhold, and `allow` is `400` `invalid-input` naming the
+  parameter, with nothing deployed. Any other value is `400` as it is for `compose` and `object`. A deployer can
+  therefore send one request that denies everything a verb does not need to this core and to any other server. The
+  omitted-flag rule for the three (withheld unless `allow`) has no effect here, because no verb can declare them: a
+  component that imports one is refused at upload, and the script runner's stand-ins are not grants (section 3).
+- The answer to a deploy, and to a `PUT …:verb/code`, carries `imports`: the ids of `rest-act:plugin/compose` and
+  `rest-act:plugin/object` where the verb's `capabilities.interfaces` lists them, in that order. It is computed from
+  the same `effectiveGrants` answer, so it cannot disagree with discovery or `meta`. The draft also asks a deploy
+  answer to name each capability withheld because its flag was omitted. Neither of the two capabilities this core has
+  is withheld that way, so no such warning exists.
+- A replacement through `POST /act/modules` that omits `compose` or `object` keeps what the record holds. The deploy
+  reads the current record with `withheld()`, the test a run uses, and stores `deny` for a kind that is withheld
+  there. A record written around the deploy whose `grants` is malformed is therefore rewritten as a plain `deny`,
+  never widened. Only a stated `allow` lifts a `deny`. The kept value is decided inside the write attempt, after
+  every authority decision, so a retry reads the record it replaces. A code write copies the declarations and
+  changes no grant.
+
+Whether `compose=allow` or `object=allow` should be refused on a host that grants none of that capability (a ceiling
+that denies it, or a runner or store that cannot serve it) is not decided here. The first paragraph of this section
+stands: such a deploy is accepted and the verb is granted nothing.
 
 ### 6. Components
 

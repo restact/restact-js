@@ -19,6 +19,7 @@ import {
   IDENTITY,
   isHttpVerb,
   OBJECT,
+  withheld,
 } from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import type { IdemCtx } from "./idempotency.ts";
@@ -205,7 +206,14 @@ const PARAMS = new Set([
   "output_schema",
   "compose",
   "object",
+  "event",
+  "llm",
+  "webhook",
 ]);
+// The grant flags (§deployment, "Capability grants"). This core implements the first two capabilities. The protocol
+// defines the others, so their `deny` is accepted, with nothing to withhold, and their `allow` is refused.
+const GRANT_FLAGS = ["compose", "object"] as const;
+const ABSENT_FLAGS = ["event", "llm", "webhook"] as const;
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 
@@ -348,6 +356,16 @@ const metaOf = (h: Head, ctx: VerbsCtx) => ({
   ...entryOf(h, ctx),
   ...(h.owner === null ? {} : { owner: h.owner }),
 });
+// The answer to a deploy or a code write: the verb's `meta` and, in `imports`, the gated capabilities it was granted
+// (§deployment, "Capability grants"). No capability this core implements is withheld for want of a flag, so the answer
+// never warns of one.
+const deployedOf = (h: Head, ctx: VerbsCtx) => {
+  const meta = metaOf(h, ctx);
+  return {
+    ...meta,
+    imports: meta.verb.capabilities.interfaces.filter((i) => i === COMPOSE || i === OBJECT),
+  };
+};
 // A stored record this core did not write may hold declarations that are not an object (500, malformed) or getters
 // that throw on read (503, a failed store read; ADR 0025 section 7). The classification lives here once, so no
 // caller branches on a half-read record.
@@ -1315,18 +1333,18 @@ async function modules(
   // Each token once, sorted: the stored list is a set (the schema's uniqueItems).
   const tokens = [...new Set(listed)].sort();
   if (tokens.length) decl.requiresFeatures = tokens;
-  const compose = q.get("compose");
-  if (compose !== null && compose !== "deny" && compose !== "allow")
-    return bad("compose", "parameter compose must be allow or deny");
-  // `allow` is the default, so it stores nothing: a verb with every grant has no `grants` member.
-  const object = q.get("object");
-  if (object !== null && object !== "deny" && object !== "allow")
-    return bad("object", "parameter object must be allow or deny");
-  if (compose === "deny" || object === "deny") {
-    decl.grants = {
-      ...(compose === "deny" ? { compose } : {}),
-      ...(object === "deny" ? { object } : {}),
-    };
+  const flags: { compose?: "allow" | "deny"; object?: "allow" | "deny" } = {};
+  for (const k of [...GRANT_FLAGS, ...ABSENT_FLAGS]) {
+    const v = q.get(k);
+    if (v === null) continue;
+    if (v !== "allow" && v !== "deny") return bad(k, `parameter ${k} must be allow or deny`);
+    if (k === "compose" || k === "object") flags[k] = v;
+    // The deployer learns here that the verb cannot work on this server, not at its first call.
+    else if (v === "allow")
+      return bad(
+        k,
+        `parameter ${k} is allow, and this server does not implement the ${k} capability`,
+      );
   }
   // The raw value is split on `,` before each entry is form-decoded once, so `%2C` stays inside a route
   // (§deployment, "The `calls` parameter"); an empty value declares none.
@@ -1489,6 +1507,15 @@ async function modules(
     if (held) return held;
     const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
     if (raHeld) return raHeld;
+    // A flag the request omits keeps what the record holds, so a replacement never adds or drops a grant silently.
+    // Whatever withholds the grant when the verb runs counts as held, so a record this core did not write is never
+    // widened. `allow` stores nothing: a verb with every grant has no `grants` member.
+    const denied = GRANT_FLAGS.filter(
+      (k) =>
+        flags[k] === "deny" || (flags[k] === undefined && cur !== undefined && withheld(cur, k)),
+    );
+    if (denied.length) decl.grants = Object.fromEntries(denied.map((k) => [k, "deny"]));
+    else delete decl.grants;
     let warnings: string[] | undefined;
     let keptNames: string[] | undefined;
     if (ctx.webhooks) {
@@ -1535,14 +1562,11 @@ async function modules(
     return {
       write: rec,
       status: cur ? 200 : 201,
-      body:
-        warnings || keptNames
-          ? {
-              ...metaOf(rec, ctx),
-              ...(warnings ? { warnings } : {}),
-              ...(keptNames ? { kept: keptNames } : {}),
-            }
-          : metaOf(rec, ctx),
+      body: {
+        ...deployedOf(rec, ctx),
+        ...(warnings ? { warnings } : {}),
+        ...(keptNames ? { kept: keptNames } : {}),
+      },
       ...(built ? { afterWrite: built.put } : {}),
       ...(bound.anchor ? { anchor: bound.anchor } : {}),
     };
@@ -1760,9 +1784,10 @@ async function verbPath(
       return {
         write: kept(rec, cv, p),
         status: cur ? 200 : 201,
-        body: keptOnPut
-          ? { ...metaOf(kept(rec, cv, p), ctx), kept: keptOnPut }
-          : metaOf(kept(rec, cv, p), ctx),
+        body: {
+          ...deployedOf(kept(rec, cv, p), ctx),
+          ...(keptOnPut ? { kept: keptOnPut } : {}),
+        },
         ...(built ? { afterWrite: built.put } : {}),
         ...(bound.anchor ? { anchor: bound.anchor } : {}),
       };

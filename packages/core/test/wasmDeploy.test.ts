@@ -1108,10 +1108,12 @@ describe("component deploy: the record", () => {
     assert.equal(calls(r.artifacts, "put"), 0);
   });
 
-  it("keeps `imports` out of the 201 body and the discovery entry, and lists the interfaces from it", async () => {
+  it("keeps the stored `imports` out of the 201 body and the discovery entry, and lists the interfaces from it", async () => {
     const r = wasmRig();
     const body = (await (await deployWasm(r, ROUTE)).json()) as Record<string, unknown>;
-    assert.equal(member(body, "imports"), undefined, "the deploy body carries no imports member");
+    assert.equal((body.verb as Record<string, unknown>).imports, undefined);
+    // The body's own `imports` is the gated capabilities the verb was granted, not the stored list.
+    assert.deepEqual(body.imports, ["rest-act:plugin/object"]);
     const e = await entryFor(r, ROUTE, "alice");
     assert.equal(member(e, "imports"), undefined);
     const c = member(e, "capabilities") as { interfaces: string[] };

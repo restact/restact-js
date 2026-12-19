@@ -22,6 +22,7 @@ import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
 import { createChildChannel } from "../src/process/channel.ts";
 import { encodeCall, encodeHello, PROTOCOL_VERSION, type WireJob } from "../src/process/frames.ts";
 import type { Refusal } from "../src/process/refusals.ts";
+import type { Precompile } from "../src/process/shell.ts";
 import type { Executor, ExecutorExit, WorkerJob } from "../src/scheduler.ts";
 import { fakeClock, fakeSpawned, micro, tick } from "./process-helpers.ts";
 import { hostFacts, LINUX, reapAll, sleep } from "./process-proof-helpers.ts";
@@ -86,7 +87,7 @@ async function setup(
     preset?: Preset;
     steps?: Step[];
     identify?: () => Promise<Found | undefined>;
-    precompile?: string;
+    precompile?: Precompile;
   } = {},
 ) {
   const host = await hostFacts();

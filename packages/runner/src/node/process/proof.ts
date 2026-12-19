@@ -548,6 +548,8 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
     onStdout: (fn) => {
       stdout.on("data", (chunk: Buffer) => fn(chunk));
     },
+    onStderr: () => {},
+    release: () => {},
     stderrHead: () => "",
     stderrBytes: () => 0,
     exited,

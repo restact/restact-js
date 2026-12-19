@@ -20,6 +20,7 @@ import {
 } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
 import { importClosure } from "./helpers.ts";
+import { fakeChild, fakeClock } from "./process-helpers.ts";
 
 const PKG = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const loadStart = () => import("../src/process/start.ts");
@@ -415,53 +416,8 @@ test("6a.C03 a child that never sends a hello is canary-timeout, with the window
   assert.equal(Number(val(rs[0], "waitMs")), 10_000);
 });
 
-// The start window is awaitStart's, with an injected clock and timer: no real 10 s wait, and no process. The fake child
-// is a Spawned that never exits and records the group kill.
-function fakeChild() {
-  const stdout: ((c: Uint8Array) => void)[] = [];
-  let kills = 0;
-  const sp = {
-    id: ID,
-    pid: 4243,
-    argv: [],
-    write() {},
-    closeStdin() {},
-    onStdout: (fn: (c: Uint8Array) => void) => void stdout.push(fn),
-    stderrHead: () => "",
-    stderrBytes: () => 0,
-    exited: new Promise<never>(() => {}),
-    killGroup: () => {
-      kills += 1;
-    },
-  };
-  return {
-    sp,
-    kills: () => kills,
-    send: (c: Uint8Array) => {
-      for (const f of stdout) f(c);
-    },
-  };
-}
-function fakeClock() {
-  const timers: { ms: number; fn: () => void; live: boolean }[] = [];
-  return {
-    clock: {
-      now: () => 0,
-      setTimer(ms: number, fn: () => void) {
-        const t = { ms, fn, live: true };
-        timers.push(t);
-        return () => {
-          t.live = false;
-        };
-      },
-    },
-    timers,
-    fire: () => {
-      for (const t of timers.filter((x) => x.live)) t.fn();
-    },
-  };
-}
-
+// The start window is awaitStart's, with an injected clock and timer: no real 10 s wait, and no process. fakeChild and
+// fakeClock are in process-helpers.ts.
 test("6a.C03 the start window: a child silent for the window of an injected clock is a timeout, and its group is killed", async () => {
   const { awaitStart } = await import("../src/node/process/spawn.ts");
   const child = fakeChild();

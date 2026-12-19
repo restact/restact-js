@@ -10,6 +10,8 @@ Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no l
 
 Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
 
+Amended by ADR 0025 section 5 (2026-12-19, #729): section 7's `compose=allow` is `400` naming `compose` on a host that grants no compose, and an omitted flag still deploys there.
+
 Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
 unadvertised in process. See the amendment before Tests.
 

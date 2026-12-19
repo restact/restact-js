@@ -148,26 +148,26 @@ export async function claimAnchors(objects: ObjectStore): Promise<void> {
 }
 ```
 
-With the anchors in place, alice's `PUT /v1/loans` and her deploy of `loans:all` answer `403`, and so do bob's
-`PUT /v1/members` and his deploy of `members/{id}:whoami`. Without them each of those answers `201`, and `/loans`
+With the anchors in place, alice's `PUT /act/loans` and her deploy of `loans:all` answer `403`, and so do bob's
+`PUT /act/members` and his deploy of `members/{id}:whoami`. Without them each of those answers `201`, and `/loans`
 cannot be deleted while the native verbs are registered. See
 [Discovery and writes](../packages/core/README.md#discovery-and-writes).
 
 An anchor covers its own path and [the patterns anchored at it](../packages/core/README.md#the-anchor), those whose first
 `{id}` comes right after it, such as `members/{id}`. It does not reserve the paths below it:
-alice's `PUT /v1/members/alice` answers `201`, and so would her `PUT /v1/members/bob`, because the first caller to
+alice's `PUT /act/members/alice` answers `201`, and so would her `PUT /act/members/bob`, because the first caller to
 create a path owns it. A host that needs `members/<sub>` tied to its member creates that object for them.
 
 These are the answers the example prints (alice holds loans 1 and 3, bob holds loan 2):
 
-| Request                                    | Status | Answer                                               |
-| ------------------------------------------ | ------ | ---------------------------------------------------- |
-| alice `GET /v1/loans:mine`                 | 200    | `[{"id":1,"title":"Catan"},{"id":3,"title":"Azul"}]` |
-| bob `GET /v1/loans:mine`                   | 200    | `[{"id":2,"title":"Wingspan"}]`                      |
-| no token `GET /v1/loans:mine`              | 403    | problem document, `forbidden`                        |
-| alice `POST /v1/loans:return` loan 1       | 200    | `{"returned":1}`                                     |
-| alice `POST /v1/loans:return` loan 1 again | 404    | problem document, `not-found`                        |
-| alice `POST /v1/loans:return` loan 2       | 404    | problem document, `not-found`                        |
+| Request                                     | Status | Answer                                               |
+| ------------------------------------------- | ------ | ---------------------------------------------------- |
+| alice `GET /act/loans:mine`                 | 200    | `[{"id":1,"title":"Catan"},{"id":3,"title":"Azul"}]` |
+| bob `GET /act/loans:mine`                   | 200    | `[{"id":2,"title":"Wingspan"}]`                      |
+| no token `GET /act/loans:mine`              | 403    | problem document, `forbidden`                        |
+| alice `POST /act/loans:return` loan 1       | 200    | `{"returned":1}`                                     |
+| alice `POST /act/loans:return` loan 1 again | 404    | problem document, `not-found`                        |
+| alice `POST /act/loans:return` loan 2       | 404    | problem document, `not-found`                        |
 
 The second return finds no open loan. Loan 2 is bob's, and alice gets the same answer as for a loan that does not exist.
 The reference covers the rest of the contract in [Native verbs](../packages/core/README.md#native-verbs).
@@ -190,7 +190,7 @@ declares what the script composes. In this excerpt of [`main.ts`](../examples/ex
 one request through the core as that member and prints the answer.
 
 ```ts
-await show("loans", "alice", "PUT", "/v1/members/alice", {
+await show("loans", "alice", "PUT", "/act/members/alice", {
   body: JSON.stringify({ name: "alice", $policy: { read: "owner", write: "owner" } }),
   type: JSON_TYPE,
 });
@@ -198,7 +198,7 @@ await show(
   "loans",
   "alice",
   "POST",
-  "/v1/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
+  "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
   {
     body: TITLES_SOURCE,
     type: "text/javascript",
@@ -207,7 +207,7 @@ await show(
 ```
 
 Each caller gets their own loans through it, because `loans:mine` sees the caller's identity: after alice returns loan 1,
-her `GET /v1/members/alice:titles` answers `["Azul"]` and bob's answers `["Wingspan"]`. Deployed without
+her `GET /act/members/alice:titles` answers `["Azul"]` and bob's answers `["Wingspan"]`. Deployed without
 `calls=loans:mine`, the compose is refused with `403` and `not-declared`.
 
 ## Rows as objects
@@ -243,10 +243,10 @@ export function gamesStore(db: ClubDb): ObjectStore {
 
 The store supplies the owner, the policy and a version. The version drives the ETag. For a caller of the example:
 
-- `GET /v1/games/1` answers `200` with the row and an `ETag`.
+- `GET /act/games/1` answers `200` with the row and an `ETag`.
 - The same request with `If-None-Match` set to that ETag answers `304`.
-- `PUT /v1/games/1` answers `405`, because the store has no write methods.
-- `GET /v1/games/9999` answers `404`, and so does `GET /v1/games/01`, because the pattern takes no leading zero.
+- `PUT /act/games/1` answers `405`, because the store has no write methods.
+- `GET /act/games/9999` answers `404`, and so does `GET /act/games/01`, because the pattern takes no leading zero.
 
 A throw from the store reaches the caller as a `503`, and the core logs nothing for it, so log the store's own failures in
 the store.

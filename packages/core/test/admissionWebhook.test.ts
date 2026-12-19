@@ -11,7 +11,7 @@ import { fail, text } from "./object.helpers.ts";
 import { dep, putRef } from "./webhook.helpers.ts";
 import { BODY, PATH, type PRig, PUBLIC, pipeRig, ready, send } from "./webhookPipeline.helpers.ts";
 
-const TARGET = `${BASE}/v1${PATH}`;
+const TARGET = `${BASE}/act${PATH}`;
 
 // A delivery request with a body the test controls, sent as the anonymous sender (no x-as).
 const raw = (

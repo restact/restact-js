@@ -308,7 +308,7 @@ export function grantRig(o: Over = {}) {
     path: string,
     init: { as?: string | null; body?: unknown; headers?: Record<string, string> } = {},
   ): Promise<Response> {
-    const target = `${BASE}/v1${path}`;
+    const target = `${BASE}/act${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) headers["x-as"] = init.as;
     await anchorFirst(method, path, init.as ?? null);

@@ -628,7 +628,7 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
     try {
       const t = s.tokens.RESTACT_TOKEN_DELEGATED_AUD;
       const get = (tok: string) =>
-        fetch(`${s.baseUrl}/v1/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
+        fetch(`${s.baseUrl}/act/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
       assert.equal((await get(t)).status, 401);
       const claims = payload(t);
       assert.deepEqual(claims.aud, ["restact-js", "restact-delegated"]);
@@ -645,11 +645,11 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
     const b = await startServer();
     try {
       assert.notDeepEqual(a.secret, b.secret);
-      const res = await fetch(`${a.baseUrl}/v1/conf:none`, {
+      const res = await fetch(`${a.baseUrl}/act/conf:none`, {
         headers: { authorization: `Bearer ${b.tokens.RESTACT_TOKEN_ALICE}` },
       });
       assert.equal(res.status, 401);
-      const own = await fetch(`${a.baseUrl}/v1/conf:none`, {
+      const own = await fetch(`${a.baseUrl}/act/conf:none`, {
         headers: { authorization: `Bearer ${a.tokens.RESTACT_TOKEN_ALICE}` },
       });
       assert.notEqual(own.status, 401);
@@ -1224,7 +1224,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_CONFORMANCE_TOKEN,
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
-      const res = await fetch(`${s.baseUrl}/v1/conf:run`, {
+      const res = await fetch(`${s.baseUrl}/act/conf:run`, {
         method: "POST",
         headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
         body: "echo hi",
@@ -1240,7 +1240,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const define = (token: string) =>
-        fetch(`${s.baseUrl}/v1/modules?verb=:rootprobe`, {
+        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
           body: "function invoke() { return 'x'; }",
@@ -1270,7 +1270,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         service: { objectBinding?: string };
       };
       assert.equal(doc.service.objectBinding, "strict");
-      const res = await fetch(`${s.baseUrl}/v1/modules?verb=absent-anchor:v&kind=function`, {
+      const res = await fetch(`${s.baseUrl}/act/modules?verb=absent-anchor:v&kind=function`, {
         method: "POST",
         headers: { ...auth, "content-type": "text/javascript" },
         body: "function invoke() { return 'x'; }",
@@ -1278,7 +1278,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const body = await res.text();
       assert.equal(res.status, 409, body);
       assert.equal(problemCode(body), "object-binding");
-      assert.equal((await fetch(`${s.baseUrl}/v1/absent-anchor`, { headers: auth })).status, 404);
+      assert.equal((await fetch(`${s.baseUrl}/act/absent-anchor`, { headers: auth })).status, 404);
     } finally {
       await s.close();
     }
@@ -1293,12 +1293,12 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
       const get = (path: string, token: string) =>
-        fetch(`${s.baseUrl}/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
+        fetch(`${s.baseUrl}/act${path}`, { headers: { authorization: `Bearer ${token}` } });
       for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
         assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
       }
       // The anchors are the deploying principal's: bob may not overwrite one.
-      const bobWrite = await fetch(`${s.baseUrl}/v1/conf`, {
+      const bobWrite = await fetch(`${s.baseUrl}/act/conf`, {
         method: "PUT",
         headers: {
           authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}`,
@@ -1310,14 +1310,14 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       assert.equal(problemCode(await bobWrite.text()), "forbidden");
       // Controls: the owner overwrites the anchor, and bob may create a path of his own.
       const put = (path: string, token: string) =>
-        fetch(`${s.baseUrl}/v1${path}`, {
+        fetch(`${s.baseUrl}/act${path}`, {
           method: "PUT",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: "{}",
         });
       assert.equal((await put("/conf", s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200);
       assert.equal((await put("/bob-fresh", s.tokens.RESTACT_TOKEN_BOB)).status, 201);
-      await fetch(`${s.baseUrl}/v1/bob-fresh`, {
+      await fetch(`${s.baseUrl}/act/bob-fresh`, {
         method: "DELETE",
         headers: { authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}` },
       });
@@ -1383,7 +1383,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
       const post = (verb: string, body: string) =>
-        fetch(`${s.baseUrl}/v1/${verb}`, { method: "POST", headers: auth, body });
+        fetch(`${s.baseUrl}/act/${verb}`, { method: "POST", headers: auth, body });
 
       const echo = await post("conf:run", "echo hi");
       assert.equal(echo.status, 200);
@@ -1392,7 +1392,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const call = await post("conf:run", "call conf:other echo z");
       assert.equal(await call.text(), "via conf:other: z");
 
-      const wc = await fetch(`${s.baseUrl}/v1/conf:wc?input=alpha%20beta%20gamma`, {
+      const wc = await fetch(`${s.baseUrl}/act/conf:wc?input=alpha%20beta%20gamma`, {
         headers: auth,
       });
       assert.equal(await wc.text(), "3");

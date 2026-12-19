@@ -30,7 +30,7 @@ describe("hono secureHeaders scoped to /app/*", () => {
   });
 
   it("POST of a text/html verb carries the core's CSP and nosniff", async () => {
-    const res = await fetch(`${srv.origin}${BASE}/v1/pages/p:html`, {
+    const res = await fetch(`${srv.origin}${BASE}/act/pages/p:html`, {
       method: "POST",
       body: "<b>x</b>",
     });
@@ -41,7 +41,7 @@ describe("hono secureHeaders scoped to /app/*", () => {
   });
 
   it("GET …:verb/code carries the core's CSP and nosniff", async () => {
-    const res = await fetch(`${srv.origin}${BASE}/v1/pages/p:html/code`);
+    const res = await fetch(`${srv.origin}${BASE}/act/pages/p:html/code`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-security-policy"), CORE_CSP);
     assert.equal(res.headers.get("x-content-type-options"), "nosniff");
@@ -69,7 +69,7 @@ describe("hono secureHeaders({ overwrite: false }) registered for every path", (
   });
 
   it("POST of a text/html verb keeps the core's CSP", async () => {
-    const res = await fetch(`${srv.origin}${BASE}/v1/pages/p:html`, {
+    const res = await fetch(`${srv.origin}${BASE}/act/pages/p:html`, {
       method: "POST",
       body: "<b>x</b>",
     });
@@ -78,7 +78,7 @@ describe("hono secureHeaders({ overwrite: false }) registered for every path", (
   });
 
   it("GET …:verb/code keeps the core's CSP", async () => {
-    const res = await fetch(`${srv.origin}${BASE}/v1/pages/p:html/code`);
+    const res = await fetch(`${srv.origin}${BASE}/act/pages/p:html/code`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-security-policy"), CORE_CSP);
   });

@@ -33,7 +33,7 @@ fixtures beside the binary, in `share/restact-conformance/fixtures/`: `demo.wasm
 `netizen.wasm` and `counter.js`.
 
 Before its checks, the runner's setup deploys the `conf:*` verbs it tests against as `application/wasm`
-through `POST /v1/modules`, and exits 2 on any answer other than `201`. A server MUST be able to produce and
+through `POST /act/modules`, and exits 2 on any answer other than `201`. A server MUST be able to produce and
 execute the WebAssembly representation (§languages), and restact-js runs uploaded components only once #27
 lands. Until then the setup cannot deploy its fixtures here. `RESTACT_CONFORMANCE_NO_SETUP=1` skips the setup
 for a server that has the `conf:*` verbs deployed already.
@@ -72,7 +72,7 @@ JavaScript ports of the fixtures:
 
 - The behaviours of `demo.wasm` (`echo`, `call`, `loop`, `grow`, `fanout`) and `word_count.wasm` are ported to
   JavaScript as test fixtures in this repository.
-- The harness deploys the ports through the core's own `POST /v1/modules` under the `RESTACT_CONFORMANCE_TOKEN`
+- The harness deploys the ports through the core's own `POST /act/modules` under the `RESTACT_CONFORMANCE_TOKEN`
   subject, at the routes and with the declarations the runner's setup uses, then runs with
   `RESTACT_CONFORMANCE_NO_SETUP=1`. The ports are owned by the subject the runner calls them as, and an
   anonymous deploy would be refused `401` (ADR 0006).
@@ -279,7 +279,7 @@ The run, in order:
    "restact-delegated"]`). The others carry `aud: "restact-js"`.
 4. Ports, both `function invoke(input)` sources: `demo` handles `echo`, `call`, `loop`, `grow` and `fanout`, the
    commands the core-profile checks send, and throws on any other; `word_count` returns the number of
-   whitespace-separated words. They are deployed as `text/javascript` through `POST <base>/v1/modules?verb=...`
+   whitespace-separated words. They are deployed as `text/javascript` through `POST <base>/act/modules?verb=...`
    under the `conformance` token, at the 26 routes and with the declarations of restactd's `setup()` at the pin,
    in its order, `:rootping` included, and `conf:slow` as `wall_ms=300` without `fuel`. Any answer but `201`
    stops the harness. The list in `harness.ts` is a copy of `setup()` and moves with a bump.
@@ -355,7 +355,7 @@ check (the first three items are fixed in the pin: their checks skip behind the 
   9110 §9.3.4 allows the `200` with a body the core sends. `AUTHZ/READERS-COMPOSE` also writes a `readers:`
   matcher while gated on `source-languages` alone, and the core refuses it `400` as an unknown matcher; it belongs
   behind `readers-matchers`.
-- `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
+- `OPT/TYPED-03` reads `GET /act?prefix=…&filter=…`, the objects extension's collection listing, gated on
   `typed-values` alone; it belongs behind the listing token too.
 - `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.
   The draft leaves that route server-defined; the core takes declarations from its configuration.

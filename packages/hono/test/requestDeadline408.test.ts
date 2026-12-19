@@ -10,7 +10,7 @@ describe("a slow body through the Hono adapter is 408", () => {
     const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) });
     let backstop: NodeJS.Timeout | undefined;
     const res = await Promise.race([
-      r.app.request(`http://localhost${BASE}/v1/pets/fido`, {
+      r.app.request(`http://localhost${BASE}/act/pets/fido`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body,
@@ -28,7 +28,7 @@ describe("a slow body through the Hono adapter is 408", () => {
     const r = rig("base", false, { requestTimeoutMs: 100 });
     const s = await listen(r.app);
     try {
-      assert.equal(await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`), 408);
+      assert.equal(await stalled(s.port, "PUT", `${BASE}/act/pets/fido`), 408);
     } finally {
       await s.close();
     }

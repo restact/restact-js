@@ -10,7 +10,7 @@ for (const [label, ex] of MAJORS) {
       const r = rig(ex, "base", { requestTimeoutMs: 100 });
       const s = await listen(r.app);
       try {
-        assert.equal((await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`)).status, 408);
+        assert.equal((await stalled(s.port, "PUT", `${BASE}/act/pets/fido`)).status, 408);
       } finally {
         await s.close();
       }

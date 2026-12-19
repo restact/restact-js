@@ -1871,7 +1871,7 @@ async function read(
     ...PRIVATE(ctx),
     ...(cur.pattern === r.pattern
       ? {}
-      : { "content-location": `${ctx.publicBase}/v1${at}:${cur.name}/${prop}` }),
+      : { "content-location": `${ctx.publicBase}/act${at}:${cur.name}/${prop}` }),
   };
   if (prop === "code") {
     // Source is client-supplied content, so it gets the output rules too (l.2022-2023).

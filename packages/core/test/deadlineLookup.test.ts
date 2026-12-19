@@ -145,7 +145,7 @@ describe("the principal provider", () => {
         }),
       }),
     );
-    const target = `${BASE}/v1/k:v`;
+    const target = `${BASE}/act/k:v`;
     const p = core.fetch(
       new Request(`http://localhost${target}`, { method: "POST", body: "x" }),
       {},

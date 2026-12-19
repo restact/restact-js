@@ -31,9 +31,9 @@ const loansOf = (r: Reply) => {
   assert.equal(r.status, 200, r.text);
   return r.body as Loan[];
 };
-const mine = (ex: Example, who: string) => call(ex, "loans", who, "GET", "/v1/loans:mine");
+const mine = (ex: Example, who: string) => call(ex, "loans", who, "GET", "/act/loans:mine");
 const giveBack = (ex: Example, who: string | null, body: string) =>
-  call(ex, "loans", who, "POST", "/v1/loans:return", { body, type: JSON_TYPE });
+  call(ex, "loans", who, "POST", "/act/loans:return", { body, type: JSON_TYPE });
 const problem = (r: Reply) => r.body as { restact_code?: string; detail?: string };
 
 describe("creating the cores", () => {
@@ -57,10 +57,10 @@ describe("creating the cores", () => {
   it("serves the native verbs on one core and the host's rows on the other, side by side", async () => {
     await withExample(async (ex) => {
       assert.equal((await mine(ex, "alice")).status, 200);
-      assert.equal((await call(ex, "games", "alice", "GET", "/v1/games/1")).status, 200);
+      assert.equal((await call(ex, "games", "alice", "GET", "/act/games/1")).status, 200);
       // Neither core answers the other's resources.
-      assert.equal((await call(ex, "games", "alice", "GET", "/v1/loans:mine")).status, 404);
-      assert.equal((await call(ex, "loans", "alice", "GET", "/v1/games/1")).status, 404);
+      assert.equal((await call(ex, "games", "alice", "GET", "/act/loans:mine")).status, 404);
+      assert.equal((await call(ex, "loans", "alice", "GET", "/act/games/1")).status, 404);
     });
   });
 });
@@ -86,7 +86,7 @@ describe("loans:mine, a native function over the club's loans table", () => {
 
   it("refuses an anonymous caller with 403 forbidden and shows no loans", async () => {
     await withExample(async (ex) => {
-      const r = await call(ex, "loans", null, "GET", "/v1/loans:mine");
+      const r = await call(ex, "loans", null, "GET", "/act/loans:mine");
       assert.equal(r.status, 403);
       assert.equal(problem(r).restact_code, "forbidden");
       assert.equal(problem(r).detail, "sign in to see your loans", "the native verb's own refusal");
@@ -216,7 +216,7 @@ describe("loans:return, a native action that writes to the club's loans table", 
 
   it("is a POST: a GET is refused 405", async () => {
     await withExample(async (ex) => {
-      const r = await call(ex, "loans", "alice", "GET", "/v1/loans:return");
+      const r = await call(ex, "loans", "alice", "GET", "/act/loans:return");
       assert.equal(r.status, 405);
     });
   });
@@ -239,13 +239,20 @@ describe("discovery of the native verbs", () => {
 
 describe("an uploaded verb that composes loans:mine", () => {
   const deploy = (ex: Example, who: string, calls = "&calls=loans:mine") =>
-    call(ex, "loans", who, "POST", `/v1/modules?verb=members/${who}:titles&kind=function${calls}`, {
-      body: TITLES_SOURCE,
-      type: "text/javascript",
-    });
+    call(
+      ex,
+      "loans",
+      who,
+      "POST",
+      `/act/modules?verb=members/${who}:titles&kind=function${calls}`,
+      {
+        body: TITLES_SOURCE,
+        type: "text/javascript",
+      },
+    );
   // Under strict binding a verb hangs off an object its deployer owns, so the member creates one first.
   const anchor = (ex: Example, who: string) =>
-    call(ex, "loans", who, "PUT", `/v1/members/${who}`, {
+    call(ex, "loans", who, "PUT", `/act/members/${who}`, {
       body: JSON.stringify({ name: who, $policy: { read: "owner", write: "owner" } }),
       type: JSON_TYPE,
     });
@@ -260,7 +267,7 @@ describe("an uploaded verb that composes loans:mine", () => {
       assert.equal((await anchor(ex, "alice")).status, 201);
       const d = await deploy(ex, "alice");
       assert.equal(d.status, 201, d.text);
-      const r = await call(ex, "loans", "alice", "GET", "/v1/members/alice:titles");
+      const r = await call(ex, "loans", "alice", "GET", "/act/members/alice:titles");
       assert.deepEqual(titles(r), ["Catan", "Azul"]);
     });
   });
@@ -269,7 +276,7 @@ describe("an uploaded verb that composes loans:mine", () => {
     await withExample(async (ex) => {
       await anchor(ex, "alice");
       assert.equal((await deploy(ex, "alice")).status, 201);
-      const asBob = await call(ex, "loans", "bob", "GET", "/v1/members/alice:titles");
+      const asBob = await call(ex, "loans", "bob", "GET", "/act/members/alice:titles");
       assert.deepEqual(titles(asBob), ["Wingspan"]);
       assert.doesNotMatch(asBob.text, /Catan|Azul/);
     });
@@ -279,7 +286,7 @@ describe("an uploaded verb that composes loans:mine", () => {
     await withExample(async (ex) => {
       await anchor(ex, "alice");
       await deploy(ex, "alice");
-      const r = await call(ex, "loans", null, "GET", "/v1/members/alice:titles");
+      const r = await call(ex, "loans", null, "GET", "/act/members/alice:titles");
       assert.equal(r.status, 403, r.text);
       assert.equal(problem(r).restact_code, "forbidden");
       // The detail tells the native verb's refusal from a policy refusal of the uploaded verb.
@@ -292,7 +299,7 @@ describe("an uploaded verb that composes loans:mine", () => {
     await withExample(async (ex) => {
       await anchor(ex, "alice");
       assert.equal((await deploy(ex, "alice", "")).status, 201);
-      const r = await call(ex, "loans", "alice", "GET", "/v1/members/alice:titles");
+      const r = await call(ex, "loans", "alice", "GET", "/act/members/alice:titles");
       assert.equal(r.status, 403);
       assert.equal(problem(r).restact_code, "not-declared");
       assert.doesNotMatch(r.text, /Catan|Azul/);
@@ -315,7 +322,7 @@ describe("an uploaded verb that composes loans:mine", () => {
         "loans",
         "bob",
         "POST",
-        "/v1/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
+        "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
         {
           body: TITLES_SOURCE,
           type: "text/javascript",
@@ -333,7 +340,7 @@ describe("an uploaded verb that composes loans:mine", () => {
         "loans",
         "alice",
         "POST",
-        "/v1/modules?verb=:titles&kind=function&calls=loans:mine",
+        "/act/modules?verb=:titles&kind=function&calls=loans:mine",
         {
           body: TITLES_SOURCE,
           type: "text/javascript",
@@ -350,7 +357,7 @@ describe("an uploaded verb that composes loans:mine", () => {
         "loans",
         "alice",
         "POST",
-        "/v1/modules?verb=loans:mine&kind=function",
+        "/act/modules?verb=loans:mine&kind=function",
         {
           body: "function invoke() { return JSON.stringify([]); }",
           type: "text/javascript",
@@ -367,19 +374,19 @@ describe("an uploaded verb that composes loans:mine", () => {
 // first member to PUT it owns the namespace, and the club's own verbs can no longer be told from a member's.
 describe("the club's namespaces: a member cannot take them", () => {
   const deployAt = (ex: Example, who: string, verb: string, source = TITLES_SOURCE) =>
-    call(ex, "loans", who, "POST", `/v1/modules?verb=${verb}&kind=function&calls=loans:mine`, {
+    call(ex, "loans", who, "POST", `/act/modules?verb=${verb}&kind=function&calls=loans:mine`, {
       body: source,
       type: "text/javascript",
     });
   const putMember = (ex: Example, who: string) =>
-    call(ex, "loans", who, "PUT", `/v1/members/${who}`, {
+    call(ex, "loans", who, "PUT", `/act/members/${who}`, {
       body: JSON.stringify({ name: who, $policy: { read: "owner", write: "owner" } }),
       type: JSON_TYPE,
     });
 
   it("refuses a member's PUT of /loans and of a verb on it, so discovery lists only the club's verbs", async () => {
     await withExample(async (ex) => {
-      const put = await call(ex, "loans", "alice", "PUT", "/v1/loans", {
+      const put = await call(ex, "loans", "alice", "PUT", "/act/loans", {
         body: "{}",
         type: JSON_TYPE,
       });
@@ -397,7 +404,7 @@ describe("the club's namespaces: a member cannot take them", () => {
 
   it("refuses a member's PUT of /members and of a verb on it, so no member's code runs under another's object", async () => {
     await withExample(async (ex) => {
-      const put = await call(ex, "loans", "bob", "PUT", "/v1/members", {
+      const put = await call(ex, "loans", "bob", "PUT", "/act/members", {
         body: "{}",
         type: JSON_TYPE,
       });
@@ -412,7 +419,7 @@ describe("the club's namespaces: a member cannot take them", () => {
       assert.equal(d.status, 403, d.text);
       assert.equal(problem(d).restact_code, "forbidden");
       await putMember(ex, "alice");
-      const r = await call(ex, "loans", "alice", "GET", "/v1/members/alice:whoami");
+      const r = await call(ex, "loans", "alice", "GET", "/act/members/alice:whoami");
       assert.equal(r.status, 404, r.text);
       assert.doesNotMatch(r.text, /bobs code ran/);
     });
@@ -420,7 +427,7 @@ describe("the club's namespaces: a member cannot take them", () => {
 
   it("refuses a member's DELETE of /loans", async () => {
     await withExample(async (ex) => {
-      const r = await call(ex, "loans", "alice", "DELETE", "/v1/loans");
+      const r = await call(ex, "loans", "alice", "DELETE", "/act/loans");
       assert.equal(r.status, 403, r.text);
       assert.equal((await mine(ex, "alice")).status, 200);
     });
@@ -434,7 +441,7 @@ describe("the club's namespaces: a member cannot take them", () => {
       assert.equal(d.status, 201, d.text);
       assert.equal((await putMember(ex, "bob")).status, 201);
       assert.equal(
-        (await call(ex, "loans", "alice", "GET", "/v1/members/alice:titles")).status,
+        (await call(ex, "loans", "alice", "GET", "/act/members/alice:titles")).status,
         200,
       );
     });
@@ -504,7 +511,7 @@ describe("what the anchors do not protect", () => {
   it("lets a member create /members/<other> first, after which the other member's own PUT is refused 404", async () => {
     await withExample(async (ex) => {
       const put = (who: string) =>
-        call(ex, "loans", who, "PUT", "/v1/members/bob", {
+        call(ex, "loans", who, "PUT", "/act/members/bob", {
           body: JSON.stringify({ name: "bob", $policy: { read: "owner", write: "owner" } }),
           type: JSON_TYPE,
         });
@@ -517,7 +524,7 @@ describe("what the anchors do not protect", () => {
 
 describe("the club's games as objects, from a read-only store of the host's own", () => {
   const row = (ex: Example, id: string, headers?: Record<string, string>) =>
-    call(ex, "games", "alice", "GET", `/v1/games/${id}`, { headers });
+    call(ex, "games", "alice", "GET", `/act/games/${id}`, { headers });
 
   it("serves a games row as an object with an ETag", async () => {
     await withExample(async (ex) => {
@@ -530,7 +537,7 @@ describe("the club's games as objects, from a read-only store of the host's own"
 
   it("serves a signed-in member other than the first", async () => {
     await withExample(async (ex) => {
-      const r = await call(ex, "games", "bob", "GET", "/v1/games/3");
+      const r = await call(ex, "games", "bob", "GET", "/act/games/3");
       assert.equal(r.status, 200);
       assert.equal((r.body as { title: string }).title, "Wingspan");
     });
@@ -567,7 +574,7 @@ describe("the club's games as objects, from a read-only store of the host's own"
 
   it("does not expose the loans table", async () => {
     await withExample(async (ex) => {
-      for (const path of ["/v1/loans/1", "/v1/loans"]) {
+      for (const path of ["/act/loans/1", "/act/loans"]) {
         const r = await call(ex, "games", "alice", "GET", path);
         assert.equal(r.status, 404, path);
         assert.doesNotMatch(r.text, /alice|bob/);
@@ -578,7 +585,7 @@ describe("the club's games as objects, from a read-only store of the host's own"
   it("refuses a write, and the row is unchanged", async () => {
     await withExample(async (ex) => {
       for (const method of ["PUT", "POST", "DELETE"]) {
-        const r = await call(ex, "games", "alice", method, "/v1/games/1", {
+        const r = await call(ex, "games", "alice", method, "/act/games/1", {
           body: method === "DELETE" ? undefined : JSON.stringify({ title: "Mine now" }),
           type: JSON_TYPE,
         });
@@ -589,7 +596,7 @@ describe("the club's games as objects, from a read-only store of the host's own"
         (await row(ex, "1")).text,
         JSON.stringify({ title: "Catan", min_players: 3, max_players: 4 }),
       );
-      const creates = await call(ex, "games", "alice", "PUT", "/v1/games/77", {
+      const creates = await call(ex, "games", "alice", "PUT", "/act/games/77", {
         body: "{}",
         type: JSON_TYPE,
       });
@@ -612,7 +619,7 @@ describe("the club's games as objects, from a read-only store of the host's own"
         "games",
         CLUB,
         "POST",
-        "/v1/modules?verb=games/1:peek&kind=function",
+        "/act/modules?verb=games/1:peek&kind=function",
         { body: 'function invoke() { return "x"; }', type: "text/javascript" },
       );
       assert.equal(r.status, 405, r.text);

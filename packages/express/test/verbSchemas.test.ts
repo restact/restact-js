@@ -25,7 +25,7 @@ for (const [name, ex] of MAJORS) {
         assert.ok(text.length > 1800, `the schema is ${text.length} characters`);
         await anchored(s.origin, ROUTE);
         const dep = await fetch(
-          `${s.origin}${BASE}/v1/modules?verb=${encodeURIComponent(ROUTE)}&kind=function&input_schema=${encodeURIComponent(text)}`,
+          `${s.origin}${BASE}/act/modules?verb=${encodeURIComponent(ROUTE)}&kind=function&input_schema=${encodeURIComponent(text)}`,
           {
             method: "POST",
             headers: { "content-type": "text/javascript" },
@@ -39,7 +39,7 @@ for (const [name, ex] of MAJORS) {
         const e = doc.verbs.find((v) => v.route.replace(/^\//, "") === ROUTE);
         assert.ok(e, "the verb is listed");
         assert.deepEqual(((e.verb ?? e) as Record<string, unknown>).inputSchema, want);
-        const meta = (await (await fetch(`${s.origin}${BASE}/v1/${ROUTE}/meta`)).json()) as Record<
+        const meta = (await (await fetch(`${s.origin}${BASE}/act/${ROUTE}/meta`)).json()) as Record<
           string,
           unknown
         >;
@@ -54,7 +54,7 @@ for (const [name, ex] of MAJORS) {
     async function deployWith(origin: string, route: string, query: string) {
       await anchored(origin, route);
       return fetch(
-        `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=function&${query}`,
+        `${origin}${BASE}/act/modules?verb=${encodeURIComponent(route)}&kind=function&${query}`,
         {
           method: "POST",
           headers: { "content-type": "text/javascript" },
@@ -104,11 +104,11 @@ for (const [name, ex] of MAJORS) {
         const encoded = encodeURIComponent(JSON.stringify(deep));
         assert.equal(encoded.length, 4096);
         const route = "library:floor";
-        const target = `${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=function&input_schema=${encoded}`;
+        const target = `${BASE}/act/modules?verb=${encodeURIComponent(route)}&kind=function&input_schema=${encoded}`;
         assert.ok(target.length < 8000, `the request target is ${target.length} bytes`);
         const dep = await deployWith(s.origin, route, `input_schema=${encoded}`);
         assert.equal(dep.status, 201, await dep.clone().text());
-        const meta = (await (await fetch(`${s.origin}${BASE}/v1/${route}/meta`)).json()) as Record<
+        const meta = (await (await fetch(`${s.origin}${BASE}/act/${route}/meta`)).json()) as Record<
           string,
           unknown
         >;
@@ -131,7 +131,7 @@ for (const [name, ex] of MAJORS) {
         );
         assert.equal(dep.status, 201, await dep.clone().text());
         const meta = (await (
-          await fetch(`${s.origin}${BASE}/v1/library:big/meta`)
+          await fetch(`${s.origin}${BASE}/act/library:big/meta`)
         ).json()) as Record<string, unknown>;
         assert.deepEqual(
           ((meta.verb ?? meta) as Record<string, unknown>).inputSchema,

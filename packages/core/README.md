@@ -377,7 +377,7 @@ verb is given no object function, and a call gets the runner's `unsupported-feat
 
 A component is judged by its record's `imports`:
 
-- At upload, on `POST /v1/modules` and `PUT …:verb/code`, an import of `compose` under a denying ceiling, or of `object`
+- At upload, on `POST /act/modules` and `PUT …:verb/code`, an import of `compose` under a denying ceiling, or of `object`
   where the tier is `none`, is `403` `disallowed-import` naming the import. On a read-tier host, a function of `object`
   outside `path`, `get` and `get-at` is `403` `disallowed-import` naming each such function once, in the interface's
   order. Nothing is stored on a refusal.
@@ -403,7 +403,7 @@ a failed store read, `503` `unavailable`. Both are left out of discovery and the
 answers `500` or `503`, and a deploy whose `calls` names one is refused with the same answer and writes nothing. `core.fetch`
 does not reject on either. Invocation and a write-policy change on a record with a throwing getter answer `503`.
 
-A redeploy (`POST /v1/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
+A redeploy (`POST /act/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
 carries `verify` is, on a core without `webhooks`, `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
 every authority decision (write policy, strict binding), so a caller refused earlier learns nothing of the record. A
 record whose declarations cannot be read answers `503` `unavailable`. A redeploy or code replacement over a record whose
@@ -485,15 +485,15 @@ core's.
 `basePath` is the path prefix the server is mounted at: empty, or one or more `/segment`s with no trailing `/` and no
 `.` or `..` segment. `createCore` throws on anything else. The prefix comes from this option only, never from a
 request header field such as `X-Forwarded-Prefix`. A request is inside the base only at a segment boundary: under
-`/restact`, `/restact/v1/x` is inside and `/restactx/v1/x` is not. A request outside the base is answered `404`
+`/restact`, `/restact/act/x` is inside and `/restactx/act/x` is not. A request outside the base is answered `404`
 (`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
 `/.well-known/restact` under a prefix.
 
 `publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
 of a verb property read through an ancestor's definition and the `uri` of an MCP binary resource. It takes the same grammar as `basePath` (`createCore` throws
 on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
-with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a/b:v/code` reaches the core as
-`/v1/a/b:v/code` and is told `/restact/v1/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
+with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/act/a/b:v/code` reaches the core as
+`/act/a/b:v/code` and is told `/restact/act/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
 `basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
 the verb's and does not change.
 
@@ -672,7 +672,7 @@ reads it: the string `"act"`, or an array whose first segment is `"act"`. A nest
 
 ## Object data and policy
 
-Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
+Objects are served at `<basePath>/act/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
 `405`. `PUT` is a member-wise merge: the members the body names are written, the members it leaves out are kept, and a
 `null` member removes its property (an unset one is a no-op, and a removal never deletes the object). A `PUT` without
 `$policy` keeps the stored policy, and `"$policy": null` removes it (owner only); a `PUT` whose only member is `$policy`
@@ -707,7 +707,7 @@ slash. The answer depends on the entry point, and none of them reaches a store f
 
 - A path in the request URL over the cap is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the
   path), refused before authentication.
-- On `POST /v1/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
+- On `POST /act/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
   anonymous caller before it reads any parameter. An over-long `calls` edge is `400` (`invalid-input`) with the
   list's own detail, `parameter calls must be a list of at most 256 concrete routes`.
 - On a verb route in the request URL, the pattern and the part after the verb (the segments after the verb segment)
@@ -850,10 +850,10 @@ const core = createCore({
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 409 object-binding
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+  --data 'function invoke() { return 1; }' "$BASE/act/modules?verb=demo:one&kind=function"   # 409 object-binding
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/act/demo"
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 201
+  --data 'function invoke() { return 1; }' "$BASE/act/modules?verb=demo:one&kind=function"   # 201
 ```
 
 See [the object binding decision](../../docs/decisions/0027-object-binding.md) for the rules and their rationale.
@@ -874,7 +874,7 @@ Under `strict`, discovery reports `service.objectBinding: "strict"` and the feat
 ### Root scope and the operator
 
 A pattern is at root scope when it is `""` (`:ping`) or begins with `{id}` (`{id}:ping`, `{id}/x:ping`). Such a verb
-reaches every object. On a configured provider, in both modes, `POST /v1/modules` and `PUT …:verb/code` at root scope
+reaches every object. On a configured provider, in both modes, `POST /act/modules` and `PUT …:verb/code` at root scope
 are `403` `forbidden` for anyone but an operator, whether or not a verb is defined there. The refusal reads nothing
 stored and comes after the anonymous `401`. Invocation, reads, `PUT …:verb/policy` and `DELETE …:verb/code` are not
 gated this way.
@@ -975,11 +975,11 @@ until the store is cleaned under `implicit`. An audit helper is tracked in
 
 ## Verbs: deploy and properties
 
-Send source in the body of `POST <base>/v1/modules`. The query string names the route
+Send source in the body of `POST <base>/act/modules`. The query string names the route
 and describes how the verb should run. For a working example, [install the shelf filter](../../README.md#add-the-filter).
 
 ```http
-POST /restact/v1/modules?verb=shelf:fits&kind=function&produces=application/json
+POST /restact/act/modules?verb=shelf:fits&kind=function&produces=application/json
 Content-Type: text/javascript
 ```
 
@@ -1061,7 +1061,7 @@ other REST:ACT server:
 ```sh
 curl -X POST -H 'content-type: text/javascript' \
   --data 'function invoke() { return 1; }' \
-  "$BASE/v1/modules?verb=demo:one&kind=function&compose=deny&object=deny&event=deny&llm=deny&webhook=deny"
+  "$BASE/act/modules?verb=demo:one&kind=function&compose=deny&object=deny&event=deny&llm=deny&webhook=deny"
 ```
 
 The core has no `event`, `llm` or `webhook` capability. It accepts `deny` for each and
@@ -1125,7 +1125,7 @@ The response is `400` naming `http`.
 A deploy can declare what a verb's input and output look like, as JSON Schema. The core advertises `verb-schemas` while
 the VerbStore is writable. This deploys the action `greet`, which reads a JSON body, with a description and both
 schemas (`--url-query` needs curl 7.87 or later and percent-encodes each value). `BASE` and `TOKEN` are as in
-[Getting started](../../docs/getting-started.md), and the object `demo` must exist (`PUT $BASE/v1/demo` with body
+[Getting started](../../docs/getting-started.md), and the object `demo` must exist (`PUT $BASE/act/demo` with body
 `{}`):
 
 ```sh
@@ -1135,10 +1135,10 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javasc
   --url-query 'description=Greets one name.' \
   --url-query 'input_schema={"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]}' \
   --url-query 'output_schema={"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]}' \
-  "$BASE/v1/modules"
+  "$BASE/act/modules"
 ```
 
-The answer is `201`. `POST $BASE/v1/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
+The answer is `201`. `POST $BASE/act/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
 
 ```text
 {"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
@@ -1610,7 +1610,7 @@ passes it up answers `429` with "the verb may have written" and no `Retry-After`
 
 ### Verb properties
 
-Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
+Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 
 | Property | Methods                | Notes                                                                                         |
 | -------- | ---------------------- | --------------------------------------------------------------------------------------------- |
@@ -1707,8 +1707,8 @@ createCore({
 BASE=http://localhost:8787
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function handle(i) { return { body: String(request.header("x-github-event")) }; }' \
-  "$BASE/v1/modules?verb=a:event&kind=function&http=true&produces=text/plain&request_headers=x-github-event"
-curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
+  "$BASE/act/modules?verb=a:event&kind=function&http=true&produces=text/plain&request_headers=x-github-event"
+curl -H 'X-GitHub-Event: push' "$BASE/act/a:event"   # 200, body "push"
 ```
 
 `handle` returns the answer as `{ status?, headers?, body? }`. An action that returns
@@ -1927,7 +1927,7 @@ const core = createCore({
 
 `runsAsOwner` is a boolean; any other value throws a `TypeError`. Absent or `false`, the core does not advertise
 `runs-as-owner` and `runs_as` is a `400` unrecognized parameter. With `true`, the core advertises `runs-as-owner`
-and recognizes `runs_as` on `POST /v1/modules`. Turning it on lets every principal that may deploy lend its own
+and recognizes `runs_as` on `POST /act/modules`. Turning it on lets every principal that may deploy lend its own
 authority to its code, and lets every caller that code's `execute` policy admits borrow it. A verb never learns which
 caller invoked it; the host sees the caller only in `core.executorContext` (see [Executor context](#executor-context)).
 
@@ -1935,8 +1935,8 @@ Deploy a verb that runs as its owner with `runs_as=owner`; the call that follows
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' \
-  --data-binary @view.js "$BASE/v1/modules?verb=alice/notes:view&kind=action&runs_as=owner"
-curl -sS -X POST -H "Authorization: Bearer $BOB" "$BASE/v1/alice/notes:view"
+  --data-binary @view.js "$BASE/act/modules?verb=alice/notes:view&kind=action&runs_as=owner"
+curl -sS -X POST -H "Authorization: Bearer $BOB" "$BASE/act/alice/notes:view"
 ```
 
 `view.js` can then write `alice/notes`, which only Alice may write, whichever caller its `execute` policy admits runs
@@ -2227,7 +2227,7 @@ const core = createCore({
 });
 ```
 
-`GET /v1/feed:candidates` runs the first handler. A user who owns `users/alice/timeline` can deploy a script at
+`GET /act/feed:candidates` runs the first handler. A user who owns `users/alice/timeline` can deploy a script at
 `users/alice/timeline:rank` because the second verb has `shadow: "allow"`. That script wins on Alice's timeline, and
 every other user's timeline still runs the native default.
 
@@ -2296,7 +2296,7 @@ after the read decision, with the detail "the verb has no code representation", 
 list.
 
 A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and
-cannot be written": `POST /v1/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
+cannot be written": `POST /act/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
 operator's root-scope removal does not reach it.
 
 With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
@@ -2361,7 +2361,7 @@ caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` wit
 
 ## Verbs: resolution and invocation
 
-`GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
+`GET`, `HEAD` or `POST` on `<base>/act/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
 in `?input=` (form-decoded to bytes; repeated, invalid UTF-8, a non-zero `Content-Length` or any
 `Transfer-Encoding` is `400`); an action takes `POST`, with the input in the body. Any other method on a route that
 resolves is `405` with `Allow`;
@@ -2530,11 +2530,11 @@ The conformance check `REC/IDEM-01` is an expected pass.
 ### Write scope
 
 A caller bounds what a verb can write for one request with the `Restact-Write-Scope` field. The field names up to 16
-object paths, as written after `/v1/` with no leading `/`, or the token `none`:
+object paths, as written after `/act/` with no leading `/`, or the token `none`:
 
 ```sh
 # BASE is the server's base URL and TOKEN a bearer token. The verb may write under shelters/s1 and nowhere else.
-curl -si -X POST "$BASE/v1/shelters/s1:adopt" -H "authorization: Bearer $TOKEN" \
+curl -si -X POST "$BASE/act/shelters/s1:adopt" -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' -H 'Restact-Write-Scope: "shelters/s1"' -d '{"animal":"a7"}'
 # HTTP/1.1 200 OK
 # restact-write-scope: "shelters/s1"
@@ -2556,13 +2556,13 @@ and no verb can read, widen or replace it. A `PUT` or `DELETE` on an object path
 scope.
 
 **Where the field is read.** On a verb invocation (any method on a verb route with no property) and on an object path.
-Any other request that carries it is `400` `invalid-input`: discovery, deploy (`/v1/modules`), a verb property, `<base>/v1`,
+Any other request that carries it is `400` `invalid-input`: discovery, deploy (`/act/modules`), a verb property, `<base>/act`,
 an unknown path, and `/mcp` when the facet is off. The `400` comes before authentication and has a fixed detail that
 names no member.
 
 **The value.** A list of 1 to 16 quoted strings with no parameters, separated by commas, or the token `none` alone. Each
 member is an object path with every segment concrete and no verb. It is percent-decoded once and must name an object a
-client can address at `<base>/v1/<member>`, so the member `a%20b` is the object `a b`. A member that holds `*`, `{` or
+client can address at `<base>/act/<member>`, so the member `a%20b` is the object `a b`. A member that holds `*`, `{` or
 `}` after decoding, `modules`, a 17th member, a parameter, an empty value or any other token is `400` `invalid-input` and
 nothing runs.
 

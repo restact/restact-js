@@ -100,7 +100,7 @@ describe("any other request that carries the field is 400 invalid-input with no 
   });
   it("the version root, with and without the trailing slash", async () => {
     const r = await wsRig();
-    for (const t of [`${BASE}/v1`, `${BASE}/v1/`]) {
+    for (const t of [`${BASE}/act`, `${BASE}/act/`]) {
       await assertRouteRefusal(await rawTo(r, "GET", t, hdr));
     }
   });
@@ -115,7 +115,7 @@ describe("any other request that carries the field is 400 invalid-input with no 
 });
 
 describe("the field is read before authentication and the echo reaches every later answer (P l.1839-1842)", () => {
-  const target = `${BASE}/v1/ws/a`;
+  const target = `${BASE}/act/ws/a`;
   const core4 = (principal: ReturnType<typeof fakeProvider>) =>
     makeCore({ principal }).fetch(
       get(`${BASE}/nope`, "localhost", { headers: { [FIELD]: SCOPE } }),
@@ -192,25 +192,31 @@ describe("a request refused before its route is known never reads the field (ADR
   }
   it("a path outside the base", async () => {
     const r = await wsRig();
-    await unchanged(404, (h) => rawTo(r, "GET", "/other/v1/ws/a", h));
+    await unchanged(404, (h) => rawTo(r, "GET", "/other/act/ws/a", h));
   });
   it("a Host outside the allowlist", async () => {
     const r = await wsRig();
-    await unchanged(403, (h) => rawTo(r, "GET", `${BASE}/v1/ws/a`, h, { host: "evil.example" }));
+    await unchanged(403, (h) => rawTo(r, "GET", `${BASE}/act/ws/a`, h, { host: "evil.example" }));
   });
   it("a cross-site POST", async () => {
     const r = await wsRig();
     await unchanged(403, (h) =>
-      rawTo(r, "POST", `${BASE}/v1/ws/a`, { ...h, "sec-fetch-site": "cross-site" }, { body: "{}" }),
+      rawTo(
+        r,
+        "POST",
+        `${BASE}/act/ws/a`,
+        { ...h, "sec-fetch-site": "cross-site" },
+        { body: "{}" },
+      ),
     );
   });
   it("a dot segment in the request-target", async () => {
     const r = await wsRig();
     const send = (h: Record<string, string>) =>
       r.core.fetch(
-        new Request("http://localhost/restact/v1/a", { headers: { "x-as": "alice", ...h } }),
+        new Request("http://localhost/restact/act/a", { headers: { "x-as": "alice", ...h } }),
         {},
-        `${BASE}/v1/ws/../a`,
+        `${BASE}/act/ws/../a`,
       );
     const without = await send({});
     assert.equal(without.status, 400, "a dot segment is refused as it is today");

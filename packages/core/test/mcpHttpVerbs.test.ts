@@ -164,7 +164,7 @@ describe("mcp invoke_verb of an HTTP verb: the result (H§http-entries l.695-718
     assert.match(first(out), /^the verb answered 200/);
     const item = out.content[1];
     assert.equal(item?.type, "resource");
-    assert.equal(item?.resource?.uri, "http://localhost/restact/v1/a:v");
+    assert.equal(item?.resource?.uri, "http://localhost/restact/act/a:v");
     assert.equal(item?.resource?.mimeType, "application/octet-stream");
     assert.equal(item?.resource?.blob, btoa(String.fromCharCode(...bytes)));
   });

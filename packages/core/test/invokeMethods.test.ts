@@ -165,13 +165,13 @@ describe("the input query parameter (l.689-698)", () => {
     const r = rig();
     await put(r, "a:v");
     const res = await r.core.fetch(
-      new Request("http://localhost/restact/v1/a:v", {
+      new Request("http://localhost/restact/act/a:v", {
         method: "POST",
         headers: { "x-as": "alice", "content-type": "application/octet-stream" },
         body: new Uint8Array([0xff, 0, 1]),
       }),
       {},
-      "/restact/v1/a:v",
+      "/restact/act/a:v",
     );
     assert.equal(res.status, 200);
     assert.deepEqual([...(r.stub.calls[0]?.input ?? [])], [0xff, 0, 1]);

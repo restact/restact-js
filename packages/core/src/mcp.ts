@@ -83,7 +83,7 @@ function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): b
 // Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
 // An emitted reference, so it carries the public base a client uses, not the routing base.
 const pathUri = (ctx: McpCtx, path: string) =>
-  `${ctx.publicOrigin}${ctx.verbs.publicBase}/v1/${path
+  `${ctx.publicOrigin}${ctx.verbs.publicBase}/act/${path
     .replace(/^\//, "")
     .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
 
@@ -107,7 +107,7 @@ async function callTool(
   const v = { ...ctx.verbs, writeScope: scope && { ...scope, by: p.sub } };
   const raw = (args.route ?? args.path) as string | undefined;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
-  // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
+  // `<base>/act/` names no object: HTTP answers it after authentication, so the tool does too.
   const none = raw !== undefined && rest === "/";
   const r = raw === undefined || none ? undefined : splitObjectPath(rest, v.maxPathBytes);
   const refusal = grammarRefusal(r ?? null);
@@ -122,7 +122,7 @@ async function callTool(
     if (none) return refused(problem(404, "not-found"), version);
     // The grammar also names a verb path; an object read runs no verb (draft), so it is refused.
     if (r?.kind !== "object") return refused(problem(400, "invalid-input"), version);
-    const req = new Request(`${ctx.origin}${v.base}/v1/`);
+    const req = new Request(`${ctx.origin}${v.base}/act/`);
     const res =
       r.path === "/modules" ? await serveModules(v, req, p) : await serveObject(v, req, p, r.path);
     return toToolResult(res, version, pathUri(ctx, rest));

@@ -53,12 +53,12 @@ describe("base-path router", () => {
 
   const outside = [
     "/restactx/.well-known/restact",
-    "/restactx/v1/x",
+    "/restactx/act/x",
     "/restact-evil/.well-known/restact",
     "/other/.well-known/restact",
     "/.well-known/restact", // not answered at the origin under a prefix
     "/",
-    "/v1/modules",
+    "/act/modules",
   ];
   for (const path of outside) {
     it(`${path} under base ${BASE} is 404 not-found and reaches no principal and no store`, async () => {
@@ -123,8 +123,8 @@ describe("base-path router", () => {
   });
 });
 
-describe("the /v1 root", () => {
-  for (const path of [`${BASE}/v1`, `${BASE}/v1/`]) {
+describe("the /act root", () => {
+  for (const path of [`${BASE}/act`, `${BASE}/act/`]) {
     it(`${path} is 404 not-found, not a malformed object path`, async () => {
       await assertProblem(await makeCore().fetch(get(path), {}, null), 404, "not-found");
     });

@@ -226,7 +226,7 @@ export async function deploy(
 ) {
   if (anchor) await anchored(origin, route, base);
   const res = await fetch(
-    `${origin}${base}/v1/modules?verb=${encodeURIComponent(route)}&kind=${kind}&produces=application%2Foctet-stream`,
+    `${origin}${base}/act/modules?verb=${encodeURIComponent(route)}&kind=${kind}&produces=application%2Foctet-stream`,
     {
       method: "POST",
       headers: { "content-type": "text/javascript" },

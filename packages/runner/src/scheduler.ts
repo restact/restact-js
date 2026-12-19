@@ -5,13 +5,19 @@
 
 import { PARENT_ENDED } from "./call.ts";
 import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
-import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events.ts";
+import {
+  createEmitter,
+  type ExecutorCounts,
+  type ExecutorEvent,
+  type PendingEvent,
+} from "./events.ts";
 import type { Forwarding, UnavailableReason } from "./forwarding.ts";
 import { MIN_QUEUED_BYTES } from "./limits.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
 import type { Tree } from "./tree.ts";
+import { VALIDATE_TRAP } from "./wasmFrame.ts";
 
 // Imports may be async: they run on the host's main thread.
 export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> };
@@ -83,7 +89,17 @@ export type WorkerJob = {
   ms: number;
 };
 
-export type ExecutorExit = { cause: "exit" | "error" | "messageerror"; message?: string };
+export type ExecutorExit = {
+  cause: "exit" | "error" | "messageerror";
+  message?: string;
+  // V8's out-of-memory line was on the executor's stderr (ADR 0024 section 9). The line is forgeable by an escaped verb,
+  // so it only ever decides the outcome of the call that executor ran.
+  oom?: true;
+  // A start the executor knows failed, and why; `reach` marks a refusal of the reach checks.
+  start?: { classification: string; reach?: true };
+};
+
+export const EXECUTOR_OOM = "the executor ran out of memory during the call";
 
 // The seam. start(slot) returns an executor or throws (a failed start). It is only called for a slot that is free: not
 // live, not ending, not lost.
@@ -104,8 +120,18 @@ export type Executor = {
   onExit(cb: (e: ExecutorExit) => void): void;
   // True for a thread (it serves many jobs), false for a child that serves one.
   readonly reusable: boolean;
+  // Resolves when the executor knows its end cannot be observed (a child whose process outlives the kill). Absent: the
+  // scheduler marks the slot lost 1 s after the kill. Read as an own property: a class-prototype getter is ignored.
+  // Contract: `lost` or `ended` settles within a bound after end() and after any exit, a failed start included. The
+  // scheduler's 10 s backstop marks the slot lost, without a pid, for an executor that breaks this.
+  readonly lost?: Promise<{ pid: number }>;
 };
-export type ExecutorFactory = { start(slot: number): Executor };
+export type ExecutorFactory = {
+  start(slot: number): Executor;
+  // Set while no executor may start; a job that needs a start is refused with its message. Read once, as an own
+  // function of the factory: a class-prototype method is ignored.
+  blocked?(): { message: string } | undefined;
+};
 
 export type SchedulerOptions = {
   factory: ExecutorFactory;
@@ -116,6 +142,8 @@ export type SchedulerOptions = {
   maxQueuedBytes?: number;
   // Most trees of one tenant that hold an executor at once; the pool checks it. Absent: size - 1, at least 1.
   maxRunningPerKey?: number;
+  // Read only for the text of a compile that ran out of memory.
+  memoryLimitBytes?: number;
   onEvent?: (e: ExecutorEvent) => unknown;
   onLog?: (e: LogEntry) => void;
   now?: () => number;
@@ -132,12 +160,15 @@ export type Scheduler = {
   // startable once the calls in transit (reserved, not yet submitted) have each taken one. The pool takes a queue
   // place for such a job before it copies anything.
   wouldWait(tree?: Tree): boolean;
+  // An event the executor owns (its end reran, its helper died) goes out through the pool's emitter.
+  emit(e: PendingEvent): void;
   submit(job: SchedulerJob): Promise<Outcome<Uint8Array>>;
   readonly executors: ExecutorCounts;
   close(): Promise<void>;
 };
 
 export const READY_MS = 10_000; // an executor that is not up by then is a failed start
+const LOST_BACKSTOP_MS = 10_000; // an executor that owns its loss and settles neither by then is a lost slot
 const END_MS = 1000; // a killed executor whose end is not observed by then is a lost slot
 const BACKOFF_FIRST_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
@@ -159,6 +190,38 @@ export const COMPOSE_STALLED_MESSAGE =
   "the pool is at capacity: every executor waits on a composed call";
 export const COMPOSE_STALLED_FIX = "raise maxWorkers: every executor waits on a composed call";
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
+const BLOCKED_MESSAGE = "operator: the process pool cannot start a child now";
+const START_CLASS = /^[a-z][a-z0-9-]{0,63}$/;
+// The executor's own lost promise, read as an own property of the right shape.
+const lostOf = (exec: Executor): Promise<{ pid: number }> | undefined => {
+  if (!Object.hasOwn(exec, "lost")) return undefined;
+  const l: unknown = exec.lost;
+  return l !== null &&
+    typeof l === "object" &&
+    typeof (l as PromiseLike<unknown>).then === "function"
+    ? Promise.resolve(l as PromiseLike<{ pid: number }>)
+    : undefined;
+};
+const own = (o: object, k: string): unknown =>
+  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+// An exit report, reduced to the words the scheduler acts on.
+const readExit = (r: ExecutorExit | { cause: string; message?: string }) => {
+  const start = own(r, "start");
+  const cls =
+    start !== null && typeof start === "object" ? own(start, "classification") : undefined;
+  return {
+    cause: r.cause,
+    message: own(r, "message") as string | undefined,
+    oom: own(r, "oom") === true,
+    startClass: typeof cls === "string" && START_CLASS.test(cls) ? cls : undefined,
+    reach: start !== null && typeof start === "object" && own(start, "reach") === true,
+  };
+};
+// A pid the host read: a positive safe integer, else none.
+const pidOf = (l: unknown): number | undefined => {
+  const p = l !== null && typeof l === "object" ? own(l, "pid") : undefined;
+  return typeof p === "number" && Number.isSafeInteger(p) && p > 0 ? p : undefined;
+};
 const START_FAILED = "the pool could not start a worker";
 
 // One caller key's standing (ADR 0023 amendment 2026-12-04). It exists while the key has a queued job, a job holding an
@@ -185,6 +248,8 @@ type Job = SchedulerJob & {
   deliver?: () => void; // resolves the job's promise; held while a nested job's compose import runs
   expire?: (outcome?: Outcome<never>) => void;
   tenant: Tenant;
+  // What the job was, kept after handedOver drops its component: the outcome of an out-of-memory executor depends on it.
+  compile?: "first" | "recompile";
   holds: boolean; // counted in tenant.active and, with a tree, tenant.held
   deadlineAt: number;
   done: boolean;
@@ -207,6 +272,7 @@ type Slot = {
   readyTimer?: unknown;
   endTimer?: unknown;
   lost: boolean;
+  onLost: (() => void)[]; // close() waiting for this slot's loss
   correlationId: string | null; // the call this slot last ended, for slot-lost
 };
 
@@ -222,6 +288,20 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const setT = o.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearT =
     o.clearTimeout ?? ((t) => globalThis.clearTimeout(t as ReturnType<typeof setTimeout>));
+  // Taken once, as an own function of the factory: nothing set on Object.prototype blocks a start.
+  const blockedFn =
+    Object.hasOwn(factory, "blocked") && typeof factory.blocked === "function"
+      ? factory.blocked.bind(factory)
+      : undefined;
+  const blockedNow = (): { message: string } | undefined => {
+    if (!blockedFn) return undefined;
+    try {
+      return blockedFn();
+    } catch {
+      // Fail closed: a check that throws leaves the start blocked.
+      return { message: BLOCKED_MESSAGE };
+    }
+  };
   const emitter = createEmitter({
     onEvent: o.onEvent,
     now,
@@ -258,7 +338,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot: number | null,
     correlationId: string | null,
     classification: string,
-    extra: { fix?: string; untrustedHead?: string; security?: boolean } = {},
+    extra: { fix?: string; untrustedHead?: string; security?: boolean; pid?: number } = {},
   ) => emitter.emit({ kind, slot, correlationId, classification, security: false, ...extra });
 
   // The backoff state is set here, before any event goes out: a subscriber that submits from inside `start-failed`
@@ -300,8 +380,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     job: Job | undefined,
     entered: boolean,
     ran = false,
+    reach = false,
   ) => {
-    emit("start-failed", idx, job?.correlationId ?? null, classification);
+    // A refused reach check is a security event of its own, not an ordinary start failure.
+    if (reach)
+      emit("reach-failed", idx, job?.correlationId ?? null, classification, { security: true });
+    else emit("start-failed", idx, job?.correlationId ?? null, classification);
     if (entered) emit("backoff-entered", null, null, "failed-start");
     job?.settle(
       ran
@@ -312,9 +396,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     );
   };
 
-  const startFailed = (idx: number, classification: string, job: Job | undefined) => {
+  const startFailed = (
+    idx: number,
+    classification: string,
+    job: Job | undefined,
+    reach = false,
+  ) => {
     wantWarm = false; // a failed replacement is retried on demand only
-    reportStartFailed(idx, classification, job, beginBackoff());
+    reportStartFailed(idx, classification, job, beginBackoff(), false, reach);
   };
 
   // The end is asked for (or already happened); the slot is held until it is observed.
@@ -323,17 +412,41 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.correlationId = correlationId;
     if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
     slot.readyTimer = undefined;
-    slot.endTimer = setT(() => {
+    const markLost = (pid?: number) => {
+      if (slot.endTimer !== undefined) clearT(slot.endTimer);
       slot.endTimer = undefined;
-      if (slots[slot.idx] !== slot) return;
+      if (slots[slot.idx] !== slot || slot.lost) return;
       slot.lost = true;
-      emit("slot-lost", slot.idx, slot.correlationId, "end-not-observed");
+      for (const w of slot.onLost.splice(0)) w();
+      emit(
+        "slot-lost",
+        slot.idx,
+        slot.correlationId,
+        "end-not-observed",
+        pid === undefined ? {} : { pid },
+      );
       if (!allLostSignalled && lostCount() === maxWorkers) {
         allLostSignalled = true;
         emit("all-slots-lost", null, null, "end-not-observed", { fix: ALL_LOST_FIX });
       }
       pump(); // a lost slot counts as stuck, which can complete a stall
-    }, END_MS);
+    };
+    // An executor that owns its loss decides when; a lost that settles after the end finds the slot gone. A lost that
+    // rejects fails closed: the slot is lost, without a pid.
+    let owned: ReturnType<typeof lostOf>;
+    try {
+      owned = lostOf(slot.exec);
+    } catch {
+      // a getter that throws is no lost promise: the 1 s timer decides
+    }
+    if (owned) {
+      owned.then(
+        (l) => markLost(pidOf(l)),
+        () => markLost(),
+      );
+      // Fail closed: an executor that settles neither is lost after the backstop.
+      slot.endTimer = setT(() => markLost(), LOST_BACKSTOP_MS);
+    } else slot.endTimer = setT(() => markLost(), END_MS);
     if (callEnd) {
       try {
         slot.exec.end();
@@ -364,9 +477,33 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.readyTimer = undefined;
   };
 
-  // An end nobody asked for, or a start that did not finish.
-  const exited = (slot: Slot, e: { cause: string; message?: string }) => {
+  // What a call gets when its executor ran out of memory. The flag is one executor's and reaches only its own call; a JS
+  // validate has no outcome of its own to give, so it is a lost executor.
+  const oomOutcome = (job: Job | undefined): Outcome<never> => {
+    if (job?.compile !== undefined) {
+      if (job.compile === "recompile")
+        return failed(VALIDATE_TRAP.recompile.code, VALIDATE_TRAP.recompile.message);
+      // Whole MiB when exact, else bytes, as the option's own messages say it.
+      const v = own(o, "memoryLimitBytes");
+      const n = typeof v === "number" ? v : undefined;
+      const limit =
+        n === undefined
+          ? ""
+          : ` (memoryLimitBytes = ${n % 1048576 === 0 ? `${n / 1048576} MiB` : `${n} bytes`})`;
+      return failed(
+        VALIDATE_TRAP.outOfMemory.code,
+        `compiling the component needs more memory than this host allows${limit}`,
+      );
+    }
+    if (job?.kind === "run") return failed("memory-limit", EXECUTOR_OOM);
+    return failed("host-error", WORKER_FAILED);
+  };
+
+  // An end nobody asked for, or a start that did not finish. The executor's report is read as own properties only, so
+  // nothing set on Object.prototype reaches it, and an escaped child's text decides only the words below.
+  const exited = (slot: Slot, report: Omit<ExecutorExit, "cause"> & { cause: string }) => {
     if (slots[slot.idx] !== slot || slot.state !== "live") return;
+    const e = readExit(report);
     if (e.cause === "messageerror") started(slot); // it posted something, so it is up
     const job = slot.job;
     slot.job = undefined;
@@ -375,15 +512,20 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // Retired before any event goes out: a subscriber that calls the pool from inside one must not be given this slot.
     retire(slot, correlationId, e.cause !== "exit");
     if (!slot.started) {
-      startFailed(slot.idx, e.cause === "ready-timeout" ? e.cause : "exited-before-ready", job);
+      startFailed(
+        slot.idx,
+        e.startClass ?? (e.cause === "ready-timeout" ? e.cause : "exited-before-ready"),
+        job,
+        e.reach,
+      );
     } else {
       const head =
         e.cause === "error" && typeof e.message === "string"
           ? { untrustedHead: escapeAndCut(e.message).line.slice(1, -1) }
           : {};
-      emit("executor-lost", slot.idx, correlationId, e.cause, head);
+      emit("executor-lost", slot.idx, correlationId, e.oom ? "out-of-memory" : e.cause, head);
       // Never retried: an action may have written already.
-      job?.settle(failed("host-error", WORKER_FAILED));
+      job?.settle(e.oom ? oomOutcome(job) : failed("host-error", WORKER_FAILED));
     }
     pump();
   };
@@ -408,6 +550,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       compose: false,
       d: createDispatch(),
       lost: false,
+      onLost: [],
       correlationId: null,
     };
     slots[idx] = slot;
@@ -576,17 +719,18 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.job = job;
     slot.served = false;
     job.slot = slot;
-    slot.d.begin(
-      job.wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
-    );
+    // Own properties: nothing set on Object.prototype may turn a JS job into a wasm one.
+    const wasm = own(job, "wasm") as WasmJob | undefined;
+    if (wasm?.op === "compile") job.compile = wasm.recompile ? "recompile" : "first";
+    slot.d.begin(wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes");
     try {
       slot.exec.send({
         kind: job.kind,
         source: job.source,
-        input: job.input,
-        wasm: job.wasm,
-        http: job.http,
-        heapBytes: job.heapBytes,
+        input: own(job, "input") as Uint8Array | undefined,
+        wasm,
+        http: own(job, "http") as boolean | undefined,
+        heapBytes: own(job, "heapBytes") as number | undefined,
         log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
         ms: Math.max(0, job.deadlineAt - now()),
       });
@@ -624,6 +768,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       leaveQueue(job);
       if (!slot) {
         // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
+        // A blocked factory is no failed start: no event, no backoff, and the job is told what the operator must do.
+        // It comes before the backoff, so the operator's message is the one a caller reads.
+        const blocked = blockedNow();
+        if (blocked) {
+          job.settle(unavailable(blocked.message, "operator"));
+          continue;
+        }
         if (inBackoff) {
           job.settle(refusedForBackoff());
           continue;
@@ -634,7 +785,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       assign(slot, job);
     }
     if (wantWarm) {
-      while (!closed && !inBackoff && live().length < size && occupied().length < maxWorkers) {
+      while (
+        !closed &&
+        !inBackoff &&
+        !blockedNow() &&
+        live().length < size &&
+        occupied().length < maxWorkers
+      ) {
         if (!startExecutor(undefined)) break;
       }
       if (closed || live().length >= size) wantWarm = false;
@@ -947,6 +1104,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       done: false,
       logFailed: false,
       composing: 0,
+      compile: undefined, // own, so nothing on Object.prototype answers for it
       settle: () => {},
     };
     // Settles when the job ends, not when a held nested outcome is delivered: close() must not wait on the core's import.
@@ -1029,6 +1187,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     submit,
     reserve,
     wouldWait,
+    emit: (e: PendingEvent) => emitter.emit(e),
     get executors(): ExecutorCounts {
       const lives = live();
       return Object.freeze({
@@ -1048,17 +1207,27 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         await Promise.allSettled([...inflight]); // each job ends at its own deadline; a held nested outcome is not awaited
         const waits: Promise<void>[] = [];
         for (const s of occupied()) {
+          // An executor that owns its loss is waited on until its end or its loss, whichever comes first: its own clock
+          // decides, and a bound here would give up on a child that may still run. Any other end is bounded at a second:
+          // not observed by then it is a lost slot, not a hung close.
+          let owned: ReturnType<typeof lostOf>;
+          try {
+            owned = lostOf(s.exec);
+          } catch {
+            // as in retire: no lost promise, the 1 s bound
+          }
           if (s.state === "live") retire(s, null, true);
           if (s.lost) continue; // its end may never come
-          // Bounded: an end that is not observed in a second leaves a lost slot, not a hung close.
           waits.push(
             new Promise<void>((res) => {
-              const t = setT(res, END_MS);
+              const t = owned ? undefined : setT(res, END_MS);
               const done = () => {
-                clearT(t);
+                if (t !== undefined) clearT(t);
                 res();
               };
               s.exec.ended.then(done, done);
+              owned?.then(done, done);
+              if (owned) s.onLost.push(done);
             }),
           );
         }

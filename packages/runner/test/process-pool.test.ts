@@ -1305,6 +1305,7 @@ async function liveCalls(p: Pool): Promise<void> {
     fuel: 1_000_000,
     memoryBytes: 16 * MIB,
     deadlineMs: 20_000,
+    imports: { identity: { subject: () => "bob" } },
   });
   assert.ok(w.ok, "a wasm invoke: " + JSON.stringify(w));
   const t0 = performance.now();

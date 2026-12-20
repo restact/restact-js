@@ -1147,7 +1147,7 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
   };
   const events: { kind: string; fix?: string; correlationId: unknown }[] = [];
   const p = await start(
-    { ...UID_OPTIONS, size: 1, maxProcesses: 2, onEvent: (e: never) => void events.push(e) },
+    { ...UID_OPTIONS, size: 1, maxProcesses: 1, onEvent: (e: never) => void events.push(e) },
     r,
   );
   try {
@@ -1369,7 +1369,9 @@ test("7h.18 heapBytes is capped as createPool caps it: no lower than the built-i
       const w = watch(p.invoke(name, bytes(""), { deadlineMs: 20_000, heapBytes }));
       await flush();
       const e = execOf(r, name);
-      const cap = (e.sent[0] as { heapBytes?: number }).heapBytes;
+      // A reusable executor holds the earlier calls' jobs too: the cap is the one of this call's job.
+      const job = e.sent.find((j) => (j as { source: string }).source === name);
+      const cap = (job as { heapBytes?: number }).heapBytes;
       e.done();
       await flush();
       assert.equal(code(w.value as Outcome), "ok", name + " heapBytes " + heapBytes);

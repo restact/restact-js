@@ -14,13 +14,13 @@ const utf8 = new TextEncoder();
 const CORRELATION = /^[\x21-\x7e]{1,128}$/;
 
 // A bad id resolves host-error before anything runs, as a bad signal does.
-export const badCorrelation = (id: unknown) =>
+const badCorrelation = (id: unknown) =>
   id === undefined || (typeof id === "string" && CORRELATION.test(id))
     ? undefined
     : failed("host-error", "correlationId must be 1 to 128 printable ASCII characters");
 
 // What a check answers: the outcome that ends the call, or the values it read (each option is read once).
-export type Verdict<T> = { fail: Outcome<never>; v?: undefined } | { fail?: undefined; v: T };
+type Verdict<T> = { fail: Outcome<never>; v?: undefined } | { fail?: undefined; v: T };
 const stop = (fail: Outcome<never>): { fail: Outcome<never> } => ({ fail });
 
 // The caps every call meets before any load, queue or spawn. A UTF-16 unit is at least one UTF-8 byte, and at most three.
@@ -64,7 +64,7 @@ export function checkValidateCall(
   return { v: { signal, correlationId, tree } };
 }
 
-export type InvokeCall = {
+type InvokeCall = {
   ms: number;
   imports: SchedulerImports | undefined;
   onLog: ((e: LogEntry) => void) | undefined;
@@ -128,7 +128,7 @@ export function checkCompileCall(
   return { v: { signal, correlationId, recompile, tree } };
 }
 
-export type WasmInvokeCall = {
+type WasmInvokeCall = {
   ms: number;
   onLog: InvokeCall["onLog"];
   imports: SchedulerImports | undefined;

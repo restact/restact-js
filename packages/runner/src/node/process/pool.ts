@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { pin } from "../../../gen/integrity.js";
 import type { ExecutorCounts, PendingEvent } from "../../events.ts";
-import type { ForwardedCall, ForwardingPool, PoolOutcome } from "../../external/pool.ts";
+import type { ForwardingPool } from "../../external/pool.ts";
 import type { Forwarding } from "../../forwarding.ts";
 import {
   checkCaps,
@@ -134,7 +134,10 @@ export async function startPool(
 ): Promise<ProcessPool | ForwardingPool> {
   // The options come first: any error rejects before anything else is read or run.
   const o = checkProcessOptions(options);
-  const extra = internal.extraReachTargets; // read once
+  // An own property: one on a prototype is not the caller's.
+  const extra = Object.hasOwn(internal, "extraReachTargets")
+    ? internal.extraReachTargets
+    : undefined; // read once
   if (!Array.isArray(extra) || extra.length > 0) throw new Error(X5_TEXT);
   if (process.platform !== "linux")
     throw refuse([{ code: "not-linux", values: { platform: process.platform } }]);
@@ -178,6 +181,9 @@ export async function startPool(
         emit,
       });
     }
+    // A uid pool without its helper has no preset to run children under.
+    if (uid !== undefined && helper === undefined)
+      throw new Error("restact: the uid helper did not start");
     const preset: PresetRuntime =
       uid !== undefined && helper !== undefined
         ? uidRuntime({ range: uid.range, helper })
@@ -298,7 +304,7 @@ function buildPool(
       signal: x.signal,
       onLog: x.onLog as never,
       http: x.http,
-      heapBytes: x.heapBytes,
+      heapBytes: caps.v.heapBytes,
       wasm: x.wasm && wasmCopy ? { ...x.wasm.job, bytes: wasmCopy } : undefined,
     }) as Promise<Outcome<T>>;
     return pending.then(settle);
@@ -472,10 +478,8 @@ export function createProcessPool(options?: unknown): Promise<ProcessPool> {
 // The executor server's pool (ADR 0042 section 10): the same core, with each call carrying its own forwarder.
 export const startForwardingPool = ((options, internal) =>
   startPool(
-    options,
+    options === undefined ? {} : options,
     internal,
     {},
     "forwarding",
   )) satisfies import("../../external/pool.ts").StartForwardingPool;
-
-export type { ForwardedCall, PoolOutcome };

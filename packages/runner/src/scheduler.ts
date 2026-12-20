@@ -720,6 +720,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   };
 
   const assign = (slot: Slot, job: Job) => {
+    // A one-job executor stops being a spare here: the pool asks for its replacement.
+    if (!slot.exec.reusable) wantWarm = true;
     slot.job = job;
     slot.served = false;
     job.slot = slot;
@@ -753,6 +755,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     job.input = undefined;
     job.wasm = undefined;
   };
+
+  // The executors that count toward `size` when the pool refills: a reusable one comes back to the pool after its job, a
+  // one-job one counts only while it waits unused, so a busy one is replaced by a spare up to maxWorkers.
+  const warmCount = () => live().filter((s) => s.exec.reusable || !s.job).length;
 
   const step = () => {
     while (queue.length > 0) {
@@ -793,12 +799,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         !closed &&
         !inBackoff &&
         !blockedNow() &&
-        live().length < size &&
+        warmCount() < size &&
         occupied().length < maxWorkers
       ) {
         if (!startExecutor(undefined)) break;
       }
-      if (closed || live().length >= size) wantWarm = false;
+      if (closed || warmCount() >= size) wantWarm = false;
     }
     if (refuseStalled()) again = true;
   };
@@ -890,7 +896,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       // A reply nobody read means the executor's bridge is out of step with ours; the next job would read it as its
       // own. The executor is replaced, never reused, and the outcome it finished with stands.
       if (v.stray) breach(slot, "unread-reply", correlationId);
-      else if (!slot.exec.reusable) kill(slot, correlationId, false);
+      else if (!slot.exec.reusable) kill(slot, correlationId, true);
       else if (live().length > size && !queue.some(eligible)) kill(slot, correlationId, false); // surplus from a deep tree
       pump();
     } else if (job) {

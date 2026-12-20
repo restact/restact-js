@@ -12,23 +12,36 @@ export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", reado
       "An escaped verb runs as the host's user with the host's files.",
       "An escaped verb has the host's network.",
       "An escaped verb can read the host's environment, including secrets in it.",
-      "Memory outside RLIMIT_DATA is not capped.",
+      "An escaped verb can signal the host and the other children.",
+      "At Yama scope 0 an escaped verb can read their memory, with credentials and other callers' inputs.",
+      "A process an escaped verb starts can outlive the call and survive after the call ends.",
+      "An escaped verb can write the package's files.",
+      "No memory limit protects the host's memory: the limit shell's rlimits do not cap an escaped verb.",
       "No wrapper confines the child: only the limit shell's rlimits apply.",
     ]),
     bubblewrap: Object.freeze([
       "Memory outside RLIMIT_DATA is not capped: shared memory and /dev/shm.",
+      "An escaped verb can exhaust the host's memory.",
       "A child may start up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls.",
       "The package's files are readable inside the sandbox.",
+      "A workspace checkout's .env in the package is readable inside the sandbox.",
     ]),
     uid: Object.freeze([
       "The host's network is open to a slot.",
       "A slot can write files outside the package where its uid may.",
       "Memory outside RLIMIT_DATA is not capped.",
       "No seccomp or Landlock filter restricts a slot's system calls.",
-      "A slot runs setpriv, /bin/sh, env, cat and readlink, trusted to be root-owned and closed (#635).",
+      "The host's uid and capabilities are exceeded if the host loads code from /tmp.",
+      "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",
+      "setpriv, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup checks neither.",
+      "A slot that can write one of those files runs its own code as the host or in later calls: see https://github.com/restact/restact-js/issues/635",
     ]),
   });
+
+const NOT_RUN = Object.freeze([
+  "The reach test did not run: what an escaped verb can reach was not tested on this host.",
+]);
 
 export type ContainmentReport = Containment &
   Readonly<{
@@ -58,7 +71,10 @@ export function containmentReport(
     presetVersion: preset === undefined ? "none" : presetVersionOf(preset.version),
     reach: proof.reach === "tested" ? "test" : "skip",
     uncontained: o.uncontained,
-    notContained: NOT_CONTAINED[name],
+    notContained:
+      preset !== undefined && proof.reach !== "tested"
+        ? Object.freeze([...NOT_CONTAINED[name], ...NOT_RUN])
+        : NOT_CONTAINED[name],
     limits,
     wasmMaxMemoryBytes: o.wasmMaxMemoryBytes,
     ...(preset?.name === "uid"

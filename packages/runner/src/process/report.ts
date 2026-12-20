@@ -1,0 +1,74 @@
+// The containment report of a process pool (ADR 0024 section 1): what the proof established and what the preset does not
+// contain. It holds no secret and is never put in discovery, /openapi.json or a response. Pure.
+import type { Containment } from "../external/wire.ts";
+import { type CheckedProcessOptions, STACK_LIMIT_BYTES } from "./options.ts";
+import type { ContainmentProof } from "./proof.ts";
+
+// ADR 0024's threat model, as the lines an operator reads. Each is printable ASCII and at most 256 bytes, and a list has
+// at most 32 lines, the wire's caps.
+export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", readonly string[]>> =
+  Object.freeze({
+    none: Object.freeze([
+      "An escaped verb runs as the host's user with the host's files.",
+      "An escaped verb has the host's network.",
+      "An escaped verb can read the host's environment, including secrets in it.",
+      "Memory outside RLIMIT_DATA is not capped.",
+      "No wrapper confines the child: only the limit shell's rlimits apply.",
+    ]),
+    bubblewrap: Object.freeze([
+      "Memory outside RLIMIT_DATA is not capped: shared memory and /dev/shm.",
+      "A child may start up to taskLimit processes.",
+      "No seccomp filter restricts the child's system calls.",
+      "The package's files are readable inside the sandbox.",
+    ]),
+    uid: Object.freeze([
+      "The host's network is open to a slot.",
+      "A slot can write files outside the package where its uid may.",
+      "Memory outside RLIMIT_DATA is not capped.",
+      "No seccomp or Landlock filter restricts a slot's system calls.",
+      "A slot runs setpriv, /bin/sh, env, cat and readlink, trusted to be root-owned and closed (#635).",
+    ]),
+  });
+
+export type ContainmentReport = Containment &
+  Readonly<{
+    limits: Readonly<{ memoryLimitBytes: number; taskLimit?: number; stackBytes: 8388608 }>;
+    wasmMaxMemoryBytes: number;
+    uidRange?: Readonly<{ first: number; last: number; helper: number }>;
+  }>;
+
+const VERSION_BYTES = 64;
+// A launcher's version line is its own text: it is cut to 64 bytes and anything outside printable ASCII is replaced.
+const presetVersionOf = (v: string): string =>
+  v.replace(/[^\x20-\x7e]/g, "?").slice(0, VERSION_BYTES);
+
+export function containmentReport(
+  o: CheckedProcessOptions,
+  proof: ContainmentProof,
+): ContainmentReport {
+  const preset = proof.preset;
+  const name = preset?.name ?? "none";
+  const limits = Object.freeze({
+    memoryLimitBytes: o.memoryLimitBytes,
+    ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
+    stackBytes: STACK_LIMIT_BYTES as 8388608,
+  });
+  return Object.freeze({
+    preset: name,
+    presetVersion: preset === undefined ? "none" : presetVersionOf(preset.version),
+    reach: proof.reach === "tested" ? "test" : "skip",
+    uncontained: o.uncontained,
+    notContained: NOT_CONTAINED[name],
+    limits,
+    wasmMaxMemoryBytes: o.wasmMaxMemoryBytes,
+    ...(preset?.name === "uid"
+      ? {
+          uidRange: Object.freeze({
+            first: preset.uidBase,
+            last: preset.uidBase + preset.slots,
+            helper: preset.uidBase + preset.slots,
+          }),
+        }
+      : {}),
+  });
+}

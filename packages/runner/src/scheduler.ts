@@ -26,7 +26,8 @@ export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> 
 // them itself), and the call's bytes.
 export type WasmJob = {
   op: "compile" | "run";
-  mods: Record<string, WebAssembly.Module>;
+  // Absent for a process executor, whose child compiles its own modules from the bytes.
+  mods?: Record<string, WebAssembly.Module>;
   cap: number; // the component cap the worker's verbs apply
   bytes: Uint8Array; // the component, or the artifact
   recompile?: boolean;
@@ -163,6 +164,8 @@ export type Scheduler = {
   wouldWait(tree?: Tree): boolean;
   // An event the executor owns (its end reran, its helper died) goes out through the pool's emitter.
   emit(e: PendingEvent): void;
+  // Starts executors up to `size` at once, so the first call finds a ready spare. A pool that loads nothing first calls it.
+  warm(): void;
   submit(job: SchedulerJob): Promise<Outcome<Uint8Array>>;
   readonly executors: ExecutorCounts;
   close(): Promise<void>;
@@ -1189,6 +1192,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     reserve,
     wouldWait,
     emit: (e: PendingEvent) => emitter.emit(e),
+    warm() {
+      if (closed) return;
+      wantWarm = true;
+      pump();
+    },
     get executors(): ExecutorCounts {
       const lives = live();
       return Object.freeze({

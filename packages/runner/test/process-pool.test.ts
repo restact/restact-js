@@ -152,13 +152,14 @@ function rig(
     helper?: () => Promise<RuntimeHelper>;
     real?: boolean; // keep the real factory (7h.11 and 7h.13 give it a spawn seam)
     wrapReal?: (i: FactoryInput) => FactoryInput;
+    reusable?: boolean; // false: an executor ends after one job, as a process executor does
   } = {},
 ) {
   const t = {
     proves: [] as ProofInput[],
     helperStarts: [] as Record<string, unknown>[],
     factoryInputs: [] as FactoryInput[],
-    fake: fakeFactory(),
+    fake: fakeFactory(o.reusable === undefined ? {} : { reusable: o.reusable }),
   };
   const deps: Deps = {
     prove: async (i) => {
@@ -645,7 +646,8 @@ async function forwardingProbe(
     // validate, compile and a wasm invoke carry the same fields and none of them reaches a forwarder.
     const v = watch(p.validate("val", opts()));
     await flush();
-    execOf(r, "val").done();
+    // A validate job's outcome carries no value, as the dispatch checks.
+    execOf(r, "val").done({ ok: true, value: undefined as never });
     await flush();
     assert.equal(code(v.value as Outcome), "ok");
     const c = watch(p.wasmVerbs.compile(fixture("identity"), opts({ recompile: false })));
@@ -1062,6 +1064,7 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
   let real: RuntimeHelper | undefined;
   const r = rig({
     proof: proofUid(300_000, 4),
+    reusable: false,
     helper: async () => {
       throw new Error("replaced below");
     },
@@ -1091,6 +1094,10 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
       "the event carries the fix text",
     );
     assert.equal(died.fix, blocked.fix, "the fix the operator reads is the preset's blocked() fix");
+    // The call that holds the one place ends first: its child is gone, and the replacement is blocked with the helper down.
+    execOf(r, "held").done();
+    await held;
+    await flush();
     const refused = await p.invoke("needs-a-child", bytes(""), { deadlineMs: 20_000 });
     assert.ok(!refused.ok);
     assert.equal(refused.error.code, "unavailable");
@@ -1105,8 +1112,6 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
       "an operator refusal has no retry hint",
     );
     assert.equal(sources(r).includes("needs-a-child"), false);
-    execOf(r, "held").done();
-    await held;
   } finally {
     await p.close();
   }

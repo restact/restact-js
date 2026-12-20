@@ -1,4 +1,4 @@
-// The process executor (ADR 0024 sections 2, 3, 8 and 9; ADR 0023 sections 1 and 5; slice 7, task 5, tests 7e.01 to 7e.37).
+// The process executor (ADR 0024 sections 2, 3, 8 and 9; ADR 0023 sections 1 and 5; slice 7, task 5, tests 7e.01 to 7e.52).
 // The pure tests drive createProcessFactory with a fake Spawned and a fake clock: the test writes the child's stdout and
 // stderr, ends it, and reads what the host wrote and signalled. 7e.L01 and 7e.L02 are B2: real children through the real
 // limit shell in skip mode, one at a time, ended in finally by group SIGKILL. 7e.L03 is B3 (RESTACT_PROOF_LIVE=1): the
@@ -1773,6 +1773,149 @@ test("7e.48 a beforeStart that returns anything but undefined or a catalogue ref
     );
     assert.equal(spawned, 0, "nothing spawned for " + JSON.stringify(result));
   }
+});
+
+// ---- 7e.49 to 7e.52: round 4 notes, and the end of a bubblewrap child whose init was not checked -------------------
+
+test("7e.49 an afterHello that resolves an object whose code getter throws is a failed start with preset-check-failed at once, with no unhandled rejection", async () => {
+  const seen: unknown[] = [];
+  const onRejection = (r: unknown): void => void seen.push(r);
+  process.on("unhandledRejection", onRejection);
+  try {
+    const t = await setup({
+      preset: {
+        afterHello: () =>
+          Promise.resolve({
+            get code(): never {
+              throw new Error("unreadable");
+            },
+          } as never),
+      },
+    });
+    t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+    t.hello();
+    await micro();
+    await tick();
+    await tick();
+    assert.deepEqual(t.exits, [
+      { cause: "exit", start: { classification: "preset-check-failed" } },
+    ]);
+    assert.equal(t.fake.writes.length, 0, "no job reaches an unchecked child");
+    assert.equal(t.fake.kills.length, 1, "the group is killed at once, not at the hello window");
+    await tick();
+    assert.deepEqual(seen, [], "no unhandled rejection");
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+});
+
+test("7e.50 a beforeStart refusal's code is read once: a getter that answers uid-state and then bogus is classified uid-state", async () => {
+  let reads = 0;
+  const refusal = {
+    get code(): string {
+      reads += 1;
+      return reads === 1 ? "uid-state" : "bogus";
+    },
+    values: {},
+  };
+  const t = await setup({ preset: { beforeStart: () => refusal as unknown as Refusal } });
+  await micro();
+  assert.equal(t.spawns.length, 0, "no child starts");
+  assert.deepEqual(t.exits, [{ cause: "exit", start: { classification: "uid-state" } }]);
+});
+
+// The real bubblewrap preset over a fake /proc. The status stream names a pid that is not the outer's child, so
+// afterHello refuses the init and the child's end has no checked init to signal.
+const STRANGER_PID = 5_000_009;
+async function bwrapSetup() {
+  const { bwrapRuntime } = await import("../src/node/process/bwrapRun.ts");
+  const world = { nodeAlive: true, signals: [] as number[] };
+  const stat = (pid: number, start: bigint): string =>
+    String(pid) +
+    " (node) S 1 " +
+    String(pid) +
+    " " +
+    String(pid) +
+    " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 " +
+    start.toString() +
+    " 0 0\n";
+  const rt = bwrapRuntime({
+    readStat(pid: number): string {
+      if (pid === FOUND.pid && world.nodeAlive) return stat(pid, FOUND.startTime);
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    },
+    procEntries: () =>
+      world.nodeAlive
+        ? [{ pid: FOUND.pid, ppid: 1, nspid: [FOUND.pid, 3], startTime: FOUND.startTime }]
+        : [],
+    kill(pid: number): void {
+      world.signals.push(pid);
+    },
+  } as never);
+  const attempts: number[] = [];
+  let t!: Setup;
+  t = await setup({
+    preset: {
+      ...rt,
+      end: (c: Running, signal: AbortSignal) => {
+        attempts.push(t.clk.now());
+        return (rt.end as NonNullable<Preset["end"]>)(c, signal);
+      },
+    },
+  });
+  (t.fake.sp as unknown as { statusNow: () => unknown }).statusNow = () => ({
+    k: "ok",
+    childPid: STRANGER_PID,
+  });
+  t.hello();
+  await micro();
+  await tick();
+  await tick();
+  assert.deepEqual(
+    t.exits,
+    [{ cause: "exit", start: { classification: "bwrap-init" } }],
+    "afterHello refused",
+  );
+  assert.ok(attempts.length >= 1, "the preset's end ran for the refused child");
+  return { t, world, attempts };
+}
+// Advances the fake clock in one-second steps, with a turn of the event loop after each for the end's async reads.
+async function pump(t: Setup, ms: number): Promise<void> {
+  for (let n = 0; n < ms; n += 1000) {
+    await t.clk.advance(1000);
+    await tick();
+    await tick();
+  }
+}
+
+test("7e.51 a refused init under the real bubblewrap end settles ended in bounded time once the outer exits and Node is gone, and the end stops rerunning", async () => {
+  const { t, world, attempts } = await bwrapSetup();
+  t.fake.exit(null, "SIGKILL");
+  await pump(t, 40_000);
+  assert.equal(t.ended.done, false, "the outer exited but Node still runs");
+  world.nodeAlive = false;
+  await pump(t, 31_000);
+  assert.equal(t.ended.done, true, "ended within one rerun gap (30 s) of Node leaving");
+  const reruns = rerunEvents(t).length;
+  const ran = attempts.length;
+  await pump(t, 120_000);
+  assert.equal(rerunEvents(t).length, reruns, "no end-rerun after ended");
+  assert.equal(attempts.length, ran, "the end is not run again after ended");
+  assert.deepEqual(world.signals, [], "the status stream's pid is never signalled");
+});
+
+test("7e.52 a refused init under the real bubblewrap end with Node never gone settles lost in bounded time and reruns keep the 30 s cap", async () => {
+  const { t, world, attempts } = await bwrapSetup();
+  t.fake.exit(null, "SIGKILL");
+  await pump(t, 3_000);
+  assert.equal(t.lost.done, true, "lost within 3 s of the exit");
+  await pump(t, 600_000);
+  assert.equal(t.ended.done, false, "Node never left, so the end never counts");
+  assert.ok(attempts.length >= 15, "the end keeps rerunning: " + String(attempts.length));
+  const gaps = attempts.slice(1).map((a, i) => a - (attempts[i] as number));
+  for (const g of gaps) assert.ok(g <= 30_000, "a gap over the cap: " + String(g));
+  assert.deepEqual(gaps.slice(-5), [30_000, 30_000, 30_000, 30_000, 30_000]);
+  assert.deepEqual(world.signals, [], "the status stream's pid is never signalled");
 });
 
 // ---- 7e.L01 to 7e.L03: real children -----------------------------------------------------------------------------

@@ -74,12 +74,12 @@ const CODES = [
   "proof-identity",
   "bwrap-init",
   "uid-state",
+  "preset-check-failed",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
   "proof-environment",
   "proof-limits",
-  "preset-check-failed",
 ] as const;
 
 export type RefusalCode = (typeof CODES)[number];

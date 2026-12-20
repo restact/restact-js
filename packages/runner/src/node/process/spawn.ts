@@ -46,7 +46,7 @@ export type Spawned = Readonly<{
   stderrHead(): string; // the first 4,096 bytes, raw
   onStderr(fn: (chunk: Uint8Array) => void): void; // every chunk, as it arrives, kept in the head or not
   // Destroys stdin, stdout and stderr: a descendant that holds the pipes after the exit cannot keep the host reading
-  // them. The caller takes the exit and the stderr head first. Idempotent.
+  // them. The exit path takes the exit and the stderr head first; the loss path calls it without. Idempotent.
   release(): void;
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;

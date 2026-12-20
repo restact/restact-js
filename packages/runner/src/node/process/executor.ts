@@ -133,7 +133,14 @@ export function createProcessFactory(
   }>,
 ): ExecutorFactory {
   // Every input and hook is read once, as an own property, so a later write to either object changes nothing.
-  const clock = (ownOf(i, "clock") as Clock | undefined) ?? REAL_CLOCK;
+  const clockIn = ownOf(i, "clock");
+  const clock = clockIn === undefined ? REAL_CLOCK : (clockIn as Clock);
+  if (
+    typeof (clock as Partial<Clock>).now !== "function" ||
+    typeof (clock as Partial<Clock>).setTimer !== "function"
+  ) {
+    throw new TypeError("restact: clock needs now and setTimer");
+  }
   const spawn = ownFn<(spec: SpawnSpec) => Spawned>(i, "spawn") ?? spawnChild;
   const identify = ownFn<typeof identifyByProc>(i, "identify") ?? identifyByProc;
   const specOf = ownFn<(slot: number) => SpawnSpec>(i, "spec");
@@ -155,6 +162,12 @@ export function createProcessFactory(
     throw new TypeError("restact: the process executor needs memoryCeiling");
   }
   const preset = ownOf(i, "preset");
+  // A class instance or Promise would read as a preset with no hooks and skip the launcher's checks without an error.
+  const presetProto =
+    typeof preset === "object" && preset !== null ? Object.getPrototypeOf(preset) : 0;
+  if (presetProto !== Object.prototype && presetProto !== null) {
+    throw new TypeError("restact: preset must be a plain object");
+  }
   const beforeStart = ownFn<NonNullable<PresetRuntime["beforeStart"]>>(preset, "beforeStart");
   const afterHello = ownFn<NonNullable<PresetRuntime["afterHello"]>>(preset, "afterHello");
   const presetEnd = ownFn<NonNullable<PresetRuntime["end"]>>(preset, "end");
@@ -316,7 +329,7 @@ export function createProcessFactory(
               ? whyRaw
               : "end-not-counted";
         reruns++;
-        emit({
+        emit.call(i, {
           kind: "end-rerun",
           slot,
           correlationId: null,
@@ -426,7 +439,7 @@ export function createProcessFactory(
           return;
         }
         found = f;
-        let refusal: Refusal | undefined;
+        let refusal: unknown;
         try {
           refusal = await afterHello?.call(preset, running());
         } catch {
@@ -435,7 +448,9 @@ export function createProcessFactory(
         }
         if (state !== "starting") return;
         if (refusal !== undefined) {
-          failStart(refusal.code);
+          // Anything but a refusal object is a check that did not answer.
+          const code = ownOf(refusal, "code");
+          failStart(typeof code === "string" ? (code as Refusal["code"]) : "preset-check-failed");
           return;
         }
         becomeReady();
@@ -502,7 +517,7 @@ export function createProcessFactory(
       deliverExit({ cause: "exit", start: { classification: refusal.code } });
       settleEnded();
     } else {
-      spec = specOf(slot);
+      spec = specOf.call(i, slot);
       const s = spawn({ ...spec, precompile });
       sp = s;
       s.onStdout((chunk) => {

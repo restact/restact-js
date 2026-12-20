@@ -83,12 +83,12 @@ const CATALOGUE: readonly string[] = [
   "proof-identity",
   "bwrap-init",
   "uid-state",
+  "preset-check-failed",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
   "proof-environment",
   "proof-limits",
-  "preset-check-failed",
 ];
 
 type Golden = { values: Record<string, string | number>; raw?: string; text: string };

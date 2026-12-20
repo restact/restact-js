@@ -1416,6 +1416,12 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     assert.ok(at > 0, "preset-check-failed is in the catalogue");
     assert.equal(REFUSAL_CODES[at - 1], "uid-state");
   });
+  // The code also covers a check that answered with no refusal the host could read, so the text names both.
+  test("preset-check-failed's cause names a throw and an answer the host could not read", () => {
+    const text = textOf("preset-check-failed");
+    assert.match(text, /thr(ew|ow)/i);
+    assert.match(text, /unreadable|not read|could not read|no refusal/i);
+  });
   test("the helper's start and the range scan come before the first reach code, uid-state after proof-identity", () => {
     const first = REFUSAL_CODES.indexOf("reach-self-signal");
     for (const c of ["helper-start", "uid-range-busy"]) {

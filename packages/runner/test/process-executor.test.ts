@@ -94,6 +94,8 @@ async function setup(
     precompile?: Precompile;
     // Seams written as functions that read this: the factory must call them with its input as the receiver.
     methods?: ("spec" | "emit")[];
+    // Counts spawns even when start() throws before setup can return its own record.
+    onSpawn?: () => void;
   } = {},
 ) {
   const host = await hostFacts();
@@ -155,6 +157,7 @@ async function setup(
     clock: clk.clock,
     spawn: (s: SpawnSpec): Spawned => {
       spawns.push(s);
+      o.onSpawn?.();
       return fake.sp as unknown as Spawned;
     },
     identify: async (sp: Spawned, helloPid: number): Promise<Found | undefined> => {
@@ -1456,7 +1459,7 @@ test("7e.37 after the end begins, messages and replies are dropped", async () =>
   assert.equal(t.fake.writes.length, before, "no reply is written to an ending child");
 });
 
-// ---- 7e.38 to 7e.46: the preset's shape, the loss deadline, the clock, afterHello's result, receivers ----------------
+// ---- 7e.38 to 7e.45: the preset's shape, the loss deadline, the clock, afterHello's result, receivers ----------------
 
 // The factory's input with a spawn that records, so a test can assert nothing spawned. over replaces keys; omit drops them.
 async function creation(over: Record<string, unknown> = {}, omit: string[] = []) {
@@ -1680,6 +1683,95 @@ test("7e.45 emit written to read this is called with the factory's input as its 
     assert.deepEqual(seen, [], "emit threw nothing");
   } finally {
     process.off("unhandledRejection", onRejection);
+  }
+});
+
+// ---- 7e.46 to 7e.48: afterHello's refusal and the catalogue check on a hook's answer ---------------------------------
+
+// A refusal object the host can read is the refusal; anything else a check resolves is preset-check-failed. The child is
+// refused either way, so the tenant's job must never be written to it.
+test("7e.46 an afterHello that resolves a refusal fails the start with that refusal's code and writes no job", async () => {
+  const cases: [unknown, string][] = [
+    [{ code: "bwrap-init", values: { childPid: 1, check: "x" } }, "bwrap-init"],
+    [{ code: "uid-state", values: {} }, "uid-state"],
+    [{}, "preset-check-failed"],
+    [{ code: 5 }, "preset-check-failed"],
+  ];
+  for (const [result, want] of cases) {
+    const t = await setup({ preset: { afterHello: () => Promise.resolve(result as never) } });
+    t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+    t.hello();
+    await micro();
+    await tick();
+    await tick();
+    assert.deepEqual(
+      t.exits,
+      [{ cause: "exit", start: { classification: want } }],
+      JSON.stringify(result),
+    );
+    assert.equal(t.ready.done, false, "a refused child never becomes ready");
+    assert.equal(t.fake.writes.length, 0, "no job reaches a refused child");
+    assert.equal(t.fake.kills.length, 1, "the group is killed once");
+  }
+});
+
+test("7e.47 a refusal code is taken only as an own string in REFUSAL_CODES: afterHello's other codes are preset-check-failed", async () => {
+  const inherited = Object.create({ code: "uid-state", values: {} });
+  const results: unknown[] = [
+    { code: "not-a-code" },
+    { code: "constructor", values: {} },
+    inherited,
+  ];
+  for (const result of results) {
+    const t = await setup({ preset: { afterHello: () => Promise.resolve(result as never) } });
+    t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+    t.hello();
+    await micro();
+    await tick();
+    await tick();
+    assert.deepEqual(
+      t.exits,
+      [{ cause: "exit", start: { classification: "preset-check-failed" } }],
+      JSON.stringify(result),
+    );
+    assert.equal(t.fake.writes.length, 0);
+  }
+  // An object with no own code must not borrow one from Object.prototype either.
+  const snap = await polluted({ code: "uid-state" }, async () => {
+    const t = await setup({ preset: { afterHello: () => Promise.resolve({} as never) } });
+    t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+    t.hello();
+    await micro();
+    await tick();
+    await tick();
+    return t.exits;
+  });
+  assert.deepEqual(snap, [{ cause: "exit", start: { classification: "preset-check-failed" } }]);
+});
+
+test("7e.48 a beforeStart that returns anything but undefined or a catalogue refusal throws a TypeError before any spawn", async () => {
+  const bad: unknown[] = [
+    null,
+    {},
+    { code: 5 },
+    { code: "bogus" },
+    1,
+    "uid-state",
+    Object.create({ code: "uid-state", values: {} }),
+  ];
+  for (const result of bad) {
+    let spawned = 0;
+    await assert.rejects(
+      setup({
+        preset: { beforeStart: () => result as never },
+        onSpawn: () => {
+          spawned += 1;
+        },
+      }),
+      TypeError,
+      JSON.stringify(result),
+    );
+    assert.equal(spawned, 0, "nothing spawned for " + JSON.stringify(result));
   }
 });
 

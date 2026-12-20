@@ -513,7 +513,7 @@ test("7e.06 a preset end that is not counted is rerun at once, then after 1 s do
     assert.deepEqual(times(t), [0, 12_000], "the next attempt starts when the aborted one settles");
     await t.clk.advance(9999);
     assert.deepEqual(times(t), [0, 12_000]);
-    await t.clk.advance(1000);
+    await t.clk.advance(1001); // the second attempt aborts at 22,000, so its 1 s gap ends at 23,000
     assert.deepEqual(times(t), [0, 12_000, 23_000], "the next gap is 1 s after the abort settled");
     assert.equal(t.ended.done, false);
     await t.clk.advance(2000);
@@ -1482,6 +1482,7 @@ async function realFactory(
     integrity: host.integrity,
     preset: {},
     precompile: "none",
+    memoryCeiling: CEILING,
     emit: (e: PendingEvent) => void events.push(e),
     spawn: (s: SpawnSpec): Spawned => {
       const sp = spawnChild(s);

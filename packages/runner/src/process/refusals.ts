@@ -79,6 +79,7 @@ const CODES = [
   "proof-descriptors",
   "proof-environment",
   "proof-limits",
+  "preset-check-failed",
 ] as const;
 
 export type RefusalCode = (typeof CODES)[number];
@@ -193,6 +194,7 @@ type ValuesByCode = {
   "proof-descriptors": { descriptor: Scalar };
   "proof-environment": { count: Scalar; names: Scalar };
   "proof-limits": { limit: Scalar; wanted: Scalar; soft: Scalar; hard: Scalar };
+  "preset-check-failed": Record<string, never>;
 };
 
 export type Refusal = {
@@ -1088,6 +1090,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: () => PROOF_LIMITS_FIX,
     optOut: "none",
   },
+  "preset-check-failed": {
+    cause: () => "the launcher's own check of a started child threw before it could answer",
+    fix: () =>
+      "report this text with the launcher in use; the child was killed before it was sent a job",
+    optOut: "launcher",
+  },
 };
 
 // The opt-out that clears a cause. With an operator's argv, `uncontained: true` still enforces the privilege floor,
@@ -1109,6 +1117,7 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "bwrap-apparmor",
   "bwrap-setup",
   "bwrap-init",
+  "preset-check-failed",
   "proof-reap",
   "uid-capabilities",
   "setpriv-absent",

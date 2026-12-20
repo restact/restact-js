@@ -120,8 +120,9 @@ export type Executor = {
   onExit(cb: (e: ExecutorExit) => void): void;
   // True for a thread (it serves many jobs), false for a child that serves one.
   readonly reusable: boolean;
-  // Resolves when the executor knows its end cannot be observed (a child whose process outlives the kill). Absent: the
-  // scheduler marks the slot lost 1 s after the kill. Read as an own property: a class-prototype getter is ignored.
+  // Resolves when the executor's end was asked and not observed in time, so the slot is held by a process that may still
+  // run (a child that outlives the kill). `ended` can still settle after it. Absent: the scheduler marks the slot lost 1 s
+  // after the kill. Read as an own property: a class-prototype getter is ignored.
   // Contract: `lost` or `ended` settles within a bound after end() and after any exit, a failed start included. The
   // scheduler's 10 s backstop marks the slot lost, without a pid, for an executor that breaks this.
   readonly lost?: Promise<{ pid: number }>;

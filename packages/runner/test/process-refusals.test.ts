@@ -88,6 +88,7 @@ const CATALOGUE: readonly string[] = [
   "proof-descriptors",
   "proof-environment",
   "proof-limits",
+  "preset-check-failed",
 ];
 
 type Golden = { values: Record<string, string | number>; raw?: string; text: string };
@@ -127,6 +128,8 @@ const UID_LAUNCHER = [
 // cannot clear it (ADR 0024 section 4; the design note's section 10).
 // The two codes of 6c task 8 (issues 557 and 558), also launcher-only opt-outs: uncontained does not clear them.
 const IDS_CODES = ["setpriv-writable", "uid-slot-ids"];
+// The executor's code for a preset check that threw (slice 7, task 5): also cleared by dropping the launcher.
+const EXECUTOR_CODES = ["preset-check-failed"];
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
   (c) =>
     (c.startsWith("reach-") && c !== "reach-dev-null-write") ||
@@ -137,7 +140,8 @@ const OFFERS_UNCONTAINED = CATALOGUE.filter(
     c === "cgroup-pids" ||
     c === "task-limit" ||
     UID_LAUNCHER.includes(c) ||
-    IDS_CODES.includes(c),
+    IDS_CODES.includes(c) ||
+    EXECUTOR_CODES.includes(c),
 );
 // The four codes whose opt-out keeps the privilege floor under an operator's argv (ADR 0024 section 4, ruling 16).
 const PRIVILEGE = [
@@ -166,6 +170,7 @@ const NO_WRAPPER = [
   ...SLICE_6B_LAUNCHER,
   ...UID_LAUNCHER,
   ...IDS_CODES,
+  ...EXECUTOR_CODES,
 ];
 // One base cost, plus one sentence on the codes below.
 const COST_BASE =
@@ -298,7 +303,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 71);
+  assert.equal(CATALOGUE.length, 72);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -427,8 +432,8 @@ describe("6a.O13 the opt-outs", () => {
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
     // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c
-    // and the two of 6c task 8: 46.
-    assert.equal(OFFERS_UNCONTAINED.length, 46);
+    // the two of 6c task 8 and preset-check-failed: 47.
+    assert.equal(OFFERS_UNCONTAINED.length, 47);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -453,7 +458,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 71 codes less the 46 that offer uncontained
+    assert.equal(rest.length, 25); // 72 codes less the 47 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -1397,8 +1402,8 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
   test("the code count moves from 60 to 71 (69 with 6c's nine, two more with task 8) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 71);
-    assert.equal(REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length, 60);
+    assert.equal(REFUSAL_CODES.length, 72);
+    assert.equal(REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length, 61);
     // Reach codes stay 24: none of the nine is one.
     assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   });
@@ -1458,7 +1463,10 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     }
     // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; the 25 that
     // offer none are unchanged.
-    assert.equal(OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length, 35);
+    assert.equal(
+      OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      35,
+    );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
   });
   test("helper-start carries the helper's line last and the other eight carry none", () => {

@@ -19,7 +19,7 @@ export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?:
 export type PresetRuntime = Readonly<{
   beforeStart?(slot: number): Refusal | undefined;
   afterHello?(c: RunningChild): Promise<Refusal | undefined>;
-  end?(c: RunningChild): Promise<EndVerdict>;
+  end?(c: RunningChild, signal: AbortSignal): Promise<EndVerdict>;
   blocked?(): { message: string; fix: string } | undefined;
 }>;
 

@@ -12,7 +12,6 @@ import type { Refusal } from "../../process/refusals.ts";
 import type { Precompile } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../../scheduler.ts";
-import { MAX_MEMORY } from "../../wasmFrame.ts";
 import { readProcEntries } from "./proof.ts";
 import {
   type Clock,
@@ -34,11 +33,25 @@ export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?:
 export type PresetRuntime = Readonly<{
   beforeStart?(slot: number): Refusal | undefined;
   afterHello?(c: RunningChild): Promise<Refusal | undefined>;
-  end?(c: RunningChild): Promise<EndVerdict>; // runs alone; absent: the group SIGKILL is the end
+  // Runs alone; absent: the group SIGKILL is the end. The signal aborts at the attempt's 10,000 ms bound; an end that holds
+  // a process of its own kills that process's group on abort.
+  end?(c: RunningChild, signal: AbortSignal): Promise<EndVerdict>;
   blocked?(): { message: string; fix: string } | undefined;
 }>;
 
 type Found = { pid: number; startTime: bigint };
+
+// An own property only: anything that can write to Object.prototype must not supply a seam, a hook or a job field.
+const ownOf = (o: unknown, k: string): unknown =>
+  typeof o === "object" && o !== null && Object.hasOwn(o, k)
+    ? (o as Record<string, unknown>)[k]
+    : undefined;
+const ownFn = <F>(o: unknown, k: string): F | undefined => {
+  const v = ownOf(o, k);
+  if (v === undefined) return undefined;
+  if (typeof v !== "function") throw new TypeError("restact: " + k + " must be a function");
+  return v as F;
+};
 
 const FALLBACK_MS = 1000; // an end that has not made the child exit by then is followed by the group SIGKILL
 const LOSS_MS = 1000;
@@ -69,6 +82,8 @@ async function identifyByProc(sp: Spawned, helloPid: number): Promise<Found | un
 }
 
 function wireOf(job: WorkerJob, maxTicks: number | undefined, memoryCeiling: number): WireJob {
+  const jw = ownOf(job, "wasm") as WorkerJob["wasm"];
+  const jc = ownOf(jw, "call") as NonNullable<WorkerJob["wasm"]>["call"];
   const w: WireJob = {
     kind: job.kind,
     source: job.source,
@@ -79,21 +94,21 @@ function wireOf(job: WorkerJob, maxTicks: number | undefined, memoryCeiling: num
   if (job.input !== undefined) w.input = job.input;
   if (job.heapBytes !== undefined) w.heapBytes = job.heapBytes;
   if (maxTicks !== undefined) w.maxTicks = maxTicks;
-  if (job.wasm !== undefined) {
+  if (jw !== undefined) {
     // The modules stay in the host: a child compiles its own from the bytes.
     w.wasm = {
-      op: job.wasm.op,
-      cap: job.wasm.cap,
+      op: jw.op,
+      cap: jw.cap,
       memoryCeiling,
-      bytes: job.wasm.bytes,
-      recompile: job.wasm.recompile === true,
-      ...(job.wasm.call === undefined
+      bytes: jw.bytes,
+      recompile: jw.recompile === true,
+      ...(jc === undefined
         ? {}
         : {
             call: {
-              expectedSha256: job.wasm.call.expectedSha256,
-              fuel: job.wasm.call.fuel,
-              memoryBytes: job.wasm.call.memoryBytes,
+              expectedSha256: jc.expectedSha256,
+              fuel: jc.fuel,
+              memoryBytes: jc.memoryBytes,
             },
           }),
     };
@@ -109,7 +124,7 @@ export function createProcessFactory(
     preset: PresetRuntime;
     precompile: Precompile;
     maxTicks?: number;
-    memoryCeiling?: number;
+    memoryCeiling: number;
     emit(e: PendingEvent): void;
     clock?: Clock;
     // Seams for tests; the package entry passes neither.
@@ -117,14 +132,36 @@ export function createProcessFactory(
     identify?(sp: Spawned, helloPid: number): Promise<Found | undefined>;
   }>,
 ): ExecutorFactory {
-  const clock = i.clock ?? REAL_CLOCK;
-  const spawn = i.spawn ?? spawnChild;
-  const identify = i.identify ?? identifyByProc;
-  const preset = i.preset;
-  const memoryCeiling = i.memoryCeiling ?? MAX_MEMORY;
+  // Every input and hook is read once, as an own property, so a later write to either object changes nothing.
+  const clock = (ownOf(i, "clock") as Clock | undefined) ?? REAL_CLOCK;
+  const spawn = ownFn<(spec: SpawnSpec) => Spawned>(i, "spawn") ?? spawnChild;
+  const identify = ownFn<typeof identifyByProc>(i, "identify") ?? identifyByProc;
+  const specOf = ownFn<(slot: number) => SpawnSpec>(i, "spec");
+  const emit = ownFn<(e: PendingEvent) => void>(i, "emit");
+  if (specOf === undefined || emit === undefined) {
+    throw new TypeError("restact: the process executor needs spec and emit");
+  }
+  const pin = ownOf(i, "pin") as string;
+  const integrity = ownOf(i, "integrity") as string;
+  const precompile = ownOf(i, "precompile") as Precompile;
+  const maxTicks = ownOf(i, "maxTicks") as number | undefined;
+  const memoryCeiling = ownOf(i, "memoryCeiling");
+  // The ceiling clamps a wasm call's memory: a default here could silently lift the pool's limit.
+  if (
+    typeof memoryCeiling !== "number" ||
+    !Number.isSafeInteger(memoryCeiling) ||
+    memoryCeiling <= 0
+  ) {
+    throw new TypeError("restact: the process executor needs memoryCeiling");
+  }
+  const preset = ownOf(i, "preset");
+  const beforeStart = ownFn<NonNullable<PresetRuntime["beforeStart"]>>(preset, "beforeStart");
+  const afterHello = ownFn<NonNullable<PresetRuntime["afterHello"]>>(preset, "afterHello");
+  const presetEnd = ownFn<NonNullable<PresetRuntime["end"]>>(preset, "end");
+  const blocked = ownFn<NonNullable<PresetRuntime["blocked"]>>(preset, "blocked");
 
   const start = (slot: number): Executor => {
-    const channel = createHostChannel({ pin: i.pin, integrity: i.integrity });
+    const channel = createHostChannel({ pin, integrity });
     const scanner = createOomScanner();
     const exitCbs: ((e: ExecutorExit) => void)[] = [];
     const messageCbs: ((m: unknown) => void)[] = [];
@@ -143,6 +180,7 @@ export function createProcessFactory(
     let countedOk = false;
     let endedSettled = false;
     let lostSettled = false;
+    let released = false;
     let reruns = 0;
     let queuedJob: Uint8Array | undefined;
     let jobTaken = false;
@@ -179,7 +217,13 @@ export function createProcessFactory(
       endedSettled = true;
       for (const k of ["hello", "fallback", "loss", "attempt", "rerun"] as const) cancel(k);
       resolveEnded();
-      // The pipes of a child whose end is known are closed, so a descendant that holds them cannot keep the host reading.
+      releaseOnce();
+    };
+
+    // The pipes of a child that is ended or lost are closed, so a descendant that holds them cannot keep the host reading.
+    const releaseOnce = (): void => {
+      if (released) return;
+      released = true;
       sp?.release();
     };
 
@@ -199,6 +243,7 @@ export function createProcessFactory(
             return;
           }
           lostSettled = true;
+          releaseOnce();
           resolveLost({ pid: found?.pid ?? sp?.pid ?? 0 });
         });
       });
@@ -237,34 +282,41 @@ export function createProcessFactory(
       if (countedOk && exitSeen) settleEnded();
     };
 
+    // One attempt at a time: the next starts when this one settles, whether it answered or was aborted at the bound.
     const startAttempt = (): void => {
-      if (endedSettled || preset.end === undefined) return;
+      if (endedSettled || presetEnd === undefined) return;
       const startedAfterExit = exitSeen;
-      let done = false;
-      const finish = (v: EndVerdict): void => {
-        // The group SIGKILL an attempt reports happened whether or not the attempt was still wanted.
-        if (v.fallbackAt !== undefined && Number.isFinite(v.fallbackAt)) {
-          killSent = true;
-          armLoss(v.fallbackAt);
-        }
-        if (done || endedSettled) return;
-        done = true;
+      const abort = new AbortController();
+      cancels.attempt = clock.setTimer(ATTEMPT_MS, () => {
+        abort.abort();
+      });
+      const settle = (raw: unknown): void => {
         cancel("attempt");
+        const counted = ownOf(raw, "counted") === true;
+        const fallbackAt = ownOf(raw, "fallbackAt");
+        const whyRaw = ownOf(raw, "why");
+        // The group SIGKILL an attempt reports happened whether or not the attempt was still wanted.
+        if (typeof fallbackAt === "number" && Number.isFinite(fallbackAt)) {
+          killSent = true;
+          armLoss(fallbackAt);
+        }
+        if (endedSettled) return;
         // After a group SIGKILL only an attempt that began after the exit counts: one that began earlier may have exited 0
-        // while the group's members were still running.
-        if (v.counted === true && (!killSent || startedAfterExit)) {
+        // while the group's members were still running. An aborted attempt never counts, whatever it answers late.
+        if (counted && !abort.signal.aborted && (!killSent || startedAfterExit)) {
           countedOk = true;
           maybeEnded();
           return;
         }
-        const why =
-          v.counted === true
+        const why = abort.signal.aborted
+          ? "end-timeout"
+          : counted
             ? "end-before-exit"
-            : typeof v.why === "string" && WORD.test(v.why)
-              ? v.why
+            : typeof whyRaw === "string" && WORD.test(whyRaw)
+              ? whyRaw
               : "end-not-counted";
         reruns++;
-        i.emit({
+        emit({
           kind: "end-rerun",
           slot,
           correlationId: null,
@@ -276,17 +328,14 @@ export function createProcessFactory(
         if (gap === 0) startAttempt();
         else cancels.rerun = clock.setTimer(gap, startAttempt);
       };
-      cancels.attempt = clock.setTimer(ATTEMPT_MS, () => {
-        finish({ counted: false, why: "end-timeout" });
-      });
-      let p: Promise<EndVerdict>;
+      let p: Promise<unknown>;
       try {
-        p = Promise.resolve(preset.end(running()));
+        p = Promise.resolve(presetEnd.call(preset, running(), abort.signal));
       } catch {
-        p = Promise.resolve({ counted: false, why: "end-failed" });
+        p = Promise.resolve(undefined);
       }
-      p.then(finish, () => {
-        finish({ counted: false, why: "end-failed" });
+      p.then(settle, () => {
+        settle(undefined);
       });
     };
 
@@ -297,7 +346,7 @@ export function createProcessFactory(
         settleEnded();
         return;
       }
-      ladder = found !== undefined && preset.end !== undefined;
+      ladder = found !== undefined && presetEnd !== undefined;
       if (!ladder) {
         if (gone()) settleEnded();
         else killGroupOnce();
@@ -326,7 +375,7 @@ export function createProcessFactory(
     };
 
     const startFailureOfExit = (): void => {
-      let classification = "start-exited";
+      let classification = "exited-before-ready";
       let reach = false;
       try {
         const refusals = classifyStart(
@@ -379,7 +428,7 @@ export function createProcessFactory(
         found = f;
         let refusal: Refusal | undefined;
         try {
-          refusal = await preset.afterHello?.(running());
+          refusal = await afterHello?.call(preset, running());
         } catch {
           if (state === "starting") failStart("preset-check-failed");
           return;
@@ -414,7 +463,11 @@ export function createProcessFactory(
             if (state === "ready" && !ending) for (const cb of messageCbs) cb(r.m);
             continue;
           case "breach": {
-            // The scheduler's one breach path takes a message dispatch.accept refuses.
+            // Before ready it is a failed start; after, the scheduler's one breach path takes a message dispatch.accept refuses.
+            if (state === "starting") {
+              failStart(r.why);
+              return;
+            }
             const m = Object.create(null) as { t: string };
             m.t = "breach";
             if (state === "ready" && !ending) for (const cb of messageCbs) cb(m);
@@ -442,18 +495,18 @@ export function createProcessFactory(
 
     // ---- the executor -----------------------------------------------------------------------------------------------
 
-    const refusal = preset.beforeStart?.(slot);
+    const refusal = beforeStart?.call(preset, slot);
     if (refusal !== undefined) {
       state = "failed";
       ending = true;
       deliverExit({ cause: "exit", start: { classification: refusal.code } });
       settleEnded();
     } else {
-      spec = i.spec(slot);
-      const s = spawn({ ...spec, precompile: i.precompile });
+      spec = specOf(slot);
+      const s = spawn({ ...spec, precompile });
       sp = s;
       s.onStdout((chunk) => {
-        if (state === "failed" || state === "closing") return;
+        if (state === "failed" || state === "closing" || ending) return;
         channel.push(chunk);
         pump();
       });
@@ -461,7 +514,7 @@ export function createProcessFactory(
         scanner.push(chunk);
       });
       cancels.hello = clock.setTimer(HELLO_MS, () => {
-        failStart("start-timeout");
+        failStart("ready-timeout");
       });
       void s.exited.then(
         (x) => {
@@ -478,7 +531,7 @@ export function createProcessFactory(
       ready,
       send(job: WorkerJob): void {
         if (jobTaken) throw new Error("restact: a process executor serves one job");
-        const e = channel.job(wireOf(job, i.maxTicks, memoryCeiling));
+        const e = channel.job(wireOf(job, maxTicks, memoryCeiling));
         if (!e.ok) {
           throw e.why === "over-cap"
             ? new RangeError("restact: the job is over the frame cap")
@@ -513,14 +566,13 @@ export function createProcessFactory(
     return exec;
   };
 
-  const blocked = preset.blocked;
   return {
     start,
     ...(blocked === undefined
       ? {}
       : {
           blocked(): { message: string } | undefined {
-            const b = blocked();
+            const b = blocked.call(preset);
             return b === undefined ? undefined : { message: b.message };
           },
         }),

@@ -431,7 +431,7 @@ describe("6a.O13 the opt-outs", () => {
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
-    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c
+    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
     // the two of 6c task 8 and preset-check-failed: 47.
     assert.equal(OFFERS_UNCONTAINED.length, 47);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
@@ -1399,13 +1399,22 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 71 (69 with 6c's nine, two more with task 8) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 72 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
     assert.equal(REFUSAL_CODES.length, 72);
-    assert.equal(REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length, 61);
+    assert.equal(
+      REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      60,
+    );
     // Reach codes stay 24: none of the nine is one.
     assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
+  });
+  // The executor's check runs after the hello like uid-state, and the catalogue runs in start order.
+  test("preset-check-failed follows uid-state, the last check made after the hello", () => {
+    const at = REFUSAL_CODES.indexOf("preset-check-failed");
+    assert.ok(at > 0, "preset-check-failed is in the catalogue");
+    assert.equal(REFUSAL_CODES[at - 1], "uid-state");
   });
   test("the helper's start and the range scan come before the first reach code, uid-state after proof-identity", () => {
     const first = REFUSAL_CODES.indexOf("reach-self-signal");

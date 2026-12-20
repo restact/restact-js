@@ -92,6 +92,8 @@ async function setup(
     steps?: Step[];
     identify?: () => Promise<Found | undefined>;
     precompile?: Precompile;
+    // Seams written as functions that read this: the factory must call them with its input as the receiver.
+    methods?: ("spec" | "emit")[];
   } = {},
 ) {
   const host = await hostFacts();
@@ -126,11 +128,18 @@ async function setup(
       return p;
     };
   }
+  const viaThis = new Set(o.methods ?? []);
   const factory = createProcessFactory({
-    spec: (slot: number): SpawnSpec => {
-      specSlots.push(slot);
-      return specFor(host);
-    },
+    ...({ specSlots, events } as object), // the receiver's own fields, read by the this-using seams
+    spec: viaThis.has("spec")
+      ? function (this: { specSlots: number[] }, slot: number): SpawnSpec {
+          this.specSlots.push(slot);
+          return specFor(host);
+        }
+      : (slot: number): SpawnSpec => {
+          specSlots.push(slot);
+          return specFor(host);
+        },
     pin: host.pin,
     integrity: host.integrity,
     // PresetRuntime.end takes the abort signal as a second argument; the type here is the tests' own.
@@ -138,7 +147,11 @@ async function setup(
     precompile: o.precompile ?? "none",
     maxTicks: MAX_TICKS,
     memoryCeiling: CEILING,
-    emit: (e: PendingEvent) => void events.push(e),
+    emit: viaThis.has("emit")
+      ? function (this: { events: PendingEvent[] }, e: PendingEvent): void {
+          this.events.push(e);
+        }
+      : (e: PendingEvent) => void events.push(e),
     clock: clk.clock,
     spawn: (s: SpawnSpec): Spawned => {
       spawns.push(s);
@@ -932,7 +945,7 @@ test("7e.17 in each scripted end path exactly one of ended and lost settles with
   }
 });
 
-// ---- 7e.18 to 7e.37: the executor review's own reads, breaches, one end and starts ---------------------------------
+// ---- 7e.18 to 7e.37: own reads, breaches before and after ready, one end at a time, start classifications ---------
 
 // Anything that can set a property on Object.prototype (a dependency's pollution bug) must reach none of the factory's
 // seams or the preset's hooks. The window is kept short, and every assertion runs after it.
@@ -1129,7 +1142,11 @@ test("7e.22 a breach after the hello and before ready is a failed start: one sta
   await t.clk.advance(60_000);
   assert.equal(t.exits.length, 1, "one exit, a failed start");
   const start = (t.exits[0] as ExecutorExit).start;
-  assert.equal(typeof start?.classification, "string");
+  assert.equal(
+    start?.classification,
+    "bad-frame-type",
+    "the second hello is a frame the host refuses",
+  );
   assert.equal(t.ready.done, false, "ready never resolves");
   assert.equal(t.fake.kills.length, 1, "the group is killed once");
   assert.equal(t.fake.writes.length, 0, "the queued job is never written");
@@ -1167,7 +1184,7 @@ test("7e.24 a frame before ready, before or after the hello, is a failed start a
     await micro();
     await t.clk.advance(60_000);
     assert.equal(t.exits.length, 1, when + ": one failed start");
-    assert.equal(typeof t.exits[0]?.start?.classification, "string", when);
+    assert.equal(t.exits[0]?.start?.classification, "bad-frame-type", when);
     assert.deepEqual(t.messages, [], when + ": the frame reached no one");
     assert.equal(t.ready.done, false, when + ": never ready");
     assert.equal(t.fake.writes.length, 0, when + ": no job written");
@@ -1437,6 +1454,233 @@ test("7e.37 after the end begins, messages and replies are dropped", async () =>
   const before = t.fake.writes.length;
   t.exec.reply(7, { k: "ok", v: new Uint8Array(1) });
   assert.equal(t.fake.writes.length, before, "no reply is written to an ending child");
+});
+
+// ---- 7e.38 to 7e.46: the preset's shape, the loss deadline, the clock, afterHello's result, receivers ----------------
+
+// The factory's input with a spawn that records, so a test can assert nothing spawned. over replaces keys; omit drops them.
+async function creation(over: Record<string, unknown> = {}, omit: string[] = []) {
+  const host = await hostFacts();
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const spawns: SpawnSpec[] = [];
+  const input: Record<string, unknown> = {
+    spec: (_slot: number): SpawnSpec => specFor(host),
+    pin: host.pin,
+    integrity: host.integrity,
+    preset: {},
+    precompile: "none",
+    memoryCeiling: CEILING,
+    emit: () => {},
+    spawn: (s: SpawnSpec): Spawned => {
+      spawns.push(s);
+      return fakeSpawned().sp as unknown as Spawned;
+    },
+    ...over,
+  };
+  for (const k of omit) delete input[k];
+  return { spawns, make: () => createProcessFactory(input as never) };
+}
+
+test("7e.38 a preset that is not a plain object is a TypeError at creation and nothing spawns", async () => {
+  // A class instance keeps its hooks on the prototype and a Promise has none of its own: reading them as absent would
+  // start a child with no check, so the factory refuses the shape.
+  class Hooks {
+    async afterHello(): Promise<undefined> {
+      return undefined;
+    }
+  }
+  const shapes: [string, () => unknown, boolean][] = [
+    ["absent", () => undefined, true],
+    ["null", () => null, false],
+    ["a class instance", () => new Hooks(), false],
+    ["a Promise", () => Promise.resolve({ afterHello: async () => undefined }), false],
+    ["an array", () => [], false],
+  ];
+  for (const [name, make, omit] of shapes) {
+    const c = await creation(omit ? {} : { preset: make() }, omit ? ["preset"] : []);
+    assert.throws(c.make, TypeError, name);
+    assert.equal(c.spawns.length, 0, name + ": nothing spawned");
+  }
+  // Controls: the two shapes the table's presets take still create.
+  for (const preset of [{}, Object.create(null)]) {
+    const c = await creation({ preset });
+    assert.doesNotThrow(c.make);
+  }
+});
+
+test("7e.39 a seam or hook that is present and not a function is a TypeError at creation", async () => {
+  const bad: [string, () => unknown][] = [
+    ["null", () => null],
+    ["1", () => 1],
+    ["a Promise", () => Promise.resolve(() => undefined)],
+  ];
+  for (const key of ["spawn", "identify", "spec", "emit"]) {
+    for (const [name, make] of bad) {
+      const c = await creation({ [key]: make() });
+      assert.throws(c.make, TypeError, key + " as " + name);
+      assert.equal(c.spawns.length, 0, key + " as " + name);
+    }
+  }
+  for (const key of ["beforeStart", "afterHello", "end", "blocked"]) {
+    for (const [name, make] of bad) {
+      const c = await creation({ preset: { [key]: make() } });
+      assert.throws(c.make, TypeError, key + " as " + name);
+      assert.equal(c.spawns.length, 0, key + " as " + name);
+    }
+  }
+});
+
+test("7e.40 a clock without setTimer is refused at creation, before any child is spawned", async () => {
+  for (const clock of [{}, { now: () => 0 }]) {
+    const c = await creation({ clock });
+    assert.throws(c.make, TypeError, JSON.stringify(Object.keys(clock)));
+    assert.equal(c.spawns.length, 0);
+  }
+});
+
+test("7e.41 an end's why that is not one plain word is classified end-not-counted", async () => {
+  // The classification reaches the operator's event log, so a newline, a space or an overlong text must not.
+  for (const why of ["a\nb", "", "two words", "-lead", "x".repeat(65), "tab\there"]) {
+    const t = await setup({
+      steps: [
+        (_n: number, c: Ctx) => {
+          c.fake.exit(1, null); // an exited child is never signalled
+          return fail(why);
+        },
+        () => COUNT,
+      ],
+    });
+    await t.becomeReady();
+    t.exec.end();
+    await micro();
+    await t.clk.advance(100);
+    assert.deepEqual(
+      rerunEvents(t).map((e) => e.classification),
+      ["end-not-counted"],
+      JSON.stringify(why),
+    );
+  }
+  // Control: a plain word is passed through.
+  const t = await setup({
+    steps: [
+      (_n: number, c: Ctx) => {
+        c.fake.exit(1, null);
+        return fail("proof-end");
+      },
+      () => COUNT,
+    ],
+  });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(100);
+  assert.deepEqual(
+    rerunEvents(t).map((e) => e.classification),
+    ["proof-end"],
+  );
+});
+
+test("7e.42 a preset that kills the group at once and never exits leaves the slot lost 1,000 ms after that kill, whatever later attempts report", async () => {
+  // Uid's endBlocked and bubblewrap's unchecked-init path both kill at once and report the kill's time. The loss keeps
+  // the earliest such deadline: a later attempt's report does not move it, and an attempt's own kill arms it.
+  let attempt = 0;
+  let t!: Setup;
+  t = await setup({
+    preset: {
+      end: async (c: Running): Promise<Verdict> => {
+        const n = attempt++;
+        c.spawned.killGroup();
+        return {
+          counted: false,
+          why: n === 0 ? "no checked init" : "a\nb",
+          fallbackAt: t.clk.now(),
+        };
+      },
+    },
+  });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(999);
+  await tick();
+  await tick();
+  assert.equal(t.lost.done, false, "not lost 999 ms after the kill");
+  await t.clk.advance(1);
+  await tick();
+  await tick();
+  assert.equal(t.lost.done, true, "lost 1,000 ms after the kill, not 2,000");
+  assert.ok(attempt >= 2, "the end was rerun, so a later attempt did report");
+  const classes = rerunEvents(t).map((e) => e.classification);
+  assert.ok(classes.length >= 2);
+  for (const c of classes) assert.equal(c, "end-not-counted", "no why with a space or a newline");
+});
+
+test("7e.43 an afterHello that resolves null or a non-object is a failed start with preset-check-failed and no unhandled rejection", async () => {
+  const seen: unknown[] = [];
+  const onRejection = (r: unknown): void => void seen.push(r);
+  process.on("unhandledRejection", onRejection);
+  try {
+    for (const result of [null, 1, "refuse", true]) {
+      const t = await setup({
+        preset: { afterHello: (_c: Running) => Promise.resolve(result as never) },
+      });
+      t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+      t.hello();
+      await micro();
+      await tick();
+      await tick();
+      assert.deepEqual(
+        t.exits,
+        [{ cause: "exit", start: { classification: "preset-check-failed" } }],
+        JSON.stringify(result),
+      );
+      assert.equal(t.ready.done, false, "fail closed");
+      assert.equal(t.fake.writes.length, 0, "no job reaches an unchecked child");
+      assert.equal(t.fake.kills.length, 1);
+    }
+    await tick();
+    assert.deepEqual(seen, [], "no unhandled rejection");
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+});
+
+test("7e.44 spec written to read this is called with the factory's input as its receiver", async () => {
+  const t = await setup({ methods: ["spec"] });
+  assert.deepEqual(t.specSlots, [SLOT], "spec ran with its receiver and recorded the slot");
+  assert.equal(t.spawns.length, 1);
+});
+
+test("7e.45 emit written to read this is called with the factory's input as its receiver, and the rerun still follows", async () => {
+  const seen: unknown[] = [];
+  const onRejection = (r: unknown): void => void seen.push(r);
+  process.on("unhandledRejection", onRejection);
+  try {
+    const t = await setup({
+      methods: ["emit"],
+      steps: [
+        (_n: number, c: Ctx) => {
+          c.fake.exit(1, null);
+          return fail("w0");
+        },
+        () => COUNT,
+      ],
+    });
+    await t.becomeReady();
+    t.exec.end();
+    await micro();
+    await t.clk.advance(100);
+    await tick();
+    assert.deepEqual(
+      rerunEvents(t).map((e) => e.classification),
+      ["w0"],
+      "the event reached emit",
+    );
+    assert.equal(t.calls.length, 2, "the rerun was scheduled after the event");
+    assert.deepEqual(seen, [], "emit threw nothing");
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
 });
 
 // ---- 7e.L01 to 7e.L03: real children -----------------------------------------------------------------------------

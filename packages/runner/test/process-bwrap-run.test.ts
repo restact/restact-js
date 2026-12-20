@@ -428,8 +428,18 @@ test("7f.19 with no checked init the end counts when found.pid exists with a dif
 // A /proc read of found.pid that fails other than by absence, or returns text that does not parse, proves nothing about
 // the Node process found at hello, so the end is not counted.
 const unreadable: [string, (pid: number) => string][] = [
-  ["EACCES", () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); }],
-  ["EMFILE", () => { throw Object.assign(new Error("EMFILE"), { code: "EMFILE" }); }],
+  [
+    "EACCES",
+    () => {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    },
+  ],
+  [
+    "EMFILE",
+    () => {
+      throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
+    },
+  ],
   ["empty text", () => ""],
   ["garbage text", () => "not a stat line\n"],
 ];

@@ -1,7 +1,7 @@
 // The bubblewrap preset at run time (ADR 0024 section 8, the init kill first). afterHello finds the sandbox's init by the
 // status stream and checks it against the host's /proc; end kills that init before anything else.
 import { judgeInit } from "../../process/bubblewrap.ts";
-import type { ProcEntry } from "../../process/proof.ts";
+import { goneFrom, type ProcEntry } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import { type EndIo, endBubblewrap } from "./bubblewrap.ts";
 import { readStatFile, sleepMs, statEntry } from "./end.ts";
@@ -68,7 +68,7 @@ export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
         // found at hello is gone from /proc, absent or with another start time (a reused pid).
         const sent = c.spawned.killGroup();
         const node = statEntry(c.found.pid, io.readStat ?? readStatFile).entry;
-        const nodeGone = node?.startTime === undefined || node.startTime !== c.found.startTime;
+        const nodeGone = goneFrom(node === undefined ? [] : [node], c.found.pid, c.found.startTime);
         if (c.spawned.reaped() && nodeGone) return { counted: true };
         return {
           counted: false,

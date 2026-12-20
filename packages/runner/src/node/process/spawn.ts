@@ -44,6 +44,10 @@ export type Spawned = Readonly<{
   closeStdin(): void;
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw
+  onStderr(fn: (chunk: Uint8Array) => void): void; // every chunk, as it arrives, kept in the head or not
+  // Destroys stdin, stdout and stderr: a descendant that holds the pipes after the exit cannot keep the host reading
+  // them. The exit path takes the exit and the stderr head first; the loss path calls it without. Idempotent.
+  release(): void;
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
   // SIGKILL to the process group; true only when a signal was sent (false once the host has seen the outer exit).
@@ -212,10 +216,12 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
       : parseStatusStream(Buffer.concat(statusHead).toString("utf8"));
 
   const head: Buffer[] = [];
+  const stderrListeners: ((chunk: Uint8Array) => void)[] = [];
   let kept = 0;
   let seen = 0;
   stderr.on("data", (chunk: Buffer) => {
     seen += chunk.length;
+    for (const fn of stderrListeners) fn(chunk);
     const room = STDERR_HEAD_BYTES - kept;
     if (room <= 0) return;
     const part = chunk.length <= room ? chunk : chunk.subarray(0, room);
@@ -252,6 +258,12 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     },
     onStdout(fn) {
       stdout.on("data", (chunk: Buffer) => fn(chunk));
+    },
+    onStderr(fn) {
+      stderrListeners.push(fn);
+    },
+    release() {
+      for (const stream of [stdin, stdout, stderr]) stream.destroy();
     },
     stderrHead: () => Buffer.concat(head).toString("utf8"),
     stderrBytes: () => seen,
@@ -291,7 +303,9 @@ export type Started = Readonly<{
 // a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
   // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
-  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup"> & { killGroup(): unknown },
+  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup" | "onStderr" | "release"> & {
+    killGroup(): unknown;
+  },
   host: Pick<HostFacts, "pin" | "integrity">,
   o: { windowMs?: number; clock?: Clock } = {},
 ): Started {

@@ -2,7 +2,7 @@
 // PresetRuntime that Task 5's executor calls: afterHello reads the init from descriptor 4's stream and checks it, end
 // kills the init first.
 //
-// Pure tests (7f.01 to 7f.15) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
+// Pure tests (7f.01 to 7f.24) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
 // bwrapRuntime(io) takes a RunIo: the EndIo of bubblewrap.ts plus one optional member.
 //   procEntries?(pids: readonly number[]): ProcEntry[]   the one scan afterHello judges (default: readProcEntries)
 // endBubblewrap takes the EndIo (readStat, kill) and "{ spawned }" in place of a LiveCanary:
@@ -138,6 +138,7 @@ function world(
     exited,
     killGroup() {
       groupKills += 1;
+      // A real Spawned sends nothing once the outer has exited.
       return !reaped;
     },
     reaped: () => reaped,
@@ -352,6 +353,141 @@ test("7f.08 with no checked init and the outer reaped first, no group signal is 
   assert.equal(v?.counted, false);
   assert.equal(v?.fallbackAt, undefined);
   assert.deepEqual(w.kills, []);
+});
+
+// A child whose init was never checked ends by the child's group kill (ruling on #247): it counts once the outer has
+// exited and the Node process found at hello is gone from /proc, by pid and start time. The status stream's child-pid
+// was never checked, so it is never signalled.
+test("7f.16 with no checked init the end kills the group once and is not counted while the outer has not exited", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ childPid: STRANGER });
+  const rt = await runtimeOf(w.io);
+  assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+  w.procs.delete(NODE);
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+  assert.equal(w.groupKills(), 1, "the group is killed once on the first attempt");
+  assert.equal(
+    v?.counted,
+    false,
+    "Node is gone but the outer has not exited: " + JSON.stringify(v),
+  );
+  assert.deepEqual(w.kills, [], "the status stream's child-pid is never signalled");
+  assert.deepEqual(stray, []);
+});
+
+test("7f.17 with no checked init the end is not counted while the outer has exited and /proc still holds found.pid with found.startTime, and counts once it is gone", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ childPid: STRANGER });
+  const rt = await runtimeOf(w.io);
+  assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+  w.exitOuter();
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+  assert.equal(v?.counted, false, "Node still runs: " + JSON.stringify(v));
+  w.procs.delete(NODE);
+  const second = await guarded(async () => rt.end?.(w.child));
+  assert.equal(second.value?.counted, true, JSON.stringify(second.value));
+  assert.deepEqual(w.kills, []);
+  assert.deepEqual([...stray, ...second.stray], []);
+});
+
+test("7f.18 with no checked init the end counts once the outer has exited and found.pid is absent from /proc", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ childPid: STRANGER });
+  const rt = await runtimeOf(w.io);
+  assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+  w.exitOuter();
+  w.procs.delete(NODE);
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+  assert.equal(v?.counted, true, JSON.stringify(v));
+  assert.deepEqual(w.kills, [], "nothing but the group is ever signalled");
+  assert.deepEqual(stray, []);
+});
+
+test("7f.19 with no checked init the end counts when found.pid exists with a different start time, a reused pid", {
+  timeout: 10_000,
+}, async () => {
+  const w = world({ childPid: STRANGER });
+  const rt = await runtimeOf(w.io);
+  assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+  w.exitOuter();
+  const node = w.procs.get(NODE) as Proc;
+  w.procs.set(NODE, { ...node, startTime: node.startTime + 1n });
+  const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+  assert.equal(v?.counted, true, JSON.stringify(v));
+  assert.deepEqual(w.kills, [], "a reused pid is never signalled");
+  assert.deepEqual(stray, []);
+});
+
+// A /proc read of found.pid that fails other than by absence, or returns text that does not parse, proves nothing about
+// the Node process found at hello, so the end is not counted.
+const unreadable: [string, (pid: number) => string][] = [
+  [
+    "EACCES",
+    () => {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    },
+  ],
+  [
+    "EMFILE",
+    () => {
+      throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
+    },
+  ],
+  ["empty text", () => ""],
+  ["garbage text", () => "not a stat line\n"],
+];
+for (const [i, [name, read]] of unreadable.entries()) {
+  test(`7f.2${i} with no checked init and the outer exited, a found.pid stat read that gives ${name} is not counted`, {
+    timeout: 10_000,
+  }, async () => {
+    const w = world({ childPid: STRANGER });
+    let probed = 0;
+    const io: RunIo = {
+      ...w.io,
+      readStat(pid) {
+        if (pid !== w.child.found.pid) return w.io.readStat?.(pid) as string;
+        probed += 1;
+        return read(pid);
+      },
+    };
+    const rt = await runtimeOf(io);
+    assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+    probed = 0;
+    w.exitOuter();
+    const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+    assert.ok(probed > 0, "the seam was read for found.pid");
+    assert.equal(v?.counted, false, JSON.stringify(v));
+    assert.equal(v?.why, "no checked init");
+    assert.deepEqual(w.kills, []);
+    assert.deepEqual(stray, []);
+  });
+}
+
+test("7f.24 with no checked init and the outer exited, a found.pid stat read that gives ENOENT or ESRCH counts as gone", {
+  timeout: 10_000,
+}, async () => {
+  for (const code of ["ENOENT", "ESRCH"]) {
+    const w = world({ childPid: STRANGER });
+    let probed = 0;
+    const io: RunIo = {
+      ...w.io,
+      readStat(pid) {
+        if (pid !== w.child.found.pid) return w.io.readStat?.(pid) as string;
+        probed += 1;
+        throw Object.assign(new Error(code), { code });
+      },
+    };
+    const rt = await runtimeOf(io);
+    assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+    probed = 0;
+    w.exitOuter();
+    const { value: v } = await guarded(async () => rt.end?.(w.child));
+    assert.ok(probed > 0, "the seam was read for found.pid");
+    assert.equal(v?.counted, true, code + " " + JSON.stringify(v));
+  }
 });
 
 test("7f.09 an init that survives its kill gets one group kill at 1,000 ms, named by fallbackAt, and is not counted", {

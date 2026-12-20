@@ -281,3 +281,148 @@ export const logFrame = (line = "x"): Uint8Array => frameBytes(0x04, 0, "00" + "
 // A done frame carrying ok-bytes.
 export const doneBytes = (b: ArrayLike<number> = [1, 2, 3]): Uint8Array =>
   frameBytes(0x05, 0, "01" + bytesh(b));
+
+// ---- fakes for the process executor's pure tests ------------------------------------------------------------------
+// A fake Spawned that never exits and records the group kill; awaitStart's window is tested with it.
+const FAKE_ID = "0123456789abcdef0123456789abcdef";
+export function fakeChild() {
+  const stdout: ((c: Uint8Array) => void)[] = [];
+  let kills = 0;
+  const sp = {
+    id: FAKE_ID,
+    pid: 4243,
+    argv: [],
+    write() {},
+    closeStdin() {},
+    onStdout: (fn: (c: Uint8Array) => void) => void stdout.push(fn),
+    stderrHead: () => "",
+    stderrBytes: () => 0,
+    exited: new Promise<never>(() => {}),
+    killGroup: () => {
+      kills += 1;
+    },
+  };
+  return {
+    sp,
+    kills: () => kills,
+    send: (c: Uint8Array) => {
+      for (const f of stdout) f(c);
+    },
+  };
+}
+
+// A clock whose timers fire only when the test says so. fire() runs every live timer at once, whatever its delay (the
+// start window's tests); advance(ms) runs them in time order and gives async continuations a few microtask turns between
+// timers, but never a macrotask turn, so a test can tell what an implementation does inside one turn from what it
+// defers to setImmediate.
+export const micro = async (): Promise<void> => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+// One turn of the real event loop's check phase, where setImmediate callbacks run.
+export const tick = (): Promise<void> => new Promise<void>((r) => setImmediate(r));
+
+export function fakeClock() {
+  let t = 0;
+  const timers: { ms: number; at: number; fn: () => void; live: boolean }[] = [];
+  return {
+    clock: {
+      now: () => t,
+      setTimer(ms: number, fn: () => void) {
+        const e = { ms, at: t + ms, fn, live: true };
+        timers.push(e);
+        return () => {
+          e.live = false;
+        };
+      },
+    },
+    timers,
+    now: () => t,
+    fire: () => {
+      for (const e of timers.filter((x) => x.live)) e.fn();
+    },
+    // The first due timer fires before the first await, so a caller can queue an event in the same macrotask.
+    async advance(ms: number): Promise<void> {
+      const target = t + ms;
+      for (;;) {
+        let next: (typeof timers)[number] | undefined;
+        for (const e of timers) if (e.live && e.at <= target && (!next || e.at < next.at)) next = e;
+        if (!next) break;
+        next.live = false;
+        t = Math.max(t, next.at);
+        next.fn();
+        await micro();
+      }
+      t = target;
+      await micro();
+    },
+  };
+}
+
+// A fake Spawned for the executor: the test writes the child's stdout and stderr, ends it, and reads what the host wrote,
+// the group kills (and whether each came after the exit) and the release.
+export function fakeSpawned(
+  o: { now?: () => number; pid?: number; log?: (s: string) => void } = {},
+) {
+  const now = o.now ?? (() => 0);
+  const log = o.log ?? (() => {});
+  const out: ((c: Uint8Array) => void)[] = [];
+  const err: ((c: Uint8Array) => void)[] = [];
+  const writes: Uint8Array[] = [];
+  const kills: { at: number; afterExit: boolean }[] = [];
+  const stderr: Buffer[] = [];
+  let seen = 0;
+  let exit: { code: number | null; signal: string | null; atMs: number } | undefined;
+  let release = 0;
+  let resolve!: (e: NonNullable<typeof exit>) => void;
+  const exited = new Promise<NonNullable<typeof exit>>((r) => {
+    resolve = r;
+  });
+  const sp = {
+    id: FAKE_ID,
+    pid: o.pid ?? 5000,
+    argv: ["fake-child"],
+    write(b: Uint8Array) {
+      writes.push(Uint8Array.from(b));
+      log("write");
+    },
+    closeStdin() {},
+    onStdout: (fn: (c: Uint8Array) => void) => void out.push(fn),
+    onStderr: (fn: (c: Uint8Array) => void) => void err.push(fn),
+    stderrHead: () => Buffer.concat(stderr).subarray(0, 4096).toString("utf8"),
+    stderrBytes: () => seen,
+    exited,
+    killGroup() {
+      kills.push({ at: now(), afterExit: exit !== undefined });
+      log("kill");
+      return exit === undefined;
+    },
+    reaped: () => exit !== undefined,
+    status: () => Promise.resolve({ k: "ok" as const }),
+    statusNow: () => ({ k: "ok" as const }),
+    release() {
+      release += 1;
+      log("release");
+    },
+  };
+  return {
+    sp,
+    writes,
+    kills,
+    stdout: (c: Uint8Array) => {
+      for (const f of out) f(c);
+    },
+    stderr: (c: Uint8Array) => {
+      stderr.push(Buffer.from(c));
+      seen += c.length;
+      for (const f of err) f(c);
+    },
+    exit(code: number | null, signal: string | null = null) {
+      if (exit !== undefined) return;
+      exit = { code, signal, atMs: now() };
+      log("exit");
+      resolve(exit);
+    },
+    hasExited: () => exit !== undefined,
+    releases: () => release,
+  };
+}

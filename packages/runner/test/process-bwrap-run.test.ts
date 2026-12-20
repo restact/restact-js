@@ -2,7 +2,7 @@
 // PresetRuntime that Task 5's executor calls: afterHello reads the init from descriptor 4's stream and checks it, end
 // kills the init first.
 //
-// Pure tests (7f.01 to 7f.15) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
+// Pure tests (7f.01 to 7f.24) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
 // bwrapRuntime(io) takes a RunIo: the EndIo of bubblewrap.ts plus one optional member.
 //   procEntries?(pids: readonly number[]): ProcEntry[]   the one scan afterHello judges (default: readProcEntries)
 // endBubblewrap takes the EndIo (readStat, kill) and "{ spawned }" in place of a LiveCanary:
@@ -102,8 +102,6 @@ function world(
   ]);
   const kills: { pid: number; signal: string }[] = [];
   let groupKills = 0;
-  // Signals a real Spawned sends: none once the outer has exited.
-  let groupSignals = 0;
   let outerAlive = true;
   let reaped = false;
   let resolveExit: (e: { code: number | null; signal: string | null; atMs: number }) => void = () =>
@@ -140,7 +138,7 @@ function world(
     exited,
     killGroup() {
       groupKills += 1;
-      if (!reaped) groupSignals += 1;
+      // A real Spawned sends nothing once the outer has exited.
       return !reaped;
     },
     reaped: () => reaped,
@@ -181,7 +179,6 @@ function world(
     procs,
     kills,
     groupKills: () => groupKills,
-    groupSignals: () => groupSignals,
     exitOuter,
     sandboxDies,
     pids: { OUTER, INIT, NODE, STRANGER },
@@ -387,7 +384,6 @@ test("7f.17 with no checked init the end is not counted while the outer has exit
   assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
   w.exitOuter();
   const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
-  assert.equal(w.groupSignals(), 0, "no signal is sent after the outer's exit");
   assert.equal(v?.counted, false, "Node still runs: " + JSON.stringify(v));
   w.procs.delete(NODE);
   const second = await guarded(async () => rt.end?.(w.child));

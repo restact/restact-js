@@ -102,6 +102,8 @@ function world(
   ]);
   const kills: { pid: number; signal: string }[] = [];
   let groupKills = 0;
+  // Signals a real Spawned sends: none once the outer has exited.
+  let groupSignals = 0;
   let outerAlive = true;
   let reaped = false;
   let resolveExit: (e: { code: number | null; signal: string | null; atMs: number }) => void = () =>
@@ -138,6 +140,7 @@ function world(
     exited,
     killGroup() {
       groupKills += 1;
+      if (!reaped) groupSignals += 1;
       return !reaped;
     },
     reaped: () => reaped,
@@ -178,6 +181,7 @@ function world(
     procs,
     kills,
     groupKills: () => groupKills,
+    groupSignals: () => groupSignals,
     exitOuter,
     sandboxDies,
     pids: { OUTER, INIT, NODE, STRANGER },
@@ -383,7 +387,7 @@ test("7f.17 with no checked init the end is not counted while the outer has exit
   assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
   w.exitOuter();
   const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
-  assert.equal(w.groupKills(), 1, "the group kill is asked once on the first attempt");
+  assert.equal(w.groupSignals(), 0, "no signal is sent after the outer's exit");
   assert.equal(v?.counted, false, "Node still runs: " + JSON.stringify(v));
   w.procs.delete(NODE);
   const second = await guarded(async () => rt.end?.(w.child));
@@ -419,6 +423,65 @@ test("7f.19 with no checked init the end counts when found.pid exists with a dif
   assert.equal(v?.counted, true, JSON.stringify(v));
   assert.deepEqual(w.kills, [], "a reused pid is never signalled");
   assert.deepEqual(stray, []);
+});
+
+// A /proc read of found.pid that fails other than by absence, or returns text that does not parse, proves nothing about
+// the Node process found at hello, so the end is not counted.
+const unreadable: [string, (pid: number) => string][] = [
+  ["EACCES", () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); }],
+  ["EMFILE", () => { throw Object.assign(new Error("EMFILE"), { code: "EMFILE" }); }],
+  ["empty text", () => ""],
+  ["garbage text", () => "not a stat line\n"],
+];
+for (const [i, [name, read]] of unreadable.entries()) {
+  test(`7f.2${i} with no checked init and the outer exited, a found.pid stat read that gives ${name} is not counted`, {
+    timeout: 10_000,
+  }, async () => {
+    const w = world({ childPid: STRANGER });
+    let probed = 0;
+    const io: RunIo = {
+      ...w.io,
+      readStat(pid) {
+        if (pid !== w.child.found.pid) return w.io.readStat?.(pid) as string;
+        probed += 1;
+        return read(pid);
+      },
+    };
+    const rt = await runtimeOf(io);
+    assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+    probed = 0;
+    w.exitOuter();
+    const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
+    assert.ok(probed > 0, "the seam was read for found.pid");
+    assert.equal(v?.counted, false, JSON.stringify(v));
+    assert.equal(v?.why, "no checked init");
+    assert.deepEqual(w.kills, []);
+    assert.deepEqual(stray, []);
+  });
+}
+
+test("7f.24 with no checked init and the outer exited, a found.pid stat read that gives ENOENT or ESRCH counts as gone", {
+  timeout: 10_000,
+}, async () => {
+  for (const code of ["ENOENT", "ESRCH"]) {
+    const w = world({ childPid: STRANGER });
+    let probed = 0;
+    const io: RunIo = {
+      ...w.io,
+      readStat(pid) {
+        if (pid !== w.child.found.pid) return w.io.readStat?.(pid) as string;
+        probed += 1;
+        throw Object.assign(new Error(code), { code });
+      },
+    };
+    const rt = await runtimeOf(io);
+    assert.equal(codeOf(await rt.afterHello?.(w.child)), "bwrap-init");
+    probed = 0;
+    w.exitOuter();
+    const { value: v } = await guarded(async () => rt.end?.(w.child));
+    assert.ok(probed > 0, "the seam was read for found.pid");
+    assert.equal(v?.counted, true, code + " " + JSON.stringify(v));
+  }
 });
 
 test("7f.09 an init that survives its kill gets one group kill at 1,000 ms, named by fallbackAt, and is not counted", {

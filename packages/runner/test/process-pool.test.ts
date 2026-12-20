@@ -6,8 +6,7 @@
 //   prove(input: ProofInput)          the containment proof (here a canned ContainmentProof)
 //   startRuntimeHelper(options)       the uid preset's run-time helper (options as helperRuntime.ts takes them)
 //   createProcessFactory(input)       the executor factory (here a fake from scheduler-helpers.ts, or the real one)
-// The plan calls this interface illustrative; the member names are the tests' choice and the implementation may rename
-// them in one place (the deps helper below).
+// The member names are fixed by PoolDeps in pool.ts; the deps helper below is the one place the tests name them.
 //
 // 7h.01 to 7h.10, 7h.13 to 7h.16 are pure: no process starts. 7h.11 is B2: one real child through the real limit shell
 // in skip mode, ended in finally by group SIGKILL. 7h.L01, 7h.L02 and 7h.K01 start real pools (B3, bubblewrap, uid) and
@@ -19,11 +18,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { integrityDigest, pin } from "../gen/integrity.js";
+import { bwrapRuntime } from "../src/node/process/bwrapRun.ts";
 import type { RuntimeHelper } from "../src/node/process/helperRuntime.ts";
 import type { ProofInput } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
-import { classifyPresetStart, type HostUserns } from "../src/process/bubblewrap.ts";
+import type { HostUserns } from "../src/process/bubblewrap.ts";
 import { type ContainmentProof, END_WAIT_MS } from "../src/process/proof.ts";
 import { ProcessPoolRefusedError, type Refusal, refuse } from "../src/process/refusals.ts";
 import { classifyStart } from "../src/process/start.ts";
@@ -31,7 +31,7 @@ import { type ExecutorFactory, FORWARD } from "../src/scheduler.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import { fakeSpawned, micro, tick } from "./process-helpers.ts";
 import { hostFacts, LINUX, reapAll } from "./process-proof-helpers.ts";
-import { fakeFactory, flush } from "./scheduler-helpers.ts";
+import { type FakeExec, fakeFactory, flush } from "./scheduler-helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
 const PKG = join(fileURLToPath(import.meta.url), "../..");
@@ -42,7 +42,7 @@ const MIN_MEMORY = 939_524_096; // 896 MiB, the smallest memoryLimitBytes
 const TREE_A = "a".repeat(16);
 const TREE_B = "b".repeat(16);
 
-// ---- the module under test, loaded inside each test so a missing module fails that test and not the file -------------
+// ---- the module under test, loaded inside each test ----------------------------------------------------------------
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: Record<string, unknown> };
 type Pool = {
@@ -93,7 +93,7 @@ type PoolModule = {
 async function load(): Promise<PoolModule> {
   let ns: Record<string, unknown>;
   try {
-    // A variable specifier: the module does not exist yet, and a literal path would fail typecheck, not the test.
+    // A variable specifier keeps typecheck from resolving the path.
     ns = (await import(POOL_PATH)) as Record<string, unknown>;
   } catch (e) {
     assert.fail("src/node/process/pool.ts must exist and load: " + (e as Error).message);
@@ -270,7 +270,6 @@ test("7h.01 an option error rejects with Task 1's TypeError or RangeError, and n
 });
 
 test("7h.02 extraReachTargets is refused until X5, after the options and before the proof", async () => {
-  // Loaded first so a missing module is the failure, not a rejection that does not match.
   await load();
   const text = "restact: extra reach targets need ADR 0042 X5, which is not built";
   const r = rig();
@@ -287,7 +286,6 @@ test("7h.02 extraReachTargets is refused until X5, after the options and before 
 });
 
 test("7h.03 an operator's launcher rejects with launcherFor's slice 6d text before the proof", async () => {
-  // Loaded first so a missing module is the failure, not a rejection that does not match.
   await load();
   const r = rig();
   await assert.rejects(
@@ -299,7 +297,6 @@ test("7h.03 an operator's launcher rejects with launcherFor's slice 6d text befo
 });
 
 test("7h.04 a ProcessPoolRefusedError from the proof is the rejection, the same object", async () => {
-  // Loaded first so a missing module is the failure, not a rejection that does not match.
   await load();
   const err = refuse([{ code: "not-linux", values: { platform: "darwin" } } as Refusal]);
   assert.ok(err instanceof ProcessPoolRefusedError);
@@ -337,6 +334,69 @@ test("7h.05 NOT_CONTAINED holds the threat model's residuals within the wire's c
   assert.match(text("uid"), /network/);
   assert.match(text("uid"), /setpriv/);
   assert.match(text("uid"), /landlock/);
+});
+
+// A line names its subject: every pattern of a residual must match the same line. The wording is the implementation's.
+test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => {
+  const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
+    NOT_CONTAINED: Record<string, readonly string[]>;
+  };
+  const named = (preset: string, ...res: RegExp[]): boolean =>
+    (NOT_CONTAINED[preset] ?? []).some((l) => res.every((re) => re.test(l)));
+  const residuals: [string, string, ...RegExp[]][] = [
+    ["none", "signalling the host and other children", /signal/i],
+    ["none", "reading their memory at Yama scope 0", /yama|ptrace/i, /credential|input/i],
+    ["none", "processes that outlive the call", /outlive|persist|survive|after the call/i],
+    ["none", "writable package files", /writ/i, /package/i],
+    ["none", "memory means the host's memory", /host'?s? memory|memory of the host/i],
+    ["uid", "the host's uid and capabilities with code loaded from /tmp", /\/tmp/, /capabilit/i],
+    ["uid", "no helper: network, CPU and slot outlast the deadline", /helper/i, /deadline/i],
+    ["uid", "trusted binaries, unchecked at startup", /trusted|root-owned/i, /start-?up/i],
+    ["bubblewrap", "a workspace checkout's .env is readable", /\.env/, /workspace|checkout/i],
+  ];
+  const missing = residuals.filter(([preset, , ...res]) => !named(preset, ...res));
+  assert.deepEqual(
+    missing.map(([preset, what]) => preset + ": " + what),
+    [],
+    "residuals no line names",
+  );
+  const uid = (NOT_CONTAINED.uid ?? []).join("\n");
+  assert.doesNotMatch(uid, /slot runs setpriv/i, "a slot does not run setpriv");
+  assert.match(uid, /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/635/, "#635 is a full URL");
+  assert.doesNotMatch(uid, /(?<!issues\/)#635/, "a bare #635 is a link to nothing");
+});
+
+test("7h.05 uncontained with a preset adds a line that the reach test did not run", async () => {
+  const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
+    NOT_CONTAINED: Record<string, readonly string[]>;
+  };
+  const skipped = (p: ContainmentProof): ContainmentProof => ({ ...p, reach: "skipped" });
+  const cases = [
+    { name: "bubblewrap", options: { launcher: "bubblewrap" }, proof: skipped(proofBwrap()) },
+    { name: "uid", options: UID_OPTIONS, proof: skipped(proofUid(300_000, 4)) },
+  ] as const;
+  for (const c of cases) {
+    const r = rig({ proof: c.proof });
+    await withPool(
+      { memoryLimitBytes: MIN_MEMORY, ...c.options, uncontained: true },
+      r,
+      async (p) => {
+        const rep = p.containment as { reach: string; notContained: readonly string[] };
+        assert.equal(rep.reach, "skip", c.name);
+        const base = NOT_CONTAINED[c.name] ?? [];
+        assert.equal(rep.notContained.length, base.length + 1, c.name + ": one line is added");
+        for (const l of base) assert.ok(rep.notContained.includes(l), c.name + ": lost " + l);
+        const added = rep.notContained.filter((l) => !base.includes(l));
+        assert.match(added.join(), /reach/i, c.name);
+        assert.match(added.join(), /not run|did not|skipped|not tested/i, c.name);
+        assert.ok(
+          added.every((l) => printable(l) && Buffer.byteLength(l) <= 256),
+          c.name,
+        );
+        assert.ok(rep.notContained.length <= 32, c.name);
+      },
+    );
+  }
 });
 
 test("7h.05 the report per preset, from canned proofs", async () => {
@@ -435,6 +495,11 @@ test("7h.05 a long preset version is cut to 64 printable bytes, and the pool's d
   assert.ok(proto === Object.prototype || proto === null, "the preset is a plain object");
   assert.equal(typeof input.preset.afterHello, "function", "bubblewrap's preset checks its init");
   assert.equal(typeof input.preset.end, "function");
+  assert.equal(
+    typeof input.preset.classifyExit,
+    "function",
+    "bubblewrap's preset classifies an exit before the hello",
+  );
   assert.equal(Object.hasOwn(input.preset, "blocked"), false, "only uid's preset can be blocked");
   const proof = r.t.proves[0];
   assert.ok(proof, "prove ran");
@@ -557,7 +622,6 @@ const OPTION_NAMES = [
 ];
 
 test("7h.08 only the sixteen options are read, each once, before any error is raised", async () => {
-  // Loaded first so a missing module is the failure, not a rejection that does not match.
   await load();
   const seen = new Map<string, number>();
   const note = (k: string | symbol) => {
@@ -624,6 +688,13 @@ async function forwardingProbe(
     rawLog.called += 1;
   };
   const opts = (extra: Record<string, unknown> = {}) => ({ ...callOptions(f, l), ...extra });
+  // No onLog is given, so the job asks for no log lines; a line the fake sends anyway reaches no sink, and rawLog fires
+  // only if a call field made the job a forwarded one.
+  const noRawLogs = async (e: FakeExec, what: string) => {
+    assert.equal((e.sent[0] as { log: unknown }).log, false, what + ": the job asks for logs");
+    e.post({ t: "log", e: { stream: "log", line: "from the child" } });
+    await flush();
+  };
   await withPool(NONE, r, async (p) => {
     const imports = {
       compose: {
@@ -637,6 +708,7 @@ async function forwardingProbe(
     const w = watch(p.invoke("inv", bytes(""), opts({ deadlineMs: 20_000, imports })));
     await flush();
     const e = execOf(r, "inv");
+    await noRawLogs(e, "invoke");
     e.bridge(1, "compose");
     await flush();
     assert.equal(imported.called, 1, "the caller's import was not called");
@@ -647,6 +719,7 @@ async function forwardingProbe(
     const v = watch(p.validate("val", opts()));
     await flush();
     // A validate job's outcome carries no value, as the dispatch checks.
+    await noRawLogs(execOf(r, "val"), "validate");
     execOf(r, "val").done({ ok: true, value: undefined as never });
     await flush();
     assert.equal(code(v.value as Outcome), "ok");
@@ -654,6 +727,7 @@ async function forwardingProbe(
     await flush();
     const ce = r.t.fake.execs.find((x) => x.busy);
     assert.ok(ce, "compile reached an executor");
+    await noRawLogs(ce, "compile");
     ce.done();
     await flush();
     const wi = watch(
@@ -671,16 +745,14 @@ async function forwardingProbe(
     await flush();
     const we = r.t.fake.execs.find((x) => x.busy);
     assert.ok(we, "wasm invoke reached an executor");
+    await noRawLogs(we, "wasm invoke");
     we.done();
     await flush();
     assert.ok(c.done && wi.done, "compile and wasm invoke settled");
   });
   const jobs = r.t.fake.execs.flatMap((e) => e.sent as object[]);
   assert.ok(jobs.length >= 4, "four jobs reached executors, got " + jobs.length);
-  for (const j of jobs) {
-    assert.equal(Object.getOwnPropertySymbols(j).includes(FORWARD), false, "a job carries FORWARD");
-    assert.equal(FORWARD in j, false);
-  }
+  for (const j of jobs) assert.equal((j as { log: unknown }).log, false, "a job asks for raw logs");
   assert.equal(forward.called, 0, "a call field reached the forwarder");
   assert.equal(rawLog.called, 0, "a call field reached the raw log sink");
 }
@@ -977,7 +1049,6 @@ test("7h.13 precompile defaults to js and each value reaches every spare's spawn
 });
 
 test("7h.13 a precompile that is not a string is a TypeError, an unknown string a RangeError, and no proof runs", async () => {
-  // Loaded first so a missing module is the failure, not a rejection that does not match.
   await load();
   const cases: [unknown, ErrorConstructor][] = [
     [5, TypeError],
@@ -1037,7 +1108,6 @@ test("7h.14 the uid run-time helper starts with replyMs equal to the end's own w
 });
 
 test("7h.14 a refused helper start rejects the pool and leaves no executor", async () => {
-  // Loaded first so a missing module is the failure, not a rejection that does not match.
   await load();
   const err = refuse([
     { code: "helper-start", values: { status: "down", step: "start" } } as Refusal,
@@ -1119,11 +1189,10 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
 
 // ---- 7h.16: a bubblewrap child that exits before its hello ---------------------------------------------------------------
 
-// The executor classifies an exit before the hello with classifyStart and no preset reading, so a bubblewrap child that
-// never started (no child-pid in the outer's status stream, or an AppArmor restriction on the host) reads as task-limit.
-// The proof reads the same exit from the outer's status stream and the host's user-namespace readings. The pool needs
-// the executor to ask the preset: classifyExit(c: { slot, spawned }) on PresetRuntime, returning a Refusal or undefined.
-// The test names that hook; bwrapRuntime supplies it with the host's readings, and a preset without it keeps today's answer.
+// A bubblewrap child that never started (no child-pid in the outer's status stream, or an AppArmor restriction on the
+// host) must not read as task-limit. The executor asks the preset's classifyExit(c: { slot, spawned }), which returns a
+// Refusal or undefined, and the proof reads the same exit with the same host readings. A preset without the hook keeps
+// the shell's answer. The hook under test is bwrapRuntime's own, given the host's readings through its hostUserns seam.
 const HOST_OK: HostUserns = { apparmorRestrict: 0, maxUserNamespaces: 1000, release: "other" };
 const HOST_APPARMOR: HostUserns = {
   apparmorRestrict: 1,
@@ -1149,14 +1218,7 @@ async function exitBeforeHello(o: {
     taskLimit: 32,
     extraDescriptor: false,
   };
-  const preset = o.hook
-    ? {
-        classifyExit: (c: { spawned: Spawned }) => {
-          const r = classifyPresetStart(c.spawned.statusNow(), o.host, c.spawned.stderrHead());
-          return r === "ran" ? undefined : r;
-        },
-      }
-    : {};
+  const preset = o.hook ? bwrapRuntime({ hostUserns: () => o.host }) : {};
   const factory = createProcessFactory({
     spec: () => spec,
     pin: host.pin,
@@ -1256,6 +1318,273 @@ test("7h.16 a child the outer ran to an exit code, and a preset without the hook
   );
 });
 
+// ---- 7h.17 to 7h.25: spares, caps, own reads, forwarding and start failures ------------------------------------------
+
+test("7h.17 a one-job child is replaced: three calls in a row each start on a ready spare", async () => {
+  const r = rig({ reusable: false });
+  await withPool({ ...NONE, size: 2, maxProcesses: 4 }, r, async (p) => {
+    await flush();
+    assert.equal(p.executors.spare, 2, "the pool starts with its spares");
+    for (let i = 0; i < 3; i++) {
+      const name = "call" + i;
+      const ready = r.t.fake.execs.length;
+      const w = watch(p.invoke(name, bytes(""), { deadlineMs: 20_000 }));
+      await flush();
+      assert.ok(
+        r.t.fake.execs.indexOf(execOf(r, name)) < ready,
+        "call " + i + " started a child of its own instead of taking a spare",
+      );
+      execOf(r, name).done();
+      await flush();
+      assert.equal(code(w.value as Outcome), "ok");
+      assert.equal(p.executors.spare, 2, "the spares are back after call " + i);
+    }
+  });
+});
+
+test("7h.17 spares refill while size children are busy, up to maxProcesses", async () => {
+  for (const c of [
+    { maxProcesses: 4, spare: 2 },
+    { maxProcesses: 3, spare: 1 },
+  ]) {
+    const r = rig({ reusable: false });
+    await withPool({ ...NONE, size: 2, maxProcesses: c.maxProcesses }, r, async (p) => {
+      await flush();
+      const a = p.invoke("a", bytes(""), { deadlineMs: 20_000 });
+      const b = p.invoke("b", bytes(""), { deadlineMs: 20_000 });
+      await flush();
+      assert.deepEqual(sources(r).sort(), ["a", "b"]);
+      assert.equal(p.executors.spare, c.spare, "maxProcesses " + c.maxProcesses);
+      assert.equal(p.executors.live, 2 + c.spare, "maxProcesses " + c.maxProcesses);
+      for (const n of ["a", "b"]) execOf(r, n).done();
+      assert.deepEqual((await Promise.all([a, b])).map(code), ["ok", "ok"]);
+    });
+  }
+});
+
+test("7h.18 heapBytes is capped as createPool caps it: no lower than the built-in heap is no cap", async () => {
+  const r = rig();
+  await withPool(NONE, r, async (p) => {
+    const sentCap = async (name: string, heapBytes: number): Promise<unknown> => {
+      const w = watch(p.invoke(name, bytes(""), { deadlineMs: 20_000, heapBytes }));
+      await flush();
+      const e = execOf(r, name);
+      const cap = (e.sent[0] as { heapBytes?: number }).heapBytes;
+      e.done();
+      await flush();
+      assert.equal(code(w.value as Outcome), "ok", name + " heapBytes " + heapBytes);
+      return cap;
+    };
+    assert.equal(await sentCap("big", 2 ** 32), undefined, "2**32 is no cap");
+    assert.equal(await sentCap("builtin", 24 * MIB), undefined, "the built-in heap is no cap");
+    assert.equal(await sentCap("low", 2 * MIB), 2 * MIB, "a lower cap is sent as it is");
+    const bad = await p.invoke("bad", bytes(""), { deadlineMs: 20_000, heapBytes: 1000 });
+    assert.ok(!bad.ok, "a cap under 1 MiB is refused");
+    assert.equal(sources(r).includes("bad"), false);
+  });
+});
+
+test("7h.19 the pool's deps are own reads: a member on Object.prototype is never used", async () => {
+  const mod = await load();
+  const r = rig();
+  const proto = Object.prototype as Record<string, unknown>;
+  const names = ["readHostFacts", "readSystemLayout", "startRuntimeHelper"];
+  // A throwing getter, so a read through the prototype fails the start.
+  for (const n of names)
+    Object.defineProperty(proto, n, {
+      configurable: true,
+      get() {
+        throw new Error("a dep was read through the prototype: " + n);
+      },
+    });
+  try {
+    const deps = { prove: r.deps.prove, createProcessFactory: r.deps.createProcessFactory };
+    const p = await mod.startPool(NONE, { extraReachTargets: [] }, deps as Deps, "plain");
+    await p.close();
+  } finally {
+    for (const n of names) delete proto[n];
+  }
+  assert.equal(r.t.proves.length, 1, "the given prove ran");
+});
+
+test("7h.20 forwarding pool: a wasm invoke asks for raw logs and sends the child's imports to the forwarder", async () => {
+  const r = rig();
+  const raw: unknown[] = [];
+  const seen: unknown[][] = [];
+  let callerSide = 0;
+  const bump = () => {
+    callerSide += 1;
+  };
+  await withPool(
+    NONE,
+    r,
+    async (p) => {
+      const w = watch(
+        p.wasmVerbs.invoke(fixture("identity"), bytes(""), {
+          deadlineMs: 20_000,
+          expectedSha256: "ab".repeat(32),
+          fuel: 1000,
+          memoryBytes: 65_536,
+          forwarding: {
+            forward: async (iface: string, fn: string) => {
+              seen.push([iface, fn]);
+              return { k: "ok", v: bytes("v") };
+            },
+            rawLog: (l: unknown) => void raw.push(l),
+          },
+          // The forwarding pool uses neither of these.
+          imports: { compose: { invoke: bump } },
+          onLog: bump,
+        }),
+      );
+      await flush();
+      const e = r.t.fake.execs.find((x) => x.busy);
+      assert.ok(e, "the wasm invoke reached an executor");
+      assert.equal((e.sent[0] as { log: unknown }).log, true, "the job asks for raw logs");
+      e.post({ t: "log", e: { stream: "log", line: "hello" } });
+      e.bridge(1, "compose");
+      await flush();
+      assert.deepEqual(raw, [{ stream: "log", line: "hello" }]);
+      assert.deepEqual(seen, [["compose", "invoke"]]);
+      assert.equal(callerSide, 0, "a caller's import or sink ran on the forwarding pool");
+      e.done();
+      await flush();
+      assert.ok(w.done, "the call settled");
+    },
+    "forwarding",
+  );
+});
+
+test("7h.20 forwarding pool: a call without forwarding is host-error and sends no job", async () => {
+  const noop = async () => ({ k: "host" });
+  const missing: (Record<string, unknown> | undefined)[] = [
+    undefined,
+    {},
+    { forwarding: { forward: noop } },
+    { forwarding: { forward: noop, rawLog: "not a function" } },
+    { forwarding: { forward: 1, rawLog: () => {} } },
+    { forwarding: null },
+  ];
+  const wasm = { expectedSha256: "ab".repeat(32), fuel: 1000, memoryBytes: 65_536 };
+  const calls: [string, (p: Pool, o: Record<string, unknown> | undefined) => Promise<Outcome>][] = [
+    ["invoke", (p, o) => p.invoke("x", bytes(""), { deadlineMs: 5_000, ...o })],
+    ["validate", (p, o) => p.validate("x", o)],
+    ["compile", (p, o) => p.wasmVerbs.compile(fixture("identity"), { recompile: false, ...o })],
+    [
+      "wasm invoke",
+      (p, o) =>
+        p.wasmVerbs.invoke(fixture("identity"), bytes(""), { deadlineMs: 5_000, ...wasm, ...o }),
+    ],
+  ];
+  for (const [name, call] of calls) {
+    const r = rig();
+    await withPool(
+      NONE,
+      r,
+      async (p) => {
+        for (const o of missing) {
+          const out = await call(p, o);
+          assert.equal(code(out), "host-error", name + " " + JSON.stringify(o));
+        }
+        await flush();
+        assert.equal(
+          r.t.fake.execs.filter((e) => e.sent.length > 0).length,
+          0,
+          name + ": a job reached an executor",
+        );
+        // The same call with a forwarder is served, so the refusals above were about forwarding and nothing else.
+        void call(p, { forwarding: { forward: noop, rawLog: () => {} } });
+        await flush();
+        assert.equal(r.t.fake.execs.filter((e) => e.sent.length > 0).length, 1, name + ": control");
+      },
+      "forwarding",
+    );
+  }
+});
+
+test("7h.20 forwarding pool: compile, validate and wasm invoke on a closed pool are unavailable with reason closed", async () => {
+  const fwd = { forward: never, rawLog: () => {} };
+  for (const mode of ["forwarding", "plain"] as const) {
+    const r = rig();
+    const p = await start(NONE, r, mode);
+    await p.close();
+    const outs = {
+      compile: await p.wasmVerbs.compile(fixture("identity"), {
+        recompile: false,
+        forwarding: fwd,
+      }),
+      validate: await p.validate("x", { forwarding: fwd }),
+      wasmInvoke: await p.wasmVerbs.invoke(fixture("identity"), bytes(""), {
+        deadlineMs: 5_000,
+        expectedSha256: "ab".repeat(32),
+        fuel: 1000,
+        memoryBytes: 65_536,
+        forwarding: fwd,
+      }),
+    };
+    for (const [name, o] of Object.entries(outs)) {
+      assert.ok(!o.ok, mode + " " + name);
+      assert.equal(o.error.code, "unavailable", mode + " " + name);
+      if (mode === "forwarding") assert.equal(o.error.reason, "closed", name);
+      else assert.equal(Object.hasOwn(o.error, "reason"), false, mode + " " + name + ": no reason");
+    }
+    assert.deepEqual(sources(r), [], mode + ": a call after close reached an executor");
+  }
+});
+
+test("7h.21 a uid helper that resolves to nothing rejects the pool and builds no factory", async () => {
+  const r = rig({ proof: proofUid(300_000, 4), helper: async () => undefined as never });
+  await assert.rejects(start(UID_OPTIONS, r), () => true, "a uid pool started without its helper");
+  assert.equal(r.t.factoryInputs.length, 0, "a factory was built with no uid preset");
+  assert.equal(r.t.fake.execs.length, 0, "a child started without its helper");
+});
+
+test("7h.22 internal.extraReachTargets is an own property: one on the prototype is not read", async () => {
+  const r = rig();
+  const inherited = Object.create({ extraReachTargets: [] }) as { extraReachTargets: string[] };
+  // An inherited empty list is not the caller's own, so the pool does not start.
+  await assert.rejects((await load()).startPool(NONE, inherited, r.deps, "plain"));
+  assert.equal(r.t.proves.length, 0, "the proof ran for an internal with no own list");
+});
+
+test("7h.23 a factory that throws closes the uid helper and rejects with its error", async () => {
+  const h = fakeRuntimeHelper();
+  const r = rig({ proof: proofUid(300_000, 4), helper: async () => h.helper });
+  const boom = new Error("factory failed");
+  r.deps.createProcessFactory = () => {
+    throw boom;
+  };
+  await assert.rejects(start(UID_OPTIONS, r), (e: unknown) => e === boom);
+  assert.equal(h.t.closes, 1, "the helper stayed open");
+});
+
+test("7h.23 a scheduler that cannot be built closes the uid helper", async () => {
+  const h = fakeRuntimeHelper();
+  const r = rig({ proof: proofUid(300_000, 4), helper: async () => h.helper });
+  // A factory the scheduler cannot read its members from.
+  r.deps.createProcessFactory = () => null as never;
+  await assert.rejects(start(UID_OPTIONS, r));
+  assert.equal(h.t.closes, 1, "the helper stayed open");
+});
+
+test("7h.24 a preset version with control or non-ASCII characters is reported as printable text", async () => {
+  const r = rig({ proof: proofBwrap("bubblewrap 0.9\x00\x1b[31m\xe9\n!") });
+  await withPool({}, r, async (p) => {
+    const v = (p.containment as { presetVersion: string }).presetVersion;
+    assert.ok(printable(v), "presetVersion " + JSON.stringify(v));
+    assert.ok(v.startsWith("bubblewrap 0.9") && v.endsWith("!"), "the text around is kept: " + v);
+  });
+});
+
+test("7h.25 startForwardingPool treats undefined options as {}: the next check is the one that answers", async () => {
+  const { startForwardingPool } = await load();
+  // The extra target is refused after the options pass and before the proof, so no pool starts.
+  await assert.rejects(
+    startForwardingPool(undefined, { extraReachTargets: ["/run/x"] }),
+    /ADR 0042 X5/,
+  );
+});
+
 // ---- live tests (the orchestrator runs these) ----------------------------------------------------------------------------
 
 const LIVE =
@@ -1309,9 +1638,23 @@ async function liveCalls(p: Pool): Promise<void> {
   });
   assert.ok(w.ok, "a wasm invoke: " + JSON.stringify(w));
   const t0 = performance.now();
-  const loop = await p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 2_000 });
+  const looping = p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 2_000 });
+  // Children alive while the loop runs; the loop's child is one of them and must be gone soon after its timeout.
+  await new Promise((r) => setTimeout(r, 500));
+  const running = childrenOfThisProcess();
+  assert.ok(running.length > 0, "a child runs the loop");
+  const loop = await looping;
   assert.equal(code(loop), "timeout");
   assert.ok(performance.now() - t0 < 3_000, "the looping verb ended within 3,000 ms");
+  const end = Date.now() + 1_000;
+  let ended = 0;
+  do {
+    const alive = childrenOfThisProcess();
+    ended = running.filter((c) => !alive.includes(c)).length;
+    if (ended > 0) break;
+    await new Promise((r) => setTimeout(r, 25));
+  } while (Date.now() < end);
+  assert.ok(ended > 0, "the loop's child is still alive 1,000 ms after its timeout");
 }
 
 test("7h.L01 an uncontained pool starts, serves a JS invoke and leaves no child", {
@@ -1352,7 +1695,6 @@ test("7h.L02 the default pool is bubblewrap, serves JS and wasm, and ends a loop
       "presetVersion names bwrap's version",
     );
     await liveCalls(p);
-    assert.deepEqual(await waitGone(before.concat(childrenOfThisProcess()), 0).catch(() => []), []);
   } finally {
     await p.close();
   }

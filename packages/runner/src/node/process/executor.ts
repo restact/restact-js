@@ -8,7 +8,7 @@ import { createHostChannel } from "../../process/channel.ts";
 import type { WireJob } from "../../process/frames.ts";
 import { createOomScanner } from "../../process/oom.ts";
 import { findChild } from "../../process/proof.ts";
-import type { Refusal } from "../../process/refusals.ts";
+import { REFUSAL_CODES, type Refusal } from "../../process/refusals.ts";
 import type { Precompile } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../../scheduler.ts";
@@ -42,6 +42,13 @@ export type PresetRuntime = Readonly<{
 type Found = { pid: number; startTime: bigint };
 
 // An own property only: anything that can write to Object.prototype must not supply a seam, a hook or a job field.
+const refusalCodeOf = (r: unknown): Refusal["code"] | undefined => {
+  const code = ownOf(r, "code");
+  return typeof code === "string" && (REFUSAL_CODES as readonly string[]).includes(code)
+    ? (code as Refusal["code"])
+    : undefined;
+};
+
 const ownOf = (o: unknown, k: string): unknown =>
   typeof o === "object" && o !== null && Object.hasOwn(o, k)
     ? (o as Record<string, unknown>)[k]
@@ -132,7 +139,8 @@ export function createProcessFactory(
     identify?(sp: Spawned, helloPid: number): Promise<Found | undefined>;
   }>,
 ): ExecutorFactory {
-  // Every input and hook is read once, as an own property, so a later write to either object changes nothing.
+  // Inputs and hooks are read once as own properties, so a later write to either object changes nothing. The clock's
+  // methods are only checked here and read again at each call.
   const clockIn = ownOf(i, "clock");
   const clock = clockIn === undefined ? REAL_CLOCK : (clockIn as Clock);
   if (
@@ -448,9 +456,8 @@ export function createProcessFactory(
         }
         if (state !== "starting") return;
         if (refusal !== undefined) {
-          // Anything but a refusal object is a check that did not answer.
-          const code = ownOf(refusal, "code");
-          failStart(typeof code === "string" ? (code as Refusal["code"]) : "preset-check-failed");
+          // Only an own string code in the catalogue counts; anything else is a check that did not answer.
+          failStart(refusalCodeOf(refusal) ?? "preset-check-failed");
           return;
         }
         becomeReady();
@@ -512,9 +519,16 @@ export function createProcessFactory(
 
     const refusal = beforeStart?.call(preset, slot);
     if (refusal !== undefined) {
+      // No child exists to kill, so an unreadable answer stops the start before any spawn.
+      if (refusalCodeOf(refusal) === undefined) {
+        throw new TypeError("restact: beforeStart returned something other than a refusal");
+      }
       state = "failed";
       ending = true;
-      deliverExit({ cause: "exit", start: { classification: refusal.code } });
+      deliverExit({
+        cause: "exit",
+        start: { classification: refusalCodeOf(refusal) as Refusal["code"] },
+      });
       settleEnded();
     } else {
       spec = specOf.call(i, slot);

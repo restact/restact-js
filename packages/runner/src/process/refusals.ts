@@ -1091,7 +1091,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "preset-check-failed": {
-    cause: () => "the launcher's own check of a started child threw before it could answer",
+    cause: () =>
+      "the launcher's own check of a started child threw, or answered with no refusal the host could read",
     fix: () =>
       "report this text with the launcher in use; the child was killed before it was sent a job",
     optOut: "launcher",

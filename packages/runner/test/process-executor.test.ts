@@ -1,27 +1,27 @@
-// The process executor (ADR 0024 sections 2, 3, 8 and 9; ADR 0023 sections 1 and 5; slice 7, task 5, tests 7e.01 to 7e.17).
+// The process executor (ADR 0024 sections 2, 3, 8 and 9; ADR 0023 sections 1 and 5; slice 7, task 5, tests 7e.01 to 7e.37).
 // The pure tests drive createProcessFactory with a fake Spawned and a fake clock: the test writes the child's stdout and
 // stderr, ends it, and reads what the host wrote and signalled. 7e.L01 and 7e.L02 are B2: real children through the real
 // limit shell in skip mode, one at a time, ended in finally by group SIGKILL. 7e.L03 is B3 (RESTACT_PROOF_LIVE=1): the
 // orchestrator runs it, not an agent.
 //
-// The seams these tests need on createProcessFactory beyond the plan's interface. The names are the test engineer's; the
-// implementer may rename them here, in one place (setup and realFactory):
+// createProcessFactory takes these seams beyond the plan's interface (set in setup and realFactory):
 //   spawn?(spec: SpawnSpec): Spawned               stands in for spawnChild; the executor adds the factory's precompile to the spec
 //   identify?(sp, helloPid): Promise<Found|undefined>  stands in for the host's /proc read (readProcEntries); undefined is proof-identity
-//   maxTicks?, memoryCeiling?                       the wire job's two pool-level fields (WorkerJob has neither)
-// The executor reads two members of Spawned that main does not have yet: onStderr(fn) for each stderr chunk, and
-// release() (#425). src/node/process/executor.ts and src/process/oom.ts are loaded inside each test, so a missing module
-// fails that test and not the file.
+//   maxTicks?, memoryCeiling                        the wire job's two pool-level fields (WorkerJob has neither); memoryCeiling is required
+// The executor reads onStderr(fn) for each stderr chunk and release() (#425) from Spawned. src/node/process/executor.ts
+// and src/process/oom.ts are loaded inside each test, so a missing module fails that test and not the file.
 import assert from "node:assert/strict";
+import cp from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { test } from "node:test";
+import { syncBuiltinESMExports } from "node:module";
+import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Reply } from "../src/dispatch.ts";
+import { createDispatch, type Reply } from "../src/dispatch.ts";
 import type { PendingEvent } from "../src/events.ts";
 import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
 import { createChildChannel } from "../src/process/channel.ts";
 import { encodeCall, encodeHello, PROTOCOL_VERSION, type WireJob } from "../src/process/frames.ts";
-import type { Refusal } from "../src/process/refusals.ts";
+import { REFUSAL_CODES, type Refusal } from "../src/process/refusals.ts";
 import type { Precompile } from "../src/process/shell.ts";
 import type { Executor, ExecutorExit, WorkerJob } from "../src/scheduler.ts";
 import { fakeClock, fakeSpawned, micro, tick } from "./process-helpers.ts";
@@ -33,11 +33,11 @@ type Verdict = { counted: boolean; why?: string; fallbackAt?: number };
 type Preset = {
   beforeStart?(slot: number): Refusal | undefined;
   afterHello?(c: Running): Promise<Refusal | undefined>;
-  end?(c: Running): Promise<Verdict>;
+  end?(c: Running, signal: AbortSignal): Promise<Verdict>;
   blocked?(): { message: string; fix: string } | undefined;
 };
 type Ctx = { clk: ReturnType<typeof fakeClock>; fake: ReturnType<typeof fakeSpawned> };
-type Step = (n: number, ctx: Ctx) => Promise<Verdict> | Verdict;
+type Step = (n: number, ctx: Ctx, signal: AbortSignal) => Promise<Verdict> | Verdict;
 
 // Three different numbers, so an implementation that names the wrong one fails: the spawned process, the pid the child
 // says in its hello (its own namespace's) and the process the host's /proc read found.
@@ -69,6 +69,10 @@ const watch = <T>(p: Promise<T>) => {
 };
 const fail = (why: string): Verdict => ({ counted: false, why });
 const COUNT: Verdict = { counted: true };
+// Settles with v once the attempt is aborted. Without a signal it never settles, so a missing signal fails the test's own
+// assertions and not a TypeError that the executor would swallow as a failed attempt.
+const onAbort = (signal: AbortSignal | undefined, v: Verdict): Promise<Verdict> =>
+  new Promise<Verdict>((r) => signal?.addEventListener("abort", () => r(v), { once: true }));
 
 const specFor = (host: Awaited<ReturnType<typeof hostFacts>>): SpawnSpec => ({
   launcher: { prefix: [], node: host.node, root: host.root },
@@ -81,7 +85,7 @@ const specFor = (host: Awaited<ReturnType<typeof hostFacts>>): SpawnSpec => ({
 type Setup = Awaited<ReturnType<typeof setup>>;
 
 // One executor over a fake child. steps scripts the preset's end: attempt n runs steps[min(n, last)]. calls records the
-// start of each attempt, and maxRunning how many ran at once.
+// start of each attempt, run.max how many ran at once and signals the abort signal each attempt was given.
 async function setup(
   o: {
     preset?: Preset;
@@ -101,17 +105,19 @@ async function setup(
   const specSlots: number[] = [];
   const identCalls: { sp: Spawned; helloPid: number }[] = [];
   const calls: { at: number; exitedAtStart: boolean }[] = [];
+  const signals: AbortSignal[] = [];
   const run = { running: 0, max: 0 };
   const preset: Preset = { ...(o.preset ?? {}) };
   const steps = o.steps;
   if (steps !== undefined) {
-    preset.end = (_c: Running): Promise<Verdict> => {
+    preset.end = (_c: Running, signal: AbortSignal): Promise<Verdict> => {
       const n = calls.length;
+      signals.push(signal);
       calls.push({ at: clk.now(), exitedAtStart: fake.hasExited() });
       run.running += 1;
       run.max = Math.max(run.max, run.running);
       const p = Promise.resolve().then(() =>
-        (steps[Math.min(n, steps.length - 1)] as Step)(n, ctx),
+        (steps[Math.min(n, steps.length - 1)] as Step)(n, ctx, signal),
       );
       const done = (): void => {
         run.running -= 1;
@@ -127,7 +133,8 @@ async function setup(
     },
     pin: host.pin,
     integrity: host.integrity,
-    preset,
+    // PresetRuntime.end takes the abort signal as a second argument; the type here is the tests' own.
+    preset: preset as never,
     precompile: o.precompile ?? "none",
     maxTicks: MAX_TICKS,
     memoryCeiling: CEILING,
@@ -176,7 +183,9 @@ async function setup(
     specSlots,
     identCalls,
     calls,
+    signals,
     run,
+    factory,
     exec,
     exits,
     messages,
@@ -473,7 +482,7 @@ test("7e.06 a preset end that is not counted is rerun at once, then after 1 s do
     assert.equal(t.ended.done, true);
     assert.equal(t.run.max, 1);
   }
-  // An attempt still pending at 10,000 ms is not counted, and a late answer from it does not count either.
+  // An attempt still pending at 10,000 ms is aborted and not counted, and the next one starts only once it has settled.
   {
     const first = defer<Verdict>();
     const t = await setup({
@@ -482,7 +491,7 @@ test("7e.06 a preset end that is not counted is rerun at once, then after 1 s do
           c.fake.exit(1, null);
           return first.promise;
         },
-        () => NEVER(),
+        (_n: number, _c: Ctx, signal: AbortSignal) => onAbort(signal, fail("slow")),
         () => fail("f"),
         () => COUNT,
       ],
@@ -490,21 +499,28 @@ test("7e.06 a preset end that is not counted is rerun at once, then after 1 s do
     await t.becomeReady();
     t.exec.end();
     await micro(); // let the first attempt start before time moves
+    assert.ok(t.signals[0] instanceof AbortSignal, "end's second argument is an AbortSignal");
     await t.clk.advance(9999);
     assert.deepEqual(times(t), [0], "the attempt has 10 s");
+    assert.equal(t.signals[0]?.aborted, false, "not aborted before the limit");
     await t.clk.advance(1);
-    assert.deepEqual(times(t), [0, 10_000], "at 10 s the next attempt starts at once");
+    assert.equal(t.signals[0]?.aborted, true, "aborted at 10 s");
+    assert.deepEqual(times(t), [0], "the aborted attempt has not settled, so no second end starts");
     await t.clk.advance(2000);
-    first.resolve(COUNT); // late: this attempt was given up on
+    first.resolve(COUNT); // late: this attempt was aborted
     await micro();
-    assert.equal(t.ended.done, false, "a late count from an abandoned attempt is not a count");
-    await t.clk.advance(10_999);
-    assert.deepEqual(times(t), [0, 10_000, 21_000], "the second gap is 1 s after the 10 s limit");
+    assert.equal(t.ended.done, false, "a late count from an aborted attempt is not a count");
+    assert.deepEqual(times(t), [0, 12_000], "the next attempt starts when the aborted one settles");
+    await t.clk.advance(9999);
+    assert.deepEqual(times(t), [0, 12_000]);
+    await t.clk.advance(1000);
+    assert.deepEqual(times(t), [0, 12_000, 23_000], "the next gap is 1 s after the abort settled");
     assert.equal(t.ended.done, false);
     await t.clk.advance(2000);
-    assert.deepEqual(times(t), [0, 10_000, 21_000, 23_000], "then 2 s after a quick failure");
+    assert.deepEqual(times(t), [0, 12_000, 23_000, 25_000], "then 2 s after a quick failure");
     assert.equal(t.ended.done, true);
     assert.equal(rerunEvents(t).length, 3);
+    assert.equal(t.run.max, 1, "one end at a time");
   }
 });
 
@@ -819,7 +835,8 @@ test("7e.16 an exit after V8's out-of-memory line reports oom, wherever the line
 // ---- 7e.17: ended or lost always settles --------------------------------------------------------------------------
 
 // The scheduler's contract (src/scheduler.ts, Executor.lost): lost or ended settles within a bound after end() and after
-// any exit. A wrong implementation that waits on a hung preset end, or on an end that never counts, settles neither.
+// any exit. A wrong implementation that waits on a hung preset end, or on an end that never counts, settles neither. Exactly
+// one holds in the scripted paths below only: 7e.36 has an end that settles after a loss.
 async function bounded(t: Setup, ms = 15_000): Promise<void> {
   await micro();
   for (let at = 0; at < ms; at += 1000) {
@@ -846,7 +863,7 @@ const exitAfter = (t: Setup, ms: number): void => {
   void t.clk.clock.setTimer(ms, () => t.fake.exit(null, "SIGKILL"));
 };
 
-test("7e.17 ended or lost settles within a bound on every end path, and lost carries the host's pid", async () => {
+test("7e.17 in each scripted end path exactly one of ended and lost settles within a bound, and lost carries the host's pid", async () => {
   // No preset end, asked: the exit ends it.
   {
     const t = await setup();
@@ -913,6 +930,513 @@ test("7e.17 ended or lost settles within a bound on every end path, and lost car
     await bounded(t);
     oneOf(t, "a failed start, no exit", "lost", false);
   }
+});
+
+// ---- 7e.18 to 7e.37: the executor review's own reads, breaches, one end and starts ---------------------------------
+
+// Anything that can set a property on Object.prototype (a dependency's pollution bug) must reach none of the factory's
+// seams or the preset's hooks. The window is kept short, and every assertion runs after it.
+async function polluted<T>(props: Record<string, unknown>, fn: () => Promise<T>): Promise<T> {
+  for (const [k, v] of Object.entries(props)) {
+    Object.defineProperty(Object.prototype, k, {
+      value: v,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const k of Object.keys(props)) delete (Object.prototype as Record<string, unknown>)[k];
+  }
+}
+
+test("7e.18 a spawn on Object.prototype is ignored: the factory spawns through spawnChild", {
+  skip: LINUX,
+  timeout: 30_000,
+}, async () => {
+  const host = await hostFacts();
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const fake = fakeSpawned({ pid: SP_PID });
+  let hits = 0;
+  const spy = (): Spawned => {
+    hits += 1;
+    return fake.sp as unknown as Spawned;
+  };
+  const events: PendingEvent[] = [];
+  let exec: Executor | undefined;
+  try {
+    await polluted({ spawn: spy }, async () => {
+      const factory = createProcessFactory({
+        spec: (_slot: number): SpawnSpec => specFor(host),
+        pin: host.pin,
+        integrity: host.integrity,
+        preset: {},
+        precompile: "none",
+        memoryCeiling: CEILING,
+        emit: (e: PendingEvent) => void events.push(e),
+      });
+      exec = factory.start(SLOT);
+    });
+    assert.equal(hits, 0, "the polluted spawn was never called");
+  } finally {
+    // The real child, if one started, goes by the executor's own group SIGKILL.
+    exec?.end();
+    if (exec !== undefined) await Promise.race([exec.ended, sleep(5000)]);
+  }
+});
+
+test("7e.19 identify and clock on Object.prototype are ignored: the real identity read runs and fails the start", async () => {
+  const host = await hostFacts();
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const fake = fakeSpawned({ pid: SP_PID });
+  const hits = { identify: 0, clock: 0 };
+  const evil = {
+    identify: async (): Promise<Found> => {
+      hits.identify += 1;
+      return FOUND;
+    },
+    clock: {
+      now: (): number => {
+        hits.clock += 1;
+        return 0;
+      },
+      setTimer: (): (() => void) => {
+        hits.clock += 1;
+        return () => {};
+      },
+    },
+  };
+  const exits: ExecutorExit[] = [];
+  let ready = false;
+  await polluted(evil, async () => {
+    const factory = createProcessFactory({
+      spec: (_slot: number): SpawnSpec => specFor(host),
+      pin: host.pin,
+      integrity: host.integrity,
+      preset: {},
+      precompile: "none",
+      memoryCeiling: CEILING,
+      emit: () => {},
+      spawn: (): Spawned => fake.sp as unknown as Spawned,
+    });
+    const exec = factory.start(SLOT);
+    exec.onExit((e: ExecutorExit) => void exits.push(e));
+    void exec.ready.then(() => {
+      ready = true;
+    });
+    fake.stdout(
+      encodeHello({
+        version: PROTOCOL_VERSION,
+        pid: HELLO_PID,
+        pin: host.pin,
+        integrity: host.integrity,
+      }),
+    );
+    await micro();
+  });
+  fake.exit(null, "SIGKILL");
+  await micro();
+  assert.equal(hits.identify, 0, "the polluted identify was never called");
+  assert.equal(hits.clock, 0, "the polluted clock was never read");
+  // The fake child's hello pid names no process of the host's /proc, so the real read finds none.
+  assert.deepEqual(exits, [{ cause: "exit", start: { classification: "proof-identity" } }]);
+  assert.equal(ready, false);
+});
+
+test("7e.20 beforeStart, afterHello, end and blocked on Object.prototype are ignored: no refusal, no check, the group SIGKILL is the end", async () => {
+  const hits = { beforeStart: 0, afterHello: 0, end: 0, blocked: 0 };
+  const evil = {
+    beforeStart: () => {
+      hits.beforeStart += 1;
+      return { code: "uid-range-busy", values: { ids: "1", pids: "2" } };
+    },
+    afterHello: async () => {
+      hits.afterHello += 1;
+      return { code: "bwrap-init", values: { childPid: 1, check: "x" } };
+    },
+    end: async (): Promise<Verdict> => {
+      hits.end += 1;
+      return COUNT;
+    },
+    blocked: () => {
+      hits.blocked += 1;
+      return { message: "m", fix: "f" };
+    },
+  };
+  const snap = await polluted(evil, async () => {
+    const t = await setup();
+    t.hello();
+    await micro();
+    const readyAfterHello = t.ready.done;
+    t.exec.end();
+    await micro();
+    const killsAtEnd = t.fake.kills.length;
+    t.fake.exit(null, "SIGKILL");
+    await micro();
+    return {
+      spawns: t.spawns.length,
+      exits: t.exits,
+      readyAfterHello,
+      killsAtEnd,
+      ended: t.ended.done,
+      ownBlocked: Object.hasOwn(t.factory, "blocked"),
+    };
+  });
+  assert.equal(snap.spawns, 1, "a polluted beforeStart did not refuse the slot");
+  assert.deepEqual(snap.exits, [], "no start failure");
+  assert.equal(snap.readyAfterHello, true, "a polluted afterHello did not refuse the child");
+  assert.equal(snap.killsAtEnd, 1, "with no own end the group SIGKILL goes at once");
+  assert.equal(snap.ended, true, "the exit is the end");
+  assert.equal(snap.ownBlocked, false, "a polluted blocked is not the factory's own");
+  assert.deepEqual(hits, { beforeStart: 0, afterHello: 0, end: 0, blocked: 0 });
+});
+
+test("7e.21 memoryCeiling is required: absent is a TypeError at creation, whatever Object.prototype holds", async () => {
+  const host = await hostFacts();
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const input = {
+    spec: (_slot: number): SpawnSpec => specFor(host),
+    pin: host.pin,
+    integrity: host.integrity,
+    preset: {},
+    precompile: "none" as const,
+    emit: () => {},
+  };
+  assert.throws(() => createProcessFactory(input as never), TypeError);
+  let threw: unknown;
+  await polluted({ memoryCeiling: 1_048_576 }, async () => {
+    try {
+      createProcessFactory(input as never);
+    } catch (e) {
+      threw = e;
+    }
+  });
+  assert.ok(threw instanceof TypeError, "an inherited memoryCeiling is not the factory's own");
+});
+
+test("7e.22 a breach after the hello and before ready is a failed start: one start exit, the group killed once, never ready, no job written", async () => {
+  const gate = defer<Found | undefined>();
+  const t = await setup({ identify: () => gate.promise });
+  t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+  t.hello();
+  await micro();
+  t.hello(); // a second hello while the identity read runs
+  await micro();
+  gate.resolve(FOUND);
+  await micro();
+  await t.clk.advance(60_000);
+  assert.equal(t.exits.length, 1, "one exit, a failed start");
+  const start = (t.exits[0] as ExecutorExit).start;
+  assert.equal(typeof start?.classification, "string");
+  assert.equal(t.ready.done, false, "ready never resolves");
+  assert.equal(t.fake.kills.length, 1, "the group is killed once");
+  assert.equal(t.fake.writes.length, 0, "the queued job is never written");
+});
+
+test("7e.23 a breach after ready reaches the scheduler as a message dispatch.accept refuses", async () => {
+  const t = await setup();
+  await t.becomeReady();
+  t.hello(); // a second hello after ready
+  await micro();
+  assert.equal(t.messages.length, 1, "one message for the breach");
+  assert.equal(
+    createDispatch().accept(t.messages[0], true).k,
+    "breach",
+    "dispatch.accept refuses it",
+  );
+  assert.deepEqual(t.exits, [], "the scheduler ends the child, not the executor's exit report");
+});
+
+test("7e.24 a frame before ready, before or after the hello, is a failed start and reaches nobody", async () => {
+  const call = encodeCall(7, "compose", "invoke", ["k", new Uint8Array(0)]);
+  assert.ok(call.ok);
+  const bytes = (call as { bytes: Uint8Array }).bytes;
+  for (const when of ["before the hello", "during the identity read"] as const) {
+    const gate = defer<Found | undefined>();
+    const t = await setup({ identify: () => gate.promise });
+    t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+    if (when === "during the identity read") {
+      t.hello();
+      await micro();
+    }
+    t.fake.stdout(bytes);
+    await micro();
+    gate.resolve(FOUND);
+    await micro();
+    await t.clk.advance(60_000);
+    assert.equal(t.exits.length, 1, when + ": one failed start");
+    assert.equal(typeof t.exits[0]?.start?.classification, "string", when);
+    assert.deepEqual(t.messages, [], when + ": the frame reached no one");
+    assert.equal(t.ready.done, false, when + ": never ready");
+    assert.equal(t.fake.writes.length, 0, when + ": no job written");
+    assert.equal(t.fake.kills.length, 1, when + ": the group is killed once");
+  }
+});
+
+test("7e.25 PresetRuntime.end gets an AbortSignal; at 10,000 ms the attempt is aborted and the next starts only when it settles", async () => {
+  const settle = defer<Verdict>();
+  const t = await setup({ steps: [() => settle.promise, () => NEVER()] });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  assert.ok(t.signals[0] instanceof AbortSignal, "end's second argument is an AbortSignal");
+  await t.clk.advance(9999);
+  assert.equal(t.signals[0]?.aborted, false);
+  await t.clk.advance(1);
+  assert.equal(t.signals[0]?.aborted, true, "aborted at 10,000 ms");
+  await t.clk.advance(5000);
+  assert.equal(t.calls.length, 1, "no second end while the aborted one still runs");
+  assert.equal(t.run.running, 1);
+  settle.resolve(fail("aborted"));
+  await micro();
+  assert.deepEqual(times(t), [0, 15_000], "the next end starts when the aborted one settles");
+  assert.notEqual(t.signals[1], t.signals[0], "each attempt has its own signal");
+  assert.equal(t.signals[1]?.aborted, false);
+  assert.equal(t.run.max, 1, "one end at a time");
+});
+
+test("7e.26 a preset end that ignores the abort and never settles leaves the slot lost within a bound, never two ends at once", async () => {
+  const t = await setup({ steps: [() => NEVER()] });
+  await t.becomeReady();
+  t.exec.end();
+  await bounded(t, 60_000);
+  assert.equal(t.lost.done, true, "lost");
+  assert.equal(t.ended.done, false);
+  assert.equal(t.calls.length, 1, "the end that never settles is not run beside a second one");
+  assert.equal(t.run.max, 1);
+  assert.equal(t.signals[0]?.aborted, true, "it was aborted at the bound");
+});
+
+test("7e.27 the group SIGKILL goes 1,000 ms after the end ladder begins, and the slot is lost 2,000 ms after its end is asked", async () => {
+  const t = await setup({ steps: [() => NEVER()] });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(999);
+  assert.equal(t.fake.kills.length, 0, "no kill at 999 ms");
+  await t.clk.advance(1);
+  assert.deepEqual(
+    t.fake.kills.map((k) => k.at),
+    [1000],
+    "one kill at 1,000 ms",
+  );
+  await t.clk.advance(999);
+  await tick();
+  await tick();
+  assert.equal(t.lost.done, false, "not lost at 1,999 ms");
+  await t.clk.advance(1);
+  await tick();
+  await tick();
+  assert.equal(t.lost.done, true, "lost at 2,000 ms");
+  assert.equal(t.fake.kills.length, 1);
+});
+
+test("7e.28 an attempt that began before the exit and answers counted after the executor's own group SIGKILL does not count", async () => {
+  const late = defer<Verdict>();
+  const next = defer<Verdict>();
+  const t = await setup({ steps: [() => late.promise, () => next.promise] });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(1000);
+  assert.equal(t.fake.kills.length, 1, "the executor's fallback sent the group SIGKILL");
+  t.fake.exit(null, "SIGKILL");
+  await micro();
+  late.resolve(COUNT); // no fallbackAt: the executor's own kill is the one that went out
+  await micro();
+  assert.equal(t.ended.done, false, "an attempt begun before the exit does not count");
+  assert.equal(t.calls.length, 2, "it is run again");
+  assert.equal(t.calls[1]?.exitedAtStart, true);
+  next.resolve(COUNT);
+  await micro();
+  assert.equal(t.ended.done, true);
+});
+
+test("7e.29 a counted end alone does not free the slot: ended never settles without the exit", async () => {
+  const t = await setup({ steps: [() => COUNT] });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(500);
+  assert.equal(t.ended.done, false, "counted at once, no exit yet");
+  assert.equal(t.fake.releases(), 0);
+  await t.clk.advance(60_000);
+  await tick();
+  assert.equal(t.ended.done, false, "still not ended a minute later");
+  t.fake.exit(null, "SIGKILL");
+  await micro();
+  assert.equal(t.ended.done, true, "the exit completes the end");
+});
+
+test("7e.30 an afterHello that throws or rejects is a failed start with preset-check-failed: never ready, no job, the group killed once", async () => {
+  for (const how of ["throws", "rejects"] as const) {
+    const t = await setup({
+      preset: {
+        afterHello: (_c: Running): Promise<Refusal | undefined> => {
+          if (how === "throws") throw new Error("boom");
+          return Promise.reject(new Error("boom"));
+        },
+      },
+    });
+    t.exec.send({ kind: "run", source: "x", http: false, log: false, ms: 1000 } as WorkerJob);
+    t.hello();
+    await micro();
+    assert.deepEqual(
+      t.exits,
+      [{ cause: "exit", start: { classification: "preset-check-failed" } }],
+      how,
+    );
+    await t.clk.advance(60_000);
+    assert.equal(t.exits.length, 1, how);
+    assert.equal(t.ready.done, false, how + ": fail closed");
+    assert.equal(t.fake.writes.length, 0, how + ": no job reaches an unchecked child");
+    assert.equal(t.fake.kills.length, 1, how);
+  }
+});
+
+test("7e.31 the classification a throwing afterHello gets, preset-check-failed, is in the refusal table", () => {
+  assert.ok(
+    (REFUSAL_CODES as readonly string[]).includes("preset-check-failed"),
+    "preset-check-failed is a refusal code with a text",
+  );
+});
+
+test("7e.32 a hello, an identity read or an afterHello past 10,000 ms is a ready-timeout start failure", async () => {
+  const never = (): Promise<never> => NEVER();
+  const cases: [string, Parameters<typeof setup>[0], boolean][] = [
+    ["no hello", {}, false],
+    ["an identity read that never ends", { identify: never }, true],
+    ["an afterHello that never ends", { preset: { afterHello: never } }, true],
+  ];
+  for (const [name, o, sendHello] of cases) {
+    const t = await setup(o);
+    if (sendHello) {
+      t.hello();
+      await micro();
+    }
+    await t.clk.advance(9999);
+    assert.deepEqual(t.exits, [], name + ": nothing before 10,000 ms");
+    await t.clk.advance(1);
+    assert.deepEqual(
+      t.exits,
+      [{ cause: "exit", start: { classification: "ready-timeout" } }],
+      name,
+    );
+    assert.equal(t.ready.done, false, name);
+    assert.equal(t.fake.kills.length, 1, name + ": the group is killed once");
+  }
+});
+
+test("7e.33 an exit before ready is classified from the refusal table or as exited-before-ready, never as an executor-only word", async () => {
+  const allowed = new Set<string>([...REFUSAL_CODES, "ready-timeout", "exited-before-ready"]);
+  // A plain exit, and an exit whose stderr cannot be read for classification (an internal error).
+  for (const unreadable of [false, true]) {
+    const t = await setup();
+    if (unreadable) {
+      t.fake.sp.stderrHead = () => {
+        throw new Error("unreadable");
+      };
+    }
+    t.fake.exit(1, null);
+    await micro();
+    assert.equal(t.exits.length, 1);
+    const c = t.exits[0]?.start?.classification as string;
+    assert.ok(
+      allowed.has(c),
+      "classification " + JSON.stringify(c) + (unreadable ? " (unreadable stderr)" : ""),
+    );
+    assert.equal(t.ready.done, false);
+  }
+});
+
+test("7e.34 release() runs once after a lost slot too, and once more is never called when the end follows", async () => {
+  const t = await setup();
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(2000);
+  await tick();
+  await tick();
+  assert.equal(t.lost.done, true);
+  assert.equal(t.fake.releases(), 1, "a lost child's pipes are released");
+  t.fake.exit(null, "SIGKILL");
+  await micro();
+  await t.clk.advance(60_000);
+  assert.equal(t.fake.releases(), 1, "once, whatever settles later");
+});
+
+test("7e.35 (B2) spawnChild's release() destroys stdin, stdout and stderr, and a second release() is a no-op", {
+  skip: LINUX,
+  timeout: 30_000,
+}, async () => {
+  const host = await hostFacts();
+  const { spawnChild } = await import("../src/node/process/spawn.ts");
+  const real = cp.spawn;
+  const procs: ReturnType<typeof cp.spawn>[] = [];
+  const spy = mock.method(cp, "spawn", ((...a: Parameters<typeof cp.spawn>) => {
+    const p = real(...a);
+    procs.push(p);
+    return p;
+  }) as never);
+  syncBuiltinESMExports();
+  const spawned: Spawned[] = [];
+  try {
+    spawned.push(spawnChild(specFor(host)));
+    assert.equal(spy.mock.callCount(), 1, "the spawn was intercepted");
+    const p = procs[0] as ReturnType<typeof cp.spawn>;
+    const streams = [p.stdin, p.stdout, p.stderr];
+    assert.ok(streams.every((s) => s !== null && s.destroyed === false));
+    (spawned[0] as Spawned).release();
+    assert.deepEqual(
+      streams.map((s) => s?.destroyed),
+      [true, true, true],
+    );
+    assert.doesNotThrow(() => (spawned[0] as Spawned).release(), "a second release is a no-op");
+    assert.deepEqual(
+      streams.map((s) => s?.destroyed),
+      [true, true, true],
+    );
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+    await reapAll(spawned);
+  }
+});
+
+test("7e.36 lost can come first and ended after it: both settle, and the slot is not lost again", async () => {
+  const t = await setup({
+    steps: [() => fail("a"), () => fail("b"), () => fail("c"), () => COUNT],
+  });
+  await t.becomeReady();
+  t.exec.end();
+  await micro();
+  await t.clk.advance(2000);
+  await tick();
+  await tick();
+  assert.equal(t.lost.done, true, "lost 2,000 ms after the end was asked");
+  assert.equal(t.ended.done, false);
+  t.fake.exit(null, "SIGKILL");
+  await micro();
+  await t.clk.advance(3000); // the next attempt begins after the exit and counts
+  assert.equal(t.ended.done, true, "ended follows the loss");
+  assert.equal(t.run.max, 1);
+});
+
+test("7e.37 after the end begins, messages and replies are dropped", async () => {
+  const t = await setup();
+  await t.becomeReady();
+  const call = encodeCall(7, "compose", "invoke", ["k", new Uint8Array(0)]);
+  assert.ok(call.ok);
+  t.exec.end();
+  await micro();
+  t.fake.stdout((call as { bytes: Uint8Array }).bytes);
+  await micro();
+  assert.deepEqual(t.messages, [], "a frame after end() reaches no one");
+  const before = t.fake.writes.length;
+  t.exec.reply(7, { k: "ok", v: new Uint8Array(1) });
+  assert.equal(t.fake.writes.length, before, "no reply is written to an ending child");
 });
 
 // ---- 7e.L01 to 7e.L03: real children -----------------------------------------------------------------------------

@@ -282,7 +282,7 @@ export const logFrame = (line = "x"): Uint8Array => frameBytes(0x04, 0, "00" + "
 export const doneBytes = (b: ArrayLike<number> = [1, 2, 3]): Uint8Array =>
   frameBytes(0x05, 0, "01" + bytesh(b));
 
-// ---- fakes for the process executor's pure tests (moved from process-start.test.ts, then extended) ------------------
+// ---- fakes for the process executor's pure tests ------------------------------------------------------------------
 // A fake Spawned that never exits and records the group kill; awaitStart's window is tested with it.
 const FAKE_ID = "0123456789abcdef0123456789abcdef";
 export function fakeChild() {

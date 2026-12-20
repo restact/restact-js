@@ -42,13 +42,6 @@ export type PresetRuntime = Readonly<{
 type Found = { pid: number; startTime: bigint };
 
 // An own property only: anything that can write to Object.prototype must not supply a seam, a hook or a job field.
-const refusalCodeOf = (r: unknown): Refusal["code"] | undefined => {
-  const code = ownOf(r, "code");
-  return typeof code === "string" && (REFUSAL_CODES as readonly string[]).includes(code)
-    ? (code as Refusal["code"])
-    : undefined;
-};
-
 const ownOf = (o: unknown, k: string): unknown =>
   typeof o === "object" && o !== null && Object.hasOwn(o, k)
     ? (o as Record<string, unknown>)[k]
@@ -58,6 +51,13 @@ const ownFn = <F>(o: unknown, k: string): F | undefined => {
   if (v === undefined) return undefined;
   if (typeof v !== "function") throw new TypeError("restact: " + k + " must be a function");
   return v as F;
+};
+
+const refusalCodeOf = (r: unknown): Refusal["code"] | undefined => {
+  const code = ownOf(r, "code");
+  return typeof code === "string" && (REFUSAL_CODES as readonly string[]).includes(code)
+    ? (code as Refusal["code"])
+    : undefined;
 };
 
 const FALLBACK_MS = 1000; // an end that has not made the child exit by then is followed by the group SIGKILL
@@ -447,9 +447,12 @@ export function createProcessFactory(
           return;
         }
         found = f;
+        // The code is read inside the try: a getter that throws is a check that did not answer.
         let refusal: unknown;
+        let code: Refusal["code"] | undefined;
         try {
           refusal = await afterHello?.call(preset, running());
+          if (refusal !== undefined) code = refusalCodeOf(refusal);
         } catch {
           if (state === "starting") failStart("preset-check-failed");
           return;
@@ -457,7 +460,7 @@ export function createProcessFactory(
         if (state !== "starting") return;
         if (refusal !== undefined) {
           // Only an own string code in the catalogue counts; anything else is a check that did not answer.
-          failStart(refusalCodeOf(refusal) ?? "preset-check-failed");
+          failStart(code ?? "preset-check-failed");
           return;
         }
         becomeReady();
@@ -520,14 +523,15 @@ export function createProcessFactory(
     const refusal = beforeStart?.call(preset, slot);
     if (refusal !== undefined) {
       // No child exists to kill, so an unreadable answer stops the start before any spawn.
-      if (refusalCodeOf(refusal) === undefined) {
+      const code = refusalCodeOf(refusal);
+      if (code === undefined) {
         throw new TypeError("restact: beforeStart returned something other than a refusal");
       }
       state = "failed";
       ending = true;
       deliverExit({
         cause: "exit",
-        start: { classification: refusalCodeOf(refusal) as Refusal["code"] },
+        start: { classification: code },
       });
       settleEnded();
     } else {

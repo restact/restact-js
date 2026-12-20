@@ -4,7 +4,7 @@ import { judgeInit } from "../../process/bubblewrap.ts";
 import type { ProcEntry } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import { type EndIo, endBubblewrap } from "./bubblewrap.ts";
-import { sleepMs } from "./end.ts";
+import { readStatFile, sleepMs, statEntry } from "./end.ts";
 import { readProcEntries } from "./proof.ts";
 import type { Spawned } from "./spawn.ts";
 
@@ -63,8 +63,13 @@ export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
     async end(c) {
       const init = inits.get(c.spawned);
       if (init === undefined) {
-        // No checked init: a pid from the stream is never signalled, so only the child's own group is.
+        // No checked init: a pid from the stream is never signalled, so only the child's own group is. killGroup sends
+        // nothing once the outer has exited. The child counts as ended when the outer has exited and the Node process
+        // found at hello is gone from /proc, absent or with another start time (a reused pid).
         const sent = c.spawned.killGroup();
+        const node = statEntry(c.found.pid, io.readStat ?? readStatFile).entry;
+        const nodeGone = node?.startTime === undefined || node.startTime !== c.found.startTime;
+        if (c.spawned.reaped() && nodeGone) return { counted: true };
         return {
           counted: false,
           why: "no checked init",

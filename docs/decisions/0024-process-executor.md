@@ -16,7 +16,8 @@ issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read
 `read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`). The reach test's
 `unshare` case has its own gate, `RESTACT_UNSHARE=1`, which CI does not set, ruled by Nathan, 2026-12-13, issue #247 (the
 Proposals). The `/dev/null` check also refuses a `/dev/null` that is not a character device or is a link, amended
-2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4).
+2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4). The end of a bubblewrap child whose init was
+not checked amended by Nathan, 2026-12-19, issue #247 (section 8).
 
 The uid preset and its helper (slice 6c, issue #247) are amended by Nathan's rulings of 2026-12-05 (the five questions of
 the slice's design note: the slot's reads in step 4, the `pids.max` count and the range scan's place, sections 6 and 7),
@@ -520,6 +521,13 @@ classified by it, never by bubblewrap's text. Readers ignore objects and members
 manual asks. Every bubblewrap that takes `--disable-userns` (0.8.0 and later) has the option, so none is refused for
 lacking it. Cost: the host holds one descriptor a child for its life, nine at the default `maxProcesses`, where
 `--info-fd` closes at once. Residual: a pid reused between the re-check and the kill.
+
+Amended 2026-12-19 (ruling by Nathan, issue #247): a child whose init was never checked is one whose start check
+refused, threw or timed out, so no job was sent. The host sends it only the child's process-group `SIGKILL`, and only
+while the outer process has not exited. A pid the host never checked is never signalled. Its end counts once the outer
+process has exited and the Node process the host found at hello, matched by pid and start time, is absent from the
+host's `/proc` or present with another start time. Until both hold, the attempt is not counted and the reruns and the
+loss below apply.
 
 The uid preset ends a child by a helper under the range's spare uid (ruling 15; its details are proposed): one Node
 process a pool, started before any canary and the range scan of section 7 and kept until every end is known, by section

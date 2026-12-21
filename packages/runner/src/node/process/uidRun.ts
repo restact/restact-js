@@ -19,7 +19,7 @@ export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?:
 
 export type PresetRuntime = Readonly<{
   beforeStart?(slot: number): Refusal | undefined;
-  end?(c: RunningChild): Promise<EndVerdict>;
+  end?(c: RunningChild, signal: AbortSignal): Promise<EndVerdict>;
   blocked?(): { message: string; fix: string } | undefined;
 }>;
 
@@ -34,7 +34,7 @@ export function uidRuntime(o: {
   // The helper is down: the group SIGKILL goes at once, but nothing proves the uid was swept (ADR 0024 section 8: only a
   // scan begun after the helper's kill answered ok counts), so the end is not counted and a rerun through the restarted
   // helper counts it.
-  const endBlocked = async (c: RunningChild): Promise<EndVerdict> => {
+  const endBlocked = async (c: RunningChild, signal?: AbortSignal): Promise<EndVerdict> => {
     const uid = range.uidBase + c.slot;
     const sent = c.spawned.killGroup();
     const fallbackAt = Date.now();
@@ -43,7 +43,7 @@ export function uidRuntime(o: {
     let clean = false;
     for (;;) {
       clean = holdersNow(() => holders(uid)).length === 0;
-      if (clean || Date.now() >= deadline) break;
+      if (clean || signal?.aborted === true || Date.now() >= deadline) break;
       await sleepMs(END_POLL_MS);
     }
     const stamp = sent ? { fallbackAt } : {};
@@ -61,8 +61,8 @@ export function uidRuntime(o: {
       };
     },
     blocked: () => helper.blocked(),
-    async end(c) {
-      if (helper.current() === undefined) return endBlocked(c);
+    async end(c, signal?: AbortSignal) {
+      if (helper.current() === undefined) return endBlocked(c, signal);
       // The time the group SIGKILL went out, not the time the end finished.
       let sentAt: number | undefined;
       let answeredOk = false;

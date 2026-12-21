@@ -573,6 +573,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
           ladder = 0;
         }
         started(slot);
+        // A one-job child that took a call while still starting stops counting as a spare only now; refill then.
+        if (!slot.exec.reusable && slot.job && slots[slot.idx] === slot && slot.state === "live") {
+          wantWarm = true;
+          pump();
+        }
       },
       () => {},
     );
@@ -778,16 +783,15 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       claim(job);
       leaveQueue(job);
       // A one-job executor is never handed a job while the factory is blocked: a child whose end cannot be shown is lost.
-      const blocked = !slot || !slot.exec.reusable ? blockedNow() : undefined;
+      // A blocked factory is no failed start (no event, no backoff), and it is checked before the backoff so the operator's
+      // message is the one a caller reads; a refusal for backoff comes only when no blocked factory explains it.
+      const blocked = !slot?.exec.reusable ? blockedNow() : undefined;
       if (blocked) {
-        if (slot) job.slot = undefined;
         job.settle(unavailable(blocked.message, "operator"));
         continue;
       }
       if (!slot) {
         // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
-        // A blocked factory is no failed start: no event, no backoff, and the job is told what the operator must do.
-        // It comes before the backoff, so the operator's message is the one a caller reads.
         if (inBackoff) {
           job.settle(refusedForBackoff());
           continue;
@@ -896,11 +900,13 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       const correlationId = job?.correlationId ?? null;
       if (job) job.slot = undefined;
       // A one-job child ends before the outcome is reported, so no scheduling inside the settle hands it another job.
-      if (!slot.exec.reusable && !v.stray) kill(slot, correlationId, true);
+      // A stray's executor is retired too, before the settle: a queued job must not reach an executor out of step.
+      if (v.stray || !slot.exec.reusable) kill(slot, correlationId, true);
       job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : v.outcome);
       // A reply nobody read means the executor's bridge is out of step with ours; the next job would read it as its
       // own. The executor is replaced, never reused, and the outcome it finished with stands.
-      if (v.stray) breach(slot, "unread-reply", correlationId);
+      if (v.stray)
+        emit("protocol-breach", slot.idx, correlationId, "unread-reply", { security: true });
       else if (slot.exec.reusable && live().length > size && !queue.some(eligible))
         kill(slot, correlationId, false); // surplus from a deep tree
       pump();

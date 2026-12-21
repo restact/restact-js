@@ -54,7 +54,7 @@ const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, 
 // The third pass's table as the binary printed it against the core: twelve PASS.
 const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
-// The exit of a run with no FAIL line, as both pinned runs are.
+// The exit of a run with no FAIL line, as the second and third pinned runs are.
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
@@ -134,8 +134,8 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 200);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 200);
+    assert.equal(p.results.length, 213);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 213);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
@@ -164,7 +164,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 134, failed: 0, warned: 1, skipped: 65 });
+    assert.deepEqual(p.summary, { passed: 135, failed: 3, warned: 1, skipped: 74 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -174,7 +174,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -231,7 +231,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /133 checks passed, expected 134/,
+      /134 checks passed, expected 135/,
     );
   });
 
@@ -251,7 +251,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /64 checks skipped, expected 65/,
+      /73 checks skipped, expected 74/,
     );
   });
 
@@ -357,18 +357,20 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and no FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
+  test("8: expected.ts holds 1 WARN entry and 3 FAIL, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 4);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 3);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 4);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
-    assert.ok(
-      !EXPECTED.some((e) => e.id.startsWith("OPT/WSCOPE-")),
-      "the write-scope checks pass or skip",
+    // OPT/WSCOPE-ECHO alone: its scope member with one leading "/" is #731; every other write-scope check passes or skips.
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.id.startsWith("OPT/WSCOPE-")).map((e) => [e.id, e.issue]),
+      [["OPT/WSCOPE-ECHO", "#731"]],
+      "the other write-scope checks pass or skip",
     );
   });
 

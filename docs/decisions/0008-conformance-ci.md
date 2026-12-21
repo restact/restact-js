@@ -581,6 +581,17 @@ Amendment line, 2026-12-14 (#532): the asset job pins release `nightly-20261214`
 SKIP (`OPT/VERB-SCHEMAS-03` is new); the third is 12 PASS, 0 FAIL and 0 SKIP, since `OPT/ACCESSOR-GET` and
 `OPT/ACCESSOR-LIST` pass; the second is unchanged at 26 PASS and 2 SKIP.
 
+Amendment line, 2026-12-20 (#717): the asset job pins release `v0.1.0-rc.1` (restactd commit
+`efeb6a871acc9c0c8c0b7218d3e29370553ae6bf`, the first binary that requests `/act`), asset
+`restact-conformance-v0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`04aa30f3a2a6b0e650c7519b434d0440c3d92fad5daf850221f54d6bf16cc522`. The first pass is 135 PASS, 3 FAIL, 1 WARN and 74
+SKIP; `EXPECTED_PASSES` is 135 and `EXPECTED_SKIPS` is 74. `CORE/VPROP-HEAD` and `OPT/GRANT-FLAGS` are new and pass; the
+nine `OPT/OBJACCESS-` checks are new and skip, for `object-access-read`, which the core does not advertise. Three expected
+reds join the list: `CORE/META-ENTRY`, since the meta body does not list the verb's grants (#699); `OPT/WSCOPE-ECHO`,
+since a write-scope member with one leading `/` is refused instead of read without it (#731); and `OPT/LEADSLASH-VERB`,
+whose check deploys with `event=allow`, which the core refuses `400` because it does not implement `event`, so the
+leading-slash cell never runs (#731). The second pass is unchanged at 26 PASS and 2 SKIP, the third at 12 PASS and 0 SKIP.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

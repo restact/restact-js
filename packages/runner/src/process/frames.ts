@@ -4,6 +4,7 @@
 // both directions share the layout: a u32 length (the bytes after it), a u8 type, a u32 id, then typed fields. Pure
 // ES2022, no node: import, so the host and the child load it alike; dispatch.ts and runner.ts come in as types only.
 import type { Breach, Expect, Reply } from "../dispatch.ts";
+import type { LogLine } from "../forwarding.ts";
 import type { Outcome } from "../runner.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_RESULT_TYPES, WIT_TYPES } from "../wit.ts";
 import type { RawFrame } from "./reader.ts";
@@ -87,7 +88,8 @@ export type WireJob = {
     call?: { expectedSha256: string; fuel: number; memoryBytes: number };
   };
 };
-export type LogLine = { stream: "log" | "stderr"; level?: string; line: string };
+
+export type { LogLine };
 // What a worker thread posts, so dispatch.accept takes it unchanged. Null prototypes throughout.
 export type ChildMessage =
   | { t: "bridge"; id: number; iface: string; fn: string; args: unknown[] }

@@ -176,7 +176,7 @@ way.
 
 On a configured provider, in both modes:
 
-- `POST /v1/modules` and `PUT …:verb/code` at root scope by anyone but an operator are refused `403` `forbidden`,
+- `POST /act/modules` and `PUT …:verb/code` at root scope by anyone but an operator are refused `403` `forbidden`,
   whether or not a verb is defined there. The detail names the rule ("a verb at root scope reaches every object; only
   an operator may define or replace one") and never the operator's subject.
 - Not gated: invocation, every read, `PUT …:verb/policy` and `DELETE …:verb/code` (l.1784-1787). restact-js serves
@@ -247,7 +247,7 @@ Under `implicit` no step runs. Section 2 runs in both modes.
 
 In answer order, under choice 4A. "New" marks a step this record adds; the rest keep today's code and order.
 
-`POST /v1/modules` (`serveModules`):
+`POST /act/modules` (`serveModules`):
 
 1. `405` for another method or a store that is not writable.
 2. `401` for the anonymous principal on a configured provider.
@@ -526,7 +526,7 @@ driver exists, and nothing here needs one. No dependency is added.
 
 ## Consequences
 
-- An authenticated host is `strict` by default. A deploy needs its anchor first (`PUT /v1/demo` before
+- An authenticated host is `strict` by default. A deploy needs its anchor first (`PUT /act/demo` before
   `demo:greet`), and a root-scope deploy needs an operator.
 - A host with its own store pair and authentication fails construction until its stores implement `putBound`,
   `anchors`, `anchored` and `foreignBelow`, or it sets `objectBinding: "implicit"` and accepts the warning.

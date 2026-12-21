@@ -10,8 +10,8 @@ you can write that filter yourself, or ask your agent to write it, and save it r
 shelf. Now everyone has a link they can use next Thursday.
 
 ```http
-GET /restact/v1/shelf                  → the games we own
-GET /restact/v1/shelf:fits?input=5     → the ones we can play tonight
+GET /restact/act/shelf                  → the games we own
+GET /restact/act/shelf:fits?input=5     → the ones we can play tonight
 ```
 
 That little bit of code is a **verb**. It lives on the server alongside the data it works on.
@@ -57,7 +57,7 @@ BASE=http://127.0.0.1:8787/restact
 Put three games on the shelf. The server echoes the object you just created.
 
 ```sh
-curl -sS -X PUT "$BASE/v1/shelf" -H "Authorization: Bearer $TOKEN" \
+curl -sS -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{
     "games": [
       {"title":"Kites", "min":2, "max":6},
@@ -73,7 +73,7 @@ Name the function `fits`. Everything inside `--data` is the program you’re ins
 `obj.get("games")` reads the shelf each time someone calls it.
 
 ```sh
-curl -sS "$BASE/v1/modules?verb=shelf:fits&kind=function&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function&produces=application/json" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(input) {
     const n = Number(input);
@@ -84,7 +84,7 @@ curl -sS "$BASE/v1/modules?verb=shelf:fits&kind=function&produces=application/js
 The server returns a description of `shelf:fits`. Try the new URL as a visitor, with no token.
 
 ```sh
-curl -sS "$BASE/v1/shelf:fits?input=5"
+curl -sS "$BASE/act/shelf:fits?input=5"
 ```
 
 ```json
@@ -92,7 +92,7 @@ curl -sS "$BASE/v1/shelf:fits?input=5"
 ```
 
 One person cancels. Change `input=5` to `input=4` and run that last command again,
-or [open the link on the Hono server](http://127.0.0.1:8787/restact/v1/shelf:fits?input=4).
+or [open the link on the Hono server](http://127.0.0.1:8787/restact/act/shelf:fits?input=4).
 Red Moon is back in the running.
 
 Leave the server running and [continue the walkthrough](docs/getting-started.md).

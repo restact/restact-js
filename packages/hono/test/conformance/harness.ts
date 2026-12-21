@@ -408,7 +408,7 @@ export const deployPorts = async (
   // created first, by the deploying principal, and nothing else is.
   const anchors = new Set(PORTS.map(({ q }) => anchorOfPort(q)).filter(Boolean));
   for (const path of [...anchors].sort((x, y) => x.length - y.length || x.localeCompare(y))) {
-    const res = await fetch(`${baseUrl}/v1${path}`, {
+    const res = await fetch(`${baseUrl}/act${path}`, {
       method: "PUT",
       headers: {
         authorization: `Bearer ${token}`,
@@ -421,7 +421,7 @@ export const deployPorts = async (
   }
   for (const { q, source } of PORTS) {
     const by = anchorOfPort(q) === "" ? operatorToken : token;
-    const res = await fetch(`${baseUrl}/v1/modules?verb=${q}`, {
+    const res = await fetch(`${baseUrl}/act/modules?verb=${q}`, {
       method: "POST",
       headers: { authorization: `Bearer ${by}`, "content-type": "text/javascript" },
       body: source === "demo" ? DEMO : WORD_COUNT,

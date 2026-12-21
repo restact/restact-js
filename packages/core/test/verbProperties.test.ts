@@ -114,7 +114,7 @@ describe("a second :verb segment is 501 whatever the method (draft l.566-570)", 
   });
 });
 
-describe("GET /v1/<verb>/code", () => {
+describe("GET /act/<verb>/code", () => {
   it("returns the source as uploaded, labelled with its language, to a caller the policy admits", async () => {
     const r = await deployed();
     const res = await r.call("GET", `${VERB}/code`);
@@ -148,7 +148,7 @@ describe("GET /v1/<verb>/code", () => {
   }
 });
 
-describe("GET /v1/<verb>/meta", () => {
+describe("GET /act/<verb>/meta", () => {
   it("describes the verb as the discovery entry does, to a caller who may read it", async () => {
     const r = await deployed();
     const res = await r.call("GET", `${VERB}/meta`, { as: "bob" });
@@ -166,7 +166,7 @@ describe("GET /v1/<verb>/meta", () => {
   });
 });
 
-describe("PUT /v1/<verb>/code", () => {
+describe("PUT /act/<verb>/code", () => {
   it("creates a verb that is not yet defined, the writer its owner (ADR 0005 step 3)", async () => {
     const r = rig();
     const res = await putCode(r, VERB, { as: "alice" });
@@ -208,7 +208,7 @@ describe("PUT /v1/<verb>/code", () => {
     assert.equal((await stored(r))[0]?.owner, "alice");
   });
 
-  it("a creator racing another gets one winner, as POST /v1/modules does", async () => {
+  it("a creator racing another gets one winner, as POST /act/modules does", async () => {
     const r = rig();
     const [a, b] = await Promise.all([
       putCode(r, VERB, { as: "alice" }),
@@ -218,7 +218,7 @@ describe("PUT /v1/<verb>/code", () => {
   });
 });
 
-describe("DELETE /v1/<verb>/code", () => {
+describe("DELETE /act/<verb>/code", () => {
   it("removes the verb for its owner, and the next create is a new resource with a new owner and default policy", async () => {
     // bob creating over alice's anchor is refused by strict binding (ADR 0027 choice 6); the subject here is the
     // verb's ownership, so binding is implicit
@@ -256,7 +256,7 @@ describe("DELETE /v1/<verb>/code", () => {
   });
 });
 
-describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
+describe("PUT /act/<verb>/policy (draft Simple profile)", () => {
   it("a partial body keeps every action it omits (draft l.1421-1426)", async () => {
     const r = await deployed();
     const res = await putPolicy(r, VERB, { execute: "owner" });
@@ -350,7 +350,7 @@ describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
   });
 });
 
-describe("GET /v1/<verb>/policy", () => {
+describe("GET /act/<verb>/policy", () => {
   it("is withheld, 403, from a caller the read action excludes", async () => {
     const r = await deployed();
     await putPolicy(r, VERB, { read: ["sub:bob"] });

@@ -32,6 +32,7 @@ import {
   PayloadTooLargeError,
 } from "./frame.ts";
 import {
+  type Digest,
   type JspiRunnerComponent,
   loadFailure,
   loadJspiRunner,
@@ -227,13 +228,16 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const maxQueue = checkCount("maxQueue", opts.maxQueue, DEFAULT_MAX_QUEUE, 0);
   const gate = jspi ? createGate(maxSuspended, maxQueue) : undefined;
   const seam = (
-    opts as { [poolCap]?: { component?: unknown; memory?: unknown; rawLog?: unknown } }
+    opts as {
+      [poolCap]?: { component?: unknown; memory?: unknown; rawLog?: unknown; digest?: Digest };
+    }
   )[poolCap];
   const raw = seam?.rawLog === true; // a pool worker's log lines go to the host as raw text
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
   const cap = field(seam?.component);
+  const digest = typeof seam?.digest === "function" ? seam.digest : undefined;
   const ceiling = field(seam?.memory) ?? memoryOption;
   let component: Promise<RunnerComponent> | undefined;
   let jspiComponent: Promise<JspiRunnerComponent> | undefined;
@@ -284,7 +288,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     };
   };
   const build = async (): Promise<Spare> => {
-    component ??= loadRunner(opts.wasm);
+    component ??= loadRunner(opts.wasm, digest);
     const comp = component;
     try {
       loaded = await comp;
@@ -299,7 +303,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     return { inst: await loaded.instantiate(instOpts), slot };
   };
   const buildAsync = async (): Promise<AsyncSpare> => {
-    jspiComponent ??= loadJspiRunner(opts.wasm);
+    jspiComponent ??= loadJspiRunner(opts.wasm, digest);
     const comp = jspiComponent;
     let loadedJspi: JspiRunnerComponent;
     try {
@@ -552,6 +556,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       },
       cap,
       ceiling,
+      digest,
     ),
     httpFrames: true,
     heapCap: true,

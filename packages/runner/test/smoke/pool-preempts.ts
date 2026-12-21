@@ -75,7 +75,7 @@ export async function preemptsSmoke(): Promise<string[]> {
     if (!(built instanceof Error)) {
       const core = built as ReturnType<typeof coreOver>;
       const dep = await core.fetch(
-        new Request("http://localhost/restact/v1/modules?verb=smoke%2Fp%3Av&kind=action", {
+        new Request("http://localhost/restact/act/modules?verb=smoke%2Fp%3Av&kind=action", {
           method: "POST",
           headers: { "content-type": "text/javascript" },
           body: body("return 'up'"),
@@ -84,7 +84,7 @@ export async function preemptsSmoke(): Promise<string[]> {
         null,
       );
       const inv = await core.fetch(
-        new Request("http://localhost/restact/v1/smoke/p:v", { method: "POST", body: "{}" }),
+        new Request("http://localhost/restact/act/smoke/p:v", { method: "POST", body: "{}" }),
         {},
         null,
       );
@@ -112,7 +112,7 @@ export async function preemptsSmoke(): Promise<string[]> {
       // The parent's compose goes to a leaf that runs in another slot; a 501 here means the core refused to compose.
       const deploy = (q: string, code: string) =>
         core.fetch(
-          new Request(`http://localhost/restact/v1/modules?verb=${q}&kind=action`, {
+          new Request(`http://localhost/restact/act/modules?verb=${q}&kind=action`, {
             method: "POST",
             headers: { "content-type": "text/javascript" },
             body: body(code),
@@ -128,7 +128,7 @@ export async function preemptsSmoke(): Promise<string[]> {
       );
       const parentText = parent.status === 201 ? "" : await parent.text();
       const composed = await core.fetch(
-        new Request("http://localhost/restact/v1/smoke/p:parent", { method: "POST", body: "{}" }),
+        new Request("http://localhost/restact/act/smoke/p:parent", { method: "POST", body: "{}" }),
         {},
         null,
       );

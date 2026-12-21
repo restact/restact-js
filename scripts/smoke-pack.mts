@@ -363,7 +363,7 @@ export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
   dirs.add(tmp);
   const dir = join(tmp, "app");
   const port = PORTS[app];
-  const base = `http://127.0.0.1:${port}/restact/v1`;
+  const base = `http://127.0.0.1:${port}/restact/act`;
   let stage: Stage = "manifest";
   let server: Child | undefined;
   try {

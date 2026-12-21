@@ -8,6 +8,7 @@ import {
 } from "../gen/wasm_runner/wasm_runner.js";
 import {
   compileModules,
+  type Digest,
   loadFailure,
   type PluginImports,
   RunnerIntegrityError,
@@ -147,7 +148,11 @@ type Mods = Record<string, WebAssembly.Module>;
 // One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
 // neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
 // The pool uses it on the main thread so a build is fetched and compiled once, however many jobs race.
-export const lazyModules = (source: RunnerSource | undefined, map: Record<string, string>) => {
+export const lazyModules = (
+  source: RunnerSource | undefined,
+  map: Record<string, string>,
+  digest?: Digest,
+) => {
   let modules: Promise<Mods> | undefined;
   return {
     present: () =>
@@ -155,7 +160,7 @@ export const lazyModules = (source: RunnerSource | undefined, map: Record<string
       Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
     get(): Promise<Mods> {
       if (modules) return modules;
-      const p = compileModules(source, map);
+      const p = compileModules(source, map, { digest });
       modules = p;
       // Tampered bytes never improve on retry and stay cached; any other failure is retried.
       p.catch((e) => {
@@ -175,10 +180,11 @@ export function createWasmVerbs(
   host?: WasmHost,
   componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
   memoryCeiling: number = 16 * MiB, // the pool worker's 512 MiB; set explicitly, never inferred from componentCap
+  digest?: Digest, // the process child's synchronous hash; see compileModules
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
   const maxMemoryBytes = memoryCeiling;
-  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
+  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map, digest);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
   const runtimeJspi = lazyBuild(wasmRunnerJspi);

@@ -87,7 +87,7 @@ describe("under a write scope, bob's bare PUT to an update that runs as alice", 
     const r = aRig();
     await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: {} });
     await accessorAt(r, "update", [["set", "n", "x"]], true);
-    const target = `${BASE}/v1/a/b`;
+    const target = `${BASE}/act/a/b`;
     const spy = spyBody([new TextEncoder().encode('{"n":2}')]);
     const res = await r.core.fetch(
       streamRequest("PUT", target, spy.body, { "x-as": "bob", ...JSON_TYPE, [HDR]: IN }),

@@ -4,7 +4,7 @@
 // the uid preset the id range and the argv that runs a command as one slot's uid.
 import { bwrapArgv, INSIDE, STATUS_FD, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { CheckedProcessOptions } from "../../process/options.ts";
-import { MAX_RANGE_SLOTS, slotArgv } from "../../process/uid.ts";
+import { MAX_PROCESSES, slotArgv } from "../../process/uid.ts";
 import type { HostFacts } from "./host.ts";
 
 export type Launcher = Readonly<{
@@ -65,10 +65,10 @@ export function launcherFor(
 }
 
 function slotCount(n: number | undefined): number {
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_RANGE_SLOTS) {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_PROCESSES) {
     throw new TypeError(
       "restact: the uid preset needs maxProcesses, a whole number from 1 to " +
-        String(MAX_RANGE_SLOTS),
+        String(MAX_PROCESSES),
     );
   }
   return n;

@@ -10,6 +10,8 @@ Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no l
 
 Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
 
+Amended by ADR 0025 section 5 (2026-12-19, #729): section 7's `compose=allow` is `400` naming `compose` on a host that grants no compose, and an omitted flag still deploys there.
+
 Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
 unadvertised in process. See the amendment before Tests.
 
@@ -59,7 +61,7 @@ object value and a request are untrusted; host code is trusted.
 
 ### 1. Declared edges
 
-- `calls` is a recognised parameter of `POST /v1/modules` only where `composition` is advertised (section 7). Elsewhere
+- `calls` is a recognised parameter of `POST /act/modules` only where `composition` is advertised (section 7). Elsewhere
   it stays an unrecognised parameter, `400` naming it (l.973-979).
 - The raw value is split on `,`, then each entry is form-decoded once, as `verb` is, so a `,` inside a route is written
   `%2C` (§deployment "The `calls` parameter" at restact/restact ea71135). An empty value declares no edge. Each entry

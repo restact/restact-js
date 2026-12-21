@@ -926,11 +926,11 @@ describe("bearerProvider claim mapping", () => {
     });
     const read = async (c: Claims) =>
       core.fetch(
-        get(`${BASE}/v1${PATH}`, "localhost", {
+        get(`${BASE}/act${PATH}`, "localhost", {
           headers: { authorization: `Bearer ${await mint(c)}` },
         }),
         {},
-        `${BASE}/v1${PATH}`,
+        `${BASE}/act${PATH}`,
       );
     assert.equal((await read({ realm_access: { roles: ["admin"] } })).status, 200);
     // Same role under the default name must not count once roles is mapped.
@@ -1012,11 +1012,11 @@ describe("bearerProvider actor claim", () => {
     });
     const read = async (path: string) =>
       core.fetch(
-        get(`${BASE}/v1${path}`, "localhost", {
+        get(`${BASE}/act${path}`, "localhost", {
           headers: { authorization: `Bearer ${await mint({ act: "x", tier: "gold" })}` },
         }),
         {},
-        `${BASE}/v1${path}`,
+        `${BASE}/act${path}`,
       );
     assert.equal((await read(PATH)).status, 404);
     assert.equal((await read("/pets/rex")).status, 200, "control: the other claims still match");

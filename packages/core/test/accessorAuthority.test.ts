@@ -163,7 +163,7 @@ describe("the write scope (ADR 0035; P l.1807-1830)", () => {
       await deployAll(r, ["update", "set", "delete"]);
       w.log.length = 0;
       const spy = spyBody([new TextEncoder().encode('{"a":1}')]);
-      const target = `${BASE}/v1${OBJ}`;
+      const target = `${BASE}/act${OBJ}`;
       const res = await r.core.fetch(
         streamRequest(method, target, spy.body, { [HDR]: OUT, "content-type": "application/json" }),
         {},

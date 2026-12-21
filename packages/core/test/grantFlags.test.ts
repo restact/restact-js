@@ -97,6 +97,30 @@ describe("allow for a capability this host does not implement", () => {
   }
 });
 
+// A host that grants none of compose or object does not implement it either (ADR 0025 section 5).
+describe("allow for a capability this host is configured to grant none of", () => {
+  it("compose=allow in process is 400 invalid-input naming compose and the capability, and deploys nothing", async () => {
+    const r = composeRig({ flags: IN_PROCESS });
+    const res = await dep(r, "r:v", "compose=allow");
+    const b = await assertProblem(res.clone(), 400, "invalid-input");
+    assert.match(String(b.detail), /\bcompose\b.*not implement/);
+    await refusedDeploy(r, res, 400, "invalid-input", "compose");
+  });
+
+  it("the refusal comes whatever else the request denies", async () => {
+    const r = composeRig({ flags: IN_PROCESS });
+    const res = await dep(r, "r:v", "object=deny&event=deny&llm=deny&webhook=deny&compose=allow");
+    await refusedDeploy(r, res, 400, "invalid-input", "compose");
+  });
+
+  it("object=allow stays accepted there, since the host grants object", async () => {
+    const r = composeRig({ flags: IN_PROCESS });
+    const res = await dep(r, "r:v", "object=allow");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.deepEqual((await body(res)).imports, [OBJECT]);
+  });
+});
+
 describe("the deploy response lists the gated capabilities the verb was granted", () => {
   const rows: [string, string, string[]][] = [
     ["no flag", "", [COMPOSE, OBJECT]],
@@ -123,10 +147,9 @@ describe("the deploy response lists the gated capabilities the verb was granted"
     });
   }
 
-  it("lists no compose where the host grants none, whatever the flag says", async () => {
+  it("lists no compose where the host grants none", async () => {
     const r = composeRig({ flags: IN_PROCESS });
     assert.deepEqual((await body(await dep(r, "a:v", ""))).imports, [OBJECT]);
-    assert.deepEqual((await body(await dep(r, "b:v", "compose=allow"))).imports, [OBJECT]);
   });
 
   it("a replacement's 200 lists them too", async () => {

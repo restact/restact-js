@@ -506,6 +506,10 @@
     },
     "text": "restact: the process pool did not start (uid-state).\nCause: the process \"canary-2\" (pid 4243) failed the uid check \"uid-effective\": the host reads \"0\" in its /proc status where \"2001\" is wanted.\nFix: check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-state"
   },
+  "preset-check-failed": {
+    "values": {},
+    "text": "restact: the process pool did not start (preset-check-failed).\nCause: the launcher's own check of a started child threw, or answered with no refusal the host could read.\nFix: report this text with the launcher in use; the child was killed before it was sent a job.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#preset-check-failed"
+  },
   "proof-end": {
     "values": {
       "pid": 7733,

@@ -210,10 +210,15 @@ const PARAMS = new Set([
   "llm",
   "webhook",
 ]);
-// The grant flags (§deployment, "Capability grants"). This core implements the first two capabilities. The protocol
-// defines the others, so their `deny` is accepted, with nothing to withhold, and their `allow` is refused.
+// The grant flags (§deployment, "Capability grants"). This core implements the first two capabilities, on a host that
+// grants them (`unimplemented`). The protocol defines the others, so their `deny` is accepted, with nothing to
+// withhold, and their `allow` is refused.
 const GRANT_FLAGS = ["compose", "object"] as const;
 const ABSENT_FLAGS = ["event", "llm", "webhook"] as const;
+// Whether this host implements none of a capability (ADR 0025 section 5): the three the core lacks, compose where no
+// compose call can run a child, and object where not even a read binds. A read-tier host implements object.
+const unimplemented = (host: HostGrants, k: (typeof GRANT_FLAGS | typeof ABSENT_FLAGS)[number]) =>
+  k === "compose" ? host.compose !== "full" : k === "object" ? host.object === "none" : true;
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 
@@ -1338,13 +1343,13 @@ async function modules(
     const v = q.get(k);
     if (v === null) continue;
     if (v !== "allow" && v !== "deny") return bad(k, `parameter ${k} must be allow or deny`);
-    if (k === "compose" || k === "object") flags[k] = v;
     // The deployer learns here that the verb cannot work on this server, not at its first call.
-    else if (v === "allow")
+    if (v === "allow" && unimplemented(ctx.grants, k))
       return bad(
         k,
         `parameter ${k} is allow, and this server does not implement the ${k} capability`,
       );
+    if (k === "compose" || k === "object") flags[k] = v;
   }
   // The raw value is split on `,` before each entry is form-decoded once, so `%2C` stays inside a route
   // (§deployment, "The `calls` parameter"); an empty value declares none.
@@ -1871,7 +1876,7 @@ async function read(
     ...PRIVATE(ctx),
     ...(cur.pattern === r.pattern
       ? {}
-      : { "content-location": `${ctx.publicBase}/v1${at}:${cur.name}/${prop}` }),
+      : { "content-location": `${ctx.publicBase}/act${at}:${cur.name}/${prop}` }),
   };
   if (prop === "code") {
     // Source is client-supplied content, so it gets the output rules too (l.2022-2023).

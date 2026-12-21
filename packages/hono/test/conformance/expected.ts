@@ -1,4 +1,4 @@
-// Data only: the expected reds of restact-conformance from restactd nightly-20261214 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.1 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
 // `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
@@ -9,16 +9,38 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
+  // The meta body does not list the verb's grants yet: the core answers the discovery entry and the owner.
+  {
+    id: "CORE/META-ENTRY",
+    outcome: "FAIL",
+    issue: "#699",
+    detail: "a server that gates object must send grants",
+  },
+  // The core refuses a write-scope member with one leading "/" instead of dropping it (restact/restact#321).
+  {
+    id: "OPT/WSCOPE-ECHO",
+    outcome: "FAIL",
+    issue: "#731",
+    detail: "a write inside a scope sent with leading '/'",
+  },
+  // The check deploys its verb with event=allow, which the core refuses with 400 because it does not implement
+  // event (restact/restact#295), so the leading-slash cell never runs.
+  {
+    id: "OPT/LEADSLASH-VERB",
+    outcome: "FAIL",
+    issue: "#731",
+    detail: "parameter event is allow, and this server does not implement",
+  },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 134;
+export const EXPECTED_PASSES = 135;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 65;
+export const EXPECTED_SKIPS = 74;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [

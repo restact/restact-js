@@ -1,4 +1,4 @@
-// The Restact-Write-Scope parse (#323), observed on GET <base>/v1/ws/a. Draft lines are from draft-byrd-restact-protocol
+// The Restact-Write-Scope parse (#323), observed on GET <base>/act/ws/a. Draft lines are from draft-byrd-restact-protocol
 // (P l.N); the maintainer's rulings R1 and R2 refuse `*` and decoded braces in a member.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

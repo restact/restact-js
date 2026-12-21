@@ -94,7 +94,7 @@ that code's `execute` policy admits borrow it. The core README says this under t
 
 ### 2. Deploy surface
 
-With the option on, `POST /v1/modules` recognizes `runs_as` (P l.1126-1129 lets a server's documentation define it):
+With the option on, `POST /act/modules` recognizes `runs_as` (P l.1126-1129 lets a server's documentation define it):
 
 - `runs_as=owner` records the opt-in and `runs_as=caller` records none. Any other value, the empty one included, is
   `400` `invalid-input` with the detail "parameter runs_as must be owner or caller" and an `errors` entry naming
@@ -139,7 +139,7 @@ its credential carried an `act` claim, is refused `403` `delegation-bound` (D l.
 
 The detail names the write: "a delegated credential may not replace the code of a verb that runs as its owner" or "a
 delegated credential may not change the policy of a verb that runs as its owner". A replacement through
-`POST /v1/modules` that omits `runs_as` stays allowed: it re-declares the verb as running as its caller, which lends
+`POST /act/modules` that omits `runs_as` stays allowed: it re-declares the verb as running as its caller, which lends
 nothing.
 
 restactd lets these writes through and stamps the verb with the delegation grant, then refuses the switch to the owner

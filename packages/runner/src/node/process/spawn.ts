@@ -12,7 +12,13 @@ import {
   STATUS_FD,
 } from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
-import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
+import {
+  childArgv,
+  type Precompile,
+  type ShellInput,
+  shellArgs,
+  spawnArgv,
+} from "../../process/shell.ts";
 import { STDERR_HEAD_BYTES, type StartOutcome } from "../../process/start.ts";
 import type { HostFacts } from "./host.ts";
 import type { Launcher, UidPreset } from "./launchers.ts";
@@ -26,6 +32,7 @@ export type SpawnSpec = Readonly<{
   helperPid?: number;
   slot?: number; // the slot's index from 0, required under the uid preset; the caller gives a slot whose processes have all ended
   extraDescriptor: boolean; // section 6 step 4: canaries only
+  precompile?: Precompile; // what the child compiles before its hello; absent is none
 }>;
 
 export type Exit = { code: number | null; signal: string | null; atMs: number };
@@ -37,6 +44,10 @@ export type Spawned = Readonly<{
   closeStdin(): void;
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw
+  onStderr(fn: (chunk: Uint8Array) => void): void; // every chunk, as it arrives, kept in the head or not
+  // Destroys stdin, stdout and stderr: a descendant that holds the pipes after the exit cannot keep the host reading
+  // them. The exit path takes the exit and the stderr head first; the loss path calls it without. Idempotent.
+  release(): void;
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
   // SIGKILL to the process group; true only when a signal was sent (false once the host has seen the outer exit).
@@ -133,6 +144,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     root: s.launcher.root,
     entry: childPath(s, s.host.entry),
     id,
+    ...(s.precompile === undefined ? {} : { precompile: s.precompile }),
   });
   const input = shellInputOf(s);
   const argv = spawnArgv(prefix, limitShellText(), shellArgs(input), child);
@@ -204,10 +216,12 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
       : parseStatusStream(Buffer.concat(statusHead).toString("utf8"));
 
   const head: Buffer[] = [];
+  const stderrListeners: ((chunk: Uint8Array) => void)[] = [];
   let kept = 0;
   let seen = 0;
   stderr.on("data", (chunk: Buffer) => {
     seen += chunk.length;
+    for (const fn of stderrListeners) fn(chunk);
     const room = STDERR_HEAD_BYTES - kept;
     if (room <= 0) return;
     const part = chunk.length <= room ? chunk : chunk.subarray(0, room);
@@ -244,6 +258,12 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     },
     onStdout(fn) {
       stdout.on("data", (chunk: Buffer) => fn(chunk));
+    },
+    onStderr(fn) {
+      stderrListeners.push(fn);
+    },
+    release() {
+      for (const stream of [stdin, stdout, stderr]) stream.destroy();
     },
     stderrHead: () => Buffer.concat(head).toString("utf8"),
     stderrBytes: () => seen,
@@ -283,7 +303,9 @@ export type Started = Readonly<{
 // a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
   // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
-  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup"> & { killGroup(): unknown },
+  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup" | "onStderr" | "release"> & {
+    killGroup(): unknown;
+  },
   host: Pick<HostFacts, "pin" | "integrity">,
   o: { windowMs?: number; clock?: Clock } = {},
 ): Started {

@@ -83,7 +83,7 @@ const core = createCore({
 
 Alice deploys her own ranking script at `users/alice/timeline:rank` with `calls=feed:candidates`. Under strict object
 binding she may: she owns `users/alice/timeline`, and the platform registered the default with `shadow: "allow"`. A `GET
-/v1/users/alice/timeline:rank` then runs her script, which composes `feed:candidates` as the caller, and every other
+/act/users/alice/timeline:rank` then runs her script, which composes `feed:candidates` as the caller, and every other
 user's timeline still runs the native default. On the wire both native verbs look like uploaded functions: the same
 discovery entry, `meta`, method rules, caching fields and problem documents. The one difference is the `503`
 `unavailable` with `Retry-After: 5` that `feed:candidates` answers while its database is unreachable, which only server
@@ -154,7 +154,7 @@ type NativeVerb = {
 - the option is not an array, an entry is not a plain object, or an entry has a member not listed above. A misspelled
   member throws rather than being ignored, as a `grants` key does (ADR 0025 section 1). Each member is read once into a
   frozen copy, so a getter or a Proxy cannot answer differently later.
-- `route` fails the parse of the `verb` parameter of `POST /v1/modules` (`parseRoute`, with `maxPathBytes`), or two
+- `route` fails the parse of the `verb` parameter of `POST /act/modules` (`parseRoute`, with `maxPathBytes`), or two
   entries name one route after normalization (`a/:x` and `a:x`). A route a deploy would refuse is refused here.
 - `kind` is absent or not one of the two strings. It has no default, because purity follows from it.
 - `owner` is not a non-empty string.
@@ -677,7 +677,7 @@ shows a stored record's call graph. Every `ctx.compose` call rejects `501` `unsu
 script's compose call is answered there (ADR 0025 section 3). No uploaded verb can compose there, so none reaches a
 native verb.
 
-The `calls` check of `POST /v1/modules` resolves each edge against the stored headers and the native ones, with a stored
+The `calls` check of `POST /act/modules` resolves each edge against the stored headers and the native ones, with a stored
 header at a native key dropped. An uploaded action's edge to a native function records `function`, and an uploaded
 function's edge to a native action is `400` `invalid-call-graph` (P l.1476-1479).
 
@@ -721,7 +721,7 @@ The verb properties (`read`, verbs.ts:1571):
 Every write that names a native key, the same pattern and name, is refused `403` `forbidden` with the fixed detail
 `NATIVE_KEY`, "the verb at this route is provided by the server and cannot be written", and the store is not read:
 
-- `POST /v1/modules?verb=<key>`: after the anonymous refusal, the parameter checks and the route parse, and after
+- `POST /act/modules?verb=<key>`: after the anonymous refusal, the parameter checks and the route parse, and after
   `refuseRootScope` and `refuseUnanchorable` (verbs.ts:1061), so the draft's own answers keep their place (P
   l.1883-1895, O l.256-258); before every other parameter and the body.
 - `PUT …:verb/code`: after the same two (verbs.ts:1387), before the media type and the body.
@@ -740,7 +740,7 @@ same depth that is more specific (P l.884-893). Writing such a definition is how
 l.898-899).
 
 With `shadow: "deny"`, the default, a request that would define or replace such a definition is refused `403`
-`forbidden`, through `POST /v1/modules` and `PUT …:verb/code`. A pattern `q` with name `v` is refused when a native verb
+`forbidden`, through `POST /act/modules` and `PUT …:verb/code`. A pattern `q` with name `v` is refused when a native verb
 with name `v` and `shadow: "deny"` has a pattern `n` other than `q`, the two agree segment by segment over their common
 length (equal, or either `{id}`), and `q` is deeper than `n`, or of the same depth and holding the literal at the first
 segment where one holds a literal and the other `{id}`. The test reads the route and the registry alone. It sits after
@@ -1537,7 +1537,7 @@ Slice 2, discovery and properties (`nativeDiscovery.test.ts`, and the MCP cases 
 Slice 2, writes, shadowing and the cascade (`nativeHttp.suite.ts`, and `nativeDataPlane.test.ts` for the store-call
 counts):
 
-- `POST /v1/modules?verb=<key>`, `PUT …/code`, `DELETE …/code` and `PUT …/policy` at a native key: `403` `forbidden`
+- `POST /act/modules?verb=<key>`, `PUT …/code`, `DELETE …/code` and `PUT …/policy` at a native key: `403` `forbidden`
   with `NATIVE_KEY` signed in, the operator at root scope included; `401` anonymous on a server with authentication; the
   VerbStore sees no `get`, `put` or `delete`; and a body over the cap is still answered `403`, unread.
 - At a root-scope native key, a signed-in caller who is not the operator gets the root-scope rule's `403` detail, not
@@ -1549,7 +1549,7 @@ counts):
 - With `shadow: "allow"`, under strict binding: the owner of `users/alice/timeline` deploys `users/alice/timeline:rank`
   (`201`); `GET users/alice/timeline:rank` runs the script and `GET users/bob/timeline:rank` the native default; a
   caller who does not own the anchor is refused by binding as today.
-- Under strict binding, `DELETE /v1/feed` with a native verb anchored at `feed` is `403` to a reader and `404` to a
+- Under strict binding, `DELETE /act/feed` with a native verb anchored at `feed` is `403` to a reader and `404` to a
   non-reader, and nothing is removed. A caller whom the object's own rule lets delete it but not read it gets `404` from
   the cascade, so the refusal does not confirm the object exists. With no native verb anchored there, the cascade is
   unchanged.

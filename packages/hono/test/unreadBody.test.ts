@@ -34,7 +34,7 @@ function firstHead(port: number, head: string[], body: Uint8Array): Promise<stri
 }
 
 const put = (path: string, n: number) => [
-  `PUT ${BASE}/v1/${path} HTTP/1.1`,
+  `PUT ${BASE}/act/${path} HTTP/1.1`,
   "Host: 127.0.0.1",
   "Authorization: Bearer x",
   "Content-Type: application/json",
@@ -68,7 +68,7 @@ describe("an answer before the request body has arrived", async () => {
       const head = await new Promise<http2.IncomingHttpHeaders>((resolve, reject) => {
         const req = client.request({
           ":method": "PUT",
-          ":path": `${BASE}/v1/big/two`,
+          ":path": `${BASE}/act/big/two`,
           authorization: "Bearer x",
           "content-type": "application/json",
         });

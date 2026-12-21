@@ -21,6 +21,7 @@ import {
   createScheduler,
   type SchedulerImports,
   type WasmJob as SchedulerWasmJob,
+  unavailable,
 } from "../scheduler.ts";
 import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
@@ -201,16 +202,30 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  // Internal test seams, deliberately not in PoolOptions: the first worker exits on its first call; the first bridge
-  // reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice.
+  // Internal test seams, deliberately not in PoolOptions or the docs: the first worker exits on its first call; the first
+  // bridge reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice; the
+  // first worker exits with its first import outstanding; the pool's second job ends its worker when it takes the job;
+  // the first worker sends a message the protocol forbids; the next __failStarts starts fail; an asked end is observed
+  // __lateEnd ms late. Each can only make the pool fail.
+  // Own properties only, so a polluted Object.prototype cannot switch one on.
+  const seam = (name: string): unknown =>
+    Object.hasOwn(opts, name) ? (opts as Record<string, unknown>)[name] : undefined;
+  const seamCount = (v: unknown, max: number) =>
+    typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
-    crashNext: (opts as { __crashFirstWorker?: unknown }).__crashFirstWorker === true,
-    lateNext: (opts as { __lateNotify?: unknown }).__lateNotify === true,
-    extraNext: (opts as { __extraReply?: unknown }).__extraReply === true,
+    exitInImportNext: seam("__exitInImport") === true,
+    breachNext: seam("__breach") === true,
+    crashSecondJob: seam("__crashSecondJob") === true,
+    jobsSent: 0,
+    failStarts: seamCount(seam("__failStarts"), 100),
+    lateEndMs: seamCount(seam("__lateEnd"), 60_000),
+    crashNext: seam("__crashFirstWorker") === true,
+    lateNext: seam("__lateNotify") === true,
+    extraNext: seam("__extraReply") === true,
   };
 
   // Internal test seam, like the ones above: a short compile limit.
-  const validateMs = (opts as { __validateMs?: unknown }).__validateMs;
+  const validateMs = seam("__validateMs");
   const compileMs = typeof validateMs === "number" ? validateMs : VALIDATE_MS;
   const wasmSource = wasm ?? nodeSource;
   const compiler = lazyModules(wasmSource, wasmCompiler);
@@ -292,7 +307,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       tree?: Tree; // already parsed
     } = {},
   ): Promise<Outcome<T>> => {
-    if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    if (closed) return Promise.resolve(unavailable("the pool is closed", "closed"));
     // #240: an aborted request never takes a queue slot or a worker.
     if (isAborted(signal)) return Promise.resolve(aborted());
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
@@ -326,7 +341,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     );
     if (!reservation) {
       startLoads(wasm?.build);
-      return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+      return Promise.resolve(unavailable("the pool is at capacity", "queue-full"));
     }
     // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
     // not `wasm`, so they do not keep the caller's view of the component alive.
@@ -403,7 +418,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     return p;
   };
 
-  const gone = () => failed("unavailable", "the pool is closed");
+  const gone = () => unavailable("the pool is closed", "closed");
   const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES

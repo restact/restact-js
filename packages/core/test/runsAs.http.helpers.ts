@@ -77,7 +77,7 @@ async function start(t: TestContext, mount: Mount, runsAsOwner: boolean) {
     null,
   );
   const send = (as: string, method: string, path: string, init: RequestInit = {}) =>
-    fetch(`${srv.origin}${BASE}/v1${path}`, {
+    fetch(`${srv.origin}${BASE}/act${path}`, {
       ...init,
       method,
       headers: { "x-as": as, ...(init.headers as Record<string, string>) },

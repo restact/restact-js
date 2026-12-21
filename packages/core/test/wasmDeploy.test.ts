@@ -683,7 +683,7 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   });
 });
 
-// ADR 0025 section 6: what the host grants decides what a component may import, at POST /v1/modules and at PUT .../code.
+// ADR 0025 section 6: what the host grants decides what a component may import, at POST /act/modules and at PUT .../code.
 // `grants` is passed through grantWasmRig; the other hosts need no option.
 describe("component deploy: the host's grants at upload (ADR 0025 section 6)", () => {
   const COMPOSE = "rest-act:plugin/compose@0.1.0";
@@ -731,7 +731,7 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
     ],
   ];
   for (const [name, mk, imported] of refused) {
-    it(`POST /v1/modules: ${name}: 403 disallowed-import naming the import, nothing stored`, async () => {
+    it(`POST /act/modules: ${name}: 403 disallowed-import naming the import, nothing stored`, async () => {
       const r = mk();
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
       assert.equal(b.detail, `import ${imported} is not allowed`);
@@ -921,7 +921,7 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
     ];
     for (const [name, mk, detail] of hosts) {
       for (const [how, send] of [
-        ["POST /v1/modules", (r: R) => deployWasm(r, ROUTE)],
+        ["POST /act/modules", (r: R) => deployWasm(r, ROUTE)],
         ["PUT .../code", (r: R) => putWasm(r, VERB)],
       ] as const) {
         it(`${how}: ${name}: ${detail === undefined ? "accepted and lists object" : "403 disallowed-import, nothing stored"}`, async () => {

@@ -86,21 +86,21 @@ const PEEK_SRC = `function invoke() { return JSON.stringify(obj.path()); }`;
 export async function walkthrough(ex: Example): Promise<Step[]> {
   const json = "application/json";
   const js = "text/javascript";
-  const list = "/v1/notes:mine";
+  const list = "/act/notes:mine";
   const deploy = (name: string, who: string, verb: string, src: string) =>
-    send(ex, name, who, "POST", `/v1/modules?verb=${verb}&kind=function`, { body: src, type: js });
+    send(ex, name, who, "POST", `/act/modules?verb=${verb}&kind=function`, { body: src, type: js });
   const steps: Step[] = [];
   steps.push(
-    await send(ex, "alice-seeds", "alice", "PUT", "/v1/notes/alice", {
+    await send(ex, "alice-seeds", "alice", "PUT", "/act/notes/alice", {
       body: note("alice"),
       type: json,
     }),
   );
   steps.push(
-    await send(ex, "bob-seeds", "bob", "PUT", "/v1/notes/bob", { body: note("bob"), type: json }),
+    await send(ex, "bob-seeds", "bob", "PUT", "/act/notes/bob", { body: note("bob"), type: json }),
   );
   steps.push(
-    await send(ex, "alice-seeds-shared", "alice", "PUT", "/v1/notes/shared", {
+    await send(ex, "alice-seeds-shared", "alice", "PUT", "/act/notes/shared", {
       body: JSON.stringify({
         text: "a note anyone may read",
         $policy: { read: "public", write: "owner" },

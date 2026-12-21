@@ -20,6 +20,7 @@ import {
 } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
 import { importClosure } from "./helpers.ts";
+import { fakeChild, fakeClock } from "./process-helpers.ts";
 
 const PKG = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const loadStart = () => import("../src/process/start.ts");
@@ -415,53 +416,8 @@ test("6a.C03 a child that never sends a hello is canary-timeout, with the window
   assert.equal(Number(val(rs[0], "waitMs")), 10_000);
 });
 
-// The start window is awaitStart's, with an injected clock and timer: no real 10 s wait, and no process. The fake child
-// is a Spawned that never exits and records the group kill.
-function fakeChild() {
-  const stdout: ((c: Uint8Array) => void)[] = [];
-  let kills = 0;
-  const sp = {
-    id: ID,
-    pid: 4243,
-    argv: [],
-    write() {},
-    closeStdin() {},
-    onStdout: (fn: (c: Uint8Array) => void) => void stdout.push(fn),
-    stderrHead: () => "",
-    stderrBytes: () => 0,
-    exited: new Promise<never>(() => {}),
-    killGroup: () => {
-      kills += 1;
-    },
-  };
-  return {
-    sp,
-    kills: () => kills,
-    send: (c: Uint8Array) => {
-      for (const f of stdout) f(c);
-    },
-  };
-}
-function fakeClock() {
-  const timers: { ms: number; fn: () => void; live: boolean }[] = [];
-  return {
-    clock: {
-      now: () => 0,
-      setTimer(ms: number, fn: () => void) {
-        const t = { ms, fn, live: true };
-        timers.push(t);
-        return () => {
-          t.live = false;
-        };
-      },
-    },
-    timers,
-    fire: () => {
-      for (const t of timers.filter((x) => x.live)) t.fn();
-    },
-  };
-}
-
+// The start window is awaitStart's, with an injected clock and timer: no real 10 s wait, and no process. fakeChild and
+// fakeClock are in process-helpers.ts.
 test("6a.C03 the start window: a child silent for the window of an injected clock is a timeout, and its group is killed", async () => {
   const { awaitStart } = await import("../src/node/process/spawn.ts");
   const child = fakeChild();
@@ -514,17 +470,39 @@ function closure(entries: readonly string[]): string[] {
 test("6a.C16 the child's import closure is exactly the note's list", () => {
   const child = join(PKG, "src/node/process/child.ts");
   assert.ok(existsSync(child), "src/node/process/child.ts exists");
+  // The child's closure: the canary's modules, the job helpers and the runner with its glue. The refusal text, the
+  // options and the proof stay out (7d.10 names them).
   assert.deepEqual(closure([child]), [
     "gen/integrity.js",
+    "gen/js_runner.js",
+    "gen/js_runner_jspi/js_runner_jspi.js",
+    "gen/wasm_compiler/wasm_compiler.js",
+    "gen/wasm_runner/wasm_runner.js",
+    "gen/wasm_runner_jspi/wasm_runner_jspi.js",
+    "src/call.ts",
+    "src/frame.ts",
+    "src/integrityError.ts",
+    "src/load.ts",
     "src/node/process/child.ts",
     "src/node/process/integrity.ts",
+    "src/plugin.ts",
     "src/process/channel.ts",
     "src/process/frames.ts",
+    "src/process/job.ts",
     "src/process/reader.ts",
     "src/process/shell.ts",
     "src/process/wire.ts",
+    "src/runner.ts",
+    "src/signal.ts",
+    "src/stubs.ts",
+    "src/suspend.ts",
+    "src/tree.ts",
+    "src/wasm.ts",
+    "src/wasmCodes.ts",
+    "src/wasmFrame.ts",
     "src/wit.ts",
     "src/workerd/digest.ts",
+    "src/workerd/slots.ts",
   ]);
 });
 

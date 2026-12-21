@@ -25,7 +25,7 @@ pnpm --filter @restact/example-existing-data-node start
 
 ## What to look for
 
-- Alice and Bob call the same `/v1/loans:mine` and each gets their own loans. A caller with no token gets `403`.
+- Alice and Bob call the same `/act/loans:mine` and each gets their own loans. A caller with no token gets `403`.
 - Returning a loan twice answers `200` and then `404`: the second `UPDATE` finds no open loan. Another member's loan
   answers `404` too.
 - Alice uploads `members/alice:titles`, which composes `loans:mine`. Each caller gets their own titles through it.
@@ -44,35 +44,35 @@ Node prints an `ExperimentalWarning` for `node:sqlite` on stderr. The lines belo
 key, so the transcript only says whether one came back.
 
 ```text
-alice GET    /v1/loans:mine
+alice GET    /act/loans:mine
       200  [{"id":1,"title":"Catan"},{"id":3,"title":"Azul"}]  (with an ETag)
-bob   GET    /v1/loans:mine
+bob   GET    /act/loans:mine
       200  [{"id":2,"title":"Wingspan"}]  (with an ETag)
-anon  GET    /v1/loans:mine
+anon  GET    /act/loans:mine
       403  {"type":"about:blank","title":"Forbidden","status":403,"restact_code":"forbidden","detail":"sign in to see you
-alice POST   /v1/loans:return
+alice POST   /act/loans:return
       200  {"returned":1}
-alice POST   /v1/loans:return
+alice POST   /act/loans:return
       404  {"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","detail":"no open loan of yo
-alice POST   /v1/loans:return
+alice POST   /act/loans:return
       404  {"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","detail":"no open loan of yo
-alice GET    /v1/loans:mine
+alice GET    /act/loans:mine
       200  [{"id":3,"title":"Azul"}]  (with an ETag)
-alice PUT    /v1/members/alice
+alice PUT    /act/members/alice
       201  {"name":"alice"}  (with an ETag)
-alice POST   /v1/modules?verb=members/alice:titles&kind=function&calls=loans:mine
+alice POST   /act/modules?verb=members/alice:titles&kind=function&calls=loans:mine
       201  {"route":"members/alice:titles","verb":{"name":"titles","kind":"function","callGraph":[{"verb":"loans:mine","k
-alice GET    /v1/members/alice:titles
+alice GET    /act/members/alice:titles
       200  ["Azul"]  (with an ETag)
-bob   GET    /v1/members/alice:titles
+bob   GET    /act/members/alice:titles
       200  ["Wingspan"]  (with an ETag)
-alice GET    /v1/games/1
+alice GET    /act/games/1
       200  {"title":"Catan","min_players":3,"max_players":4}  (with an ETag)
-alice GET    /v1/games/1
+alice GET    /act/games/1
       304    (with an ETag)
-alice PUT    /v1/games/1
+alice PUT    /act/games/1
       405  {"type":"about:blank","title":"Method not allowed","status":405,"restact_code":"method-not-allowed"}
-alice GET    /v1/games/9999
+alice GET    /act/games/9999
       404  {"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found"}
 ```
 

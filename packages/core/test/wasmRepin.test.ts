@@ -353,7 +353,7 @@ describe("a class-based VerbStore (methods keep their receiver)", () => {
       null,
     );
     for (let i = 0; i < 2; i++) {
-      const t = `${BASE}/v1/a:v`;
+      const t = `${BASE}/act/a:v`;
       const res = await core.fetch(
         new Request(`http://localhost${t}`, { method: "POST", body: "hi" }),
         {},

@@ -141,7 +141,7 @@ describe("the starter core", () => {
   const put = (path: string, cookie?: string, extra: Opts = {}) =>
     call(path, { method: "PUT", body: note, type: json, ...(cookie ? { cookie } : {}), ...extra });
   const deploy = (cookie: string, verb = ":ping") =>
-    call(`/v1/modules?verb=${verb}&kind=function`, {
+    call(`/act/modules?verb=${verb}&kind=function`, {
       method: "POST",
       cookie,
       type: "text/javascript",
@@ -157,24 +157,24 @@ describe("the starter core", () => {
   after(() => starter?.runner.close());
 
   it("serves a request with a valid sid as that user", async () => {
-    const mine = await put("/v1/notes/own", "sid=sid-user-1");
+    const mine = await put("/act/notes/own", "sid=sid-user-1");
     assert.equal(mine.status, 201);
     // Owner policy: the second user may not overwrite what the first created.
-    const theirs = await put("/v1/notes/own", "sid=sid-user-2");
+    const theirs = await put("/act/notes/own", "sid=sid-user-2");
     assert.equal(theirs.status, 404); // an object the caller may not touch is hidden
-    assert.equal((await call("/v1/notes/own", { cookie: "sid=sid-user-1" })).status, 200);
-    assert.equal((await call("/v1/notes/own", { cookie: "sid=sid-user-2" })).status, 404);
+    assert.equal((await call("/act/notes/own", { cookie: "sid=sid-user-1" })).status, 200);
+    assert.equal((await call("/act/notes/own", { cookie: "sid=sid-user-2" })).status, 404);
   });
 
   it("answers an unknown sid 401 with the provider's challenge", async () => {
-    const res = await call("/v1/notes/own", { cookie: "sid=forged" });
+    const res = await call("/act/notes/own", { cookie: "sid=forged" });
     assert.equal(res.status, 401);
     assert.equal(res.headers.get("www-authenticate"), sessionProvider(lookup).challenge);
   });
 
   it("serves no cookie as the anonymous caller: discovery yes, writes no", async () => {
     assert.equal((await call("/.well-known/restact")).status, 200);
-    assert.equal((await put("/v1/notes/anon")).status, 401);
+    assert.equal((await put("/act/notes/anon")).status, 401);
   });
 
   it("refuses a cross-site write that carries a valid cookie", async () => {
@@ -183,15 +183,15 @@ describe("the starter core", () => {
       { "sec-fetch-site": "cross-site" },
     ];
     for (const headers of cases) {
-      const res = await put("/v1/notes/xsite", "sid=sid-user-1", { headers });
+      const res = await put("/act/notes/xsite", "sid=sid-user-1", { headers });
       assert.equal(res.status, 403, JSON.stringify(headers));
     }
     // The refusal came before the write, not after it.
-    assert.equal((await call("/v1/notes/xsite", { cookie: "sid=sid-user-1" })).status, 404);
+    assert.equal((await call("/act/notes/xsite", { cookie: "sid=sid-user-1" })).status, 404);
   });
 
   it("lets a write from the listed origin through", async () => {
-    const res = await put("/v1/notes/listed", "sid=sid-user-1", {
+    const res = await put("/act/notes/listed", "sid=sid-user-1", {
       headers: { origin: "https://app.example" },
     });
     assert.equal(res.status, 201);
@@ -208,7 +208,7 @@ describe("the starter core", () => {
 
   it("answers a sid planted twice 401, whichever comes first", async () => {
     for (const cookie of ["sid=forged; sid=sid-user-1", "sid=sid-user-1; sid=forged"]) {
-      assert.equal((await call("/v1/notes/own", { cookie })).status, 401, cookie);
+      assert.equal((await call("/act/notes/own", { cookie })).status, 401, cookie);
     }
   });
 

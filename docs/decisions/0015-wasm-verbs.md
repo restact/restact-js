@@ -156,7 +156,7 @@ type Envelope = {
 
 ### 3. Deploy
 
-`POST /v1/modules` and `PUT …:verb/code` with `Content-Type: application/wasm`, on a core whose runner has
+`POST /act/modules` and `PUT …:verb/code` with `Content-Type: application/wasm`, on a core whose runner has
 `wasmVerbs` and that has an ArtifactStore. Without either, the answer stays `501` (`unsupported-feature`). In order:
 
 1. Every refusal the core makes today before reading the body (ADR 0005 step 1, ADR 0009), and the anonymous
@@ -183,7 +183,7 @@ type Envelope = {
       (`disallowed-import`), "module imports forbidden interface '<name>'", on a core that does not advertise
       `verb-http-handler`. On a core that does, it is `400` (`invalid-input`) naming `http`, "the component imports
       <name> but is deployed without the http parameter (http=true)", when the write would leave the component under
-      a record without the `http` declaration. A `POST /v1/modules` declares it with `http=true`, so a deploy without
+      a record without the `http` declaration. A `POST /act/modules` declares it with `http=true`, so a deploy without
       it is refused here. A `PUT …:verb/code` carries no `http` parameter and keeps the stored declaration
       (H§http-deploy), so its `400` is decided against the record it would replace, after the store read and the
       authority decision of step 5: over an HTTP verb the component is accepted, and over any other verb, or at a

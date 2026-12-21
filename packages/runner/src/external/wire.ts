@@ -2,6 +2,7 @@
 // decide which frames each half accepts. It reuses the process executor's frame header, field codecs and call, log, done
 // and result frames; only the three records below are new. No node: import, so the core and the Worker front load it.
 import type { Reply } from "../dispatch.ts";
+import { REFUSED_REASONS, type RefusedReason } from "../forwarding.ts";
 import {
   build,
   type ChildMessage,
@@ -28,6 +29,7 @@ import {
 } from "../process/wire.ts";
 import { parseTree, type Tree } from "../workerd/slots.ts";
 
+// The wire changes in place at 1 until a release ships it (ADR 0042).
 export const WIRE = 1;
 export const TAGS = { hello: 0x41, refused: 0x42, job: 0xc1 } as const;
 export const REUSED = {
@@ -48,15 +50,7 @@ export const CAP = {
 } as const;
 export const MAX_JOB_MS = 2_147_483_647;
 export const MAX_CORRELATION_BYTES = 256;
-export const REFUSED_REASONS = [
-  "closed",
-  "queue-full",
-  "backoff",
-  "child-start-failed",
-  "operator",
-  "bad-job",
-] as const;
-export type RefusedReason = (typeof REFUSED_REASONS)[number];
+export { REFUSED_REASONS, type RefusedReason };
 export type Preset = "bubblewrap" | "uid" | "operator" | "none";
 export type Containment = Readonly<{
   preset: Preset;
@@ -176,7 +170,8 @@ const SHARED_FIELDS = [
 const SHARED_TYPE = record(...SHARED_FIELDS);
 const JOB_TYPE = record(...SHARED_FIELDS, ["op", { k: "variant", cases: OP_CASES }]);
 
-// Reviewed input of the golden digest: a change to any record or tag changes it and needs a new WIRE number.
+// Reviewed input of the golden digest: a change to any record or tag changes it. The wire changes in place at 1 until a
+// release ships it (ADR 0042).
 export const WIRE_SHAPE: Readonly<Record<string, unknown>> = {
   wire: WIRE,
   tags: TAGS,

@@ -152,7 +152,7 @@ async function rig(
   const send = (path: string, init?: RequestInit) => fetch(`${srv.origin}${BASE}${path}`, init);
   const deploy = async (route: string, query: string, src: string) => {
     await ensureAnchor(send, route);
-    const res = await send(`/v1/modules?verb=${encodeURIComponent(route)}&${query}`, {
+    const res = await send(`/act/modules?verb=${encodeURIComponent(route)}&${query}`, {
       method: "POST",
       headers: { "content-type": "text/javascript" },
       body: src,
@@ -191,7 +191,7 @@ const call = async (r: Rig, route: string, c: Call = {}): Promise<Got> => {
   if (c.sub) headers["x-sub"] = c.sub;
   const method = c.method ?? "POST";
   return answer(
-    await r.send(`/v1/${route}`, {
+    await r.send(`/act/${route}`, {
       method,
       headers,
       body: method === "POST" ? (c.body ?? "x") : null,
@@ -206,7 +206,7 @@ function rawPost(port: number, route: string, fields: string[]): Promise<Got> {
     const sock = connect(port, "127.0.0.1", () =>
       sock.write(
         [
-          `POST ${BASE}/v1/${route} HTTP/1.1`,
+          `POST ${BASE}/act/${route} HTTP/1.1`,
           `Host: 127.0.0.1:${port}`,
           "Content-Type: text/plain",
           "Content-Length: 0",
@@ -346,7 +346,7 @@ export function idempotencySuite(a: Adapter) {
       await r.deploy("conf/{id}:item", Q, SRC.rand);
       // Strict binding: a pattern verb answers at objects that exist.
       for (const id of [1, 2]) {
-        const put = await r.send(`/v1/conf/${id}`, {
+        const put = await r.send(`/act/conf/${id}`, {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: "{}",
@@ -478,7 +478,7 @@ export function idempotencySuite(a: Adapter) {
     it("deploy: two different sources under one key both succeed", async () => {
       const claims = await armed();
       const put = (src: string, k: string) =>
-        r.send(`/v1/modules?verb=a:dep&${Q}`, {
+        r.send(`/act/modules?verb=a:dep&${Q}`, {
           method: "POST",
           headers: { "content-type": "text/javascript", "idempotency-key": k },
           body: src,
@@ -496,7 +496,7 @@ export function idempotencySuite(a: Adapter) {
       const claims = await armed();
       const k = key();
       for (const kk of [k, k, BAD]) {
-        const res = await r.send("/v1/a:rand/policy", {
+        const res = await r.send("/act/a:rand/policy", {
           method: "PUT",
           headers: { "content-type": "application/json", "idempotency-key": kk },
           body: JSON.stringify({ execute: "public" }),
@@ -514,7 +514,7 @@ export function idempotencySuite(a: Adapter) {
         [k, '{"a":1}'],
         [BAD, '{"a":2}'],
       ] as const) {
-        const res = await r.send("/v1/idem-obj", {
+        const res = await r.send("/act/idem-obj", {
           method: "PUT",
           headers: { "content-type": "application/json", "idempotency-key": kk },
           body,
@@ -644,7 +644,7 @@ export function idempotencySuite(a: Adapter) {
       const first = await call(r, "a:rev", { key: k, sub: "bob" });
       assert.equal(first.status, 200, first.text);
       assert.equal(rec.claims.length, 1, "the first request was claimed (the intercept fired)");
-      const put = await r.send("/v1/a:rev/policy", {
+      const put = await r.send("/act/a:rev/policy", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ execute: "owner" }),
@@ -665,7 +665,7 @@ export function idempotencySuite(a: Adapter) {
       assert.equal((await call(r, "a:gone", { key: k, sub: "bob" })).status, 200);
       const claimed = rec.claims.length;
       assert.ok(claimed >= 1, "the first request was claimed (the intercept fired)");
-      const del = await r.send("/v1/a:gone/code", { method: "DELETE" });
+      const del = await r.send("/act/a:gone/code", { method: "DELETE" });
       assert.ok(del.status < 300, `removing: ${del.status}`);
       const again = await call(r, "a:gone", { key: k, sub: "bob" });
       assert.equal(again.status, 404, again.text);

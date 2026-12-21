@@ -420,7 +420,7 @@ describe("mcp tools: results", () => {
     assert.equal(item?.resource?.mimeType, "application/x-thing");
     assert.equal(item?.resource?.blob, b64);
     // A colon is a pchar (RFC 3986), so it stays unencoded.
-    assert.match(item?.resource?.uri ?? "", /^http:\/\/localhost\/restact\/v1\/a:v$/);
+    assert.match(item?.resource?.uri ?? "", /^http:\/\/localhost\/restact\/act\/a:v$/);
   });
 
   it("a resource mimeType keeps the media type's parameters", async () => {
@@ -548,7 +548,7 @@ describe("mcp tools: fidelity and guards", () => {
   });
 
   for (const route of ["", "/"]) {
-    it(`invoke_verb of ${JSON.stringify(route)} is what HTTP answers for the v1 root, after the credential check`, async () => {
+    it(`invoke_verb of ${JSON.stringify(route)} is what HTTP answers for the act root, after the credential check`, async () => {
       const r = mk();
       const http = await r.call("POST", "/", { as: "alice" });
       assert.equal(http.status, 404);
@@ -583,7 +583,7 @@ describe("mcp tools: fidelity and guards", () => {
   });
 
   for (const path of ["", "/"]) {
-    it(`get_object of ${JSON.stringify(path)} is what HTTP answers for the v1 root, after the credential check`, async () => {
+    it(`get_object of ${JSON.stringify(path)} is what HTTP answers for the act root, after the credential check`, async () => {
       const r = mk();
       const http = await r.call("GET", "/", { as: "alice" });
       await sameProblem(await tool(r, "get_object", { path }), http);
@@ -622,15 +622,15 @@ describe("mcp tools: fidelity and guards", () => {
     await put(r, "a:v", { query: "produces=application%2Fx-thing" });
     r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe]));
     const out = await tool(r, "invoke_verb", { route: "/a:v" });
-    assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/v1/a:v");
+    assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/act/a:v");
   });
 
-  it("the resource uri percent-encodes a percent: x%41:v is .../v1/x%2541:v", async () => {
+  it("the resource uri percent-encodes a percent: x%41:v is .../act/x%2541:v", async () => {
     const r = mk();
     await put(r, "x%41:v", { query: "produces=application%2Fx-thing" });
     r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe]));
     const out = await tool(r, "invoke_verb", { route: "x%41:v" });
-    assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/v1/x%2541:v");
+    assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/act/x%2541:v");
   });
 });
 

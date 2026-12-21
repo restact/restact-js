@@ -1260,6 +1260,9 @@ test("7c.40 at most size children are starting at once while one-job children ru
   assert.ok(starting.max <= 2, "children starting at once: " + starting.max);
   for (const e of [...f.execs]) e.becomeReady();
   await flush();
+  // The calls' children were still starting when taken; once ready they are spent, and their spares are due now.
+  assert.equal(f.execs.length, 4, "no spares started when the calls' children became ready");
+  assert.ok(starting.max <= 2, "children starting at once after ready: " + starting.max);
   f.execs[0]?.done();
   await flush();
   assert.ok(f.execs.length > 2, "no spare started once a child ended");
@@ -1376,3 +1379,68 @@ test("7c.44 a one-job child is ended before its outcome is reported: no second j
   );
   assert.equal(pe.endCalls, 1);
 });
+
+// A stray done: the executor answered with a reply nobody read. Ending the composed child inside the settle schedules a
+// queued job, so the used executor must already be ended by then, whether it is a one-job child or a reusable one.
+for (const [n, label, reusable] of [
+  ["7c.45", "a one-job", false],
+  ["7c.46", "a reusable", true],
+] as const) {
+  test(
+    n +
+      " a stray done on " +
+      label +
+      " executor is a breach, and the executor is ended before a queued job can reach it",
+    async () => {
+      const clock = new FakeClock();
+      const f = fakeFactory({ reusable });
+      const tree = { token: "T1", tenant: "a" };
+      const events: ExecutorEvent[] = [];
+      let t!: Awaited<ReturnType<typeof makeSched>>;
+      // A compose import that answers before its child settles, so P's settle ends C and schedules inside it.
+      const imports = {
+        compose: {
+          invoke: async () => {
+            void t.submit({ source: "C", tree: { ...tree, nested: true } });
+            return new Uint8Array(0);
+          },
+        },
+      };
+      t = await makeSched({
+        size: 2,
+        maxWorkers: 4,
+        factory: f,
+        clock,
+        onEvent: (e) => void events.push(e as ExecutorEvent),
+      });
+      const p = t.submit({ source: "P", tree, imports });
+      await flush();
+      const holder = (name: string) =>
+        f.execs.find((e) => e.sent.some((j) => (j as { source: string }).source === name));
+      const pe = holder("P");
+      assert.ok(pe, "P started");
+      pe.bridge(1, "compose");
+      await flush();
+      assert.ok(holder("C"), "C started");
+      void t.submit({ source: "R", tree: { token: "T2", tenant: "b" } });
+      await flush();
+      assert.equal(holder("R"), undefined, "R waits");
+      pe.post({ t: "done", outcome: { ok: true, value: bytes("ok") }, stray: true });
+      await flush();
+      assert.equal(p.done, true, "the outcome the executor finished with stands");
+      const breaches = events.filter((e) => e.kind === "protocol-breach") as (ExecutorEvent & {
+        classification?: string;
+        security?: boolean;
+      })[];
+      assert.equal(breaches.length, 1, "one protocol-breach, got " + JSON.stringify(events));
+      assert.equal(breaches[0]?.classification, "unread-reply");
+      assert.equal(breaches[0]?.security, true);
+      assert.equal(pe.endCalls, 1, "the executor was ended once");
+      assert.deepEqual(
+        pe.sent.map((j) => (j as { source: string }).source),
+        ["P"],
+        "a queued job reached the executor that sent a stray reply",
+      );
+    },
+  );
+}

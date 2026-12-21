@@ -366,7 +366,7 @@ test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => 
   assert.doesNotMatch(uid, /(?<!issues\/)#635/, "a bare #635 is a link to nothing");
 });
 
-// The reviewer's wording, pinned exactly: each old line was wrong, ambiguous or incomplete against ADR 0024's threat model.
+// The residual lines as ADR 0024's threat model states them, and none of the lines they replace.
 test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the lines they replace", async () => {
   const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
     NOT_CONTAINED: Record<string, readonly string[]>;
@@ -1709,6 +1709,37 @@ const treeTicks = (): Map<number, number> => {
   }
   return total;
 };
+// Field 22 of /proc/PID/stat: the start time in ticks since boot, which tells a pid reused from its predecessor.
+const startTimeOf = (pid: number): string => {
+  try {
+    const stat = readFileSync("/proc/" + pid + "/stat", "latin1");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "?";
+  } catch {
+    return "gone";
+  }
+};
+// The member of `pre` whose tree burns the most CPU between two reads, with every candidate's figures for a failure message.
+const burnerOf = async (
+  pre: readonly number[],
+  firstMs: number,
+  secondMs: number,
+): Promise<{ pid: number | undefined; ticks: number; report: string }> => {
+  await new Promise((r) => setTimeout(r, firstMs));
+  const first = treeTicks();
+  await new Promise((r) => setTimeout(r, secondMs));
+  const second = treeTicks();
+  const rows = pre.map((pid) => ({
+    pid,
+    ticks: (second.get(pid) ?? 0) - (first.get(pid) ?? 0),
+    start: startTimeOf(pid),
+  }));
+  rows.sort((a, b) => b.ticks - a.ticks);
+  return {
+    pid: rows[0]?.pid,
+    ticks: rows[0]?.ticks ?? 0,
+    report: rows.map((r) => "pid " + r.pid + " +" + r.ticks + " ticks start " + r.start).join("; "),
+  };
+};
 const waitGone = async (before: readonly number[], ms: number): Promise<number[]> => {
   const deadline = Date.now() + ms;
   let extra: number[] = [];
@@ -1734,29 +1765,36 @@ async function liveCalls(p: Pool): Promise<void> {
     imports: { identity: { subject: () => "bob" } },
   });
   assert.ok(w.ok, "a wasm invoke: " + JSON.stringify(w));
+  // Two spares ready means no replacement is booting (a boot burns CPU too), so the loop's child is one of these.
+  for (let i = 0; i < 100 && p.executors.spare !== 2; i++)
+    await new Promise((r) => setTimeout(r, 50));
+  assert.equal(p.executors.spare, 2, "two spares are ready before the loop is submitted");
+  const pre = childrenOfThisProcess();
   const t0 = performance.now();
   const looping = p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 2_000 });
-  // The loop's child is the one of this process's children whose tree burns CPU between two reads; a child of an earlier
-  // call that is still ending does not.
-  await new Promise((r) => setTimeout(r, 500));
-  const first = treeTicks();
-  const kids = childrenOfThisProcess();
-  await new Promise((r) => setTimeout(r, 300));
-  const second = treeTicks();
-  const burning = kids.filter((c) => (second.get(c) ?? 0) > (first.get(c) ?? 0));
-  assert.ok(burning.length > 0, "no child of this process burns CPU while the loop runs");
+  const burner = await burnerOf(pre, 500, 300);
+  assert.ok(
+    burner.pid !== undefined && burner.ticks >= 10,
+    "no child of this process burns CPU while the loop runs: " + burner.report,
+  );
   const loop = await looping;
   assert.equal(code(loop), "timeout");
   assert.ok(performance.now() - t0 < 3_000, "the looping verb ended within 3,000 ms");
   const end = Date.now() + 1_000;
-  let alive = burning;
+  let alive = true;
   do {
-    const now = childrenOfThisProcess();
-    alive = burning.filter((c) => now.includes(c));
-    if (alive.length === 0) break;
+    alive = childrenOfThisProcess().includes(burner.pid as number);
+    if (!alive) break;
     await new Promise((r) => setTimeout(r, 25));
   } while (Date.now() < end);
-  assert.deepEqual(alive, [], "the loop's child is still alive 1,000 ms after its timeout");
+  assert.equal(
+    alive,
+    false,
+    "the loop's child " +
+      burner.pid +
+      " is still alive 1,000 ms after its timeout: " +
+      burner.report,
+  );
 }
 
 test("7h.L01 an uncontained pool starts, serves a JS invoke and leaves no child", {

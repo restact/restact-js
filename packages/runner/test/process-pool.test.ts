@@ -27,7 +27,7 @@ import type { HostUserns } from "../src/process/bubblewrap.ts";
 import { type ContainmentProof, END_WAIT_MS } from "../src/process/proof.ts";
 import { ProcessPoolRefusedError, type Refusal, refuse } from "../src/process/refusals.ts";
 import { classifyStart } from "../src/process/start.ts";
-import { type ExecutorFactory, FORWARD } from "../src/scheduler.ts";
+import type { ExecutorFactory } from "../src/scheduler.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import { fakeSpawned, micro, tick } from "./process-helpers.ts";
 import { hostFacts, LINUX, reapAll } from "./process-proof-helpers.ts";
@@ -364,6 +364,74 @@ test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => 
   assert.doesNotMatch(uid, /slot runs setpriv/i, "a slot does not run setpriv");
   assert.match(uid, /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/635/, "#635 is a full URL");
   assert.doesNotMatch(uid, /(?<!issues\/)#635/, "a bare #635 is a link to nothing");
+});
+
+// The reviewer's wording, pinned exactly: each old line was wrong, ambiguous or incomplete against ADR 0024's threat model.
+test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the lines they replace", async () => {
+  const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
+    NOT_CONTAINED: Record<string, readonly string[]>;
+  };
+  const want: Record<string, string[]> = {
+    none: [
+      "At Yama scope 0 an escaped verb can read the memory of the host and the other children, with credentials and other callers' inputs.",
+      "A process an escaped verb starts can outlive the call.",
+      "An escaped verb can exhaust the host's memory: each process it starts has its own data limit, no task limit applies, and shared memory is not counted.",
+    ],
+    bubblewrap: [
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
+      "An escaped verb can load the machine with up to taskLimit processes.",
+      "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
+      "An escaped verb can read the system directories, Node and the package, read-only.",
+    ],
+    uid: [
+      "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
+      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
+      "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
+      "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
+      "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
+      "After such a loss a restarted host refuses the uid range until the container restarts.",
+      "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
+      "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
+      "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
+      "A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.",
+    ],
+  };
+  const gone: Record<string, string[]> = {
+    none: [
+      "At Yama scope 0 an escaped verb can read their memory, with credentials and other callers' inputs.",
+      "A process an escaped verb starts can outlive the call and survive after the call ends.",
+      "No memory limit protects the host's memory: the limit shell's rlimits do not cap an escaped verb.",
+    ],
+    bubblewrap: [
+      "Memory outside RLIMIT_DATA is not capped: shared memory and /dev/shm.",
+      "An escaped verb can exhaust the host's memory.",
+      "A child may start up to taskLimit processes.",
+      "No seccomp filter restricts the child's system calls.",
+      "The package's files are readable inside the sandbox.",
+    ],
+    uid: [
+      "A slot can write files outside the package where its uid may.",
+      "Memory outside RLIMIT_DATA is not capped.",
+      "No seccomp or Landlock filter restricts a slot's system calls.",
+      "The host's uid and capabilities are exceeded if the host loads code from /tmp.",
+      "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",
+      "setpriv, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup checks neither.",
+      "A slot that can write one of those files runs its own code as the host or in later calls: see https://github.com/restact/restact-js/issues/635",
+    ],
+  };
+  for (const [preset, lines] of Object.entries(want)) {
+    const have = NOT_CONTAINED[preset] ?? [];
+    assert.deepEqual(
+      lines.filter((l) => !have.includes(l)),
+      [],
+      preset + ": lines missing",
+    );
+    assert.deepEqual(
+      (gone[preset] ?? []).filter((l) => have.includes(l)),
+      [],
+      preset + ": lines that were to be replaced",
+    );
+  }
 });
 
 test("7h.05 uncontained with a preset adds a line that the reach test did not run", async () => {
@@ -1147,7 +1215,7 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
   };
   const events: { kind: string; fix?: string; correlationId: unknown }[] = [];
   const p = await start(
-    { ...UID_OPTIONS, size: 1, maxProcesses: 1, onEvent: (e: never) => void events.push(e) },
+    { ...UID_OPTIONS, size: 1, maxProcesses: 2, onEvent: (e: never) => void events.push(e) },
     r,
   );
   try {
@@ -1164,7 +1232,8 @@ test("7h.15 a helper that is down reaches the operator with its fix, and a call 
       "the event carries the fix text",
     );
     assert.equal(died.fix, blocked.fix, "the fix the operator reads is the preset's blocked() fix");
-    // The call that holds the one place ends first: its child is gone, and the replacement is blocked with the helper down.
+    // The call that holds the first place ends first. The spare is ready but is one-job: with the helper down its end could
+    // not be shown, so it must not take the next call, and the replacement is blocked.
     execOf(r, "held").done();
     await held;
     await flush();
@@ -1614,6 +1683,32 @@ const childrenOfThisProcess = (): number[] => {
   }
   return out;
 };
+// The ticks of utime and stime of a process and everything below it, from one scan of /proc.
+const treeTicks = (): Map<number, number> => {
+  const own = new Map<number, number>();
+  const parent = new Map<number, number>();
+  for (const n of readdirSync("/proc")) {
+    if (!/^[1-9][0-9]*$/.test(n)) continue;
+    try {
+      const stat = readFileSync("/proc/" + n + "/stat", "latin1");
+      const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      parent.set(Number(n), Number(rest[1]));
+      own.set(Number(n), Number(rest[11]) + Number(rest[12]));
+    } catch {
+      // gone between the listing and the read
+    }
+  }
+  const total = new Map<number, number>();
+  for (const [pid, ticks] of own) {
+    // Walk up with a bound: a pid reused mid-scan cannot make a cycle run for ever.
+    let p: number | undefined = pid;
+    for (let i = 0; p !== undefined && i < 64; i++) {
+      total.set(p, (total.get(p) ?? 0) + ticks);
+      p = parent.get(p);
+    }
+  }
+  return total;
+};
 const waitGone = async (before: readonly number[], ms: number): Promise<number[]> => {
   const deadline = Date.now() + ms;
   let extra: number[] = [];
@@ -1641,22 +1736,27 @@ async function liveCalls(p: Pool): Promise<void> {
   assert.ok(w.ok, "a wasm invoke: " + JSON.stringify(w));
   const t0 = performance.now();
   const looping = p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 2_000 });
-  // Children alive while the loop runs; the loop's child is one of them and must be gone soon after its timeout.
+  // The loop's child is the one of this process's children whose tree burns CPU between two reads; a child of an earlier
+  // call that is still ending does not.
   await new Promise((r) => setTimeout(r, 500));
-  const running = childrenOfThisProcess();
-  assert.ok(running.length > 0, "a child runs the loop");
+  const first = treeTicks();
+  const kids = childrenOfThisProcess();
+  await new Promise((r) => setTimeout(r, 300));
+  const second = treeTicks();
+  const burning = kids.filter((c) => (second.get(c) ?? 0) > (first.get(c) ?? 0));
+  assert.ok(burning.length > 0, "no child of this process burns CPU while the loop runs");
   const loop = await looping;
   assert.equal(code(loop), "timeout");
   assert.ok(performance.now() - t0 < 3_000, "the looping verb ended within 3,000 ms");
   const end = Date.now() + 1_000;
-  let ended = 0;
+  let alive = burning;
   do {
-    const alive = childrenOfThisProcess();
-    ended = running.filter((c) => !alive.includes(c)).length;
-    if (ended > 0) break;
+    const now = childrenOfThisProcess();
+    alive = burning.filter((c) => now.includes(c));
+    if (alive.length === 0) break;
     await new Promise((r) => setTimeout(r, 25));
   } while (Date.now() < end);
-  assert.ok(ended > 0, "the loop's child is still alive 1,000 ms after its timeout");
+  assert.deepEqual(alive, [], "the loop's child is still alive 1,000 ms after its timeout");
 }
 
 test("7h.L01 an uncontained pool starts, serves a JS invoke and leaves no child", {

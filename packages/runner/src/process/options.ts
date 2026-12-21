@@ -4,6 +4,7 @@ import type { ExecutorEvent } from "../events.ts";
 import { MIN_QUEUED_BYTES } from "../limits.ts";
 import type { LogEntry } from "../stubs.ts";
 import { MAX_MEMORY, MIN_MEMORY } from "../wasmFrame.ts";
+import type { Precompile } from "./shell.ts";
 import { MAX_PROCESSES } from "./uid.ts";
 
 export { MAX_PROCESSES };
@@ -54,6 +55,7 @@ export type CheckedProcessOptions = Readonly<{
   maxRunningPerKey: number;
   maxTicks?: number;
   wasmMaxMemoryBytes: number;
+  precompile: Precompile;
   onLog?: (e: LogEntry) => void;
   onEvent?: (e: ExecutorEvent) => unknown;
 }>;
@@ -227,6 +229,33 @@ function readWhole(
   return v;
 }
 
+const PRECOMPILE_VALUES = ["none", "js", "wasm-run", "compile"] as const;
+const DEFAULT_PRECOMPILE: Precompile = "js";
+
+// What each spare compiles before its hello. A string outside the list is a range error, any other type a type error.
+function readPrecompile(o: object, problems: Problem[]): Precompile {
+  const r = readOwn(o, "precompile", problems);
+  if (!r.present || r.value === undefined) return DEFAULT_PRECOMPILE;
+  const v = r.value;
+  if (typeof v !== "string") {
+    problems.push({
+      option: "precompile",
+      kind: "type",
+      message: `must be a string, not ${kindOf(v)}`,
+    });
+    return DEFAULT_PRECOMPILE;
+  }
+  if (!(PRECOMPILE_VALUES as readonly string[]).includes(v)) {
+    problems.push({
+      option: "precompile",
+      kind: "range",
+      message: `must be one of ${PRECOMPILE_VALUES.map((x) => `"${x}"`).join(", ")}, not ${JSON.stringify(v)}`,
+    });
+    return DEFAULT_PRECOMPILE;
+  }
+  return v as Precompile;
+}
+
 function readFunction<F>(o: object, key: string, problems: Problem[]): F | undefined {
   const r = readOwn(o, key, problems);
   if (!r.present || r.value === undefined) return undefined;
@@ -246,7 +275,7 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   const problems: Problem[] = [];
   // Read order: trustedLauncher, uncontained, launcher (which needs trustedLauncher), uidBase, taskLimit,
   // memoryLimitBytes, maxProcesses, size (which needs maxProcesses), maxQueue, maxQueuedBytes, maxRunningPerKey (which
-  // needs size), maxTicks, wasmMaxMemoryBytes (which needs memoryLimitBytes), onLog, onEvent; the problems are named in ORDER.
+  // needs size), maxTicks, wasmMaxMemoryBytes (which needs memoryLimitBytes), precompile, onLog, onEvent; the problems are named in ORDER.
   const trusted = readBoolean(o, "trustedLauncher", problems);
   const uncontained = readBoolean(o, "uncontained", problems);
   const launcher = readLauncher(o, trusted, problems);
@@ -322,6 +351,7 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     });
     wasmMaxMemoryBytes = undefined;
   }
+  const precompile = readPrecompile(o, problems);
   const onLog = readFunction<(e: LogEntry) => void>(o, "onLog", problems);
   const onEvent = readFunction<(e: ExecutorEvent) => unknown>(o, "onEvent", problems);
 
@@ -349,6 +379,7 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     maxRunningPerKey,
     ...(maxTicks === undefined ? {} : { maxTicks }),
     wasmMaxMemoryBytes: wasmMaxMemoryBytes ?? clamp,
+    precompile,
     ...(onLog === undefined ? {} : { onLog }),
     ...(onEvent === undefined ? {} : { onEvent }),
   });
@@ -368,6 +399,7 @@ const ORDER = [
   "maxRunningPerKey",
   "maxTicks",
   "wasmMaxMemoryBytes",
+  "precompile",
   "onLog",
   "onEvent",
 ];

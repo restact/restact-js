@@ -672,7 +672,7 @@ describe("slice 7 options", () => {
     assert.equal(MAX_PROCESSES, UID_MAX_PROCESSES, "one constant, re-exported");
   });
 
-  test("7a.14 only the fifteen options are read", () => {
+  test("7a.14 only the sixteen options are read", () => {
     const seen = new Set<string>();
     const note = (k: string | symbol) => {
       if (typeof k === "string") seen.add(k);
@@ -705,6 +705,7 @@ describe("slice 7 options", () => {
       "memoryLimitBytes",
       "onEvent",
       "onLog",
+      "precompile",
       "size",
       "taskLimit",
       "trustedLauncher",

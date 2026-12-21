@@ -37,6 +37,9 @@ export type PresetRuntime = Readonly<{
   // a process of its own kills that process's group on abort.
   end?(c: RunningChild, signal: AbortSignal): Promise<EndVerdict>;
   blocked?(): { message: string; fix: string } | undefined;
+  // Asked when the child exits before its hello: the preset's own reading of the exit (bubblewrap's status stream and the
+  // host's user-namespace settings), which the shell's report cannot give. Absent or undefined: the shell's classification.
+  classifyExit?(c: { slot: number; spawned: Spawned }): Refusal | undefined;
 }>;
 
 type Found = { pid: number; startTime: bigint };
@@ -180,6 +183,7 @@ export function createProcessFactory(
   const afterHello = ownFn<NonNullable<PresetRuntime["afterHello"]>>(preset, "afterHello");
   const presetEnd = ownFn<NonNullable<PresetRuntime["end"]>>(preset, "end");
   const blocked = ownFn<NonNullable<PresetRuntime["blocked"]>>(preset, "blocked");
+  const classifyExit = ownFn<NonNullable<PresetRuntime["classifyExit"]>>(preset, "classifyExit");
 
   const start = (slot: number): Executor => {
     const channel = createHostChannel({ pin, integrity });
@@ -399,6 +403,17 @@ export function createProcessFactory(
       let classification = "exited-before-ready";
       let reach = false;
       try {
+        // Only a catalogue code the preset names is taken; a hook that throws or answers anything else leaves the shell's answer.
+        let own: Refusal["code"] | undefined;
+        try {
+          own = refusalCodeOf(classifyExit?.call(preset, { slot, spawned: sp as Spawned }));
+        } catch {
+          own = undefined;
+        }
+        if (own !== undefined) {
+          failStart(own, own.startsWith("reach-") ? true : undefined);
+          return;
+        }
         const refusals = classifyStart(
           {
             k: "exited",

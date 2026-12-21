@@ -1,9 +1,9 @@
 // The bubblewrap preset at run time (ADR 0024 section 8, the init kill first). afterHello finds the sandbox's init by the
 // status stream and checks it against the host's /proc; end kills that init before anything else.
-import { judgeInit } from "../../process/bubblewrap.ts";
+import { classifyPresetStart, type HostUserns, judgeInit } from "../../process/bubblewrap.ts";
 import { goneFrom, type ProcEntry } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
-import { type EndIo, endBubblewrap } from "./bubblewrap.ts";
+import { type EndIo, endBubblewrap, readHostUserns } from "./bubblewrap.ts";
 import { readStatFile, sleepMs, statEntry } from "./end.ts";
 import { readProcEntries } from "./proof.ts";
 import type { Spawned } from "./spawn.ts";
@@ -21,10 +21,16 @@ export type PresetRuntime = Readonly<{
   afterHello?(c: RunningChild): Promise<Refusal | undefined>;
   end?(c: RunningChild, signal: AbortSignal): Promise<EndVerdict>;
   blocked?(): { message: string; fix: string } | undefined;
+  classifyExit?(c: { slot: number; spawned: Spawned }): Refusal | undefined;
 }>;
 
 // EndIo plus the one /proc scan afterHello judges the init from (default: the host's own).
-export type RunIo = EndIo & Readonly<{ procEntries?: (pids: readonly number[]) => ProcEntry[] }>;
+export type RunIo = EndIo &
+  Readonly<{
+    procEntries?: (pids: readonly number[]) => ProcEntry[];
+    // The host's user-namespace settings, read when a child exits before its hello.
+    hostUserns?: () => HostUserns;
+  }>;
 
 // The outer writes child-pid before the child runs, but the hello and the status come on two pipes, so the status can
 // arrive a moment after the hello.
@@ -35,7 +41,14 @@ export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
   // The init as afterHello judged it, by spawned child; end signals nothing it has not recorded.
   const inits = new WeakMap<Spawned, { pid: number; startTime: bigint }>();
   const scan = io.procEntries ?? ((pids: readonly number[]): ProcEntry[] => readProcEntries(pids));
+  const userns = io.hostUserns ?? (() => readHostUserns());
   return {
+    // The shell cannot tell a sandbox that never started from a child that failed: the outer's status stream and the host's
+    // settings can, as the proof reads them.
+    classifyExit(c) {
+      const r = classifyPresetStart(c.spawned.statusNow(), userns(), c.spawned.stderrHead());
+      return r === "ran" ? undefined : r;
+    },
     async afterHello(c) {
       let childPid: number | undefined;
       for (let n = 0; n < STATUS_POLLS; n++) {

@@ -58,3 +58,4 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0041. Verb input and output schemas](0041-verb-schemas.md) (accepted)
 - [0042. External executor](0042-external-executor.md) (accepted)
 - [0043. Lent authority reaches only owners its lender chose](0043-lent-reach.md) (accepted)
+- [0044. The API root is /act](0044-api-root.md) (accepted)

@@ -20,20 +20,32 @@ for (const [name, ex] of MAJORS) {
       assert.equal(r.fetched.length > 0, true, "the request reached core.fetch");
     });
 
-    it("round-trips an object PUT then GET under <base>/v1", async () => {
-      const put = await fetch(`${srv.origin}${BASE}/v1/pets/fido`, {
+    it("round-trips an object PUT then GET under <base>/act", async () => {
+      const put = await fetch(`${srv.origin}${BASE}/act/pets/fido`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "Fido" }),
       });
       assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
-      const got = await fetch(`${srv.origin}${BASE}/v1/pets/fido`);
+      const got = await fetch(`${srv.origin}${BASE}/act/pets/fido`);
       assert.equal(((await got.json()) as { name?: string }).name, "Fido");
+    });
+
+    // #717: /v1 is retired outright, so it is the same 404 as any unserved path, not a distinct refusal.
+    it("<base>/v1/pets/fido answers the same 404 as an unserved path", async () => {
+      const old = await fetch(`${srv.origin}${BASE}/v1/pets/fido`);
+      const other = await fetch(`${srv.origin}${BASE}/nope/pets/fido`);
+      assert.equal(old.status, 404);
+      assert.equal(old.status, other.status);
+      assert.equal(old.headers.get("content-type"), other.headers.get("content-type"));
+      const body = await old.text();
+      assert.equal(body, await other.text());
+      assert.equal(problemCode(body), "not-found");
     });
 
     it("under a base mount a sibling prefix is Express's 404 and never reaches core.fetch", async () => {
       const n = r.fetched.length;
-      const res = await fetch(`${srv.origin}/restactx/v1/x`);
+      const res = await fetch(`${srv.origin}/restactx/act/x`);
       assert.equal(res.status, 404);
       assert.equal(r.fetched.length, n);
     });
@@ -41,7 +53,7 @@ for (const [name, ex] of MAJORS) {
     it("a backslash path is Express's 404 under a base mount, never reaching core.fetch", async () => {
       const n = r.fetched.length;
       const res = await raw(srv.port, [
-        "GET /restact\\v1\\x HTTP/1.1",
+        "GET /restact\\act\\x HTTP/1.1",
         `Host: 127.0.0.1:${srv.port}`,
         "Connection: close",
       ]);
@@ -51,11 +63,11 @@ for (const [name, ex] of MAJORS) {
 
     // The target is req.originalUrl verbatim: WHATWG parsing would remove the dot segments the core must see.
     for (const t of [
-      "/restact/v1/a/../b",
-      "/restact/v1/a/./b",
-      "/restact/v1/a/%2e%2e/b",
-      "/restact/v1/a/%2E/b",
-      "/restact/v1/a/.%2e/b",
+      "/restact/act/a/../b",
+      "/restact/act/a/./b",
+      "/restact/act/a/%2e%2e/b",
+      "/restact/act/a/%2E/b",
+      "/restact/act/a/.%2e/b",
     ]) {
       it(`refuses ${JSON.stringify(t)} 400 invalid-input, proving the raw target reached the core`, async () => {
         const n = r.fetched.length;
@@ -202,7 +214,7 @@ for (const [name, ex] of MAJORS) {
       await deploy(srv.origin, "a:echo");
       const bytes = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0x7b, 0x22, 0x0a]);
       const n = r.fetched.length;
-      const res = await fetch(`${srv.origin}${BASE}/v1/a:echo`, {
+      const res = await fetch(`${srv.origin}${BASE}/act/a:echo`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: bytes,
@@ -213,13 +225,13 @@ for (const [name, ex] of MAJORS) {
       assert.equal(r.fetched.at(-1)?.bodyUsed, false, "the adapter did not read the body");
 
       const direct = await r.real.fetch(
-        new Request(`${srv.origin}${BASE}/v1/a:echo`, {
+        new Request(`${srv.origin}${BASE}/act/a:echo`, {
           method: "POST",
           headers: { "content-type": "application/octet-stream" },
           body: bytes,
         }),
         {},
-        `${BASE}/v1/a:echo`,
+        `${BASE}/act/a:echo`,
       );
       const skip = [
         "x-powered-by",
@@ -250,7 +262,7 @@ for (const [name, ex] of MAJORS) {
       const r = rig(ex, "root");
       const s = await listen(r.app);
       try {
-        for (const p of ["/other/v1/x", "/restactx/v1/x"]) {
+        for (const p of ["/other/act/x", "/restactx/act/x"]) {
           const res = await fetch(`${s.origin}${p}`);
           assert.equal(res.status, 404, p);
           assert.match(res.headers.get("content-type") ?? "", /^application\/problem\+json/);
@@ -268,7 +280,7 @@ for (const [name, ex] of MAJORS) {
       const s = await listen(r.app);
       try {
         const res = await raw(s.port, [
-          "GET /restact/v1/a/..\\b HTTP/1.1",
+          "GET /restact/act/a/..\\b HTTP/1.1",
           `Host: 127.0.0.1:${s.port}`,
           "Connection: close",
         ]);

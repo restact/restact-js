@@ -52,7 +52,7 @@ async function start(t: TestContext, mount: Mount, extra: Record<string, unknown
     body?: string,
     ct = "application/json",
   ) => {
-    const res = await fetch(`${srv.origin}${BASE}/v1${path}`, {
+    const res = await fetch(`${srv.origin}${BASE}/act${path}`, {
       method,
       headers: {
         ...(as ? { "x-as": as } : {}),

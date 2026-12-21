@@ -39,7 +39,7 @@ Run this on the Node example with curl 7.87 or later. `--url-query` handles URL 
 for the schemas. The `calls` declaration tells the host which other verb this one uses.
 
 ```sh
-curl -sS "$BASE/v1/modules" -H "Authorization: Bearer $TOKEN" \
+curl -sS "$BASE/act/modules" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: text/javascript' \
   --url-query 'verb=shelf:suggest' --url-query 'kind=function' \
   --url-query 'calls=shelf:fits' --url-query 'produces=application/json' \

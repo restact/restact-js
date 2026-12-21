@@ -80,7 +80,7 @@ export function readWriteScope(value: string, maxPathBytes: number): ScopeRead {
   return { scope: { paths, echo: raw.map((m) => `"${m}"`).join(", ") } };
 }
 
-// Decode once, then split as the data plane does, so a member names exactly the object `<base>/v1/<member>` names.
+// Decode once, then split as the data plane does, so a member names exactly the object `<base>/act/<member>` names.
 // `*` and braces never address an object: a verb target pattern uses them.
 function memberPath(m: string, maxPathBytes: number): string | undefined {
   if (!MEMBER_CHARS.test(m)) return undefined;

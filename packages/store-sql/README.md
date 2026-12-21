@@ -39,7 +39,7 @@ export const core = createCore({
 
 [Check the mount](../../docs/mounting.md#check-the-mount) and set `BASE` and `TOKEN` for your app.
 [Create the shelf and its filter](../../README.md#create-the-shelf), restart the app from
-the same directory and call `GET /restact/v1/shelf:fits?input=5`. You should get the same two
+the same directory and call `GET /restact/act/shelf:fits?input=5`. You should get the same two
 games without uploading the function again. Close the database with `db.close()` after
 the app finishes serving requests.
 

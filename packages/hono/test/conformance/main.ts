@@ -139,7 +139,7 @@ const warmPool = async (baseUrl: string, token: string): Promise<string | undefi
   const chain = `${Array.from({ length: 7 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`;
   for (let attempt = 1; attempt <= 10; attempt++) {
     const t = Date.now();
-    const res = await fetch(`${baseUrl}/v1/conf:c0`, {
+    const res = await fetch(`${baseUrl}/act/conf:c0`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
       body: chain,

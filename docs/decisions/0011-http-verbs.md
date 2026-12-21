@@ -132,7 +132,7 @@ H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 
 H§http-deploy, H§http-content-type, H§http-entries, §deployment.
 
-`POST /v1/modules` recognizes `http`, `request_headers`, `http_produces` and `redirects` only while `verb-http-handler`
+`POST /act/modules` recognizes `http`, `request_headers`, `http_produces` and `redirects` only while `verb-http-handler`
 is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (H§http-features).
 
 - `http`: `true` or `false`, exactly.
@@ -586,7 +586,7 @@ therefore also refuses a single field line holding that sequence." The same sent
 
 Q2. `Location` under a base URL with a path prefix. H§http-location resolves a path against the server's origin, and
 §base-url puts a prefixed server's resources under its prefix, but a verb has no way to learn the prefix. A verb
-written for a server without one that answers `201` with `Location: /v1/orders/1` points outside a prefixed server.
+written for a server without one that answers `201` with `Location: /act/orders/1` points outside a prefixed server.
 Proposed informative text for H§http-location: "On a server whose base URL has a path prefix, a path that names one of
 the server's resources includes the prefix. A verb learns it only from its deployer, since no interface carries it."
 

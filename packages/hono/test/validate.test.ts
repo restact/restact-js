@@ -52,7 +52,7 @@ for (const d of drivers) {
     const post = async (route: string, src: string) => {
       await anchored(srv.origin, route);
       return fetch(
-        `${srv.origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action`,
+        `${srv.origin}${BASE}/act/modules?verb=${encodeURIComponent(route)}&kind=action`,
         {
           method: "POST",
           headers: { "content-type": "text/javascript" },
@@ -67,7 +67,7 @@ for (const d of drivers) {
       assert.equal(res.status, 422, body);
       assert.equal(problemCode(body), "invalid-source");
       assert.match((JSON.parse(body) as { detail: string }).detail, /verb:1:17/);
-      assert.equal((await fetch(`${srv.origin}${BASE}/v1/a:bad/meta`)).status, 404);
+      assert.equal((await fetch(`${srv.origin}${BASE}/act/a:bad/meta`)).status, 404);
     });
 
     it("a source the parser cannot hold in memory is 422 invalid-source with a fixed detail", async () => {
@@ -80,7 +80,7 @@ for (const d of drivers) {
         (JSON.parse(body) as { detail: string }).detail,
         "the runtime ran out of memory parsing the source",
       );
-      assert.equal((await fetch(`${srv.origin}${BASE}/v1/a:deep/meta`)).status, 404);
+      assert.equal((await fetch(`${srv.origin}${BASE}/act/a:deep/meta`)).status, 404);
     });
 
     it("valid source still deploys with 201", async () => {

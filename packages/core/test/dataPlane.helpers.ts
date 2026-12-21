@@ -258,7 +258,7 @@ export function rig(
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
-    const target = `${over.basePath ?? BASE}/v1${path}`;
+    const target = `${over.basePath ?? BASE}/act${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) {
       headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);

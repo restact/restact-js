@@ -29,7 +29,7 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
       assert.match(String(b.detail), /\/animals\/dogs\/fido/);
       assert.match(
         String(b.detail),
-        /create it first with PUT \/restact\/v1\/animals\/dogs\/fido$/,
+        /create it first with PUT \/restact\/act\/animals\/dogs\/fido$/,
       );
       assert.deepEqual(await stored(r), []);
     });
@@ -42,7 +42,7 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
       409,
       "object-binding",
     );
-    assert.match(String(b.detail), /create it first with PUT \/pub\/v1\/animals\/dogs\/fido$/);
+    assert.match(String(b.detail), /create it first with PUT \/pub\/act\/animals\/dogs\/fido$/);
   });
   it("a parent object does not stand in for the anchor", async () => {
     const r = strictRig();

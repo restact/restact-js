@@ -165,7 +165,7 @@ describe("principal provider", () => {
     it("an anonymous data-plane PUT under authentication is a 401 that varies like the 200", async () => {
       const p = fakeProvider(undefined, extra);
       const res = await makeCore({ principal: p }).fetch(
-        get(`${BASE}/v1/thing`, "localhost", { method: "PUT", body: "{}" }),
+        get(`${BASE}/act/thing`, "localhost", { method: "PUT", body: "{}" }),
         {},
         null,
       );

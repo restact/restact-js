@@ -340,7 +340,7 @@ gives the rule for each. Three points of it are decided here.
   the same `effectiveGrants` answer, so it cannot disagree with discovery or `meta`. The draft also asks a deploy
   answer to name each capability withheld because its flag was omitted. Neither of the two capabilities this core has
   is withheld that way, so no such warning exists.
-- A replacement through `POST /v1/modules` that omits `compose` or `object` keeps what the record holds. The deploy
+- A replacement through `POST /act/modules` that omits `compose` or `object` keeps what the record holds. The deploy
   reads the current record with `withheld()`, the test a run uses, and stores `deny` for a kind that is withheld
   there. A record written around the deploy whose `grants` is malformed is therefore rewritten as a plain `deny`,
   never widened. Only a stated `allow` lifts a `deny`. The kept value is decided inside the write attempt, after
@@ -349,7 +349,7 @@ gives the rule for each. Three points of it are decided here.
 
 ### 6. Components
 
-At upload, on `POST /v1/modules` and `PUT …:verb/code` alike, before any store call:
+At upload, on `POST /act/modules` and `PUT …:verb/code` alike, before any store call:
 
 - In ADR 0015 section 3 step 4.1, an import of `rest-act:plugin/compose` on a host whose ceiling denies compose, and an
   import of `rest-act:plugin/object` on a host whose object is `none`, is `403` `disallowed-import`, "import <name> is
@@ -678,7 +678,7 @@ the first verb only, and accepts `compose=allow` for the second. The same holds 
 process over an async store, and on a read-tier host `object=allow` is `201`. The parity test deploys a row whose host
 grants none of a kind without that flag, and holds `allow` to `400` there.
 
-Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`, on `POST /v1/modules` and on `PUT …:verb/code`, with
+Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`, on `POST /act/modules` and on `PUT …:verb/code`, with
 nothing stored and no store call on a refusal:
 
 - Under a denying ceiling, a component importing compose, and one importing object, is `403` `disallowed-import` naming

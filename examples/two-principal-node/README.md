@@ -5,7 +5,7 @@
 Alice and Bob each keep a private note. Alice also shares a note with everyone.
 What should happen when both people ask the very same URL for their notes?
 
-| Caller | GET `/restact/v1/notes:mine`     |
+| Caller | GET `/restact/act/notes:mine`    |
 | ------ | -------------------------------- |
 | Alice  | `["notes/alice","notes/shared"]` |
 | Bob    | `["notes/bob","notes/shared"]`   |
@@ -52,29 +52,29 @@ so this function can’t call another verb, even though it’s running on the No
 ## Output
 
 ```text
-alice PUT  /v1/notes/alice
+alice PUT  /act/notes/alice
       201
-bob   PUT  /v1/notes/bob
+bob   PUT  /act/notes/bob
       201
-alice PUT  /v1/notes/shared
+alice PUT  /act/notes/shared
       201
-ops   POST /v1/modules?verb=:mine&kind=function
+ops   POST /act/modules?verb=:mine&kind=function
       201  deployed :mine
-alice GET  /v1/notes:mine
+alice GET  /act/notes:mine
       200  ["notes/alice","notes/shared"]
-bob   GET  /v1/notes:mine
+bob   GET  /act/notes:mine
       200  ["notes/bob","notes/shared"]
 alice GET  /.well-known/restact
       200  :mine has host, object
-bob   POST /v1/modules?verb=notes/alice:peek&kind=function
-      409  object-binding: no object exists at /notes/alice; create it first with PUT /restact/v1/notes/alice
-bob   POST /v1/modules?verb=notes/shared:peek&kind=function
+bob   POST /act/modules?verb=notes/alice:peek&kind=function
+      409  object-binding: no object exists at /notes/alice; create it first with PUT /restact/act/notes/alice
+bob   POST /act/modules?verb=notes/shared:peek&kind=function
       403  forbidden: only the owner of /notes/shared, with write access to it, may bind or change a verb there
-alice POST /v1/modules?verb=notes/alice:peek&kind=function
+alice POST /act/modules?verb=notes/alice:peek&kind=function
       201  deployed notes/alice:peek
-bob   POST /v1/modules?verb=:mine&kind=function
+bob   POST /act/modules?verb=:mine&kind=function
       403  forbidden: a verb at root scope reaches every object, so only an operator may define or replace one; deploy it under an object path, or set the operator option of createCore to accept this caller
-alice GET  /v1/notes:mine
+alice GET  /act/notes:mine
       200  ["notes/alice","notes/shared"]
 ```
 

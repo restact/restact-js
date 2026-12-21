@@ -21,7 +21,7 @@ the verb's input when it is a JSON document and its invocation response when tha
 server validates no invocation and no response against them, and a verb still treats its input as untrusted. A server
 that advertises `verb-schemas`:
 
-- accepts them as the `input_schema` and `output_schema` query parameters of `POST /v1/modules`, each the schema's
+- accepts them as the `input_schema` and `output_schema` query parameters of `POST /act/modules`, each the schema's
   JSON text, an empty value declaring none;
 - refuses the deployment with `400` `invalid-input`, deploying nothing, when a value is not JSON, repeats a member
   name within an object, holds an unpaired surrogate or holds a number outside binary64 (the I-JSON rules of RFC 7493);
@@ -278,7 +278,7 @@ The `verbs` cap bounds them per owner at two schemas a verb.
 
 The description's lifecycle (§deployment):
 
-- Every `POST /v1/modules` re-declares both. A replacement that omits one, or sends it empty, clears it. A replacement
+- Every `POST /act/modules` re-declares both. A replacement that omits one, or sends it empty, clears it. A replacement
   refused for any reason leaves both as they were.
 - A caller the verb's `write` action admits may set and clear them, as with `description`. `exec` stays the owner's
   alone. The deploy records the caller in `declBy`, as for every declaration (ADR 0034).
@@ -307,7 +307,7 @@ when none is declared.
 ### 9. The feature token
 
 `verb-schemas` is advertised beside `code-management`, `verb-reference-deployment`, `source-languages` and
-`verb-owned-by-caller`: while the VerbStore is writable, which is when `POST /v1/modules` is served. It needs no
+`verb-owned-by-caller`: while the VerbStore is writable, which is when `POST /act/modules` is served. It needs no
 option and has no off switch, and a deploy that declares no schema behaves as before. A verb may declare
 `requires=verb-schemas`.
 

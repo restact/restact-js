@@ -8,14 +8,14 @@ test("the conformance server replays a keyed repeat instead of running the verb 
   try {
     const auth = { authorization: `Bearer ${s.tokens.RESTACT_TOKEN_ALICE}` };
     // Strict binding: the verb hangs from an object that exists.
-    const anchor = await fetch(`${s.baseUrl}/v1/idem`, {
+    const anchor = await fetch(`${s.baseUrl}/act/idem`, {
       method: "PUT",
       headers: { ...auth, "content-type": "application/json" },
       body: "{}",
     });
     assert.equal(anchor.status, 201, await anchor.text());
     const dep = await fetch(
-      `${s.baseUrl}/v1/modules?verb=${encodeURIComponent("idem:probe")}&kind=action&produces=text/plain`,
+      `${s.baseUrl}/act/modules?verb=${encodeURIComponent("idem:probe")}&kind=action&produces=text/plain`,
       {
         method: "POST",
         headers: { ...auth, "content-type": "text/javascript" },
@@ -24,7 +24,7 @@ test("the conformance server replays a keyed repeat instead of running the verb 
     );
     assert.equal(dep.status, 201, await dep.text());
     const send = () =>
-      fetch(`${s.baseUrl}/v1/idem:probe`, {
+      fetch(`${s.baseUrl}/act/idem:probe`, {
         method: "POST",
         headers: { ...auth, "content-type": "text/plain", "idempotency-key": "harness-probe-1" },
         body: "x",

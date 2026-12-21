@@ -54,7 +54,7 @@ const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, 
 // The third pass's table as the binary printed it against the core: twelve PASS.
 const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
-// The exit of a run with no FAIL line, as both pinned runs are.
+// The exit of a run with no FAIL line, as the second and third pinned runs are.
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
@@ -134,8 +134,8 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 200);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 200);
+    assert.equal(p.results.length, 213);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 213);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
@@ -164,7 +164,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 134, failed: 0, warned: 1, skipped: 65 });
+    assert.deepEqual(p.summary, { passed: 135, failed: 3, warned: 1, skipped: 74 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -174,7 +174,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -231,7 +231,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /133 checks passed, expected 134/,
+      /134 checks passed, expected 135/,
     );
   });
 
@@ -251,7 +251,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /64 checks skipped, expected 65/,
+      /73 checks skipped, expected 74/,
     );
   });
 
@@ -357,18 +357,20 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and no FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
+  test("8: expected.ts holds 1 WARN entry and 3 FAIL, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 4);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 3);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 4);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
-    assert.ok(
-      !EXPECTED.some((e) => e.id.startsWith("OPT/WSCOPE-")),
-      "the write-scope checks pass or skip",
+    // OPT/WSCOPE-ECHO alone: its scope member with one leading "/" is #731; every other write-scope check passes or skips.
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.id.startsWith("OPT/WSCOPE-")).map((e) => [e.id, e.issue]),
+      [["OPT/WSCOPE-ECHO", "#731"]],
+      "the other write-scope checks pass or skip",
     );
   });
 
@@ -628,7 +630,7 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
     try {
       const t = s.tokens.RESTACT_TOKEN_DELEGATED_AUD;
       const get = (tok: string) =>
-        fetch(`${s.baseUrl}/v1/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
+        fetch(`${s.baseUrl}/act/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
       assert.equal((await get(t)).status, 401);
       const claims = payload(t);
       assert.deepEqual(claims.aud, ["restact-js", "restact-delegated"]);
@@ -645,11 +647,11 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
     const b = await startServer();
     try {
       assert.notDeepEqual(a.secret, b.secret);
-      const res = await fetch(`${a.baseUrl}/v1/conf:none`, {
+      const res = await fetch(`${a.baseUrl}/act/conf:none`, {
         headers: { authorization: `Bearer ${b.tokens.RESTACT_TOKEN_ALICE}` },
       });
       assert.equal(res.status, 401);
-      const own = await fetch(`${a.baseUrl}/v1/conf:none`, {
+      const own = await fetch(`${a.baseUrl}/act/conf:none`, {
         headers: { authorization: `Bearer ${a.tokens.RESTACT_TOKEN_ALICE}` },
       });
       assert.notEqual(own.status, 401);
@@ -1224,7 +1226,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_CONFORMANCE_TOKEN,
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
-      const res = await fetch(`${s.baseUrl}/v1/conf:run`, {
+      const res = await fetch(`${s.baseUrl}/act/conf:run`, {
         method: "POST",
         headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
         body: "echo hi",
@@ -1240,7 +1242,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const define = (token: string) =>
-        fetch(`${s.baseUrl}/v1/modules?verb=:rootprobe`, {
+        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
           body: "function invoke() { return 'x'; }",
@@ -1270,7 +1272,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         service: { objectBinding?: string };
       };
       assert.equal(doc.service.objectBinding, "strict");
-      const res = await fetch(`${s.baseUrl}/v1/modules?verb=absent-anchor:v&kind=function`, {
+      const res = await fetch(`${s.baseUrl}/act/modules?verb=absent-anchor:v&kind=function`, {
         method: "POST",
         headers: { ...auth, "content-type": "text/javascript" },
         body: "function invoke() { return 'x'; }",
@@ -1278,7 +1280,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const body = await res.text();
       assert.equal(res.status, 409, body);
       assert.equal(problemCode(body), "object-binding");
-      assert.equal((await fetch(`${s.baseUrl}/v1/absent-anchor`, { headers: auth })).status, 404);
+      assert.equal((await fetch(`${s.baseUrl}/act/absent-anchor`, { headers: auth })).status, 404);
     } finally {
       await s.close();
     }
@@ -1293,12 +1295,12 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
       const get = (path: string, token: string) =>
-        fetch(`${s.baseUrl}/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
+        fetch(`${s.baseUrl}/act${path}`, { headers: { authorization: `Bearer ${token}` } });
       for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
         assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
       }
       // The anchors are the deploying principal's: bob may not overwrite one.
-      const bobWrite = await fetch(`${s.baseUrl}/v1/conf`, {
+      const bobWrite = await fetch(`${s.baseUrl}/act/conf`, {
         method: "PUT",
         headers: {
           authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}`,
@@ -1310,14 +1312,14 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       assert.equal(problemCode(await bobWrite.text()), "forbidden");
       // Controls: the owner overwrites the anchor, and bob may create a path of his own.
       const put = (path: string, token: string) =>
-        fetch(`${s.baseUrl}/v1${path}`, {
+        fetch(`${s.baseUrl}/act${path}`, {
           method: "PUT",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: "{}",
         });
       assert.equal((await put("/conf", s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200);
       assert.equal((await put("/bob-fresh", s.tokens.RESTACT_TOKEN_BOB)).status, 201);
-      await fetch(`${s.baseUrl}/v1/bob-fresh`, {
+      await fetch(`${s.baseUrl}/act/bob-fresh`, {
         method: "DELETE",
         headers: { authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}` },
       });
@@ -1383,7 +1385,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
       const post = (verb: string, body: string) =>
-        fetch(`${s.baseUrl}/v1/${verb}`, { method: "POST", headers: auth, body });
+        fetch(`${s.baseUrl}/act/${verb}`, { method: "POST", headers: auth, body });
 
       const echo = await post("conf:run", "echo hi");
       assert.equal(echo.status, 200);
@@ -1392,7 +1394,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const call = await post("conf:run", "call conf:other echo z");
       assert.equal(await call.text(), "via conf:other: z");
 
-      const wc = await fetch(`${s.baseUrl}/v1/conf:wc?input=alpha%20beta%20gamma`, {
+      const wc = await fetch(`${s.baseUrl}/act/conf:wc?input=alpha%20beta%20gamma`, {
         headers: auth,
       });
       assert.equal(await wc.text(), "3");

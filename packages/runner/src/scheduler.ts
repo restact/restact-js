@@ -325,7 +325,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const trees = new Map<string, TreeJobs>();
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
-  let wantWarm = false; // a kill left fewer than `size` executors: replace them when a place is free
+  let wantWarm = false; // a kill, a one-job assignment or warm() left fewer than `size` executors: refill when a place is free
   let inBackoff = false;
   let backoffTimer: unknown;
   let backoffEnds = 0;
@@ -758,7 +758,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
 
   // The executors that count toward `size` when the pool refills: a reusable one comes back to the pool after its job, a
   // one-job one counts only while it waits unused, so a busy one is replaced by a spare up to maxWorkers.
-  const warmCount = () => live().filter((s) => s.exec.reusable || !s.job).length;
+  // A one-job child still in start counts while busy, so at most `size` children start at once.
+  const warmCount = () => live().filter((s) => s.exec.reusable || !s.job || !s.started).length;
 
   const step = () => {
     while (queue.length > 0) {
@@ -776,15 +777,17 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       if (!slot && occupied().length >= maxWorkers) break;
       claim(job);
       leaveQueue(job);
+      // A one-job executor is never handed a job while the factory is blocked: a child whose end cannot be shown is lost.
+      const blocked = !slot || !slot.exec.reusable ? blockedNow() : undefined;
+      if (blocked) {
+        if (slot) job.slot = undefined;
+        job.settle(unavailable(blocked.message, "operator"));
+        continue;
+      }
       if (!slot) {
         // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
         // A blocked factory is no failed start: no event, no backoff, and the job is told what the operator must do.
         // It comes before the backoff, so the operator's message is the one a caller reads.
-        const blocked = blockedNow();
-        if (blocked) {
-          job.settle(unavailable(blocked.message, "operator"));
-          continue;
-        }
         if (inBackoff) {
           job.settle(refusedForBackoff());
           continue;
@@ -892,12 +895,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       slot.compose = false;
       const correlationId = job?.correlationId ?? null;
       if (job) job.slot = undefined;
+      // A one-job child ends before the outcome is reported, so no scheduling inside the settle hands it another job.
+      if (!slot.exec.reusable && !v.stray) kill(slot, correlationId, true);
       job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : v.outcome);
       // A reply nobody read means the executor's bridge is out of step with ours; the next job would read it as its
       // own. The executor is replaced, never reused, and the outcome it finished with stands.
       if (v.stray) breach(slot, "unread-reply", correlationId);
-      else if (!slot.exec.reusable) kill(slot, correlationId, true);
-      else if (live().length > size && !queue.some(eligible)) kill(slot, correlationId, false); // surplus from a deep tree
+      else if (slot.exec.reusable && live().length > size && !queue.some(eligible))
+        kill(slot, correlationId, false); // surplus from a deep tree
       pump();
     } else if (job) {
       slot.served = true;
@@ -1209,7 +1214,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         live: lives.length,
         spare: lives.filter((s) => s.started && !s.job).length,
         lost: lostCount(),
-        backingOff: inBackoff ? Math.max(0, size - lives.length) : 0,
+        backingOff: inBackoff ? Math.max(0, size - warmCount()) : 0,
       });
     },
     close: () =>

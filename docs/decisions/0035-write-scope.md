@@ -39,6 +39,10 @@ The MUSTs this record implements:
 - The field's value is a List of 1 to 16 Strings, each an object path as written after `/act/` with no leading `/`, every
   segment concrete and no verb; or the single Token `none` (P l.1775-1783). Anything else is `400` `invalid-input`, and
   nothing runs (P l.1785-1789).
+- A member that begins with `/` is read as the member without that `/`, before any check, and the response field
+  carries no member with one ("A leading `/` in a name" in the draft's "API root" section). One `/` only is removed:
+  `//ws/1`, `/` alone and an empty member are `400`. The `/` is matched as sent, so `%2Fws/1` is `400` as an
+  empty first segment.
 - The field is read on a verb invocation and on an object's data. Any other request that carries it is `400`
   (P l.1791-1797).
 - Inside the tree, every write with the scoping caller's authority whose target is outside the scope is refused

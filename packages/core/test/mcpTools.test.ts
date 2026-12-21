@@ -157,6 +157,16 @@ describe("mcp tools: get_object", () => {
     const body = problemOf(await tool(mk(), "get_object", { path: "/a/./b" }));
     assert.equal(body.restact_code, "invalid-input");
   });
+
+  it("two leading slashes are 400 invalid-input: only one is read as absent", async () => {
+    const r = mk();
+    await seed(r.inner, "/pets/fido", { policy: PUBLIC, members: { n: 1 } });
+    const out = await tool(r, "get_object", { path: "//pets/fido" });
+    const body = problemOf(out);
+    assert.equal(body.status, 400);
+    assert.equal(body.restact_code, "invalid-input");
+    assert.doesNotMatch(JSON.stringify(out), /"n"/);
+  });
 });
 
 describe("mcp tools: list_objects", () => {
@@ -237,6 +247,20 @@ describe("mcp tools: route refusals", () => {
     assert.equal(http.status, 400);
     const body = await sameProblem(await tool(r, "invoke_verb", { route: `${long}:v` }), http);
     assert.equal(body.detail, "path is longer than 1024 bytes");
+  });
+
+  it("/a:v reaches the same verb as a:v, and //a:v is 400 invalid-input and runs nothing", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const one = await tool(r, "invoke_verb", { route: "a:v" });
+    const two = await tool(r, "invoke_verb", { route: "/a:v" });
+    assert.notEqual(two.isError, true);
+    assert.deepEqual(two, one);
+    assert.equal(r.stub.calls.length, 2);
+    const body = problemOf(await tool(r, "invoke_verb", { route: "//a:v" }));
+    assert.equal(body.status, 400);
+    assert.equal(body.restact_code, "invalid-input");
+    assert.equal(r.stub.calls.length, 2, "the refused route ran nothing");
   });
 
   it("a/:v reaches the same verb as a:v", async () => {
@@ -591,6 +615,14 @@ describe("mcp tools: fidelity and guards", () => {
       { "mcp-protocol-version": "2025-06-18" },
     );
     assert.deepEqual(out.result?.structuredContent, [1]);
+  });
+
+  it("the resource uri of a route sent with a leading slash is the one of the route without it", async () => {
+    const r = mk();
+    await put(r, "a:v", { query: "produces=application%2Fx-thing" });
+    r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe]));
+    const out = await tool(r, "invoke_verb", { route: "/a:v" });
+    assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/act/a:v");
   });
 
   it("the resource uri percent-encodes a percent: x%41:v is .../act/x%2541:v", async () => {

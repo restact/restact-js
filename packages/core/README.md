@@ -1450,8 +1450,9 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 `verb-object-query` (the store has `scan`; [ADR 0031](../../docs/decisions/0031-verb-object-query.md)). A withheld
 `object` grant gives a page with no rows and no cursor and reads no store.
 
-- **Prefix.** Empty (every client-addressable object) or ending in `/`, with no leading `/`, no `//`, no segment
-  beginning with `@`, and within `maxPathBytes`. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
+- **Prefix.** Empty (every client-addressable object) or ending in `/`, with no `//`, no segment beginning with
+  `@`, and within `maxPathBytes`. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone
+  is the empty prefix, while `//ws/1/` is outside the grammar. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
   code point by code point and case-sensitive. `query` has no error return, so a prefix or a cursor outside the grammar
   answers a page with no rows and no cursor and reads nothing.
 - **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
@@ -2539,7 +2540,9 @@ The conformance check `REC/IDEM-01` is an expected pass.
 ### Write scope
 
 A caller bounds what a verb can write for one request with the `Restact-Write-Scope` field. The field names up to 16
-object paths, as written after `/act/` with no leading `/`, or the token `none`:
+object paths, as written after `/act/` with no leading `/`, or the token `none`. A member sent with one leading `/`
+is read as the member without it, and the response field never carries the `/`; `"//shelters/s1"`, `"/"` and `""`
+are `400` `invalid-input`:
 
 ```sh
 # BASE is the server's base URL and TOKEN a bearer token. The verb may write under shelters/s1 and nowhere else.

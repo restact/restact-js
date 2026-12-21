@@ -94,6 +94,25 @@ describe("invoke_verb with a valid scope (ADR 0035 section 7, P l.1799-1803)", (
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
 
+  it("a member and a route sent with one leading slash are read without it, and the echo has none", async () => {
+    const r = await world();
+    const res = await post(r, invoke({ route: "/a/b:v" }), { field: scopeOf("/a/b") });
+    await ok(res);
+    assert.equal(res.headers.get(HDR), IN);
+    assert.deepEqual(await members(r), { n: 1, m: "x" });
+    const out = await post(r, invoke(), { field: scopeOf("/other/x") });
+    await toolError(out, 403, "forbidden", SCOPE403);
+    assert.equal(out.headers.get(HDR), OUT);
+  });
+
+  it("two leading slashes in a member are the 400 of a malformed value, with no echo", async () => {
+    const r = await world();
+    const res = await post(r, invoke(), { field: scopeOf("//a/b") });
+    await toolError(res, 400, "invalid-input", DETAIL.MEMBER);
+    assert.equal(res.headers.get(HDR), null);
+    assert.deepEqual(await members(r), { n: 1 });
+  });
+
   it("a write outside the scope is a 403 forbidden tool error with the echo and writes nothing", async () => {
     const r = await world();
     const res = await post(r, invoke(), { field: OUT });

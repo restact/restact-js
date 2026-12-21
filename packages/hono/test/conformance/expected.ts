@@ -16,26 +16,19 @@ export const EXPECTED: Expected[] = [
     issue: "#699",
     detail: "a server that gates object must send grants",
   },
-  // The core refuses a write-scope member with one leading "/" instead of dropping it (restact/restact#321).
-  {
-    id: "OPT/WSCOPE-ECHO",
-    outcome: "FAIL",
-    issue: "#731",
-    detail: "a write inside a scope sent with leading '/'",
-  },
   // The check deploys its verb with event=allow, which the core refuses with 400 because it does not implement
-  // event (restact/restact#295), so the leading-slash cell never runs.
+  // event (restact/restact#295), so the leading-slash cell never runs. The check is not gated on the event capability.
   {
     id: "OPT/LEADSLASH-VERB",
     outcome: "FAIL",
-    issue: "#731",
+    issue: "restact/restactd#2282",
     detail: "parameter event is allow, and this server does not implement",
   },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 135;
+export const EXPECTED_PASSES = 136;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its

@@ -592,6 +592,12 @@ since a write-scope member with one leading `/` is refused instead of read witho
 whose check deploys with `event=allow`, which the core refuses `400` because it does not implement `event`, so the
 leading-slash cell never runs (#731). The second pass is unchanged at 26 PASS and 2 SKIP, the third at 12 PASS and 0 SKIP.
 
+Amendment line, 2026-12-21 (#731): the pin is unchanged at `v0.1.0-rc.1`. The core reads a write-scope member sent with
+one leading `/` as the member without it, so `OPT/WSCOPE-ECHO` passes and is gone from the list. The first pass is 136
+PASS, 2 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 136 and `EXPECTED_SKIPS` stays 74. `OPT/LEADSLASH-VERB` stays
+listed and names restact/restactd#2282, not #731: its deploy sends `event=allow` without a gate on the event capability,
+the core answers `400`, and the leading-slash cell never runs. The second and third passes are unchanged.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

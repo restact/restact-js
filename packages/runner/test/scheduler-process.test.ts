@@ -8,6 +8,7 @@ import { formatEvent } from "../src/events.ts";
 import type { Outcome } from "./contract.ts";
 import { bytes } from "./invoke-helpers.ts";
 import {
+  code,
   type Factory,
   FakeClock,
   type FakeExec,
@@ -1428,6 +1429,11 @@ for (const [n, label, reusable] of [
       pe.post({ t: "done", outcome: { ok: true, value: bytes("ok") }, stray: true });
       await flush();
       assert.equal(p.done, true, "the outcome the executor finished with stands");
+      assert.equal(
+        code(p.value),
+        "ok",
+        "the outcome the executor finished with is the one that stands",
+      );
       const breaches = events.filter((e) => e.kind === "protocol-breach") as (ExecutorEvent & {
         classification?: string;
         security?: boolean;
@@ -1444,3 +1450,62 @@ for (const [n, label, reusable] of [
     },
   );
 }
+
+// ---- 7c.47: the ready-time refill goes through the guarded loop (ADR 0024 slice 7, task 8) ---------------------------
+// A one-job child taken while still starting stops counting as a spare when it turns ready; the refill then must meet the
+// blocked factory, the backoff and a closed pool like any other start.
+async function twoTakenStarting(blockedOn: () => ReturnType<Blocked>) {
+  const clock = new FakeClock();
+  const f = fakeFactory({ reusable: false, autoReady: false });
+  prepare(f);
+  withBlocked(f, blockedOn);
+  const t = await build(f, clock, { size: 2, maxWorkers: 9 });
+  warm(t);
+  await flush();
+  const a = t.run("a");
+  const b = t.run("b");
+  await flush();
+  assert.deepEqual(sourcesOf(f).sort(), ["a", "b"], "the calls did not take the starting spares");
+  assert.equal(f.attempts, 2);
+  return { clock, f, t, a, b };
+}
+
+test("7c.47a a blocked factory is not asked for spares when the calls' children turn ready", async () => {
+  let state: ReturnType<Blocked>;
+  const { f, t } = await twoTakenStarting(() => state);
+  state = { message: MESSAGE, fix: "f" };
+  for (const e of [...f.execs]) e.becomeReady();
+  await flush();
+  assert.equal(f.attempts, 2, "a blocked factory was asked to start a spare at ready");
+  assert.deepEqual(t.kindsOf("start-failed"), []);
+});
+
+test("7c.47b no spare starts at ready during a backoff, and they start when it ends", async () => {
+  const { clock, f, t } = await twoTakenStarting(() => undefined);
+  const execs = f.execs;
+  // A child that dies before ready is a failed start: the backoff begins.
+  (execs[1] as X).exitWith({ cause: "exit" });
+  await flush();
+  assert.equal(
+    t.kindsOf("backoff-entered").length,
+    1,
+    "the crash before ready did not enter a backoff",
+  );
+  const attempts = f.attempts;
+  execs[0]?.becomeReady();
+  await flush();
+  assert.equal(f.attempts, attempts, "a spare started at ready during the backoff");
+  await clock.advance(1000);
+  assert.equal(t.kindsOf("backoff-left").length, 1);
+  assert.ok(f.attempts > attempts, "no spare started once the backoff ended");
+});
+
+test("7c.47c a closed pool starts no spare when the calls' children turn ready", async () => {
+  const { clock, f, t } = await twoTakenStarting(() => undefined);
+  const closing = (t.s as unknown as { close(): Promise<void> }).close();
+  for (const e of [...f.execs]) e.becomeReady();
+  await flush();
+  assert.equal(f.attempts, 2, "a closed pool started a spare at ready");
+  await clock.advance(120_000);
+  await closing;
+});

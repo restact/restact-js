@@ -1781,9 +1781,14 @@ async function liveCalls(p: Pool): Promise<void> {
   assert.equal(code(loop), "timeout");
   assert.ok(performance.now() - t0 < 3_000, "the looping verb ended within 3,000 ms");
   const end = Date.now() + 1_000;
+  // A pid is alive only while its start time is the one read before the loop: a reused pid is another process.
+  const startBefore = startTimeOf(burner.pid as number);
+  const aliveNow = () =>
+    childrenOfThisProcess().includes(burner.pid as number) &&
+    startTimeOf(burner.pid as number) === startBefore;
   let alive = true;
   do {
-    alive = childrenOfThisProcess().includes(burner.pid as number);
+    alive = aliveNow();
     if (!alive) break;
     await new Promise((r) => setTimeout(r, 25));
   } while (Date.now() < end);
@@ -1792,7 +1797,11 @@ async function liveCalls(p: Pool): Promise<void> {
     false,
     "the loop's child " +
       burner.pid +
-      " is still alive 1,000 ms after its timeout: " +
+      " is still alive 1,000 ms after its timeout (start time " +
+      startTimeOf(burner.pid as number) +
+      ", read before the loop " +
+      startBefore +
+      "): " +
       burner.report,
   );
 }

@@ -174,7 +174,7 @@ async function write(res: ServerResponse, response: Response): Promise<void> {
   const vary = res.getHeader("vary");
   res.statusCode = response.status;
   // setHeaders replaces same-named fields, so host middleware cannot weaken the core's Cache-Control or CSP, and
-  // keeps each Set-Cookie line. Vary is the union, so a cache keeps the Vary: Origin that cors sets.
+  // keeps each Set-Cookie line. Vary is the union, so a cache keeps the Vary: Origin that restactCors sets.
   res.setHeaders(response.headers);
   // Express's res.vary appends without duplicates, case-insensitively.
   if (vary) (res as VaryResponse).vary([vary].flat().join(", "));

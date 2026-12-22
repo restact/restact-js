@@ -98,7 +98,7 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
   list it. A list you set replaces the default, so a local request gets `403` unless you also
   list the loopback name you use, such as `localhost` ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
-  [other origins whose pages may call the mount](#allow-calls-from-another-origin), writes included. `operator`
+  [other origins whose pages may call the mount](#allow-calls-from-another-origin). `operator`
   decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
   and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
   its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY` to the base64 of at
@@ -245,8 +245,10 @@ An application that allows cross-origin calls must use `restactCors` or send the
 [`core.cors`](../packages/core/README.md#cross-origin-scripts) itself. The lists depend on the features the core
 advertises, so take them from the core rather than copying them. `origins` is one list for reads and writes, so
 a listed origin can write as whoever its page authenticates. With an empty list no origin is allowed.
-`restactCors` never sends `Access-Control-Allow-Credentials`. A rate limiter or body parser goes between the two
-lines, so that its refusals carry the fields too.
+`restactCors` never sends `Access-Control-Allow-Credentials`. A rate limiter goes between the two lines, so that
+its refusals carry the fields too, and so does Hono's `bodyLimit`. Body parsers go after both lines: one between
+them reads the body first, and a JSON `PUT` is then `500`. If a parser must run first in Express, use the
+`express.raw` line under [request bodies](../packages/express/README.md#request-bodies).
 
 Keep any other CORS middleware off the mount, including one registered for the whole application. `hono/cors`
 and the `cors` package answer every `OPTIONS` with an empty `204`, which hides the core's own `OPTIONS` answer
@@ -285,7 +287,10 @@ Pass `handle` to `Deno.serve` or as `fetch` to `Bun.serve`.
 ### Add a field or credentials
 
 `restactCors` takes no options. To allow a further request field, or to send credentials, write your own handler
-from `core.cors` as above and use it in place of `restactCors`. For example, a browser MCP client sends
+from `core.cors` as above and use it in place of `restactCors`. In Express, `preflight` still takes a Fetch
+`Request`, so build one from `req`, with its method, its headers and a URL made of the socket's scheme,
+`req.headers.host` and `req.originalUrl`; do not take the host from `req.host` or an `X-Forwarded-*` field. Write
+the answer to `res`, and set the other fields on `res` before `next()`. For example, a browser MCP client sends
 `MCP-Protocol-Version`, which is not in the lists. Add it to the preflight answer:
 
 ```ts

@@ -72,7 +72,7 @@ export interface CoreCors {
 
 - The preflight decision is in the core, so the two adapters and an application that serves `core.fetch` on Deno or Bun
   share it. ADR 0004 already refused a copy of the Host check in each adapter.
-- The middleware runs in front of the adapter, so a refusal by a rate limiter or body parser mounted between them also
+- The middleware runs in front of the adapter, so a refusal by a rate limiter or a body limit mounted between them also
   carries the fields the draft requires on refusals.
 - Naming a method the core does not serve is allowed. The page then reads the core's `405` instead of a network error.
 - `httpVerbs.requestHeaders` is not added to `allowHeaders`. It says what a verb may read, and most of its defaults are

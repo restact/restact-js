@@ -555,8 +555,9 @@ default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy
 is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
 same-origin write unless the public origin is listed in `origins`. Setting `publicOrigin` does not change this check.
 
-`origins` only decides which requests are accepted. For what a browser needs before a page on one of them can
-send a request and read the answer, see [Cross-origin scripts](#cross-origin-scripts).
+`origins` decides which requests are accepted. Once the application sends `core.cors`, for example through
+`restactCors`, pages on those origins can also read the answers, so an origin listed only for its writes gains
+that too. See [Cross-origin scripts](#cross-origin-scripts).
 
 The application that mounts the core is trusted. Under a base path its pages share the core's origin, so this check
 does not apply to them: script injected into a host page can call the mount with the user's credential. A host that

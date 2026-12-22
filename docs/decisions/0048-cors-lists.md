@@ -51,11 +51,11 @@ export interface CoreCors {
   in Hono, `app.use("/restact", restactCors(core))` in Express. The mounting guide says an application that allows
   cross-origin calls must use it or send the lists itself.
 
-| Request                                        | Answer                                                  |
-| ---------------------------------------------- | ------------------------------------------------------- |
-| preflight, listed origin, accepted `Host`      | `204` with the origin, the methods and both field lists |
-| any other, listed origin, plain `OPTIONS` too  | the core's, with the origin and the expose list         |
-| unlisted, `null` or absent `Origin`            | the core's, with no CORS field                          |
+| Request                                       | Answer                                                  |
+| --------------------------------------------- | ------------------------------------------------------- |
+| preflight, listed origin, accepted `Host`     | `204` with the origin, the methods and both field lists |
+| any other, listed origin, plain `OPTIONS` too | the core's, with the origin and the expose list         |
+| unlisted, `null` or absent `Origin`           | the core's, with no CORS field                          |
 
 - Every answer adds `Origin` to `Vary` and keeps the names already there. Hono sets the fields after `next()`, because
   fields set before it replace the core's `Vary`. Express sets them before `next()`, so an error page has them too.

@@ -28,6 +28,34 @@ Check `/` for the home page and `/restact/.well-known/restact` for discovery. Re
 the handler before middleware that reads the body. If you use `secureHeaders`, check the
 [mount rule](#mount-rule) below.
 
+## Cross-origin calls
+
+`restactCors(core)` sends the CORS fields for the origins in the core's `origins`. Register it before the handler,
+on the same path:
+
+```ts
+app.use("/restact/*", restactCors(core));
+app.all("/restact/*", restact(core));
+```
+
+It answers preflights itself and sets the fields on other responses after `next()`. See
+[Allow calls from another origin](../../docs/mounting.md#allow-calls-from-another-origin) before you use it.
+
+Where the core is built on the first request, as in the [Workers example](#cloudflare-workers), keep the core
+rather than the handler, and build it from whichever line runs first:
+
+```ts
+import type { Core } from "@restact/core";
+import type { Context } from "hono";
+
+let core: Core<Context> | undefined;
+// options(env) stands for the object passed to createCore in the Workers example.
+const build = (env: Env["Bindings"]) => (core ??= createCore(options(env)));
+
+app.use("/restact/*", (c, next) => restactCors(build(c.env))(c, next));
+app.all("/restact/*", (c) => restact(build(c.env))(c));
+```
+
 ## Cloudflare Workers
 
 This example uses the in-process runner for **operator-written verbs only**. The

@@ -12,6 +12,9 @@ packages below, [build the core](#build-the-core), then choose [Hono](#hono) or
 [Express](#express) and [check the mount](#check-the-mount). If you bundle your server code,
 [keep the runner external](#bundle-the-server).
 
+To call it from a page on another origin, see
+[Allow calls from another origin](#allow-calls-from-another-origin).
+
 For [Deno, Bun or Node HTTP](#serve-the-core-directly), skip to the shared local
 setup. On Cloudflare Workers, follow the [D1 guide](../packages/hono/README.md#cloudflare-workers).
 
@@ -95,7 +98,7 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
   list it. A list you set replaces the default, so a local request gets `403` unless you also
   list the loopback name you use, such as `localhost` ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
-  [origins allowed to write cross-site](../packages/core/README.md#cross-site-requests). `operator`
+  [other origins whose pages may call the mount](#allow-calls-from-another-origin), writes included. `operator`
   decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
   and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
   its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY` to the base64 of at
@@ -215,6 +218,87 @@ app.use("/restact", restact(core));
 For a router under `/api`, give the core the full `basePath: "/api/restact"` and mount
 the middleware at `/restact` on that router. See [request bodies](../packages/express/README.md#request-bodies)
 if your app can’t change middleware order.
+
+## Allow calls from another origin
+
+A page served from another origin can call the mount only if the answers carry CORS fields, and `core.fetch`
+sends none. List the page's origin in `origins` when you [build the core](#build-the-core), then register
+`restactCors` before the core, on the same path. In Hono:
+
+```ts
+import { restact, restactCors } from "@restact/hono";
+
+app.use("/restact/*", restactCors(core));
+app.all("/restact/*", restact(core));
+```
+
+In Express:
+
+```ts
+import { restact, restactCors } from "@restact/express";
+
+app.use("/restact", restactCors(core));
+app.use("/restact", restact(core));
+```
+
+An application that allows cross-origin calls must use `restactCors` or send the lists in
+[`core.cors`](../packages/core/README.md#cross-origin-scripts) itself. The lists depend on the features the core
+advertises, so take them from the core rather than copying them. `origins` is one list for reads and writes, so
+a listed origin can write as whoever its page authenticates. With an empty list no origin is allowed.
+`restactCors` never sends `Access-Control-Allow-Credentials`. A rate limiter or body parser goes between the two
+lines, so that its refusals carry the fields too.
+
+Keep any other CORS middleware off the mount, including one registered for the whole application. `hono/cors`
+and the `cors` package answer every `OPTIONS` with an empty `204`, which hides the core's own `OPTIONS` answer
+and its `Allow`, and both allow any origin when given no options. Register them on your own paths instead.
+
+If the core is built on the first request, as on Cloudflare Workers, see
+[cross-origin calls on Workers](../packages/hono/README.md#cross-origin-calls).
+
+### Without an adapter
+
+When you call `core.fetch` yourself, as on [Deno](#deno) or [Bun](#bun), answer the preflight with
+`core.cors.preflight` and add the fields to every other response.
+
+```ts
+import { core } from "./core.ts";
+
+const { origins, exposeHeaders, preflight } = core.cors;
+
+export async function handle(request: Request): Promise<Response> {
+  const early = preflight(request);
+  if (early) return early;
+  const answer = await core.fetch(request, {}, null);
+  const response = new Response(answer.body, answer);
+  response.headers.append("Vary", "Origin");
+  const origin = request.headers.get("origin");
+  if (origin !== null && origins.includes(origin)) {
+    response.headers.set("Access-Control-Allow-Origin", origin);
+    response.headers.set("Access-Control-Expose-Headers", exposeHeaders.join(", "));
+  }
+  return response;
+}
+```
+
+Pass `handle` to `Deno.serve` or as `fetch` to `Bun.serve`.
+
+### Add a field or credentials
+
+`restactCors` takes no options. To allow a further request field, or to send credentials, write your own handler
+from `core.cors` as above and use it in place of `restactCors`. For example, a browser MCP client sends
+`MCP-Protocol-Version`, which is not in the lists. Add it to the preflight answer:
+
+```ts
+early.headers.set(
+  "Access-Control-Allow-Headers",
+  [...core.cors.allowHeaders, "MCP-Protocol-Version"].join(", "),
+);
+```
+
+The REST:ACT draft says a server should not send `Access-Control-Allow-Credentials`, because a client presents a
+bearer credential that the page attaches itself. If you send it, set it on the preflight answer and on every
+response to a listed origin, and name only origins you control. CORS is not authorization: the core
+authenticates each request and applies `origins` whatever your handler sends.
 
 ## Check the mount
 

@@ -113,6 +113,32 @@ const SRC = {
     "function invoke(i) { compose('a:inner', ''); compose('a:inner', ''); return compose('a:inner', ''); }",
 };
 const Q = "kind=action&produces=text/plain";
+// The longest wall limit, for a verb whose own answer is asserted on the pool: a worker's start on a loaded machine can
+// take more than the default 2 s.
+const PATIENT = `${Q}&wall_ms=${MAX_WALL_MS}`;
+
+// The request deadline driven by hand: the core's own timer for DEADLINE_MS is recorded and fired by `expire`. Every
+// other request in the test, its setup deploys included, has a deadline no machine load reaches.
+const DEADLINE_MS = 600_011;
+function handDeadline() {
+  const real = globalThis.setTimeout;
+  let latest: (() => void) | undefined;
+  const m = mock.method(globalThis, "setTimeout", ((
+    fn: () => void,
+    ms?: number,
+    ...a: unknown[]
+  ) => {
+    if (ms === DEADLINE_MS) latest = fn;
+    return real(fn, ms, ...a);
+  }) as typeof setTimeout);
+  return {
+    expire: () => {
+      assert.ok(latest, "a request deadline is running");
+      latest();
+    },
+    restore: () => m.mock.restore(),
+  };
+}
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 async function rig(
@@ -565,8 +591,8 @@ export function idempotencySuite(a: Adapter) {
       const own = recordingLedger();
       const p = await rig(a, "pool", { ledger: own.ledger });
       try {
-        await p.deploy("a:inner", Q, SRC.rand);
-        await p.deploy("a:outer", `${Q}&calls=${encodeURIComponent("a:inner")}`, SRC.outer);
+        await p.deploy("a:inner", PATIENT, SRC.rand);
+        await p.deploy("a:outer", `${PATIENT}&calls=${encodeURIComponent("a:inner")}`, SRC.outer);
         const res = await call(p, "a:outer", { key: key() });
         assert.equal(res.status, 200, res.text);
         assert.ok(p.st.runs >= 4, `the root and three composed calls ran: ${p.st.runs}`);
@@ -585,11 +611,11 @@ export function idempotencySuite(a: Adapter) {
       before(async () => {
         rec = recordingLedger();
         r = await rig(a, driver, { ledger: rec.ledger });
-        await r.deploy("a:rand", Q, SRC.rand);
-        await r.deploy("a:err", Q, SRC.err);
-        await r.deploy("a:h404", `${Q}&http=true`, SRC.http404);
-        await r.deploy("a:trap", Q, SRC.trap);
-        await r.deploy("a:heap", `${Q}&mem_mb=2`, SRC.heap);
+        await r.deploy("a:rand", PATIENT, SRC.rand);
+        await r.deploy("a:err", PATIENT, SRC.err);
+        await r.deploy("a:h404", `${PATIENT}&http=true`, SRC.http404);
+        await r.deploy("a:trap", PATIENT, SRC.trap);
+        await r.deploy("a:heap", `${PATIENT}&mem_mb=2`, SRC.heap);
       });
       after(() => r.close());
 
@@ -788,15 +814,24 @@ export function idempotencySuite(a: Adapter) {
     // aborted by the time the claim is settled; a release that borrowed that signal would be dead on arrival.
     it("release is not bound by the request's signal: a request whose deadline passed mid-run still gives the claim back", async () => {
       const rec = recordingLedger();
-      const r = await rig(a, "pool", { ledger: rec.ledger, requestTimeoutMs: 1500 });
+      const deadline = handDeadline();
+      const r = await rig(a, "pool", { ledger: rec.ledger, requestTimeoutMs: DEADLINE_MS });
+      // The deadline passes once the runner has been called.
+      const spin = async (k: string) => {
+        const entered = r.entered(r.st.runs + 1);
+        const res = call(r, "a:spin", { key: k });
+        await entered;
+        deadline.expire();
+        return res;
+      };
       try {
-        await r.deploy("a:rand", Q, SRC.rand);
+        await r.deploy("a:rand", PATIENT, SRC.rand);
         await r.deploy("a:spin", `${Q}&wall_ms=20000`, SRC.loop);
         // Warm the pool so the deadline is spent in the verb and not in a worker's start.
         assert.equal((await call(r, "a:rand")).status, 200);
         const k = key();
         const runs = r.st.runs;
-        const first = await call(r, "a:spin", { key: k });
+        const first = await spin(k);
         assert.equal(first.status, 504, first.text);
         assert.equal(
           r.st.runs,
@@ -809,11 +844,12 @@ export function idempotencySuite(a: Adapter) {
         assert.equal(rel.holder, rec.claims[0]?.holder);
         assert.equal(rel.hadSignal, true, "the write carries a bound of its own");
         assert.equal(rel.aborted, false, "the write ran under a signal that was already aborted");
-        const again = await call(r, "a:spin", { key: k });
+        const again = await spin(k);
         assert.notEqual(again.status, 409, "the claim did not stay in flight");
         assert.equal(again.status, 504);
         assert.equal(r.st.runs, runs + 2, "the repeat ran");
       } finally {
+        deadline.restore();
         await r.close();
       }
     });
@@ -825,7 +861,7 @@ export function idempotencySuite(a: Adapter) {
     const landed = async (
       how: (late: Promise<void>) => (c: LedgerClaim, inner: RequestLedger) => Promise<LedgerAnswer>,
       expect: { status: number; text?: boolean },
-      o: { requestTimeoutMs?: number } = {},
+      o: { expires?: boolean } = {},
     ) => {
       let calls = 0;
       let wake!: () => void;
@@ -837,12 +873,18 @@ export function idempotencySuite(a: Adapter) {
       const rec = recordingLedger({
         claim: (c, inner) => (++calls === 1 ? mk(c, inner) : inner.claim(c)),
       });
-      const r = await rig(a, "runner", { ledger: rec.ledger, ...o });
+      const deadline = handDeadline();
+      const r = await rig(a, "runner", { ledger: rec.ledger, requestTimeoutMs: DEADLINE_MS });
       try {
         await r.deploy("a:rand", Q, SRC.rand);
         const runs = r.st.runs;
         const k = key();
-        const first = await call(r, "a:rand", { key: k });
+        const answered = call(r, "a:rand", { key: k });
+        if (o.expires) {
+          await rec.until(() => rec.claims.length === 1, 10_000, "claim");
+          deadline.expire();
+        }
+        const first = await answered;
         wake();
         assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
         assert.equal(first.status, expect.status, first.text);
@@ -862,6 +904,7 @@ export function idempotencySuite(a: Adapter) {
         assert.equal(r.st.runs, runs + 1, "the repeat ran");
       } finally {
         wake();
+        deadline.restore();
         await r.close();
       }
     };
@@ -890,7 +933,7 @@ export function idempotencySuite(a: Adapter) {
           return a;
         },
         { status: 504 },
-        { requestTimeoutMs: 1500 },
+        { expires: true },
       ));
     it("the claim commits and the answer is unknown: 503 nothing ran, released, the repeat runs", () =>
       landed(
@@ -914,12 +957,16 @@ export function idempotencySuite(a: Adapter) {
           return inner.claim(c);
         },
       });
-      const r = await rig(a, "runner", { ledger: rec.ledger, requestTimeoutMs: 1500 });
+      const deadline = handDeadline();
+      const r = await rig(a, "runner", { ledger: rec.ledger, requestTimeoutMs: DEADLINE_MS });
       try {
         await r.deploy("a:rand", Q, SRC.rand);
         const runs = r.st.runs;
         const k = key();
-        const first = await call(r, "a:rand", { key: k });
+        const answered = call(r, "a:rand", { key: k });
+        await rec.until(() => rec.claims.length === 1, 10_000, "claim");
+        deadline.expire();
+        const first = await answered;
         assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
         assert.equal(first.status, 504, first.text);
         // The first release arrives before the claim lands and frees nothing; the core waits for the claim, then releases again.
@@ -933,22 +980,31 @@ export function idempotencySuite(a: Adapter) {
         assert.equal(again.status, 200, again.text);
         assert.equal(r.st.runs, runs + 1, "the repeat ran");
       } finally {
+        deadline.restore();
         await r.close();
       }
     });
 
     // The core waits for a claim that may still land, then releases again; a store that never answers must not hold the
-    // response past requestTimeoutMs plus the 5 s settle bound. The timer backstop fails the test instead of hanging it.
+    // response past the request deadline plus the 5 s settle bound. The timer backstop fails the test instead of hanging it.
     const NEVER = new Promise<never>(() => {});
-    const BOUND_MS = 200 + 5000 + 4000;
-    const bounded504 = async (ledger: RequestLedger, why: string) => {
-      const r = await rig(a, "runner", { ledger, requestTimeoutMs: 200 });
+    const BOUND_MS = 5000 + 4000;
+    const bounded504 = async (
+      rec: ReturnType<typeof recordingLedger>,
+      ledger: RequestLedger,
+      why: string,
+    ) => {
+      const deadline = handDeadline();
+      const r = await rig(a, "runner", { ledger, requestTimeoutMs: DEADLINE_MS });
       let backstop: ReturnType<typeof setTimeout> | undefined;
       try {
         await r.deploy("a:rand", Q, SRC.rand);
+        const answered = call(r, "a:rand", { key: key() });
+        await rec.until(() => rec.claims.length === 1, 10_000, "claim");
+        deadline.expire();
         const t0 = Date.now();
         const first = await Promise.race([
-          call(r, "a:rand", { key: key() }),
+          answered,
           new Promise<never>((_, rej) => {
             backstop = setTimeout(
               () => rej(new Error(`no response within ${BOUND_MS} ms: ${why}`)),
@@ -963,6 +1019,7 @@ export function idempotencySuite(a: Adapter) {
         assert.equal(plain.status, 200, plain.text);
       } finally {
         clearTimeout(backstop);
+        deadline.restore();
         // A core that holds the request forever must fail on the assertion above, not hang the close.
         await Promise.race([r.close(), sleep(3000)]);
       }
@@ -970,7 +1027,7 @@ export function idempotencySuite(a: Adapter) {
 
     it("a claim that never settles: 504 within the deadline plus the settle bound, the host still answers", async () => {
       const rec = recordingLedger({ claim: () => NEVER });
-      await bounded504(rec.ledger, "claim never settles");
+      await bounded504(rec, rec.ledger, "claim never settles");
       assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
       assert.ok(rec.releases.length >= 1, "the core released the claim it could not see");
     });
@@ -989,7 +1046,7 @@ export function idempotencySuite(a: Adapter) {
           return NEVER;
         },
       };
-      await bounded504(ledger, "release never settles");
+      await bounded504(rec, ledger, "release never settles");
       assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
       assert.ok(rec.releases.length >= 1, "the hanging release was reached");
     });

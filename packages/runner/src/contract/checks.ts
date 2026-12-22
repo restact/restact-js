@@ -595,12 +595,8 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
 
 async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
   let reached = () => {};
-  let reachedAt = 0;
   const inImport = new Promise<"in">((resolve) => {
-    reached = () => {
-      reachedAt ||= performance.now();
-      resolve("in");
-    };
+    reached = () => resolve("in");
   });
   const imports = {
     compose: {
@@ -625,8 +621,10 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
       reachTimer = setTimeout(() => resolve("late"), REACH_MS);
     }),
   ]).finally(() => clearTimeout(reachTimer));
-  // A stalled host can deliver the import ahead of the overdue timer, so the clock decides too.
-  if (first !== "in" || reachedAt - startedAt > REACH_MS) {
+  // A host stalled before or after the import can get here late and ahead of the overdue timer. An abort past REACH_MS
+  // leaves too little of the call's own deadline to tell an ignored abort from an honoured one, so the clock decides too.
+  const abortedAt = performance.now();
+  if (first !== "in" || abortedAt - startedAt > REACH_MS) {
     ctl.abort();
     const s = await running;
     return fail(
@@ -638,7 +636,6 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
       s.ms,
     );
   }
-  const abortedAt = performance.now();
   ctl.abort();
   const s = await running;
   return abortVerdict(s, abortedAt);

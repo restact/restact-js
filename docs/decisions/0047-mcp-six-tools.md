@@ -89,9 +89,11 @@ read.
 - Breaking for a client that calls `invoke_verb`. It reads the verb's `kind` from `list_verbs` and calls
   `call_function` or `call_action`.
 - The conformance binary pinned at restactd v0.1.0-rc.1 calls `invoke_verb`, so `OPT/HTTPV-MCP-RESPONSE` and
-  `OPT/HTTPV-MCP-BINARY` fail against this facet until the pin moves to a release with
-  [restact/restactd#2305](https://github.com/restact/restactd/pull/2305). The move is
-  [#761](https://github.com/restact/restact-js/issues/761).
+  `OPT/HTTPV-MCP-BINARY` fail against this facet and are listed as expected failures until
+  [#761](https://github.com/restact/restact-js/issues/761) moves the pin to a release with
+  [restact/restactd#2305](https://github.com/restact/restactd/pull/2305). Until then the core's own
+  [HTTP verb tests](../../packages/core/test/mcpHttpVerbs.test.ts) are what cover those results, and the weekly
+  `conformance-pin` job reports a stale pin ([ADR 0008](0008-conformance-ci.md), amendment line of 2026-12-22).
 - The `seal` verb of a mediated secrets mount, which the draft keeps out of the facet, is
   [#696](https://github.com/restact/restact-js/issues/696).
 - Docs: the core README's MCP section and [the agent walkthrough](../agents.md). ADR 0017 and ADR 0035 carry an

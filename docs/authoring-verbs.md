@@ -41,7 +41,7 @@ or [Express](../examples/express-node/README.md#run). Once you’ve set `BASE` a
 ```sh
 curl -sS -X PUT "$BASE/act/games/kites" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"plays":0}'
-curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' --data-binary @tally.js
 ```
 
@@ -140,8 +140,21 @@ A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 | a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                                    |
 | anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives its resolved value |
 
-The response type is the verb's `produces` type, or `application/octet-stream` when it declared none. Returning
-an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from the entry point or return a rejected promise (see [Errors](#errors)).
+The response type is the verb's `produces` type. A script verb deployed without `produces` declares
+`application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` declares
+`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and declares
+`application/json` when it creates the verb.
+
+A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
+that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
+declared type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
+
+A [component](../packages/core/README.md#webassembly-components), a
+[native verb](../packages/core/README.md#native-verbs) and a stored record without `produces` answer
+`application/octet-stream`.
+
+Returning an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from
+the entry point or return a rejected promise (see [Errors](#errors)).
 
 ## Globals
 
@@ -420,6 +433,8 @@ function invoke(input) {
 }
 ```
 
+The example returns text, so deploy it with `produces=text/plain`.
+
 Rethrowing the error you caught keeps its code and status. A code of your own uses the same message form, as
 `refusal` does above.
 
@@ -451,7 +466,7 @@ With Alice’s object `alice/notes` already created and separate tokens in `ALIC
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @note.js \
-  "$BASE/act/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
+  "$BASE/act/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner&produces=text/plain"
 curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data '{"note":"hi"}' \
   "$BASE/act/alice/notes:touch"
 ```

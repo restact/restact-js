@@ -981,7 +981,7 @@ Send source in the body of `POST <base>/act/modules`. The query string names the
 and describes how the verb should run. For a working example, [install the shelf filter](../../README.md#add-the-filter).
 
 ```http
-POST /restact/act/modules?verb=shelf:fits&kind=function&produces=application/json
+POST /restact/act/modules?verb=shelf:fits&kind=function
 Content-Type: text/javascript
 ```
 
@@ -1037,6 +1037,13 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `runs_as`                                               | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
 | `http`, `request_headers`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
 | `verify`, `verify_secret`                               | Require [webhook verification](#webhook-verification).                             |
+
+A script verb deployed without `produces` declares `application/json`. It is stored as a declaration, so the deploy
+answer, discovery, `meta`, the MCP verb listing, the response's `Content-Type` and `core.invoke`'s `contentType` show
+it. A redeploy without `produces` declares `application/json` again. A returned string is sent as it is, not
+JSON-encoded, so a verb that returns text sets `produces=text/plain`, and a verb that returns bytes sets its own type.
+A [component](#webassembly-components) deployed without `produces` stores none and answers `application/octet-stream`,
+as do a [native verb](#native-verbs) that declares none and a stored record without one.
 
 #### Routes and encoding
 
@@ -1157,7 +1164,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/demo:greet/meta"
 ```
 
 ```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user","grants":["compose","object"]}
+{"route":"demo:greet","verb":{"name":"greet","kind":"action","produces":"application/json","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user","grants":["compose","object"]}
 ```
 
 See [Verb metadata](#verb-metadata) for the members. The verb's discovery entry (`GET $BASE/.well-known/restact`) and
@@ -1170,6 +1177,7 @@ the token is advertised, and no `owner` or `grants`:
   "verb": {
     "name": "greet",
     "kind": "action",
+    "produces": "application/json",
     "description": "Greets one name.",
     "inputSchema": {
       "type": "object",
@@ -1648,6 +1656,9 @@ Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 | `policy` | `GET`, `HEAD`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
 | `meta`   | `GET`, `HEAD`                  | the verb's discovery entry, its owner and its grants (see [Verb metadata](#verb-metadata))    |
 
+`PUT …:verb/code` keeps the record's declarations, `produces` included. When it creates a script verb, the verb
+declares `application/json` (see [deploy parameters](#deploy-parameters)).
+
 `GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the
 verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with
 the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
@@ -1773,6 +1784,11 @@ Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in d
 | `request_headers` | comma-separated field names the verb may read, at most 16; each must be in the ceiling |
 | `http_produces`   | comma-separated extra media types the verb may set, at most 16                         |
 | `redirects`       | `none` (default), `same-origin` or `listed-origins` (the host's `redirectOrigins`)     |
+
+`httpVerb.produces` lists the types the verb may set. A deploy that sends `http=true` stores the verb's `produces`
+followed by the `http_produces` types not already listed. When such a deploy sends no `produces`, a script's list
+starts with `application/json`, so the verb may set `application/octet-stream` only when `http_produces` lists it, and
+a component's list starts with `application/octet-stream`.
 
 The last three without `http=true` are `400`. `http_produces`, and `produces` of an HTTP verb, may not name
 `application/problem+json`, `application/problem+xml` or `text/event-stream`. An HTTP verb's `calls` edges are recorded
@@ -2424,7 +2440,8 @@ choose refuses the name `{id}`.
 
 The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
 (`413`). The runner's deadline is the verb's `wall_ms`, 2000 ms when it declares none. A success is `200` with the
-output and the verb's `produces` as `Content-Type` (`application/octet-stream` when none), plus
+output and the verb's `produces` as `Content-Type` (`application/octet-stream` for a record that declares none; see
+[deploy parameters](#deploy-parameters)), plus
 `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that allows no script; a script-capable type other
 than `text/html` is also sent with `Content-Disposition: attachment`. Every answer to a function's `GET` or `HEAD`
 is `Cache-Control: private` and varies on `Authorization` and the provider's identity fields. A function's output

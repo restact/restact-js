@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { BASE, deploy, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
+import { anchored, BASE, deploy, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
 
 // Core behaviour (Host grammar, dot segments, policy) is tested in core; these prove the adapter converts the
 // Express request faithfully and that the core's refusals are reached over a real socket (ADR 0004).
@@ -243,6 +243,20 @@ for (const [name, ex] of MAJORS) {
       ];
       const norm = (h: Headers) => [...h].filter(([k]) => !skip.includes(k)).sort();
       assert.deepEqual(norm(res.headers), norm(direct.headers));
+    });
+
+    // #691: the shared core's script default, seen through the adapter.
+    it("a verb deployed without produces answers application/json", async () => {
+      await anchored(srv.origin, "a:plain");
+      const dep = await fetch(`${srv.origin}${BASE}/act/modules?verb=a%3Aplain&kind=action`, {
+        method: "POST",
+        headers: { "content-type": "text/javascript" },
+        body: "export default () => 1",
+      });
+      assert.equal(dep.status, 201, await dep.clone().text());
+      const res = await fetch(`${srv.origin}${BASE}/act/a:plain`, { method: "POST", body: "x" });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(res.headers.get("content-type"), "application/json");
     });
 
     // ADR 0004 "The core treats host as opaque": the Express request is what the principal provider receives.

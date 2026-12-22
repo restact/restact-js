@@ -818,7 +818,8 @@ describe("a deploy on a host that grants none of a kind (ADR 0025 section 5)", (
       const r = ceilinged();
       await depOn(r, route + ":one", "");
       const rec = (await stored(r))[0];
-      assert.deepEqual(Object.keys(rec?.declarations ?? {}).sort(), ["kind"]);
+      // produces is the script default, which no ceiling decides.
+      assert.deepEqual(Object.keys(rec?.declarations ?? {}).sort(), ["kind", "produces"]);
     });
   }
 

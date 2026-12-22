@@ -162,7 +162,8 @@ is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (
 These are `400`s and sit with the other `400`s of a deploy, before its `415` and `501` (ADR 0009, ADR 0010). The record
 stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the declared names sorted, then the effective
 `produces` type (the declared one, or `application/octet-stream`) followed by the `http_produces` types not already
-listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
+listed, then the grant (for a script verb's default, see
+[ADR 0046](0046-script-produces-default.md)). A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
 The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect

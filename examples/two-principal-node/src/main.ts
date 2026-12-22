@@ -18,6 +18,8 @@ function gist(s: Step): string {
   }
   if (b.restact_code) return `${b.restact_code}: ${b.detail ?? ""}`;
   if (b.route !== undefined) return `deployed ${b.route}`;
+  // A list is the verb's own answer; other JSON bodies add nothing to the line.
+  if (Array.isArray(s.body)) return JSON.stringify(s.body);
   return typeof s.body === "string" ? s.body : "";
 }
 

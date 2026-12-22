@@ -164,11 +164,11 @@ describe("the success response (l.671-682, l.1996-2012)", () => {
     assert.equal(await res.text(), "hello");
   });
 
-  it("is application/octet-stream when the verb declares no produces", async () => {
+  it("is application/json for a script verb deployed without produces", async () => {
     const r = rig();
     await put(r, "a:v");
     const res = await r.call("POST", "/a:v", { as: "alice", body: "x" });
-    assert.equal(res.headers.get("content-type"), "application/octet-stream");
+    assert.equal(res.headers.get("content-type"), "application/json");
   });
 
   it("carries nosniff and a policy that allows no script, loads no frames and submits no forms", async () => {

@@ -40,7 +40,7 @@ a way to record the choice, and `fits` is a function, so it can’t write. Add a
 called `played` to the same shelf.
 
 ```sh
-curl -sS "$BASE/act/modules?verb=shelf:played&kind=action&exec=owner&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=shelf:played&kind=action&exec=owner" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(title) {
     if (!obj.get("games").some(g => g.title === title)) {

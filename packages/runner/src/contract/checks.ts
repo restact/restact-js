@@ -52,6 +52,8 @@ const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BU
 const LOOP_LOG = `function invoke(input) { for (;;) { console.log('x'); ${BUSY}} }`;
 const SLOW_B =
   "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
+// p4 at concurrency 1: B logs as it starts, so the check can tell a wait behind A from a run beside it.
+const LOGGED_B = SLOW_B.replace("{ ", "{ console.log('b'); ");
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
 export type Seen<T> =
@@ -145,7 +147,7 @@ type Spec = {
   rule: string;
   title: string;
   slow?: boolean;
-  needs?: readonly ("wasm" | "imports" | "parallel")[];
+  needs?: readonly ("wasm" | "imports")[];
   cold?: boolean; // holds a load open, so it needs the host's makeGated
   body(c: Ctx): Promise<Verdict>;
 };
@@ -297,6 +299,7 @@ async function lateReply(c: Ctx): Promise<Verdict> {
 async function endOneNotOther(c: Ctx): Promise<Verdict> {
   const bad = await warm(c);
   if (bad) return bad;
+  if (c.concurrency === 1) return endOneNotQueued(c);
   const b = observe(
     () => c.driver.invoke(SLOW_B, EMPTY, { deadlineMs: WARM_MS }),
     WARM_BACKSTOP_MS,
@@ -325,6 +328,44 @@ async function endOneNotOther(c: Ctx): Promise<Verdict> {
   if (!t.ok) return fail({ A: view(a), B: view(bs), note: beside }, a.ms);
   if (bs.kind === "value" && outText(bs.value) === "b") return pass(beside, a.ms);
   return fail({ B: view(bs), note: beside }, bs.ms);
+}
+
+/** One executor: A runs, B waits behind it, and A's end must leave B to run and answer. */
+async function endOneNotQueued(c: Ctx): Promise<Verdict> {
+  let aStarted = false;
+  let aSettled = false;
+  let bBeside = false;
+  const a = observe(
+    () =>
+      c.driver.invoke(LOOP_A, EMPTY, {
+        deadlineMs: LIMIT_MS,
+        onLog: () => {
+          aStarted = true;
+        },
+      }),
+    INVOKE_BACKSTOP_MS,
+  );
+  void a.then(() => {
+    aSettled = true;
+  });
+  await sleep(100);
+  const b = observe(
+    () =>
+      c.driver.invoke(LOGGED_B, EMPTY, {
+        deadlineMs: WARM_MS,
+        onLog: () => {
+          if (!aSettled) bBeside = true;
+        },
+      }),
+    WARM_BACKSTOP_MS,
+  );
+  const as = await a;
+  const bs = await b;
+  const note = !aStarted ? "A did not start" : bBeside ? "B ran beside A" : "B waited behind A";
+  const t = timedOut(as);
+  if (!t.ok) return fail({ A: view(as), B: view(bs), note }, as.ms);
+  if (bs.kind === "value" && outText(bs.value) === "b") return pass(note, as.ms);
+  return fail({ B: view(bs), note }, bs.ms);
 }
 
 async function validateSettles(c: Ctx): Promise<Verdict> {
@@ -780,8 +821,7 @@ const SPECS: readonly Spec[] = [
     id: "p4-end-one-not-other",
     promises: [4],
     rule: R4,
-    title: "ending one call at its deadline leaves a concurrent call running",
-    needs: ["parallel"],
+    title: "ending one call at its deadline leaves another call, running or queued, to answer",
     body: endOneNotOther,
   },
   {
@@ -845,14 +885,11 @@ const SPECS: readonly Spec[] = [
   ...SIGNAL_SPECS,
 ];
 
-function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string | undefined {
+function skipReason(spec: Spec, d: ContractDriver): string | undefined {
   if (d.preempts !== true) return "the promises apply to a driver with preempts: true";
   if (spec.needs?.includes("wasm") && !d.wasmVerbs) return "the driver has no wasmVerbs";
   if (spec.needs?.includes("imports") && d.asyncImports !== true) {
     return "the driver's asyncImports is not true, so an import that never answers cannot be expressed";
-  }
-  if (spec.needs?.includes("parallel") && concurrency < 2) {
-    return "the check needs two calls at once: concurrency is 1";
   }
   return undefined;
 }
@@ -932,7 +969,7 @@ function toCheck(spec: Spec): ContractCheck {
         }
         let result: CheckResult;
         try {
-          const why = skipReason(spec, driver, concurrency);
+          const why = skipReason(spec, driver);
           if (why) result = other("not-applicable", why);
           else {
             const v = await spec

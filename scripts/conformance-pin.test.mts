@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { pinProblems, readPin } from "./conformance-pin.mts";
@@ -24,7 +25,9 @@ const stale = (releases: unknown, newer: string[], pin = PIN) => {
   assert.ok(out.length > 0, "no problem reported");
   const message = out.join("\n");
   for (const tag of [pin, ...newer]) assert.ok(names(message, tag), `${tag} not in: ${message}`);
-  for (const part of ["RESTACT_CONFORMANCE_TAG", "asset", "sha256", "expected", "ADR 0008"]) {
+  const parts = ["RESTACT_CONFORMANCE_TAG", "asset", "sha256", "expected", "ADR 0008"];
+  // The README repeats the tag, asset and sha256, so a bump moves it too.
+  for (const part of [...parts, "packages/hono/README.md"]) {
     assert.ok(message.includes(part), `${part} not in: ${message}`);
   }
   return message;
@@ -166,8 +169,8 @@ test("no pin line, or two, is an error", () => {
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const script = fileURLToPath(new URL("./conformance-pin.mts", import.meta.url));
 // From another directory, so the program has to find ci.yml beside itself.
-const cli = (input: string) => {
-  const r = spawnSync(process.execPath, [script], {
+const cli = (input: string, path = script) => {
+  const r = spawnSync(process.execPath, [path], {
     input,
     cwd: tmpdir(),
     encoding: "utf8",
@@ -208,6 +211,20 @@ test("the program exits 1 on empty, unparsable or wrong-shaped stdin", () => {
   }
 });
 
+// Negative: an entry point that does not recognise itself does nothing and exits 0, which reads as current.
+test("the program started through a symlink still runs the check", () => {
+  const dir = mkdtempSync(join(tmpdir(), "restact-pin-"));
+  try {
+    const link = join(dir, "pin.mts");
+    symlinkSync(script, link);
+    const r = cli("", link);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.notEqual(r.stderr, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The scheduled job runs without an install.
 test("the program imports Node built-ins only", () => {
   const specifiers = [
@@ -233,13 +250,12 @@ const uses = (block: string, action: string) =>
 test("slow.yml runs the check on the schedule and by hand, not on push", () => {
   const slow = read("../.github/workflows/slow.yml");
   const block = job(slow, "conformance-pin");
-  assert.match(block, /github\.repository == 'restact\/restact-js'/);
-  const notPush = /github\.event_name != 'push'/;
-  if (!notPush.test(block)) {
-    assert.match(block, /github\.event_name == 'schedule'/);
-    assert.match(block, /github\.event_name == 'workflow_dispatch'/);
-    assert.doesNotMatch(block, /github\.event_name == 'push'/);
-  }
+  // The triggers and the exact conditions: an alarm that never starts turns no run red.
+  assert.match(slow, /^on:\n(?:(?: .*)?\n)*? {2}schedule:\n {4}- cron: "/m);
+  assert.match(slow, /^ {2}workflow_dispatch:/m);
+  assert.deepEqual(block.match(/^.*\bif:.*$/gm), [
+    "    if: github.repository == 'restact/restact-js' && github.event_name != 'push'",
+  ]);
   assert.match(block, /^ {4}runs-on: ubuntu-26\.04$/m);
   assert.match(block, /^ {4}timeout-minutes: 5$/m);
   const other = job(slow, "interrupt");
@@ -262,7 +278,13 @@ test("slow.yml pipes the release list into the script and cannot swallow a failu
   );
   const pipefail = block.indexOf("set -o pipefail");
   assert.ok(pipefail >= 0 && pipefail < block.indexOf("gh release list"), block);
-  assert.doesNotMatch(block, /continue-on-error|\|\|\s*(true|:)/);
+  assert.doesNotMatch(block, /continue-on-error|\|\|/);
+});
+
+// A waiting run is replaced by the next one in its group, and a replaced run is cancelled, not red.
+test("slow.yml keeps a push from replacing a waiting scheduled run", () => {
+  const slow = read("../.github/workflows/slow.yml");
+  assert.match(slow, /^concurrency:\n(?: {2}#.*\n)* {2}group: .*\$\{\{ github\.event_name \}\}/m);
 });
 
 test("ci.yml's lint job tests the script on every change", () => {

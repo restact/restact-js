@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 // The alarm for a stale restact-conformance pin (ADR 0008, slow.yml). It reports a version release of restactd newer
 // than the pinned one. Nightlies and drafts do not count. Anything that keeps the check from being made is a problem
@@ -32,11 +31,11 @@ export function pinProblems(pin: string, releases: unknown): string[] {
   if (newer.length === 0) return [];
   return [
     `restactd has releases newer than the pin ${pin}: ${newer.join(", ")}. Move RESTACT_CONFORMANCE_TAG, its asset ` +
-      "and sha256 in ci.yml together with the expected lists (ADR 0008).",
+      "and sha256 in ci.yml together with the expected lists and the copy in packages/hono/README.md (ADR 0008).",
   ];
 }
 
-// ci.yml is the one place that states the pin.
+// The script reads the pin from ci.yml, so it checks the one CI runs.
 export function readPin(ciYmlText: string): string {
   const tags = [...ciYmlText.matchAll(/^[ \t]*RESTACT_CONFORMANCE_TAG:[ \t]*(\S+)[ \t]*$/gm)];
   const tag = tags[0]?.[1];
@@ -47,7 +46,7 @@ export function readPin(ciYmlText: string): string {
 }
 
 // CLI: the JSON of `gh release list` on stdin. Exit 1 on any problem; unparsable input throws, which exits 1 too.
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const pin = readPin(
     readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
   );

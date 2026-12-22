@@ -549,7 +549,7 @@ export function writeScopeSuite(a: Adapter) {
           'function invoke(i) { obj.setAt("ws/2", "n", 2); return "ok"; }',
         );
         await deployAs("bob", "b:child", OWN, 'function invoke(i) { return "child-ran"; }');
-        // Composition is advertised on the Node pool only, so a declared call edge deploys there.
+        // Of the two drivers only the pool composes, so only there does a declared call edge deploy (ADR 0010 section 7).
         if (driver === "pool") {
           await deployAs(
             "alice",

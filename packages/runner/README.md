@@ -281,7 +281,8 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   hex characters) and `nested: true` a frame that must not wait on its caller's share: a frame below the root, or a
   build its call leads. The pool counts it against the caller's share (see
   below), workerd fills a slot by it, and the in-process runner checks it and otherwise ignores it. A malformed one
-  resolves `host-error` before anything runs. The pool never sends it to a worker.
+  resolves `host-error` before anything runs. Its fields are read as own properties: an inherited `token` makes it
+  malformed, and an inherited `tenant` or `nested` is ignored. The pool never sends it to a worker.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
@@ -314,6 +315,13 @@ the interface's function names (`identity.subject`, `object.get`, `event.publish
 catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
 invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
+On the pool, and on the workerd and external drivers, each interface object and each of its functions must be own data
+properties: an inherited function (a class's prototype method) or a getter is refused with `unsupported-feature`, like
+one you did not supply. Each interface object must be an object that is not an array: a function, a class with static
+methods or an array is refused. A Proxy must report each member as an own data property, so one that
+supplies functions only through a `get` trap is refused. Where it does, the function its `get` trap returns is the one
+called. To pass a class instance, wrap its methods in a plain object, such as
+`object: { get: (path) => store.get(path) }`. The in-process runner reads `imports` by plain property access.
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
@@ -352,7 +360,7 @@ an input and a component: an `invoke` is at most 12 MiB of input plus twice its 
 bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves
 it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at the 16 MiB minimum, and no retry
 succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
-call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
+call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`, or with the operator's message once every slot is lost; a composed child over one is
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. `validate` on the pool is limited to 10 s.
 
@@ -559,7 +567,7 @@ closed. One check alone runs as
 `contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
 or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop.
 A wait on a call gives up at its limit plus 1 s plus 5 s: 6.5 s for a call with the 500 ms limit, 11 s for the call of
-the two silence checks (5 s limit), 9 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
+the two silence checks (5 s limit), 11.5 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
 and `compile`, and 36 s for a warm-up call. The wait for `make` is 30 s and for `close` 5 s.
 
 The promises of a `preempts: true` driver, each shown through what the host can see:
@@ -603,28 +611,30 @@ true if nothing else failed or was skipped. Without `makeGated` the suite is not
 An abort ends a call as a minted `timeout` within 1 s of the abort, wherever the call is. Fourteen checks, with ids
 `p1-signal-<call>-<stage>`, ask this of `invoke`, `validate`, `compile` and the wasm `invoke`:
 
-| Stage   | What the check does                                                                                                                           |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `entry` | Passes an already-aborted signal. The call ends within 1 s of the call, and for the two invoking calls no `compose` import is reached.        |
-| `queue` | Fills every executor with a busy loop, starts the call and aborts it 100 ms later.                                                            |
-| `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 100 ms later. Afterwards the gate opens and one call must answer. |
-| `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.           |
+| Stage   | What the check does                                                                                                                                 |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entry` | Passes an already-aborted signal. The call ends within 1 s of the call, and for the two invoking calls no `compose` import is reached.              |
+| `queue` | Fills every executor with a busy loop, starts the call and aborts it 0.1 to 2.6 s later.                                                            |
+| `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 0.1 to 2.6 s later. Afterwards the gate opens and one call must answer. |
+| `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.                 |
 
 What an ignored abort looks like depends on the stage:
 
 - `entry`: the call runs. It answers something other than a `timeout`, or the `compose` import is called, and the check
   fails.
-- `queue`, `cold`: the subject's own deadline is 3 s, so `invoke` and the wasm `invoke` end after the 1 s window and the
-  check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s limit
-  does, or never, and the check fails at its 9 s backstop at the latest.
+- `queue`, `cold`: the subject's own deadline is 5.5 s, so `invoke` and the wasm `invoke` end after the 1 s window and
+  the check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s
+  limit does, or never, and the check fails at its 11.5 s backstop at the latest. An abort that a stalled host fires more
+  than 4 s into the call fails the check, because the call's own deadline could then end it inside the window.
 - `run`: the import must be reached within 5 s, which covers an executor's start. The subject's own deadline is 6.5 s,
   so an ignored abort outlasts the window. A call that reaches the import later fails, because its own deadline could
   end it inside the window and pass for an honoured abort.
 
-The queue and cold checks measure from the moment the abort fires, and fail a call that settled before it. A fifteenth
-check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options and with a detached component;
-each must resolve `host-error` within 1 s and not reject. One well-formed compile runs first, so a cold toolchain is not
-charged to the two calls, which do no compile work.
+The queue and cold checks draw the abort's time anew for each check, so a driver that ignores the abort and answers a
+`timeout` on a fixed clock of its own rarely passes them all. They measure from the moment the abort fires, and fail a
+call that settled before it. A fifteenth check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options
+and with a detached component; each must resolve `host-error` within 1 s and not reject. One well-formed compile runs
+first, so a cold toolchain is not charged to the two calls, which do no compile work.
 
 A cold load is one the suite cannot hold open on a driver it did not build, so the four `cold` checks need
 `makeGated`: a function that gets a `gate` promise and returns a driver whose every runner and build fetch awaits it.

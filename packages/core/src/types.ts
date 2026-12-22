@@ -393,7 +393,8 @@ export type VerbRunner = {
   readonly fuelClamp?: boolean;
   // Why a driver holds back `preempts`; the refusal appends it (ADR 0019).
   readonly preemptsReason?: string;
-  // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
+  // `false` withholds composition from a runner that has both. The shipped pool reports `true` on every runtime
+  // (ADR 0010, amendment of 2026-12-15).
   readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;

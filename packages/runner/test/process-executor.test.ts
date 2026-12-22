@@ -1851,6 +1851,7 @@ async function bwrapSetup() {
     kill(pid: number): void {
       world.signals.push(pid);
     },
+    now: () => t.clk.now(), // the executor's clock, which the fallback's stamp must share
   } as never);
   const attempts: number[] = [];
   let t!: Setup;

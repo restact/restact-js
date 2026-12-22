@@ -9,6 +9,8 @@ import { aborted } from "../src/call.ts";
 import { WORKER_FAILED } from "../src/dispatch.ts";
 import { createFrameHost, type FrameHostOptions, type HostBreachEvent } from "../src/frameHost.ts";
 import { sha256Hex } from "../src/workerd/digest.ts";
+import { LEVELS, proxied } from "./guard-proxy.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { FakeClock } from "./scheduler-helpers.ts";
 
 const LIMIT = 60_000;
@@ -73,6 +75,42 @@ test("X2a.02 an inherited interface object is unsupported too", async () => {
   assert.deepEqual(await host.call(1, "object", "get", ["k"]), { k: "unsupported" });
   assert.equal(host.served, false);
 });
+
+for (const level of LEVELS) {
+  const run = async (shape: "guarding" | "trapOnly" | "denying" | "throwing") => {
+    const p = proxied(level, "object", "get");
+    const { host } = mk({ imports: p[shape]() as never });
+    const reply = await host.call(1, "object", "get", ["k"]);
+    return { p, host, reply };
+  };
+
+  test(`X2a.02 a guarding Proxy as ${level}: the function its get trap returns is called`, async () => {
+    const { p, reply } = await run("guarding");
+    assert.deepEqual(reply, { k: "ok", v: "v" });
+    assert.deepEqual(p.trail, p.guarded);
+    assert.equal(p.seen.self, p.seen.object, "this is not the interface object looked up");
+  });
+
+  test(`X2a.02 a trap-only Proxy as ${level} is unsupported and its function never runs`, async () => {
+    const { p, host, reply } = await run("trapOnly");
+    assert.deepEqual(reply, { k: "unsupported" });
+    assert.ok(!p.trail.includes("raw"), "the trap's function ran");
+    assert.equal(host.served, false);
+  });
+
+  test(`X2a.02 a guarding Proxy as ${level} that hands out nothing is unsupported`, async () => {
+    const { p, host, reply } = await run("denying");
+    assert.deepEqual(reply, { k: "unsupported" });
+    assert.deepEqual(p.trail, p.read, "the raw function ran past the guard");
+    assert.equal(host.served, false);
+  });
+
+  test(`X2a.02 a get trap that throws on ${level} is a host failure`, async () => {
+    const { p, reply } = await run("throwing");
+    assert.deepEqual(reply, { k: "host" });
+    assert.deepEqual(p.trail, p.read, "the raw function ran past the guard");
+  });
+}
 
 test("X2a.03 compose.invoke gets remainingMs from the injected clock", async () => {
   const seen: unknown[] = [];
@@ -444,3 +482,48 @@ test("X2a.11 onCompose still reports false when the frame settled while the impo
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(order, ["open", "close"]);
 });
+
+// Callers leave an absent option off, so none may come from Object.prototype (#760).
+for (const name of [
+  "validate",
+  "imports",
+  "onLog",
+  "correlationId",
+  "onSettle",
+  "onCompose",
+] as const)
+  test(`own options: a frame host given no ${name} takes no inherited one`, async () => {
+    let used = 0;
+    const inherited = {
+      validate: true,
+      imports: { compose: { invoke: () => used++ } },
+      onLog: () => used++,
+      correlationId: "evil",
+      onSettle: () => used++,
+      onCompose: () => used++,
+    }[name];
+    const events: HostBreachEvent[] = [];
+    await pollutedAsync(name, inherited, async () => {
+      const mkHost = () =>
+        createFrameHost({
+          kind: "js",
+          expect: "bytes",
+          deadlineAt: LIMIT,
+          now: () => 0,
+          emit: (e) => events.push(e),
+          ...(name === "imports" ? {} : { imports: { compose: { invoke: () => bytes(1) } } }),
+        });
+      const host = mkHost();
+      host.log({ stream: "log", line: "x" });
+      const reply = await host.call(1, "compose", "invoke", ["v", bytes(2)]);
+      assert.equal(reply.k, name === "imports" ? "unsupported" : "ok");
+      host.finishWith(await host.deriveDone({ ok: true, value: bytes(7) }));
+      assert.deepEqual(await host.outcome, { ok: true, value: bytes(7) });
+      mkHost().breach("malformed");
+    });
+    assert.equal(used, 0);
+    assert.deepEqual(
+      events.map((e) => e.correlationId),
+      [null],
+    );
+  });

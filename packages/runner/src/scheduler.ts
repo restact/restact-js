@@ -13,6 +13,7 @@ import {
 } from "./events.ts";
 import type { Forwarding, UnavailableReason } from "./forwarding.ts";
 import { MIN_QUEUED_BYTES } from "./limits.ts";
+import { isObj, member, own } from "./own.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
@@ -158,6 +159,8 @@ export type Scheduler = {
   // that finds a queue or no executor), so it also takes a place in maxQueue. Undefined: over a ceiling, nothing was taken.
   // The job is in transit until submit (or release) takes it over.
   reserve(bytes: number, waits: boolean, tree?: Tree): Reservation | undefined;
+  // The answer to a call reserve() did not take: the operator's when every slot is lost, else capacity.
+  reserveRefusal(): Outcome<never>;
   // True when a job submitted now would wait: it opens a tree for a tenant at its share, or no executor is free or
   // startable once the calls in transit (reserved, not yet submitted) have each taken one. The pool takes a queue
   // place for such a job before it copies anything.
@@ -206,15 +209,15 @@ const lostOf = (exec: Executor): Promise<{ pid: number }> | undefined => {
     ? Promise.resolve(l as PromiseLike<{ pid: number }>)
     : undefined;
 };
-const own = (o: object, k: string): unknown =>
-  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
 // An exit report, reduced to the words the scheduler acts on.
 const readExit = (r: ExecutorExit | { cause: string; message?: string }) => {
+  const cause = own(r, "cause");
   const start = own(r, "start");
   const cls =
     start !== null && typeof start === "object" ? own(start, "classification") : undefined;
   return {
-    cause: r.cause,
+    // A missing cause reads as "error": the executor is ended, and counts as neither started nor cleanly exited.
+    cause: typeof cause === "string" ? cause : "error",
     message: own(r, "message") as string | undefined,
     oom: own(r, "oom") === true,
     startClass: typeof cls === "string" && START_CLASS.test(cls) ? cls : undefined,
@@ -288,10 +291,16 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   let reservedBytes = 0; // jobs reserved and not handed over: in transit, waiting on a cold load, or queued
   let waitPlaces = 0; // maxQueue places held by reservations that wait and have not reached submit
   let transitRuns = 0; // reservations that do not wait and have not reached submit: each will take an executor
-  const now = o.now ?? (() => performance.now());
-  const setT = o.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
+  // The clock and the timers are what deadlines rest on: an own function, else the default.
+  const ownClock = <K extends "now" | "setTimeout" | "clearTimeout">(k: K) => {
+    const v = own(o, k);
+    return typeof v === "function" ? (v as NonNullable<SchedulerOptions[K]>) : undefined;
+  };
+  const now = ownClock("now") ?? (() => performance.now());
+  const setT = ownClock("setTimeout") ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearT =
-    o.clearTimeout ?? ((t) => globalThis.clearTimeout(t as ReturnType<typeof setTimeout>));
+    ownClock("clearTimeout") ??
+    ((t: unknown) => globalThis.clearTimeout(t as ReturnType<typeof setTimeout>));
   // Taken once, as an own function of the factory: nothing set on Object.prototype blocks a start.
   const blockedFn =
     Object.hasOwn(factory, "blocked") && typeof factory.blocked === "function"
@@ -589,7 +598,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   };
 
   // A tree that names no tenant (an open host) is keyless: no per-key share, first in, first out.
-  const keyOf = (tree: Tree): string | undefined => tree.tenant;
+  // A tree's tenant and nested are read as own properties only; anything else is absent.
+  const keyOf = (tree: Tree): string | undefined => {
+    const v = own(tree, "tenant");
+    return typeof v === "string" ? v : undefined;
+  };
+  const isNested = (tree: Tree): boolean => own(tree, "nested") === true;
   const tenantOf = (key: string | undefined): Tenant => {
     let t = tenants.get(key);
     if (!t) {
@@ -629,8 +643,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   // root may be on another scheduler) and a job with no tree never do.
   const capped = (tree: Tree | undefined, t: Tenant | undefined) =>
     tree !== undefined &&
-    tree.nested !== true &&
-    tree.tenant !== undefined &&
+    !isNested(tree) &&
+    keyOf(tree) !== undefined &&
     t !== undefined &&
     !t.held.has(tree.token) &&
     standing(t) >= maxPerKey;
@@ -941,8 +955,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       try {
         // m.iface and m.fn are WIT names the dispatch module checked against its own table.
         const fw = job[FORWARD];
-        const target = job.imports?.[m.iface as keyof SchedulerImports];
-        const f = target?.[m.fn];
+        // The frame host's rule: the interface object and the function are own data properties.
+        const imports = own(job, "imports") as object | undefined;
+        const target = imports ? member(imports, m.iface) : undefined;
+        const f = isObj(target) ? member(target, m.fn) : undefined;
         if (!fw && typeof f !== "function") {
           r = { k: "unsupported" };
         } else {
@@ -1053,8 +1069,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       transitRuns++;
       if (
         tree &&
-        tree.tenant !== undefined &&
-        tree.nested !== true &&
+        keyOf(tree) !== undefined &&
+        !isNested(tree) &&
         !tenants.get(keyOf(tree))?.held.has(tree.token)
       ) {
         counted = tenantOf(keyOf(tree));
@@ -1085,6 +1101,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     };
   };
 
+  // Every slot lost comes before both ceilings: no room in the queue would serve the call, and a retry cannot either.
+  const reserveRefusal = (): Outcome<never> =>
+    lostCount() === maxWorkers
+      ? unavailable(ALL_LOST_MESSAGE, "operator")
+      : unavailable("the pool is at capacity", "queue-full");
+
   const submit = (spec: SchedulerJob): Promise<Outcome<Uint8Array>> => {
     // Nothing below may close over `spec`: its input and component would then live as long as the job's timers.
     const { signal, deadlineMs: ms } = spec;
@@ -1102,7 +1124,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // #593: a frame composed while a settled frame of its tree still has its import running is a late frame.
     if (
       spec.kind === "run" &&
-      spec.tree?.nested === true &&
+      spec.tree &&
+      isNested(spec.tree) &&
       (trees.get(spec.tree.token)?.orphans ?? 0) > 0
     )
       return refuse(unavailable(PARENT_ENDED, "parent-ended"));
@@ -1110,7 +1133,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (lostCount() === maxWorkers) return refuse(unavailable(ALL_LOST_MESSAGE, "operator"));
     // A job that took no reservation on the way in takes its bytes now, before it is queued.
     const reservation = held ?? reserve(spec.bytes ?? 0, false);
-    if (!reservation) return Promise.resolve(unavailable("the pool is at capacity", "queue-full"));
+    if (!reservation) return Promise.resolve(reserveRefusal());
     // The tenant's record is held by the queue before the reservation lets go of it, so its order survives.
     const tenant = tenantOf(spec.tree && keyOf(spec.tree));
     tenant.queued++;
@@ -1163,7 +1186,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         // No timer: a release before the import returns could resume the composer beside a descendant this scheduler
         // cannot see (another pool, a native frame). The hold is not bounded here, so close() does not wait for it; the
         // outcome is still delivered if the import returns later.
-        if (job.rec && job.tree?.nested === true && job.composing > 0) return;
+        if (job.rec && job.tree && isNested(job.tree) && job.composing > 0) return;
         job.deliver();
       };
       // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the
@@ -1207,6 +1230,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   return {
     submit,
     reserve,
+    reserveRefusal,
     wouldWait,
     emit: (e: PendingEvent) => emitter.emit(e),
     warm() {

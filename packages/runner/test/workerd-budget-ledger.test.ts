@@ -6,6 +6,7 @@
 // and gives back everything above its own keep. What it gives is exactly what the charges left.
 import assert from "node:assert/strict";
 import { test as nodeTest } from "node:test";
+import { pollutedAsync } from "./pollute.ts";
 import {
   type Any,
   DAY1,
@@ -376,6 +377,26 @@ test("a wire mismatch from the object refuses as budget-wire-mismatch", async ()
   assert.equal(r.ok, false);
   assert.equal(r.reason, "budget-wire-mismatch");
   assert.ok(r.retryAfterMs >= 1000);
+});
+
+test("an answer whose status is an accessor grants nothing while Object.prototype has a value", async () => {
+  const stub = fakeStub({
+    grant: (req) => {
+      const { grantedMs, day, endsAt } = grantWant()(req);
+      return {
+        get status() {
+          return "granted";
+        },
+        grantedMs,
+        day,
+        endsAt,
+      };
+    },
+  });
+  const w = await makeLedger({ stub });
+  const r = await pollutedAsync("value", "granted", () => w.ledger.reserve(1000, NEVER).ready);
+  assert.equal((r as Any).ok, false);
+  assert.equal((r as Any).reason, "budget-unreachable");
 });
 
 test("a rejected call refuses with budget-unreachable", async () => {

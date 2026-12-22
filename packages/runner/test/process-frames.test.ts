@@ -23,6 +23,7 @@ import {
   type WireJob,
 } from "../src/process/frames.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
+import { polluted } from "./pollute.ts";
 import {
   f64h,
   frameBytes,
@@ -700,4 +701,27 @@ test("5.74 decodeFromHost refuses a tag that belongs to the child's direction as
     const d = decodeFromHost(raw(type, 0, ""), { k: "job" });
     assert.deepEqual(plain(d), breach("bad-frame-type"), "tag " + type);
   }
+});
+
+test("5.80 a job written without heapBytes has none while Object.prototype has one", () => {
+  const job: WireJob = {
+    kind: "run",
+    source: "x",
+    input: bytes(1),
+    http: false,
+    log: false,
+    ms: 1500,
+  };
+  const clean = toHex(okBytes(encodeJob(job)));
+  assert.equal(
+    polluted("heapBytes", 4096, () => toHex(okBytes(encodeJob(job)))),
+    clean,
+  );
+});
+
+test("5.81 a query page answered without a cursor has none while Object.prototype has one", () => {
+  const answer = { k: "ok" as const, v: { objects: [] } };
+  const write = () => toHex(encodeResult(4, answer, "object", "query").bytes as Uint8Array);
+  const clean = write();
+  assert.equal(polluted("cursor", { orderValue: "o", path: "p" }, write), clean);
 });

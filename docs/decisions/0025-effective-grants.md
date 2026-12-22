@@ -10,7 +10,7 @@ add an `identity` grant and list `rest-act:plugin/identity`, and `object-set-sub
 while the `identity` option is configured. Amended 2026-12-17 for #719, after restact/restact#295: section 5 for the
 `event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
 Amended 2026-12-19 for #729 (ruling: Nathan, 2026-12-19): section 5 refuses `compose=allow` and `object=allow` on a
-host that grants none of the kind.
+host that grants none of the kind. Amended 2026-12-22 for #749: section 3, the stored `httpProduces` is never shown.
 
 ## Context
 
@@ -278,7 +278,7 @@ change.
 
 `httpVerb` is present for an HTTP verb and is `httpDecl`'s parse: the declared names lowercased and the media types,
 strings only, in stored order, and a redirect grant that is `none` unless the stored value is one of the three. For a
-record this core wrote, it equals the stored member byte for byte.
+record this core wrote, it equals the stored member byte for byte, less `httpProduces` (ADR 0011 section 3).
 
 ### 4. Callers
 

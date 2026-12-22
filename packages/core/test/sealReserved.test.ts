@@ -16,7 +16,7 @@ import {
   RESERVED_DETAIL,
   VALUE,
 } from "./secrets.helpers.ts";
-import { dep, sealKey, whRig } from "./webhook.helpers.ts";
+import { dep, putRef, listing as verifiersFor, whRig } from "./webhook.helpers.ts";
 
 const secrets = () => ({ mounts: MOUNTS, backend: backendOf() });
 const srig = (o: Parameters<typeof rig>[0] = {}) =>
@@ -86,13 +86,17 @@ describe("deploying a verb named seal is refused", () => {
 
   it("a webhook deploy is refused without reading the backend", async () => {
     const r = whRig();
+    const resolved = () => r.b.ops.filter((o) => o.op === "resolve").length;
+    // The key is bound to the reserved route, so only the name can refuse the deploy.
+    await putRef(r, { verifiers: verifiersFor({ route: "a/b:seal", owner: "alice" }) });
     await reserved(await dep(r, { route: "a/b:seal" }));
-    assert.equal(r.b.ops.length, 0, "no key was resolved");
+    assert.equal(resolved(), 0, "no key was resolved");
     assert.deepEqual(await stored(r as unknown as Rig), []);
     // the control: a bound reference and another name do resolve the key
-    await sealKey(r, "k".repeat(32));
-    await dep(r);
-    assert.ok(r.b.ops.some((o) => o.op === "resolve"));
+    await putRef(r);
+    const res = await dep(r);
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.ok(resolved() > 0);
   });
 
   // PUT of code, in the three states of the name.

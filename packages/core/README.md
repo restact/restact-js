@@ -1326,8 +1326,8 @@ also caps it at 1e8 per second of the verb's wall limit. Discovery shows the sam
 gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record
 on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.
 
-A component's imports are checked at deploy in this order, before any store call, except a `PUT`'s `400` in item 2, which
-is decided after the record read and the authority check. Each refusal names the first entry it
+A component's imports are checked at deploy in this order, before any store call, except item 2's `400` for a
+`PUT`, or for a `POST` that may keep a stored declaration, which is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
@@ -1338,8 +1338,10 @@ and H19 are rules of restactd's
    `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
-   store read), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
-   `POST` with `http=true` is accepted.
+   store read, unless it may keep a declaration as below), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
+   `POST` with `http=true` is accepted, and so is one that keeps a [verify-gated](#webhook-verification) verb's
+   declaration. With `webhooks` configured, a `POST` that sends neither `http` nor `verify` is judged after the store
+   read and the authority decision, as the `PUT` is.
 3. On a host that grants only the read tier of `object`, a function of it outside `path`, `get` and `get-at` is `403`
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
@@ -2191,7 +2193,7 @@ A deployment that sets `verify` is checked in this order, and nothing is written
    does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
-[rebuilt](#http-verbs)) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
+[rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
 next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept

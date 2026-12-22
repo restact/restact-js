@@ -132,20 +132,26 @@ a little-endian u32. Only a `call` and its `result` carry a request's id; every 
 | the host  | 0x81 job, 0x82 `result`                                            | 0xa0 grow, 0xa1 ping, 0xa2 loop, 0xa3 report, of 0xa0 to 0xaf |
 
 Fields follow in a fixed order with no names and no type tags, so a decoder reads each one from the frame's own row or
-the WIT table. A record is its fields in the table's order, and an optional field is a byte, 0 or 1, before its value. A
-string, a byte array and a list start with a u32 count, and an enum or a variant is its case's index in a u8. A frame
-with bytes left over is refused.
+the WIT table. A record is its fields in the table's order, and an optional field is a byte, 0 or 1, before its value.
+Numbers are little-endian: a u32, a u64 or an f64; a bool is a byte, 0 or 1, and a tuple is its members in order. A
+string, a byte array and a list start with a u32 count, and an enum or a variant is its case's index in a u8, a
+variant's value after it. A frame with bytes left over is refused.
 
 The 64 MiB cap, 67,108,864 bytes, counts the whole frame, its length field included. A `done` frame spends 14 of them on
-the header, the outcome's tag and the output's length, so `maxOutputBytes` is 67,108,850. A frame from a child also holds
-at most 65,536 list items, counted across all its lists (ruling, Nathan, 2026-12-02, issue #247), since 64 MiB of empty
-records would decode to millions of objects. After the hello, a frame over either cap ends the call `memory-limit`;
-before it, the start fails. The cost: a verb whose one import call or compile envelope holds more items gets `507` here
-and works on the thread pool. The host is trusted, so its frames have no item cap.
+the header, the outcome's tag and the output's length, so `maxOutputBytes` is 67,108,850. A frame from a child also
+holds at most 65,536 list items, counted across all its lists (ruling, Nathan, 2026-12-02, issue #247), since 64 MiB of
+empty records would decode to millions of objects. While a job runs with no import outstanding, a frame over either cap
+ends the call `memory-limit`. With an import outstanding, or with no job, it is a breach, as any frame is there; before
+the child is ready, the start fails. A job over the byte cap is not sent and ends the call `host-error`; the limits on
+input and source keep an ordinary one far below it. The proof's channel has a cap of its own, 32 KiB a frame, and there
+an oversize frame after the hello is a breach. The cost of the item cap: a verb whose one import call or compile
+envelope holds more items gets `507` here and works on the thread pool. The host is trusted, so its frames have no item
+cap.
 
-The protocol version is 1. The hello's type and its first field, the version as a u32, never change between versions. A
-host reads the version first and, when it is not its own, fails the start with `protocol-version` and reads no further,
-since the rest may have a layout it does not know. There is no negotiation: host and child come from one package.
+The protocol version is 1. The header, the hello's type and id, and its first field, the version as a u32, never change
+between versions. A host reads the version first and, when it is not its own, fails the start with `protocol-version`
+and reads no further, since the rest may have a layout it does not know. There is no negotiation: host and child come
+from one package.
 
 ### 4. Reach
 
@@ -289,8 +295,9 @@ the JavaScript heap, to a stop the host plans.
    granted the same 64 MiB request.
 2. Two canaries at once each grow to a stop the host plans from its own read of the canary's `VmData`, 32 MiB short of
    the limit, and are then refused one 64 MiB request. Each holds between 0.5 times (limit − 512 MiB) and 1 times the
-   limit when refused, and both answer while both hold it. A death fails, so neither a heap abort nor one cgroup around
-   all children passes.
+   limit when refused, and both answer while both hold it. After the growth and again while both hold it, the host reads
+   each canary's `VmData` itself, and refuses when it is above the limit or below what the canary reported. A death
+   fails, so neither a heap abort nor one cgroup around all children passes.
    When the host sees, before a canary grows, that what the canary counts at start leaves a stop below the band's low
    edge, it refuses with `proof-memory-start` and does not grow it (ruling, Nathan, 2026-12-04, issue #247).
    The 32 MiB and the 64 MiB are constants of the proof, not options. V8 runs garbage collections when an allocation
@@ -345,19 +352,20 @@ and a child, by the `/proc/<pid>/cgroup` of each, has `memory.oom.group` 1, the 
 `memory.current` without `inactive_file`, the page cache the kernel drops first. A file that is there and cannot be read
 rejects. In an out-of-memory kill the kernel ends the highest cgroup with `memory.oom.group` 1, looking no higher than
 the one whose limit was hit (source), while the refusal `cgroup-oom-group` names the nearest such level to the host's
-own. So a `memory.max` below that level cannot end the host, and counting each one refuses more than it needs to. Not
-seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make one where the
-host's uid owns the cgroup and a nested user namespace lets it mount cgroup2: `memory.oom.group` is writable there under
-`nsdelegate` too, and `cgroup.kill` without it (source). `--disable-userns` is against that.
+own. So a `memory.max` below that level cannot end the host with the child, and counting each one refuses more than it
+needs to. Not seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make
+one where the host's uid owns the cgroup and a nested user namespace lets it mount cgroup2: `memory.oom.group` is
+writable there under `nsdelegate` too, and `cgroup.kill` without it (source). `--disable-userns` is against that.
 
 Options are checked first, and one error names every bad one: a `TypeError` if any is a type error, else a `RangeError`
-(ruling, Nathan, 2026-12-02, issue #247). With valid options, every static precondition (platform, the preset's binary
-and, under the uid preset, setpriv's path, `CapEff`, the uid range's maps and account files, `pids.max`, the cgroup
-files, `MemAvailable`, and pid 1's reaping where it shows before a canary) is evaluated, and one rejection lists each
-failure; the behavioural steps stop at the first. The uid range's scan of processes is the first behavioural step, after
-the helper starts, with its own refusal `uid-range-busy` (ruling, Nathan, 2026-12-05). These refusals print their
-arithmetic and the options that change it, pod-level fixes first, the `memory.oom.group` one the largest `maxProcesses`
-and `memoryLimitBytes` that fit; the docs give a sizing table from pod memory to `maxProcesses` to composition depth.
+(ruling, Nathan, 2026-12-02, issue #247). With valid options, off Linux the platform is the one refusal; on it, every
+static precondition (the preset's binary and, under the uid preset, setpriv's path, `CapEff`, the uid range's maps and
+account files, `pids.max`, the cgroup files, `MemAvailable`, and pid 1's reaping where it shows before a canary) is
+evaluated, and one rejection lists each failure; the behavioural steps stop at the first. The uid range's scan of
+processes is the first behavioural step, after the helper starts, with its own refusal `uid-range-busy` (ruling, Nathan,
+2026-12-05). These refusals print their arithmetic and the options that change it, pod-level fixes first, the
+`memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs give a sizing table from pod
+memory to `maxProcesses` to composition depth.
 
 ### 7. The launcher
 

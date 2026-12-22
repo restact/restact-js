@@ -1141,6 +1141,27 @@ Bun" no longer applies either.
   slower than the machine measured and cold starts under load are #619. Unwarmed, `OPT/COMP-05` took 812 ms on Deno and
   780 ms on Bun of its 2 s wall.
 
+## Amendment, 2026-12-22: the process executor's loss and events
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)), with the ruling by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482). The text above is kept as
+decided.
+
+- A process executor's loss follows ADR 0024 section 8, not the 1 s from the kill above. Under a preset a slot is lost
+  at most 2 s after its end is asked, the ruled bound: the preset's end, the group `SIGKILL` after 1 s, then 1 s. It is
+  1 s when the group `SIGKILL` goes out at once (the uid helper is down, a bubblewrap child's init was never checked,
+  or the child was not identified yet)
+  or the child has already exited. The thread pool and the Deno and Bun child slots keep 1 s. An executor that judges
+  its own loss and settles neither its end nor its loss in 10 s is marked lost by the scheduler.
+- The event kinds `end-rerun`, `helper-died`, `helper-restarted` and `reach-failed` are added, and `ExecutorEvent` gains
+  `pid`, the host's reading of the child's pid on `slot-lost` and `end-rerun`. ADR 0024 sections 8 and 9 have them.
+- A process executor serves one job. The process pool starts its spares when it starts, and during a failed-start backoff
+  `executors.backingOff` is `size` less the executors that are starting or idle, so a busy one does not count toward
+  `size`. While its factory is blocked, a waiting spare takes no job; a reusable executor still does.
+- Of the Test matrix's Process column, slice 7 built the contract suite on all three presets, its fault checks (exits
+  mid-run and mid-import, failed starts, a late end, a breach) under no preset, and `tree` for fair queueing. The
+  presets' own tests are ADR 0024 slice 8's, and the HTTP and `/mcp` rows its slice 9's.
+
 ## Amendment, 2026-12-22 (#619)
 
 Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1). Two things change in
@@ -1446,3 +1467,5 @@ Proposed in this record and not ruled.
 | the pick: the key whose last start is oldest goes first  | Amendment, 2026-12-04         | proposed                     |
 | `compose-stalled`, `every-slot-waiting`: names           | Amendment, 2026-12-13         | proposed                     |
 | the stall refusal's message                              | Amendment, 2026-12-13         | proposed                     |
+| `end-rerun`, `helper-died`, `helper-restarted`: names    | Amendment, 2026-12-22         | proposed                     |
+| `reach-failed`, `ExecutorEvent.pid`: names               | Amendment, 2026-12-22         | proposed                     |

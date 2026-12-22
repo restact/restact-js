@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { ExecutorEvent } from "../src/events.ts";
 import { refuseExternal } from "../src/external/refusals.ts";
 import { escapeAndCut } from "../src/stubs.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { flush } from "./scheduler-helpers.ts";
 
 // Copied from the plan's Interfaces so a drifting constant fails here by value.
@@ -214,6 +215,25 @@ test("X3c.02 a refused construction answers the core's 503 with no refusal text,
     "the refusal's own words are in the event",
   );
   assert.equal(state.printed.length, 0, "nothing was built, so nothing is printed");
+});
+
+test("a refused construction with no onEvent reaches no inherited one", async () => {
+  const { state, send, driverOptions } = await rig();
+  delete (driverOptions as { onEvent?: unknown }).onEvent;
+  let called = 0;
+  await pollutedAsync(
+    "onEvent",
+    () => {
+      called++;
+    },
+    async () => {
+      const one = send();
+      await flush();
+      state.creates[0]?.promise.settle.reject(unreachable());
+      await unavailable(await one, "1");
+    },
+  );
+  assert.equal(called, 0);
 });
 
 test("X3c.03 the backoff is 1, 2, 4, 8, 16, then 30 s, with no create and no handshake inside a step", async () => {

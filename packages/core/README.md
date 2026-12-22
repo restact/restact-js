@@ -753,8 +753,8 @@ decodes to `/a/b`, two segments.
 A path, verb route (`?verb=`, `calls`, a `PUT` of `:code`) or compose target that holds U+0000 or a lone surrogate is
 refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a `core.invoke` route answer `400`
 `invalid-input`, a compose target `403` `not-declared`, and a path a verb names is not client-addressable (no read, no
-write). The MCP tools `get_object` and `invoke_verb` answer such a path with an `isError` result carrying `400`
-`invalid-input`.
+write). The MCP tools `get_object`, `call_function` and `call_action` answer such a path with an `isError` result
+carrying `400` `invalid-input`.
 
 ### Owner quota
 
@@ -981,9 +981,8 @@ missing one and the opt-out `objectBinding: "implicit"`:
 | `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
 
 `memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
-guard scans every object key, so a create under `strict` with authentication costs the number of objects held
-([#304](https://github.com/restact/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
-[README](../store-sql/README.md#object-binding).
+guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment
+ancestor. The index behind this takes up to a few KiB for each object, which `usage` does not count. The store-sql costs are in its [README](../store-sql/README.md#object-binding).
 
 A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
 busy anchor can make a deploy `409` `conflict` after three attempts. Entity tags do not change.
@@ -1327,8 +1326,8 @@ also caps it at 1e8 per second of the verb's wall limit. Discovery shows the sam
 gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record
 on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.
 
-A component's imports are checked at deploy in this order, before any store call, except a `PUT`'s `400` in item 2, which
-is decided after the record read and the authority check. Each refusal names the first entry it
+A component's imports are checked at deploy in this order, before any store call, except item 2's `400` for a
+`PUT`, or for a `POST` that may keep a stored declaration, which is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
@@ -1339,8 +1338,10 @@ and H19 are rules of restactd's
    `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
-   store read), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
-   `POST` with `http=true` is accepted.
+   store read, unless it may keep a declaration as below), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
+   `POST` with `http=true` is accepted, and so is one that keeps a [verify-gated](#webhook-verification) verb's
+   declaration. With `webhooks` configured, a `POST` that sends neither `http` nor `verify` is judged after the store
+   read and the authority decision, as the `PUT` is.
 3. On a host that grants only the read tier of `object`, a function of it outside `path`, `get` and `get-at` is `403`
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
@@ -2069,7 +2070,7 @@ The `execute` policy is evaluated against the real caller. After that the frame 
 principal: the owner's subject with no roles, groups, scopes or claims. Reads, writes and object ACLs are judged for
 that principal, and an object the frame creates at a free path records the owner as its `$owner`. The identity import
 shows the owner's view (its pairwise identifier, not anonymous, no roles, scopes, groups or claims), and `setSubject`
-writes the owner's subject. This holds for an HTTP root, `invoke_verb` and `core.invoke`.
+writes the owner's subject. This holds for an HTTP root, `call_function`, `call_action` and `core.invoke`.
 
 Admission, the `Idempotency-Key` scope and the executor context stay with the real caller: the call is admitted
 against the caller's key, the key is claimed under the caller's subject, and `core.executorContext` reports the
@@ -2192,7 +2193,7 @@ A deployment that sets `verify` is checked in this order, and nothing is written
    does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
-[rebuilt](#http-verbs)) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
+[rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
 next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
@@ -2239,8 +2240,8 @@ valid signature can trigger it. Where no authentication is configured, the objec
 what the anonymous principal may write.
 
 A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
-`invoke_verb` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
-an earlier step refuses first.
+`call_action` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless an
+earlier step refuses first. A gated verb is always an action, so `call_function` is `405`.
 
 ### Audit
 
@@ -2708,12 +2709,12 @@ nothing runs.
 bounded, which is how a client tells that an intermediary removed the field. The field is in both lists of
 [`core.cors`](#cross-origin-scripts), for a host that serves browsers cross-origin.
 
-**MCP.** Only a `tools/call` of `invoke_verb` reads the field, from the HTTP request of `/mcp`, and it scopes that call as
-above. On any other tool the field is a `400` tool error, and on any other message or HTTP method, an HTTP `400`. A
-malformed value on `invoke_verb` is a `400` tool error with no echo. Arguments that fail the JSON-RPC check (non-object
-`arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field is malformed;
-nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo, where HTTP
-answers `400`.
+**MCP.** Only a `tools/call` of `call_function` or `call_action` reads the field, from the HTTP request of `/mcp`, and
+it scopes that call as above. On any other tool the field is a `400` tool error, and on any other message or HTTP
+method, an HTTP `400`. A malformed value on either is a `400` tool error with no echo. Arguments that fail the JSON-RPC
+check (non-object `arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field
+is malformed; nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo,
+where HTTP answers `400`.
 
 **What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
 it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when
@@ -2817,18 +2818,32 @@ or method must refuse at `/mcp` (for instance, a credential carrying less than f
 
 Every message is [admitted](#admission) before its body is read and holds one call and its body's bytes, charged to the
 caller's share (the anonymous bucket for a request with no credential), until it is answered. A full share is an HTTP
-`429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. An `invoke_verb` runs in
-that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and `get_object` too, which
-HTTP serves.
+`429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. A `call_function` or
+`call_action` runs in that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and
+`get_object` too, which HTTP serves.
 
-The four tools are the same for every caller:
+The six tools are the same for every caller:
 
-| Tool           | Arguments                          | Returns                                                                                                                                 |
-| -------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST`                                                           |
-| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller, with each verb's `description`, `inputSchema` and `outputSchema` |
-| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`                                                                         |
-| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                                                                             |
+| Tool            | Arguments                          | Returns                                                                                                                                 |
+| --------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `call_function` | `route`, optional `input` (object) | the function's output, run as a `GET` would run it                                                                                      |
+| `call_action`   | `route`, optional `input` (object) | the action's output, run as a `POST` would run it                                                                                       |
+| `get_operation` | `name`                             | `404` `not-found`, as `GET <base>/operations/<id>` here                                                                                 |
+| `list_verbs`    | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller, with each verb's `description`, `inputSchema` and `outputSchema` |
+| `list_objects`  | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                                                                             |
+| `get_object`    | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`                                                                         |
+
+Each input schema admits only the arguments listed. Every tool but `call_action` carries the annotation
+`readOnlyHint: true`. `call_action` carries neither `readOnlyHint: true` nor `destructiveHint`, so a client reads it at
+MCP's default.
+
+`call_function` on an action, or `call_action` on a function, is a tool error with `405` `method-not-allowed` whose
+`detail` names the other tool. As over HTTP, this is decided once the route resolves and before the `execute` policy,
+so nothing runs.
+
+The `name` of `get_operation` is `operations/<id>`; any other shape is `400` `invalid-input`. A well-formed name is `404`
+for every caller, because this server starts no asynchronous operation. A call of either call tool runs to its end
+within the request deadline and answers the verb's own result ([ADR 0047](../../docs/decisions/0047-mcp-six-tools.md)).
 
 `tools/list` is the same whatever verbs are deployed. A verb's `description`, `inputSchema` and `outputSchema` in a
 `list_verbs` result were written by its deployer and reach the model only as data in that result, so a client treats
@@ -2839,8 +2854,8 @@ them as untrusted input ([Verb schemas](#verb-schemas), [ADR 0017](../../docs/de
 bytes are always the text item. Non-JSON UTF-8 is a text item; other bytes are an `image`, `audio` or embedded
 resource item, base64 encoded.
 
-An HTTP verb called through `invoke_verb` sees a synthetic request with no header fields and no query. Its result is
-`{ status, location?, body? }` as structured content, never the bare body, with
+An HTTP verb called through `call_function` or `call_action` sees a synthetic request with no header fields and no
+query. Its result is `{ status, location?, body? }` as structured content, never the bare body, with
 `_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
 error.
 
@@ -2848,7 +2863,8 @@ Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize
 newest. An `MCP-Protocol-Version` header naming another revision is `400`; a request with no header is read as
 `2025-06-18`.
 
-`invoke_verb` honors `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers `400` to it.
+`call_function` and `call_action` honor `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers
+`400` to it.
 
 `maxRequestBytes` caps the request body, 4 MiB by default. A declared length over the cap is `413`
 (`payload-too-large`) as an HTTP response after authentication and before any byte is read, and so is a body without

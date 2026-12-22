@@ -16,7 +16,11 @@ See the amendment at the end.
 Amended 2026-12-15 for [#593](https://github.com/restact/restact-js/issues/593) (Nathan Byrd): a composed child ends no
 later than the frame that composed it. See Amendment, 2026-12-15 (#593) at the end.
 
-Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677): the runner re-pin to `nightly-20261215`; see the last section.
+Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677): the runner re-pin to `nightly-20261215`; see Amendment,
+2026-12-16 (#677).
+
+Amended 2026-12-22 for [#796](https://github.com/restact/restact-js/issues/796): the cost of an instantiation on an engine
+without JSPI; see the last section.
 
 ## Context
 
@@ -412,6 +416,21 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
 
 restact-js#261 re-pins again at the first durable release and repeats the
 evidence and the measurements.
+
+## Amendment, 2026-12-22 (#796)
+
+jco's glue for the synchronous builds calls `WebAssembly.promising` twice at every instantiation and reads neither
+result. Without JSPI (Node 22, and Node 24 before 24.20.0) each call throws, at about 5 ms a throw. `src/syncGlue.ts` now
+passes that glue a `promising` that returns its argument, through jco's own `options.shim.globals.WebAssembly`. The files in
+`gen/` stay as jco writes them, and the JSPI builds get the engine's function. jco 1.44.0 has the fix
+(bytecodealliance/jco#2631), so the bump to it can drop `syncGlue.ts`.
+
+- Measured 2026-12-22 on x86-64 Linux, Node 22.23.4, by `pnpm --filter @restact/runner bench`: a median of 13.02 ms and a p99 of
+  18.56 ms before; a median of 0.86 ms and a p99 of 5.26 ms after (the middle of three runs). The bench now meets its mark.
+- `createPool` at its defaults, warm medians over two rounds: a single invoke 13.5 and 15.6 ms before, 2.4 and 2.0 ms after; a depth-8
+  chain 1182 and 1151 ms before, 1026 and 901 ms after. The rest of the chain is worker starts ([#619](https://github.com/restact/restact-js/issues/619)).
+- The spare instance stays. Its reason above was a median at or over the mark, which no longer holds on this machine;
+  whether to drop it is a separate decision.
 
 ## Amendment, 2026-12-22 (#619)
 

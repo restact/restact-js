@@ -1,10 +1,10 @@
-// ADR 0040 section 8, the MCP facet: list_verbs reads the same listing and invoke_verb runs a native verb through the
+// ADR 0040 section 8, the MCP facet: list_verbs reads the same listing and call_function and call_action run a native verb through the
 // facet's own invoke, so nothing in mcp.ts is native-aware and a refusal is the HTTP problem as a tool error.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { BASE, DISCOVERY } from "./helpers.ts";
-import { enc, fn, text } from "./native.helpers.ts";
+import { act, enc, fn, text } from "./native.helpers.ts";
 
 const MCP = `${BASE}/mcp`;
 type Item = { type: string; text?: string };
@@ -31,16 +31,29 @@ async function tool(r: Rig, name: string, args: unknown, as: string | null = "al
   return out.result;
 }
 
+let written = 0;
+let echoed = 0;
 const world = () =>
   rig({
     mcp: true,
     nativeVerbs: [
-      fn("d/n:echo", (c: { input: Uint8Array }) => enc(`echo:${text(c.input)}`), {
-        owner: "alice",
-        policy: { execute: "public" },
-        produces: "text/plain",
-      }),
+      fn(
+        "d/n:echo",
+        (c: { input: Uint8Array }) => {
+          echoed++;
+          return enc(`echo:${text(c.input)}`);
+        },
+        { owner: "alice", policy: { execute: "public" }, produces: "text/plain" },
+      ),
       fn("d/n:mine", () => enc("mine"), { owner: "alice", policy: { execute: "owner" } }),
+      act(
+        "d/n:write",
+        () => {
+          written++;
+          return enc("wrote");
+        },
+        { owner: "alice", policy: { execute: "owner" }, produces: "text/plain" },
+      ),
     ],
   });
 
@@ -64,9 +77,10 @@ describe("the MCP facet over native verbs", () => {
     }
   });
 
-  it("invoke_verb runs it, and its output is the HTTP answer's", async () => {
+  it("call_function runs a function, and its output is the HTTP answer's", async () => {
     const r = world();
     const input = { a: 1 };
+    echoed = 0;
     const http = await r.call(
       "GET",
       `/d/n:echo?input=${encodeURIComponent(JSON.stringify(input))}`,
@@ -74,9 +88,10 @@ describe("the MCP facet over native verbs", () => {
     );
     assert.equal(http.status, 200, await http.clone().text());
     const want = await http.text();
-    const out = await tool(r, "invoke_verb", { route: "d/n:echo", input });
+    const out = await tool(r, "call_function", { route: "d/n:echo", input });
     assert.notEqual(out.isError, true, JSON.stringify(out));
     assert.equal(out.content[0]?.text, want);
+    assert.equal(echoed, 2, "each door ran it once, so the counter sees a run");
   });
 
   it("a refusal is the HTTP problem as a tool error, tagged with restact_verb as HTTP's is", async () => {
@@ -84,9 +99,46 @@ describe("the MCP facet over native verbs", () => {
     const http = await r.call("GET", "/d/n:mine", { as: "bob" });
     assert.ok(http.status === 403 || http.status === 404, `HTTP answered ${http.status}`);
     const want = (await http.json()) as Record<string, unknown>;
-    const out = await tool(r, "invoke_verb", { route: "d/n:mine" }, "bob");
+    const out = await tool(r, "call_function", { route: "d/n:mine" }, "bob");
     assert.equal(out.isError, true);
     assert.deepEqual(out.structuredContent, want);
     assert.equal(want.restact_verb, ":mine");
   });
+
+  it("call_action runs an action, and its output is the HTTP answer's", async () => {
+    const r = world();
+    const http = await r.call("POST", "/d/n:write", { as: "alice", body: {} });
+    assert.equal(http.status, 200, await http.clone().text());
+    const want = await http.text();
+    written = 0;
+    const out = await tool(r, "call_action", { route: "d/n:write" });
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    assert.equal(out.content[0]?.text, want);
+    assert.equal(written, 1);
+  });
+
+  for (const [call, other, route, method] of [
+    ["call_function", "call_action", "d/n:write", "GET"],
+    ["call_action", "call_function", "d/n:echo", "POST"],
+  ] as const) {
+    for (const who of ["alice", "bob", null]) {
+      it(`${call} of a native verb of the other kind is HTTP's 405 for ${who ?? "anonymous"}, and runs nothing`, async () => {
+        const r = world();
+        written = 0;
+        echoed = 0;
+        const http = await r.call(method, `/${route}`, { as: who });
+        assert.equal(http.status, 405, await http.clone().text());
+        const want = (await http.json()) as Record<string, unknown>;
+        const out = await tool(r, call, { route }, who);
+        assert.equal(out.isError, true, JSON.stringify(out));
+        const body = out.structuredContent as Record<string, unknown>;
+        assert.equal(body.status, 405);
+        assert.equal(body.restact_code, want.restact_code);
+        assert.equal(body.restact_verb, want.restact_verb);
+        assert.match(String(body.detail), new RegExp(other));
+        assert.equal(written, 0);
+        assert.equal(echoed, 0);
+      });
+    }
+  }
 });

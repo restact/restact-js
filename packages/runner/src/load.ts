@@ -8,6 +8,7 @@ import { instantiate, type Root } from "../gen/js_runner.js";
 import { RunnerIntegrityError } from "./integrityError.ts";
 import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
+import { syncGlue } from "./syncGlue.ts";
 
 export { RunnerIntegrityError };
 
@@ -172,6 +173,7 @@ export async function loadRunner(source?: RunnerSource, digest?: Digest): Promis
       },
       { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
       sync ? (m, imp) => new WebAssembly.Instance(m, imp) : undefined,
+      syncGlue(),
     ) as Root | Promise<Root>;
     return { root, end: stubs.end };
   };

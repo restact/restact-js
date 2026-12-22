@@ -780,8 +780,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = {
-          // The facet reads the field itself: only a tools/call of invoke_verb takes it, and it sets the scope on a
-          // copy of this context, so the verbs here run unscoped until then.
+          // The facet reads the field itself: only a tools/call of call_function or call_action takes it, and it sets
+          // the scope on a copy of this context, so the verbs here run unscoped until then.
           verbs: contexts(undefined).vctx,
           scopeField: request.headers.get(WRITE_SCOPE_HEADER),
           applied,

@@ -230,20 +230,21 @@ function dropSession(s: Session): void {
 const GONE = Symbol("gone");
 
 /** One started, unsettled frame of a tree, in start order. */
+// As in Req, no field of a Frame or a Root is optional.
 type Frame = {
   /** Compose imports of this frame still running. */
   composes: number;
   /** Ends the frame because a frame that started before it has ended. */
   stop(): void;
-  idle?: () => void;
+  idle: (() => void) | undefined;
 };
 
 type Root = {
   tenant: string;
   /** Why admission failed, when the front has a more specific text than NOTHING_RAN. */
-  why?: string;
-  session?: Session;
-  sessionP?: Promise<Session | undefined>;
+  why: string | undefined;
+  session: Session | undefined;
+  sessionP: Promise<Session | undefined> | undefined;
   live: Set<string>;
   n: number;
   ended: boolean;
@@ -387,18 +388,19 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const startFailed = (
     correlationId: string | undefined,
     classification: string,
-    extra: { fix?: string; message?: unknown } = {},
+    fix?: string,
+    message?: unknown,
   ) => {
     // The executor's text reaches a subscriber only as untrustedHead.
     const untrustedHead =
-      typeof extra.message === "string" ? escapeAndCut(extra.message).line.slice(1, -1) : undefined;
+      typeof message === "string" ? escapeAndCut(message).line.slice(1, -1) : undefined;
     emitter.emit({
       kind: "start-failed",
       slot: null,
       correlationId: correlationId ?? null,
       classification,
       security: false,
-      ...(extra.fix === undefined ? {} : { fix: extra.fix }),
+      ...(fix === undefined ? {} : { fix }),
       ...(untrustedHead === undefined ? {} : { untrustedHead }),
     });
   };
@@ -407,8 +409,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const budgetRefused = (reason: string, correlationId: string | undefined): string => {
     if (reason === "budget-spent" || reason === "budget-unreachable")
       startFailed(correlationId, reason);
-    else if (reason === "budget-wire-mismatch")
-      startFailed(correlationId, reason, { fix: BUDGET_WIRE_FIX });
+    else if (reason === "budget-wire-mismatch") startFailed(correlationId, reason, BUDGET_WIRE_FIX);
     return budgetText(reason);
   };
 
@@ -483,10 +484,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (a.status === "unavailable") {
         // The executor's text is untrusted, so only its reason field classifies a mismatch; the fix text is the front's.
         const wire = a.wireMismatch;
-        startFailed(correlationId, wire ? "wire-mismatch" : "executor-unavailable", {
-          message: a.message,
-          ...(wire ? { fix: `${WIRE_FIX}.` } : {}),
-        });
+        startFailed(
+          correlationId,
+          wire ? "wire-mismatch" : "executor-unavailable",
+          wire ? `${WIRE_FIX}.` : undefined,
+          a.message,
+        );
       } else startFailed(correlationId, "bad-admit-answer");
       return undefined;
     };
@@ -556,7 +559,17 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     if (root !== undefined && root.tenant !== tenant)
       return Promise.resolve(failed("host-error", "tree.tenant differs from the tree's root"));
     const owner = root === undefined;
-    const r: Root = root ?? { tenant, live: new Set(), n: 0, ended: false, frames: [], orphans: 0 };
+    const r: Root = root ?? {
+      tenant,
+      why: undefined,
+      session: undefined,
+      sessionP: undefined,
+      live: new Set(),
+      n: 0,
+      ended: false,
+      frames: [],
+      orphans: 0,
+    };
     root = r;
     if (owner && tree !== undefined) roots.set(tree.token, r);
     const token = `f${++r.n}`;
@@ -575,6 +588,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     const rec: Frame = {
       composes: 0,
       stop: () => (dispatched ? bridge.expire() : void bridge.refuse(NOTHING_RAN)),
+      idle: undefined,
     };
     r.frames.push(rec);
 

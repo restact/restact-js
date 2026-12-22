@@ -1619,15 +1619,23 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       cause("the host's own gid"),
       "Cause: the id 1000 of the uid preset's range is the host's own gid.",
     );
+    assert.equal(
+      cause("one of the host's supplementary groups"),
+      "Cause: the id 1000 of the uid preset's range is one of the host's supplementary groups.",
+    );
   });
   test("uid-range's Fix says the ids are none of the host's own", () => {
     const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
     assert.equal(
       fix,
-      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
     );
     // The same Fix for every place, the host's own included.
-    for (const place of ["the host's own uid", "the host's own gid"]) {
+    for (const place of [
+      "the host's own uid",
+      "the host's own gid",
+      "one of the host's supplementary groups",
+    ]) {
       const text = refusalText(
         refusalOf("uid-range", { values: { id: 1000, place } } as unknown as Partial<Refusal>),
       );

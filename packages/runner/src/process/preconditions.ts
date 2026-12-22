@@ -453,7 +453,7 @@ function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
           subuid: spansOf(s.files.subuid),
           subgid: spansOf(s.files.subgid),
         },
-        { uid: r.status.v.uid, gid: r.status.v.gid },
+        { uid: r.status.v.uid, gid: r.status.v.gid, groups: r.status.v.groups },
       ),
     );
   }

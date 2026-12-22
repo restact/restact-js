@@ -297,6 +297,13 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   shutdown), then terminates the workers. It waits for each job to end, not for a composed frame's outcome held
   while its compose import still runs; that outcome is delivered if the import returns.
 
+An options object, of a call or of `createRunner`, `createPool` or `createWorkerdDriver`, may be a class instance and
+may use getters. An option is looked up on the object and then on its class, never on `Object.prototype`, so an option
+you leave out stays absent whatever else runs in the process. Each option is read once. `slots`, `budget` and the
+`wasm` source are looked up the same way, the source's members again at each load and wasm call; `tree` above and
+`imports` below have their own. A Proxy must report the options it supplies as properties: one with only a `get` trap
+has none.
+
 None of them rejects for a verb's, caller's or import's failure. An `Outcome<T>` is
 `{ ok: true, value: T } | { ok: false, error: { code: string, message: string, minted: boolean } }`.
 

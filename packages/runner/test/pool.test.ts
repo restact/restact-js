@@ -189,8 +189,16 @@ test("pool: an async onLog that rejects does not crash the process", () => {
   assert.equal(out.code, "ok");
 });
 
-for (const s of ["getter", "proxy", "proxyTarget"]) {
-  test(`pool: an imports ${s} that throws is host-error and does not crash the process`, () => {
+test("pool: an imports getter is unsupported, never runs and does not crash the process", () => {
+  const out = child("getter");
+  assert.equal(out.code, "unsupported-feature");
+  assert.equal(out.minted, true);
+  assert.equal(out.getterRan, false);
+  assert.equal(out.nextOk, true);
+});
+
+for (const s of ["proxy", "proxyTarget"]) {
+  test(`pool: an imports ${s} whose descriptor trap throws is host-error and does not crash the process`, () => {
     const out = child(s);
     assert.equal(out.code, "host-error");
     assert.equal(out.minted, true);

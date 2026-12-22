@@ -193,7 +193,8 @@ random values (measured, research A6).
 
 Any change to a frame's bytes, a record, an enum's cases, a reason, a tag, a check, their meaning, or the WIT tables
 bumps `wire`; an additive change to `rest-act:plugin@0.1.0` changes the WIT tables and bumps it too. X1's golden digest
-of the WIT tables and the tag map fails on a change made without a bump. `pin` and `integrityDigest` do not change with
+of the WIT tables, the tag map, the records, the caps and check limits, and the layouts of the reused `call`, `log`,
+`done` and `result` frames fails on a change made without a bump. `pin` and `integrityDigest` do not change with
 the TypeScript of either half, and `runnerVersion` catches the semantic drift between two releases whose `gen/` is
 identical.
 

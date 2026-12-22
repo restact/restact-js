@@ -1,8 +1,9 @@
 // Task 6a.3: the proof frames of the process executor (ADR 0024 sections 3 and 6). The host sends a probe where a job
-// would go (tags 0xA0 to 0xA3) and a canary answers with a report (tags 0x20 to 0x22). A canary is the same hostile child
-// as any other, so every report is decoded as untrusted input. Every golden is hand-written hex from the layout, never
-// the encoder's own output; test 5.24's goldens and test 5.34 stay as they are, since the report tags belong to a
-// separate proof channel and the ordinary channels keep refusing them. All tests are pure: no process, no worker.
+// would go (tags 0xA0 to 0xA3) and a canary answers with a report (tags 0x20 to 0x22). A canary is the same hostile
+// child as any other, so every report is decoded as untrusted input. Every golden is hand-written hex from the layout
+// (the recorded limits text aside), never the encoder's own output; test 5.24's goldens and test 5.34 stay as they are,
+// since the report tags belong to a separate proof channel and the ordinary channels keep refusing them. All tests are
+// pure: no process, no worker.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
@@ -118,7 +119,11 @@ const PROBES: readonly [string, string, Probe][] = [
     { k: "report", fds: [0, 4_294_967_295] },
   ],
 ];
-const LIMITS_TEXT = "core 0\n"; // 63 6f 72 65 20 30 0a
+// A recorded /proc/self/limits, whole: 1,323 bytes (0x52b) is under the report's 4,096.
+const LIMITS_FILE = readFileSync(
+  new URL("./fixtures/procfs/ubuntu-24.04/plain/self-limits.txt", import.meta.url),
+);
+const LIMITS_TEXT = LIMITS_FILE.toString("utf8");
 const REPORTS: readonly [string, string, Report][] = [
   [
     "grown refused",
@@ -138,8 +143,8 @@ const REPORTS: readonly [string, string, Report][] = [
   ["pong", "0d000000 21 00000000 0000001000000000", { k: "pong", heldBytes: 268_435_456 }],
   [
     "state, no env, fd 3 closed",
-    // env count 0 | fd count 1, fd 3, open 0 | 7 bytes "core 0\n"
-    "1d000000 22 00000000 00000000 01000000 03000000 00 07000000 636f72652030 0a",
+    // env count 0 | fd count 1, fd 3, open 0 | 1,323 bytes of the recorded text; the frame is 22 + 1,323 = 0x541
+    "41050000 22 00000000 00000000 01000000 03000000 00 2b050000" + toHex(LIMITS_FILE),
     { k: "state", env: [], fds: [{ fd: 3, open: false }], limits: LIMITS_TEXT },
   ],
   [

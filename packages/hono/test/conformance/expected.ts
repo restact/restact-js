@@ -11,7 +11,8 @@ export const EXPECTED: Expected[] = [
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
   // Where discovery lists data-properties, the check declares a property with a PUT of the verb's /props and does not
   // ask first whether the server exposes it. The core does not serve /props (#186), so that leg is 404 after the legs
-  // on route, verb, grants and one body for every reader have passed.
+  // on route, verb, grants and one body for every reader have passed. The legs after it, the re-check of that verb and
+  // the source-languages leg, never run.
   {
     id: "CORE/META-ENTRY",
     outcome: "FAIL",

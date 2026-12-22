@@ -602,7 +602,8 @@ Amendment line, 2026-12-22 (#699): the pin is unchanged at `v0.1.0-rc.1`, which 
 `CORE/VPROP-HEAD`. `meta` sends `grants`, so the legs of `CORE/META-ENTRY` on `route`, `verb`, `grants` and one body for
 every reader pass. The check stays listed and names restact/restactd#2313, not #699: where discovery lists
 `data-properties` it declares a property with a `PUT` of the verb's `/props` without asking whether the server exposes
-it, and the core, which does not serve `/props` (#186), answers `404`. Its line in `pinned-run.txt` is the one the CI
+it, and the core, which does not serve `/props` (#186), answers `404`, so the re-check of that verb and the
+source-languages leg never run. Its line in `pinned-run.txt` is the one the CI
 run of the change printed. The counts are unchanged: 136 PASS, 2 FAIL, 1 WARN and 74 SKIP. `CORE/VPROP-HEAD` passes.
 
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)

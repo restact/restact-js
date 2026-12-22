@@ -6,5 +6,5 @@ export const isObj = (v: unknown): v is object =>
 // getter ever runs.
 export const own = (o: object, k: string): unknown => {
   const d = Object.getOwnPropertyDescriptor(o, k);
-  return d && "value" in d ? d.value : undefined;
+  return d && Object.hasOwn(d, "value") ? d.value : undefined;
 };

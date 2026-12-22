@@ -57,7 +57,8 @@ const TENANT = /^[0-9a-f]{16,64}$/;
 /** Ruling 32's id rule; a bad one is the caller's bug, never "nothing ran". */
 export const isId = (v: unknown): v is string => typeof v === "string" && PRINTABLE.test(v);
 
-/** The tree, undefined when none was given, or null when it is malformed. Read once: a getter cannot change it. */
+/** The tree, undefined when none was given, or null when it is malformed. Read once: a getter cannot change it. The
+ * result has no prototype, so a later plain read of an absent tenant or nested never finds an inherited one. */
 export function parseTree(v: unknown): Tree | undefined | null {
   if (v === undefined) return undefined;
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
@@ -75,11 +76,11 @@ export function parseTree(v: unknown): Tree | undefined | null {
     (typeof tenant !== "string" || !(tenant === ANON || TENANT.test(tenant)))
   )
     return null;
-  return {
+  return Object.assign(Object.create(null) as Tree, {
     token,
     ...(tenant === undefined ? {} : { tenant }),
     ...(nested === undefined ? {} : { nested }),
-  };
+  });
 }
 
 const MIN_KEY_BYTES = 32;

@@ -803,8 +803,8 @@ describe("object=deny and object=allow (ADR 0013)", () => {
   const dep = (r: ReturnType<typeof rig>, query: string) =>
     deploy(r, "r:v", { as: "alice", kind: "action", query });
 
-  // Discovery and meta never show `grants`; the object interface is listed once its tokens are (#129).
-  it("object=deny deploys 201, stores grants.object, and discovery and meta show no grants", async () => {
+  // Discovery and meta never show the stored `grants`; the object interface is listed once its tokens are (#129).
+  it("object=deny deploys 201, stores grants.object, and discovery shows no grants, meta lists none", async () => {
     const r = rig();
     const res = await dep(r, "object=deny");
     assert.equal(res.status, 201, await res.clone().text());
@@ -813,7 +813,7 @@ describe("object=deny and object=allow (ADR 0013)", () => {
       string,
       unknown
     >;
-    assert.equal(member(meta, "grants"), undefined);
+    assert.deepEqual(member(meta, "grants"), []);
     assert.deepEqual((await stored(r))[0]?.declarations.grants, { object: "deny" });
   });
 

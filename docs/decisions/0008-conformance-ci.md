@@ -598,6 +598,14 @@ PASS, 2 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 136 and `EXPECTED_SKIPS` 
 listed and names restact/restactd#2282, not #731: its deploy sends `event=allow` without a gate on the event capability,
 the core answers `400`, and the leading-slash cell never runs. The second and third passes are unchanged.
 
+Amendment line, 2026-12-22 (#699): the pin is unchanged at `v0.1.0-rc.1`, which carries `CORE/META-ENTRY` and
+`CORE/VPROP-HEAD`. `meta` sends `grants`, so the legs of `CORE/META-ENTRY` on `route`, `verb`, `grants` and one body for
+every reader pass. The check stays listed and names restact/restactd#2313, not #699: where discovery lists
+`data-properties` it declares a property with a `PUT` of the verb's `/props` without asking whether the server exposes
+it, and the core, which does not serve `/props` (#186), answers `404`, so the re-check of that verb and the
+source-languages leg never run. Its line in `pinned-run.txt` is the one the CI
+run of the change printed. The counts are unchanged: 136 PASS, 2 FAIL, 1 WARN and 74 SKIP. `CORE/VPROP-HEAD` passes.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

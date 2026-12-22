@@ -1055,7 +1055,8 @@ gets a refusal naming `redirects`.
 
 `allow` stores no extra grant. The host still decides what the verb can use.
 With `object=deny`, `obj.path()` and reads return no value, and writes fail with
-`forbidden`. Discovery and `meta` show the resulting interfaces without a `grants` field.
+`forbidden`. Discovery shows the resulting interfaces and no `grants`; [`meta`](#verb-metadata) also lists the
+capabilities the verb is granted.
 
 A request that denies every capability the verb does not need works here and on any
 other REST:ACT server:
@@ -1078,10 +1079,10 @@ it, or a runner and stores over which no read binds). Leave the flag out, or sen
 `deny`, to deploy there. On a host with the read tier `object=allow` deploys and the
 verb gets the read tier.
 
-The answer to a deploy carries `imports`, the gated capabilities the verb was granted,
-as the interface ids `capabilities.interfaces` uses. It is
+The answer to a deploy is the verb's [`meta`](#verb-metadata) plus `imports`, the capabilities in `grants` as the
+interface ids `capabilities.interfaces` uses. `imports` is
 `["rest-act:plugin/compose", "rest-act:plugin/object"]` on a host that grants both and
-`[]` for the request above. The answer of a `PUT …:verb/code` carries it too.
+`[]` for the request above. The answer of a `PUT …:verb/code` has the same members.
 
 A redeploy that leaves a flag out keeps what the verb's record holds. A verb deployed
 with `object=deny` stays without `object` until a redeploy says `object=allow`.
@@ -1149,12 +1150,19 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javasc
 
 The answer is `201`. `POST $BASE/act/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
 
-```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
+`GET …:verb/meta` describes the verb:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/demo:greet/meta"
 ```
 
-The verb's discovery entry (`GET $BASE/.well-known/restact`), its `meta`, the deploy answer and the MCP `list_verbs`
-tool all carry the same members:
+```text
+{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user","grants":["compose","object"]}
+```
+
+See [Verb metadata](#verb-metadata) for the members. The verb's discovery entry (`GET $BASE/.well-known/restact`) and
+its entry in the MCP `list_verbs` tool carry the same `route` and `verb`, plus [`ownedByCaller`](#ownedbycaller) where
+the token is advertised, and no `owner` or `grants`:
 
 ```json
 {
@@ -1588,14 +1596,14 @@ takes the kind of the definition its route resolves to when the verb is deployed
 edge of a function is `function`, and a function with an edge to a deployed action is `400` `invalid-call-graph`,
 checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
 
-`compose=allow` stores nothing; redeploying with it lifts a stored `deny`, and a redeploy without the flag keeps one. `compose=deny`
-withholds compose from the verb on a host that grants it: each compose call it makes is `403` `forbidden`, checked before
-the declared edge. Discovery and `meta` show no `grants`; each verb carries `capabilities.interfaces`, computed when
-the core answers (a stored `interfaces` is replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose`
-while `composition` is advertised and the grant is not withheld (a component lists it on the same terms and only when it
-imports it), and `rest-act:plugin/request` and
-`rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised. A call to a route that is
-not a declared edge is `403` `not-declared`.
+`compose=allow` stores nothing; redeploying with it lifts a stored `deny`, and a redeploy without the flag keeps one.
+`compose=deny` withholds compose from the verb on a host that grants it: each compose call it makes is `403`
+`forbidden`, checked before the declared edge. Discovery shows no `grants`, and [`meta`](#verb-metadata) lists the
+capability names. Each verb carries `capabilities.interfaces`, computed when the core answers (a stored `interfaces` is
+replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose` while `composition` is advertised and the
+grant is not withheld (a component lists it on the same terms and only when it imports it), and
+`rest-act:plugin/request` and `rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised. A
+call to a route that is not a declared edge is `403` `not-declared`.
 
 A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
 is refused in this order, each with a fixed message that never echoes the target: not a declared edge `403`
@@ -1631,17 +1639,29 @@ passes it up answers `429` with "the verb may have written" and no `Retry-After`
 
 Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 
-| Property | Methods                | Notes                                                                                         |
-| -------- | ---------------------- | --------------------------------------------------------------------------------------------- |
-| `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined (kind `action`, born policy); `DELETE` is owner-only |
-| `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
-| `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
+| Property | Methods                        | Notes                                                                                         |
+| -------- | ------------------------------ | --------------------------------------------------------------------------------------------- |
+| `code`   | `GET`, `HEAD`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined (kind `action`, born policy); `DELETE` is owner-only |
+| `policy` | `GET`, `HEAD`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
+| `meta`   | `GET`, `HEAD`                  | the verb's discovery entry, its owner and its grants (see [Verb metadata](#verb-metadata))    |
 
 `GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the
 verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with
 the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
 `GET …/code` carries the output header fields
-described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
+described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`. `HEAD` answers as
+`GET` does, under the same authorization and without a body, and `Allow` on these paths names it beside `GET`.
+
+#### Verb metadata
+
+`GET <base>/act/<path>:<verb>/meta` answers one JSON object ([example](#verb-schemas)):
+
+- `route` and `verb` are those of the verb's discovery entry, as given to a caller who may read its declarations.
+- `owner` is the subject of the verb's owner, and is left out for a record that has none.
+- `grants` lists the gated capabilities the verb is granted, by grant flag name: `compose`, then `object`. It is
+  always present, and `[]` for a verb granted neither.
+- Every caller who may read `meta` gets the same bytes, so `ownedByCaller`, which depends on the caller, is not in it.
+- The core does not send the draft's optional `sourceMediaType` and `limits` members.
 
 ### Accessor names
 

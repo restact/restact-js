@@ -45,8 +45,9 @@ export type Spawned = Readonly<{
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw
   onStderr(fn: (chunk: Uint8Array) => void): void; // every chunk, as it arrives, kept in the head or not
-  // Destroys stdin, stdout and stderr: a descendant that holds the pipes after the exit cannot keep the host reading
-  // them. The exit path takes the exit and the stderr head first; the loss path calls it without. Idempotent.
+  // Destroys stdin, stdout, stderr and a preset's status stream: a descendant that holds the pipes after the exit cannot
+  // keep the host reading them, and a lost child leaves no descriptor open here. The exit path takes the exit and the
+  // stderr head first; the loss path calls it without. Idempotent.
   release(): void;
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
@@ -263,7 +264,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
       stderrListeners.push(fn);
     },
     release() {
-      for (const stream of [stdin, stdout, stderr]) stream.destroy();
+      for (const stream of [stdin, stdout, stderr, statusStream]) stream?.destroy();
     },
     stderrHead: () => Buffer.concat(head).toString("utf8"),
     stderrBytes: () => seen,

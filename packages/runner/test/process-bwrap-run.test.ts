@@ -46,6 +46,7 @@ type RunIo = {
   readStat?: (pid: number) => string;
   procEntries?: (pids: readonly number[]) => ProcEntry[];
   kill?: (pid: number, signal: "SIGKILL") => void;
+  now?: () => number;
 };
 
 // The module is read inside each test, so a missing file fails the test that needs it and not the whole file.
@@ -505,6 +506,26 @@ test("7f.09 an init that survives its kill gets one group kill at 1,000 ms, name
     v?.fallbackAt !== undefined && v.fallbackAt >= t0 + 1_000,
     "the group kill is at 1,000 ms",
   );
+});
+
+// The executor reads fallbackAt on its own clock. The clock here stands far from the wall clock, so a wall-clock stamp is
+// a different number; 7f.09 holds when the kill goes out.
+test("7f.25 fallbackAt is the group kill's time on the clock the runtime is given, with and without a checked init", {
+  timeout: 10_000,
+}, async () => {
+  const cases = [
+    { name: "no checked init", o: { childPid: STRANGER }, init: "bwrap-init" },
+    { name: "an init that survives its kill", o: { initDiesOnKill: false }, init: undefined },
+  ];
+  for (const { name, o, init } of cases) {
+    const w = world(o);
+    const rt = await runtimeOf({ ...w.io, now: () => 700 });
+    assert.equal(codeOf(await rt.afterHello?.(w.child)), init, name);
+    const { value: v } = await guarded(async () => rt.end?.(w.child));
+    assert.equal(w.groupKills(), 1, name);
+    assert.equal(v?.counted, false, name);
+    assert.equal(v?.fallbackAt, 700, name);
+  }
 });
 
 test("7f.10 a child-pid that arrives on a later status read is accepted", {

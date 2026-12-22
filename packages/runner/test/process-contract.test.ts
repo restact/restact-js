@@ -17,6 +17,9 @@ import {
   NONE,
   newRec,
   type Rec,
+  SUITE_CONCURRENCY,
+  SUITE_MAX_PROCESSES,
+  SUITE_POOL_SIZE,
   startWith,
   wrapFactory,
 } from "./process-contract-helpers.ts";
@@ -32,7 +35,8 @@ const BWRAP_LIVE =
 
 // The four cold signal checks are the ones makeGated serves; the pool's own run passes all of the suite's checks, so the
 // expectation here is the id list the suite itself exports, each with the status createPool gets (pass).
-const POOL_CONFIG: Config = { ...NONE, size: 2, maxProcesses: 4 };
+const POOL_CONFIG: Config = { ...NONE, size: SUITE_POOL_SIZE, maxProcesses: SUITE_MAX_PROCESSES };
+const SUITE_OPTS = { concurrency: SUITE_CONCURRENCY };
 
 test("7j.01 the suite on the process pool: every check passes, as on createPool", {
   skip: LINUX,
@@ -51,7 +55,8 @@ test("7j.01 the suite on the process pool: every check passes, as on createPool"
     return d;
   };
   try {
-    const report = await runContract(make, { makeGated });
+    assert.equal(SUITE_POOL_SIZE, SUITE_CONCURRENCY, "the pool's size is the suite's concurrency");
+    const report = await runContract(make, { ...SUITE_OPTS, makeGated });
     const detail = report.lines.join("\n");
     assert.deepEqual(
       report.results.map((r) => [r.id, r.status]),
@@ -160,7 +165,11 @@ test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   timeout: 900_000,
 }, async (t) => {
   const t0 = performance.now();
-  const options = { memoryLimitBytes: MIN_MEMORY, size: 2, maxProcesses: 4 };
+  const options = {
+    memoryLimitBytes: MIN_MEMORY,
+    size: SUITE_POOL_SIZE,
+    maxProcesses: SUITE_MAX_PROCESSES,
+  };
   const rec = newRec();
   const made: ContractDriver[] = [];
   const make = async () => {
@@ -174,7 +183,8 @@ test("7j.L01 the suite on the bubblewrap pool: every check passes", {
     return d;
   };
   try {
-    const report = await runContract(make, { makeGated });
+    assert.equal(options.size, SUITE_CONCURRENCY, "the pool's size is the suite's concurrency");
+    const report = await runContract(make, { ...SUITE_OPTS, makeGated });
     const detail = report.lines.join("\n");
     assert.deepEqual(
       report.results.map((r) => [r.id, r.status]),

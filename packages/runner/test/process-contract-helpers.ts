@@ -149,6 +149,20 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
   };
 }
 
+// The suite's queued checks hold every executor with SUITE_CONCURRENCY busy loops and then expect the subject call to wait,
+// so the pool's size must equal the suite's concurrency. Each process executor runs one job, so the suite's warm-up
+// consumes that many spares, and a pool whose child start takes longer than a check's timeout leaves the timed call waiting
+// on a refill. Every suite run passes SUITE_CONCURRENCY to runContract, so a change to the suite's default cannot move the
+// pool out from under it.
+export const SUITE_CONCURRENCY = 4;
+export const SUITE_POOL_SIZE = SUITE_CONCURRENCY;
+export const SUITE_MAX_PROCESSES = SUITE_POOL_SIZE;
+
+// One uid pool's range is maxProcesses slots plus the helper's spare id: maxProcesses + 1 ids from uidBase. A second pool
+// open at the same time needs the next free id, since one range serves one pool.
+export const gatedUidBase = (uidBase: number, maxProcesses: number): number =>
+  uidBase + maxProcesses + 1;
+
 export type Config = Record<string, unknown>;
 export const NONE: Config = { uncontained: true, memoryLimitBytes: MIN_MEMORY };
 

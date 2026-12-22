@@ -152,6 +152,7 @@ test("the contract suite passes over child slots", {
     },
   });
   const report = await runContract(() => make({ size: 2, maxWorkers: 4 }) as never, {
+    queuedLimitMs: 45_000,
     makeGated: (gate: Promise<void>) =>
       make({ size: 2, maxWorkers: 4, wasm: source(gate) }) as never,
   });

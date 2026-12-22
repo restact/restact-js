@@ -203,7 +203,10 @@ export async function poolSmoke(): Promise<string[]> {
 
   // 2. The contract suite, with nothing standing in for a preempting driver: the pool reports preempts: true itself.
   {
-    const report = await runContract(() => make(opts), { makeGated: (g) => gated(g) });
+    const report = await runContract(() => make(opts), {
+      makeGated: (g) => gated(g),
+      queuedLimitMs: 45_000,
+    });
     for (const r of report.results)
       if (r.status !== "pass") log.push(`FAIL pool contract ${r.message}`);
     check(

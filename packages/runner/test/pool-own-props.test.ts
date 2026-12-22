@@ -183,10 +183,8 @@ test("own tree: an inherited nested does not lift a pool's share", {
 
 // ---- R5: __validateMs -------------------------------------------------------------------------------------------------
 
-// A source that never answers leaves the compile under its own limit alone, which mocked timers then walk up to.
-const silent = { bytes: () => new Promise<Uint8Array>(() => {}) };
-const turn = () => new Promise((r) => setImmediate(r));
-
+// The limit counts on a started worker, so the pool is warmed and the delays it then asks for are read: a compile armed
+// with its limit asks for exactly that many ms.
 for (const [label, value] of [
   ["0", 0],
   ["-1", -1],
@@ -196,26 +194,52 @@ for (const [label, value] of [
   ["60,000", 60_000],
 ] as const)
   test(`__validateMs ${label}: the compile limit is 10,000 ms`, async (t) => {
-    const p = createPool({ wasm: silent, __validateMs: value } as never);
+    const p = make({ size: 1, __validateMs: value } as never);
+    try {
+      assert.ok((await p.validate("1")).ok); // the worker is up
+      const timers = t.mock.method(globalThis, "setTimeout");
+      const o = await p.wasmVerbs.compile(fixture("probe"), { recompile: false } as never);
+      const delays = timers.mock.calls.map((c) => c.arguments[1] as number);
+      timers.mock.restore();
+      assert.ok(o.ok, JSON.stringify(o));
+      assert.equal(delays.filter((d) => d === 10_000).length, 1, String(delays));
+      assert.deepEqual(
+        delays.filter((d) => !(d >= 10_000 && d <= 45_000)),
+        [],
+      );
+    } finally {
+      await p.close();
+    }
+  });
+
+// A source that never answers leaves a call under its ceiling alone, which mocked timers then walk up to.
+const silent = { bytes: () => new Promise<Uint8Array>(() => {}) };
+const turn = () => new Promise((r) => setImmediate(r));
+
+for (const op of ["compile", "validate"] as const)
+  test(`${op}: a load that never answers ends timeout at 45,000 ms`, async (t) => {
+    const p = createPool({ wasm: silent } as never);
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let out: Outcome<unknown> | undefined;
-    const pending = p.wasmVerbs
-      .compile(fixture("probe"), { recompile: false } as never)
-      .then((o) => {
-        out = o as Outcome<unknown>;
-      });
-    t.mock.timers.tick(9_999);
+    const pending = (
+      op === "compile"
+        ? p.wasmVerbs.compile(fixture("probe"), { recompile: false } as never)
+        : p.validate("1")
+    ).then((o) => {
+      out = o as Outcome<unknown>;
+    });
+    t.mock.timers.tick(44_999);
     await turn();
     const early = out;
     t.mock.timers.tick(1);
     await turn();
     const due = out;
-    t.mock.timers.tick(2_147_483_647); // ends a call that ran past its limit, so the pool can close
+    t.mock.timers.tick(2_147_483_647); // ends a call that ran past its ceiling, so the pool can close
     await pending;
     t.mock.timers.reset();
     await p.close();
-    assert.equal(early, undefined, "ended before 10,000 ms");
-    assert.ok(due, "still pending at 10,000 ms");
+    assert.equal(early, undefined, "ended before 45,000 ms");
+    assert.ok(due, "still pending at 45,000 ms");
     assert.ok(!due.ok);
     assert.equal(due.error.code, "timeout");
   });

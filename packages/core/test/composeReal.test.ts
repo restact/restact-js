@@ -415,4 +415,51 @@ describe("a composed callee's thrown message on the Node pool (ADR 0045)", () =>
     assert.ok(f.line >= 1 && f.column >= 1, JSON.stringify(f));
     assert.ok(f.message.includes(`eval_script:${f.line}:${f.column}`), f.message);
   });
+
+  const UNSENDABLE = "the verb returned a response the server cannot send";
+  // The runner quotes the returned key, so the key is the callee's data.
+  const malformed = async (r: ReturnType<typeof pr>) => {
+    await put(r, "c:v", {
+      src: `function handle(i) { return { "${SECRET}": 1 }; }`,
+      query: "http=true",
+    });
+  };
+  const httpRig = () => rig({ runner: pool as never, httpVerbs: {} });
+
+  it("a callee's malformed handle return reaches the calling verb as the code and the fixed text alone", async () => {
+    const r = httpRig();
+    await malformed(r);
+    await bobsRoot(
+      r,
+      "p:v",
+      "try { compose('c:v', '') } catch (e) { return JSON.stringify([String(e), e.message, e]) } return 'ran'",
+    );
+    const res = await post(r, "p:v", "alice");
+    const out = await res.text();
+    assert.equal(res.status, 200, out);
+    // The runner frames a host refusal with control-character separators; past its tag, only the code and text remain.
+    const [, message, error] = JSON.parse(out) as [string, string, Record<string, unknown>];
+    const parts = message
+      .split(String.fromCharCode(1))
+      .filter((x) => x && x !== "restact-host-error");
+    assert.deepEqual(parts, ["invalid-verb-response", UNSENDABLE], out);
+    assert.deepEqual(error, { message }, out);
+    assert.ok(!out.includes(SECRET) && !out.includes("handle returned"), out);
+  });
+
+  it("uncaught, only the callee's owner is told the returned key", async () => {
+    const r = httpRig();
+    await malformed(r);
+    await bobsRoot(r, "p:v", "return compose('c:v', '')");
+
+    const other = await post(r, "p:v", "bob");
+    const raw = await other.clone().text();
+    assert.ok(![SECRET, "7f3a", "restact_failure"].some((x) => raw.includes(x)), raw);
+    assert.equal((await verbProblem(other, 500, "invalid-verb-response")).detail, UNSENDABLE);
+
+    const b = await verbProblem(await post(r, "p:v", "alice"), 500, "invalid-verb-response");
+    assert.equal(b.detail, UNSENDABLE);
+    const f = b.restact_failure as { message?: string } | undefined;
+    assert.match(String(f?.message), /handle returned 'SECRET-7f3a'/);
+  });
 });

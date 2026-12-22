@@ -93,6 +93,15 @@ describe("what the member holds", () => {
     assert.deepEqual(await memberOf(r, "alice"), { message });
   });
 
+  // Positions count from 1, so a zero is not one: a script can write any stack text.
+  for (const at of ["eval_script:0:0", "eval_script:0:5", "eval_script:0"]) {
+    it(`has the message alone when the stack names ${at}`, async () => {
+      const message = `Error: ${SECRET}\n    at invoke (${at})\n`;
+      const r = await world({}, "a:v", message);
+      assert.deepEqual(await memberOf(r, "alice"), { message });
+    });
+  }
+
   it("is absent for an empty message", async () => {
     const r = await world({}, "a:v", "");
     assert.equal(await memberOf(r, "alice"), undefined);

@@ -2408,11 +2408,20 @@ with the detail "the verb returned a response the server cannot send". Every cal
 also gets the runtime's message in `restact_failure`:
 
 ```json
-{"type":"about:blank","title":"script-error","status":422,"restact_code":"script-error",
- "detail":"the verb's script failed",
- "restact_failure":{"message":"Error: Pick a game on the shelf\n    at invoke (eval_script:3:17)\n",
-  "source":{"name":"shelf:played"},"line":3,"column":17},
- "restact_verb":":played"}
+{
+  "type": "about:blank",
+  "title": "script-error",
+  "status": 422,
+  "restact_code": "script-error",
+  "detail": "the verb's script failed",
+  "restact_failure": {
+    "message": "Error: Pick a game on the shelf\n    at invoke (eval_script:3:17)\n",
+    "source": { "name": "shelf:played" },
+    "line": 3,
+    "column": 17
+  },
+  "restact_verb": ":played"
+}
 ```
 
 The caller may replace the code when the server would accept `PUT …:verb/code` for that definition from the request's

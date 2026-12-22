@@ -22,15 +22,15 @@ either, anywhere in the answer, for everyone else.
 
 Every driver reports a failure as a code, a message and a `minted` flag. The pinned runners (nightly-20261215) report:
 
-| Failure                                             | `code`                     | `minted` | `message`                                                         |
-| --------------------------------------------------- | -------------------------- | -------- | ----------------------------------------------------------------- |
-| A script throws, or is unparseable                  | `script-error`             | false    | `Error: <text>`, then a QuickJS stack (`at f (eval_script:3:10)`) |
-| A script throws a value that is not an `Error`      | `script-error`             | false    | text about the value, no stack                                    |
-| An entry promise never settles                      | `script-error`             | false    | a fixed sentence                                                  |
-| A component traps                                   | `trap`                     | true     | the engine's trap name (`UnreachableCodeReached`), no position    |
-| A verb returns an `invocation-error` of its own     | the verb's code            | false    | the verb's text, no stack                                         |
-| An import's refusal is left uncaught                | the refusal's code         | true     | the text the core handed over                                     |
-| An HTTP `handle` returns a malformed response       | `invalid-verb-response`    | true     | a sentence that can quote a returned key, no stack                |
+| Failure                                         | `code`                  | `minted` | `message`                                                         |
+| ----------------------------------------------- | ----------------------- | -------- | ----------------------------------------------------------------- |
+| A script throws, or is unparseable              | `script-error`          | false    | `Error: <text>`, then a QuickJS stack (`at f (eval_script:3:10)`) |
+| A script throws a value that is not an `Error`  | `script-error`          | false    | text about the value, no stack                                    |
+| An entry promise never settles                  | `script-error`          | false    | a fixed sentence                                                  |
+| A component traps                               | `trap`                  | true     | the engine's trap name (`UnreachableCodeReached`), no position    |
+| A verb returns an `invocation-error` of its own | the verb's code         | false    | the verb's text, no stack                                         |
+| An import's refusal is left uncaught            | the refusal's code      | true     | the text the core handed over                                     |
+| An HTTP `handle` returns a malformed response   | `invalid-verb-response` | true     | a sentence that can quote a returned key, no stack                |
 
 A position arrives only as text inside the message.
 

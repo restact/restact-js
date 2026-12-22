@@ -623,7 +623,7 @@ What an ignored abort looks like depends on the stage:
   end it inside the window and pass for an honoured abort.
 
 The queue and cold checks draw the abort's time anew for each check, so a driver that ignores the abort and answers a
-`timeout` on a fixed clock of its own does not pass them all. They measure from the moment the abort fires, and fail a
+`timeout` on a fixed clock of its own rarely passes them all. They measure from the moment the abort fires, and fail a
 call that settled before it. A fifteenth check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options
 and with a detached component; each must resolve `host-error` within 1 s and not reject. One well-formed compile runs
 first, so a cold toolchain is not charged to the two calls, which do no compile work.

@@ -432,9 +432,8 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
 // Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
-// queue and cold: the abort comes at a time drawn for each check, so a driver that ignores it cannot answer on a clock of
-// its own. The range is wider than the window, or one fixed time would fit every draw; at 2.5 times the window a fixed
-// time fits a draw at most two times in five.
+// queue and cold: the abort's time is drawn for each check, so a driver that ignores it cannot answer on a fixed clock.
+// The range is 2.5 times the window, so one fixed time fits a draw at most two times in five.
 const ABORT_FIRST_MS = 100; // the call has started waiting before the abort
 const ABORT_SPREAD_MS = 2_500;
 export const abortDelay = (random: () => number = Math.random): number =>
@@ -542,14 +541,19 @@ async function abortWaiting(subject: Subject): Promise<Verdict> {
   const ctl = new AbortController();
   let abortedAt: number | undefined;
   const startedAt = performance.now();
+  const delayMs = abortDelay();
   const timer = setTimeout(() => {
     abortedAt = performance.now();
     ctl.abort();
-  }, abortDelay());
+  }, delayMs);
   const s = await observe(() => subject(ctl.signal), SUBJECT_BACKSTOP_MS);
   clearTimeout(timer);
+  if (abortedAt === undefined) {
+    const settled = `the call settled before the abort, due ${Math.round(delayMs)} ms into the call`;
+    return fail({ settled, call: view(s) }, s.ms);
+  }
   const v = abortVerdict(s, abortedAt);
-  const abortMs = (abortedAt ?? startedAt) - startedAt;
+  const abortMs = abortedAt - startedAt;
   if (v.ok && abortMs > ABORT_BY_MS) {
     const note = `the abort came ${Math.round(abortMs)} ms into the call, past ${ABORT_BY_MS} ms`;
     return fail({ note, call: view(s) }, s.ms);

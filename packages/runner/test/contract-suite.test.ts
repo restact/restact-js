@@ -2035,11 +2035,11 @@ describe("the queue and cold checks and the abort's time", () => {
       );
       const r = await run("p1-signal-invoke-" + stage, d.make, { makeGated: d.makeGated });
       await assertFailLine(r, "p1-signal-invoke-" + stage);
-      assert.match(observed(r), /before the abort/);
+      assert.match(observed(r), /before the abort, due 2350 ms into the call/);
     });
   }
 
-  // The host stalls from before the abort until 850 ms before the call's own deadline, so the overdue abort fires and the
+  // The host stalls from before the abort until 400 ms before the call's own deadline, so the overdue abort fires and the
   // deadline then ends the call inside the abort's window.
   for (const stage of STAGES) {
     test("p1-signal-invoke-" +
@@ -2054,7 +2054,7 @@ describe("the queue and cold checks and the abort's time", () => {
           once: true,
         });
         setTimeout(() => {
-          while (performance.now() - t0 < opts.deadlineMs - 850) {}
+          while (performance.now() - t0 < opts.deadlineMs - 400) {}
         }, 50);
         return new Promise((resolve) => {
           setTimeout(() => {

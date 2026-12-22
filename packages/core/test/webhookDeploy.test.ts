@@ -22,6 +22,7 @@ import {
   ROUTE,
   refused,
   SCHEMES,
+  sealKey,
   snapshotOf,
   verbRecord,
   whRig,
@@ -218,8 +219,7 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
     it("secret-not-bound for " + name, async () => {
       const r = whRig();
       if (verifiers === undefined) {
-        const res = await r.call("PUT", REF, { as: "alice", body: { value: KEY } });
-        assert.ok(res.status < 300);
+        await sealKey(r, KEY);
       } else {
         await putRef(r, { verifiers });
       }

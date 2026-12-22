@@ -6,7 +6,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { seed } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { type MRig, mounted, OWNER_ONLY, PUT, REF, VALUE } from "./secrets.helpers.ts";
+import {
+  type MRig,
+  mounted,
+  OWNER_ONLY,
+  PUT,
+  REF,
+  SEAL,
+  sealed,
+  VALUE,
+} from "./secrets.helpers.ts";
 
 const FREE = "/vault/other";
 const WIDE = { read: ["public"] };
@@ -14,12 +23,12 @@ type Opts = Parameters<typeof mounted>[0];
 
 // The same body from bob at a path that holds alice's hidden reference, and at a path that holds nothing. Each in its
 // own rig, so bob's usage is the same in both.
-async function pair(body: unknown, opts: Opts = {}) {
+async function pair(body: unknown, opts: Opts = {}, write = PUT) {
   const hiddenRig = mounted(opts);
   await seed(hiddenRig.inner, REF, { policy: OWNER_ONLY, members: { label: "keep" } });
   const freeRig = mounted(opts);
-  const hidden = await PUT(hiddenRig, "bob", body, REF);
-  const free = await PUT(freeRig, "bob", body, FREE);
+  const hidden = await write(hiddenRig, "bob", body, REF);
+  const free = await write(freeRig, "bob", body, FREE);
   return { hiddenRig, freeRig, hidden, free };
 }
 
@@ -30,8 +39,14 @@ async function problemOf(res: Response, status: number, code: string) {
   return rest;
 }
 
-async function assertParity(body: unknown, status: number, code: string, opts: Opts = {}) {
-  const { hiddenRig, hidden, free } = await pair(body, opts);
+async function assertParity(
+  body: unknown,
+  status: number,
+  code: string,
+  opts: Opts = {},
+  write = PUT,
+) {
+  const { hiddenRig, hidden, free } = await pair(body, opts, write);
   const [h, f] = [await problemOf(hidden, status, code), await problemOf(free, status, code)];
   assert.deepEqual(h, f, "the hidden object's answer is the free path's answer");
   assert.deepEqual((await hiddenRig.inner.getObject(REF))?.members, { label: "keep" });
@@ -44,16 +59,14 @@ describe("a non-reader at a mount path gets the free path's answer", () => {
     await assertParity({ $policy: WIDE, a: 2 }, 400, "invalid-input");
   });
 
-  it("a value write over an objectBytes cap is 429 at both", async () => {
+  it("a seal over an objectBytes cap is 429 at both", async () => {
     // The members a create writes are {version}, about 33 bytes; the cap is 10.
-    await assertParity({ value: "x" }, 429, "quota", { ownerQuota: { objectBytes: 10 } });
+    await assertParity({ value: "x" }, 429, "quota", { ownerQuota: { objectBytes: 10 } }, SEAL);
   });
 
-  it("a value write near maxObjectBytes is 413 at both: version counts toward the size", async () => {
-    // 49 raw bytes of members, over 64 once the minted version is added.
-    await assertParity({ value: "", a: "p".repeat(30) }, 413, "object-too-large", {
-      maxObjectBytes: 64,
-    });
+  it("a seal near maxObjectBytes is 413 at both: version counts toward the size", async () => {
+    // The body is under 30 bytes; {version} alone is 36.
+    await assertParity({ value: "x" }, 413, "object-too-large", { maxObjectBytes: 30 }, SEAL);
   });
 
   it("the ancestor-creation guard is 409 at both (ADR 0027 section 8, strict binding with a provider)", async () => {
@@ -81,12 +94,13 @@ describe("a non-reader at a mount path gets the free path's answer", () => {
     assert.deepEqual(hiddenRig.writes, []);
   });
 
-  it("a value write that fits the cap is 404 at the existing object and never reaches the backend", async () => {
+  it("a seal that fits the cap is 404 at the existing object and never reaches the backend", async () => {
     const { hiddenRig, free, hidden } = await pair(
       { value: VALUE },
       { ownerQuota: { objectBytes: 1000 } },
+      SEAL,
     );
-    assert.equal(free.status, 201);
+    assert.equal(free.status, 200);
     await assertProblem(hidden, 404, "not-found");
     assert.deepEqual(hiddenRig.b.ops, []);
   });
@@ -104,27 +118,32 @@ describe("an over-quota write at a mount path is refused before the backend hold
     ["objects", { objects: 0 }],
     ["objectBytes", { objectBytes: 10 }],
   ] as const) {
-    it(`create: a value PUT over the ${name} cap is 429 with nothing stored`, async () => {
+    it(`create: a seal over the ${name} cap is 429 with nothing stored`, async () => {
       const r = mounted({ ownerQuota: quota });
-      await assertProblem(await PUT(r, "alice", { value: VALUE }), 429, "quota");
+      await assertProblem(await SEAL(r, "alice", { value: VALUE }), 429, "quota");
       assert.equal(await nothing(r, REF), undefined);
     });
   }
 
-  it("growth: a value PUT that grows the object past the cap is 429 and keeps the old reference", async () => {
-    // {"label":"a","version":<22 chars>} is what the first write stores; the cap is exactly that.
-    const first = JSON.stringify({ label: "a", version: "x".repeat(22) }).length;
-    const r = mounted({ ownerQuota: { objectBytes: first } });
-    assert.equal((await PUT(r, "alice", { value: VALUE, label: "a" })).status, 201);
+  it("growth: a seal that grows the object past the cap is 429 and writes nothing", async () => {
+    // The cap holds the labelled object and not the version a first seal adds.
+    const r = mounted({ ownerQuota: { objectBytes: JSON.stringify({ label: "a" }).length } });
+    assert.equal((await PUT(r, "alice", { label: "a" })).status, 201);
     const before = (await r.inner.getObject(REF))?.members;
     r.b.ops.length = 0;
     r.writes.length = 0;
-    const grow = await PUT(r, "alice", { value: "v2", note: "n".repeat(40) });
-    await assertProblem(grow, 429, "quota");
-    assert.deepEqual(r.b.ops, [], "no backend put, no delete of the old value");
+    await assertProblem(await SEAL(r, "alice", { value: "v2" }), 429, "quota");
+    assert.deepEqual(r.b.ops, [], "no backend put");
     assert.deepEqual(r.writes, []);
     assert.deepEqual((await r.inner.getObject(REF))?.members, before);
-    // The cap is tight, not absent: a rotation that grows nothing still lands.
-    assert.equal((await PUT(r, "alice", { value: "v3", label: "a" })).status, 200);
+  });
+
+  it("the cap is tight, not absent: a rotation that grows nothing still lands", async () => {
+    // {"label":"a","version":<22 chars>} is what the first seal stores; the cap is exactly that.
+    const full = JSON.stringify({ label: "a", version: "x".repeat(22) }).length;
+    const r = mounted({ ownerQuota: { objectBytes: full } });
+    assert.equal((await PUT(r, "alice", { label: "a" })).status, 201);
+    await sealed(r);
+    await sealed(r, "alice", "v3");
   });
 });

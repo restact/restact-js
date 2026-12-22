@@ -64,19 +64,21 @@ export async function putRef(
   r: Rig,
   o: { path?: string; value?: string; verifiers?: unknown; as?: string } = {},
 ) {
-  const res = await r.call("PUT", o.path ?? REF, {
-    as: o.as ?? "alice",
-    body: {
-      value: o.value ?? KEY,
-      ...(o.verifiers === undefined
-        ? { verifiers: listing({ route: ROUTE, owner: o.as ?? "alice" }) }
-        : { verifiers: o.verifiers }),
-    },
+  const path = o.path ?? REF;
+  const as = o.as ?? "alice";
+  const meta = await r.call("PUT", path, {
+    as,
+    body: { verifiers: o.verifiers ?? listing({ route: ROUTE, owner: as }) },
   });
-  assert.ok(
-    res.status < 300,
-    `writing the reference ${o.path ?? REF}: ${await res.clone().text()}`,
-  );
+  assert.ok(meta.status < 300, `writing the reference ${path}: ${await meta.clone().text()}`);
+  await sealKey(r, o.value ?? KEY, { path, as });
+}
+
+// The key of a reference, which only the seal verb takes.
+export async function sealKey(r: Rig, value: string, o: { path?: string; as?: string } = {}) {
+  const path = o.path ?? REF;
+  const res = await r.call("POST", `${path}:seal`, { as: o.as ?? "alice", body: { value } });
+  assert.equal(res.status, 200, `sealing ${path}: ${await res.clone().text()}`);
 }
 
 const OK = prog(["out", "ok"]);

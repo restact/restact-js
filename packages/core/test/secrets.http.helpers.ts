@@ -5,7 +5,14 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import type { Core, CoreOptions, Principal } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { backendOf, LEAK, OWNER_ONLY, VALUE, VERSION } from "./secrets.helpers.ts";
+import {
+  backendOf,
+  LEAK,
+  OWNER_ONLY,
+  PUT_VALUE_DETAIL,
+  VALUE,
+  VERSION,
+} from "./secrets.helpers.ts";
 
 export const BASE = "/restact";
 export type Mount = (core: Core) => Promise<{ origin: string; close(): Promise<void> }>;
@@ -67,15 +74,22 @@ async function start(t: TestContext, mount: Mount, extra: Record<string, unknown
   return { m, backend, send, seen, puts, origin: srv.origin };
 }
 const J = (o: unknown) => JSON.stringify(o);
+type S = Awaited<ReturnType<typeof start>>;
+const seal = (s: S, as: string | null, body: unknown, path = REF) =>
+  s.send(as, "POST", `${path}:seal`, J(body));
+const problemOf = async (res: Response) =>
+  (await res.json()) as { restact_code?: string; detail?: string };
 
 export function secretsHttpSuite(label: string, mount: Mount) {
   describe(`${label}: the secrets mount over HTTP`, () => {
-    it("a value write answers metadata only, stores owner-only metadata and sends the value to the backend", async (t) => {
+    it("a seal answers the version alone, stores owner-only metadata and sends the value to the backend", async (t) => {
       const s = await start(t, mount);
-      const res = await s.send("alice", "PUT", REF, J({ value: VALUE, label: "db" }));
-      assert.equal(res.status, 201);
+      assert.equal((await s.send("alice", "PUT", REF, J({ label: "db" }))).status, 201);
+      const res = await seal(s, "alice", { value: VALUE });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(res.headers.get("etag"), null);
       const body = (await res.json()) as Record<string, unknown>;
-      assert.equal(body.value, undefined);
+      assert.deepEqual(Object.keys(body), ["version"]);
       assert.match(String(body.version), VERSION);
       const stored = await s.m.objects.getObject(REF);
       assert.deepEqual(stored?.members, { label: "db", version: body.version });
@@ -88,15 +102,53 @@ export function secretsHttpSuite(label: string, mount: Mount) {
         404,
         "another caller cannot see the reference",
       );
+      assert.ok(!s.seen.join("\n").includes(VALUE));
+    });
+
+    it("ifVersion that does not match is 412 and reaches no backend", async (t) => {
+      const s = await start(t, mount);
+      assert.equal((await seal(s, "alice", { value: VALUE, ifVersion: "0" })).status, 200);
+      s.backend.ops.length = 0;
+      const res = await seal(s, "alice", { value: VALUE, ifVersion: "0" });
+      assert.equal(res.status, 412);
+      assert.equal((await problemOf(res)).restact_code, "precondition-failed");
+      assert.deepEqual(s.backend.ops, []);
+    });
+
+    it("a PUT naming value is 400, names seal and writes nothing", async (t) => {
+      const s = await start(t, mount);
+      const res = await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      assert.equal(res.status, 400);
+      assert.equal((await problemOf(res)).detail, PUT_VALUE_DETAIL);
+      assert.deepEqual(s.backend.ops, []);
+      assert.equal(await s.m.objects.getObject(REF), undefined);
+      assert.ok(!s.seen.join("\n").includes(VALUE));
+    });
+
+    it("seal is 404 off the mount and 405 for a GET on it", async (t) => {
+      const s = await start(t, mount);
+      const off = await seal(s, "alice", { value: VALUE }, "/pets/fido");
+      assert.equal(off.status, 404);
+      const got = await s.send("alice", "GET", `${REF}:seal?input=x`);
+      assert.equal(got.status, 405);
+      assert.equal(got.headers.get("allow"), "POST, OPTIONS");
+      assert.deepEqual(s.backend.ops, []);
+    });
+
+    it("a query parameter is refused by name, never by value", async (t) => {
+      const s = await start(t, mount);
+      const res = await s.send("alice", "POST", `${REF}:seal?value=${VALUE}`, J({ value: VALUE }));
+      assert.equal(res.status, 400);
+      assert.equal((await problemOf(res)).detail, 'seal takes no query parameter "value"');
+      assert.deepEqual(s.backend.ops, []);
+      assert.ok(!s.seen.join("\n").includes(VALUE));
     });
 
     const refusals: [string, unknown, number][] = [
-      ["a null value", { value: null }, 400],
-      ["a value with a null member", { value: VALUE, a: null }, 400],
-      ["a client version", { value: VALUE, version: "mine" }, 400],
+      ["a client version", { version: "mine" }, 400],
       ["a null version", { version: null }, 400],
       ["a null $policy alone", { $policy: null }, 422],
-      ["a broader creating policy", { value: VALUE, $policy: { read: ["public"] } }, 400],
+      ["a broader creating policy", { label: "x", $policy: { read: ["public"] } }, 400],
     ];
     for (const [name, body, status] of refusals) {
       it(`${name} is ${status} invalid-input, reaches no backend and echoes nothing`, async (t) => {
@@ -114,14 +166,14 @@ export function secretsHttpSuite(label: string, mount: Mount) {
       });
     }
 
-    it("an owner without write who pairs value with $policy is 403 and changes nothing", async (t) => {
+    it("an owner without write is 403 on seal and nothing changes", async (t) => {
       const s = await start(t, mount);
-      await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      assert.equal((await seal(s, "alice", { value: VALUE })).status, 200);
       const freeze = { read: ["owner"], write: [], delete: ["owner"] };
       assert.ok((await s.send("alice", "PUT", REF, J({ $policy: freeze }))).status < 300);
       const before = (await s.m.objects.getObject(REF))?.members;
       s.backend.ops.length = 0;
-      const res = await s.send("alice", "PUT", REF, J({ value: "rotated", $policy: freeze }));
+      const res = await seal(s, "alice", { value: "rotated" });
       assert.equal(res.status, 403);
       assert.deepEqual(s.backend.ops, []);
       assert.deepEqual((await s.m.objects.getObject(REF))?.members, before);
@@ -130,7 +182,7 @@ export function secretsHttpSuite(label: string, mount: Mount) {
     it("a creating $policy with read omitted, or empty, is 400 and reaches no backend", async (t) => {
       const s = await start(t, mount);
       for (const policy of [{ write: ["owner"], delete: ["owner"] }, {}]) {
-        const res = await s.send("alice", "PUT", REF, J({ value: VALUE, $policy: policy }));
+        const res = await s.send("alice", "PUT", REF, J({ label: "x", $policy: policy }));
         assert.equal(res.status, 400);
       }
       assert.deepEqual(s.backend.ops, []);
@@ -148,9 +200,9 @@ export function secretsHttpSuite(label: string, mount: Mount) {
     it("a backend that fails is 503 unavailable, nothing is stored and its text is dropped", async (t) => {
       const s = await start(t, mount);
       s.backend.opts.failPut = true;
-      const res = await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      const res = await seal(s, "alice", { value: VALUE });
       assert.equal(res.status, 503);
-      assert.equal(((await res.json()) as { restact_code?: string }).restact_code, "unavailable");
+      assert.equal((await problemOf(res)).restact_code, "unavailable");
       assert.equal(await s.m.objects.getObject(REF), undefined);
       const all = s.seen.join("\n");
       assert.ok(!all.includes(VALUE) && !all.includes(LEAK));
@@ -158,13 +210,16 @@ export function secretsHttpSuite(label: string, mount: Mount) {
 
     it("a rotation changes version and tag; GET never shows the value", async (t) => {
       const s = await start(t, mount);
-      const first = await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      const first = await seal(s, "alice", { value: VALUE });
+      assert.equal(first.status, 200);
       const v1 = ((await first.json()) as { version: string }).version;
-      const second = await s.send("alice", "PUT", REF, J({ value: `${VALUE}-2` }));
+      const tag = (await s.send("alice", "GET", REF)).headers.get("etag");
+      const second = await seal(s, "alice", { value: `${VALUE}-2`, ifVersion: v1 });
+      assert.equal(second.status, 200);
       const v2 = ((await second.json()) as { version: string }).version;
       assert.notEqual(v1, v2);
-      assert.notEqual(first.headers.get("etag"), second.headers.get("etag"));
       const got = await s.send("alice", "GET", REF);
+      assert.notEqual(got.headers.get("etag"), tag);
       assert.deepEqual(await got.json(), { version: v2 });
       assert.deepEqual(
         s.backend.ops.filter((o) => o.op === "delete").map((o) => o.version),
@@ -175,7 +230,7 @@ export function secretsHttpSuite(label: string, mount: Mount) {
 
     it("DELETE removes the backend value and then the object", async (t) => {
       const s = await start(t, mount);
-      await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      assert.equal((await seal(s, "alice", { value: VALUE })).status, 200);
       assert.equal(s.puts().length, 1, "the value reached the backend");
       assert.equal((await s.send("alice", "DELETE", REF)).status, 204);
       assert.equal(s.backend.kept.size, 0);
@@ -185,7 +240,7 @@ export function secretsHttpSuite(label: string, mount: Mount) {
     // A non-reader must not tell an existing reference from a free path by the answer to a body the free path refuses.
     it("a non-reader's wide $policy at an existing reference is the free path's 400, not 404", async (t) => {
       const s = await start(t, mount);
-      await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      assert.equal((await seal(s, "alice", { value: VALUE })).status, 200);
       s.backend.ops.length = 0;
       const wide = J({ $policy: { read: ["public"] }, a: 2 });
       const hidden = await s.send("bob", "PUT", REF, wide);

@@ -370,7 +370,7 @@ Under `strict` with a configured provider, a writable `ObjectStore` needs `forei
 - No operator exemption: the draft allows one (O l.293-298), and restact-js has no operator act on the data plane.
 - Core-owned `/@shared/…` records (ADR 0018 Q3) are storage, not objects: no request names a path with an `@` segment.
   They are outside the guard, and the cascade never touches them.
-- On `memoryStore` the guard scans every object key; #304 tracks a prefix index.
+- On `memoryStore` the guard reads the keys below the path through an index of each key's first eight ancestors (#304).
 - The guard read and the create are two calls. A concurrent create below the new path by another principal can land
   between them, which ends as creating an object below an existing one, a case the rule leaves open (O l.298-299).
 
@@ -432,7 +432,7 @@ then `401`; the steps above follow it.
 
 | Store                                                             | Reads per deploy attempt               | The tied write                                                                                                                                                                                                                      | Cascade listing                                                                                                                           | Guard                                                                 |
 | ----------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `memoryStore`                                                     | `getAccess` and `get`, two map lookups | one synchronous step: compare both versions, write the record, set the object's version                                                                                                                                             | the existing segment trie (ADR 0021): the anchor node's records and the subtree of its `{id}` child, so the cost follows the anchored set | a scan of every object key                                            |
+| `memoryStore`                                                     | `getAccess` and `get`, two map lookups | one synchronous step: compare both versions, write the record, set the object's version                                                                                                                                             | the existing segment trie (ADR 0021): the anchor node's records and the subtree of its `{id}` child, so the cost follows the anchored set | the keys below the path, by an index of eight ancestors               |
 | store-sql, Postgres                                               | two primary-key reads                  | one statement: a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row (insert or update) where the lock returned a row, and bumps the anchor's version only if the verb write returned a row | one range scan of `verbs_pattern` over the pattern `P` and the patterns that begin with `P/{id}`                                          | one range scan of the primary key from `P/` to `P0` with `LIMIT 1001` |
 | store-sql, SQLite (`node:sqlite`, `better-sqlite3`, `bun:sqlite`) | two primary-key reads                  | two statements in one `BEGIN IMMEDIATE` transaction on the sync connection, through a new optional `Driver.batch`                                                                                                                   | as Postgres                                                                                                                               | as Postgres                                                           |
 | store-sql, D1                                                     | two primary-key reads                  | the same two statements in one `D1Like.batch`, which D1 runs atomically                                                                                                                                                             | as Postgres                                                                                                                               | as Postgres                                                           |
@@ -492,7 +492,7 @@ write), or the anonymous caller.
   foreign to the guard.
 - Cost. Under choice 4A a refused caller has its component compiled, the same work as a deploy on its own object.
   The guard reads at most 1001 records. The cascade lists only verbs the anchor's owner bound. The memory store's
-  guard scans every key; that store is one process's map.
+  guard passes over the keys below the path, or below its eighth ancestor when the path is deeper.
 
 The binding layer only refuses. It grants no principal anything, so no attacker gains more than the authority of the
 caller whose request runs.

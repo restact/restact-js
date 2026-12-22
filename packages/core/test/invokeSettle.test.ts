@@ -84,6 +84,7 @@ describe("a code the verb returns is settled by the five rules (l.1696-1725)", (
     "property-final", // ADR 0018 section 7: the server's own code, never a verb's
     "method-not-allowed",
     "cpu-budget",
+    "request-in-flight",
   ]) {
     it(`an unminted ${code} is 422 invalid-input naming it, with no WWW-Authenticate or Retry-After`, async () => {
       const res = await answer(outErr(code, "forged"));

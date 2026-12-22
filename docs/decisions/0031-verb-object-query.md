@@ -8,6 +8,11 @@ with a bound on the objects one call examines and a fixed refusal past it).
 Amended 2026-12-01, for #395: sections 2 and 6. A store may declare `scanDescending` and walk a scan downward, so a
 descending path order streams like an ascending one. Accepted, approved by Christopher Byrd, 2026-12-01.
 Amended 2026-12-09, for #573: section 5. `0`, or no limit, gives the largest page, as `wit/object.wit` says.
+Amended 2026-12-22, for #690: section 3. A malformed prefix fails the invocation with `invalid-input`, under Chris
+Byrd's ruling of 2026-12-15 on restact/restactd#2202 and the text of restact/restact#291. A segment holding `{` or `}`
+is inside the grammar, and a prefix over `maxPathBytes` is refused.
+Amended 2026-12-22, for #697: sections 4 and 6, the threat model, the test list of slice 4 and the alternatives. Rows
+are read from committed state; see the amendment at the end of section 4.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -152,26 +157,44 @@ text (#162), and is at most `ctx.maxPathBytes` bytes. It is compared code point 
 no normalization. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself; the empty prefix finds every
 client-addressable object.
 
-`query` has no error return, so a prefix outside the grammar answers a page with no rows and no cursor, reads no
-store and records nothing. This waits on spec question SQ3; if SQ3 is ruled another way, only this answer moves.
+Amended 2026-12-22, for #690. A prefix outside the grammar fails the invocation with `invalid-input` before any object
+is read (restact/restact#291). The call does not return: the frame ends `422` with the fixed detail "the query prefix
+must be empty or end in /, and be a prefix an object path can begin with", by the mechanism of section 6's refusal, so
+buffered writes are dropped and the answer holds whatever the verb does after. Writes already committed stay. The
+detail never holds the prefix, which is verb input. The prefix is judged before the cursor, `order-by` and the
+predicate, so a malformed prefix with an unreadable cursor is the `422`. A withheld `object` grant still answers a page
+with no rows whatever the arguments, and section 7's answers where `query` is false come first. A native verb's
+`ctx.objects.query` (ADR 0040) rejects with the same refusal.
+
+Amended 2026-12-22, for #690. A segment holding `{` or `}` is inside the grammar: this server stores objects under
+such paths, so an object path can begin with it and the MUST of restact/restact#291 does not cover it. A fatal refusal
+would let any writer of `posts/{x}` end a shared verb that queries each row's path. A segment holding `:` stays
+refused, because no object key holds one. A prefix over `maxPathBytes` bytes stays refused, since no object path can
+begin with it. A verb that builds one from a row's path at the limit gets the `422`, and a writer of a path at the
+limit can cause that in a shared verb; #743 tracks it.
 
 ### 4. Rows and the gate
 
-- A candidate is an object the scan returns or one the frame has pending in its own writes (below). A key with a
-  segment beginning with `@` is dropped without a gate check; it still counts as examined (section 6).
+- A candidate is an object the scan returns. A key with a segment beginning with `@` is dropped without a gate check; it
+  still counts as examined (section 6).
 - A candidate gives a row when its `read` policy admits the runs-as-caller principal and `get-at` would return a value
-  for at least one name. The row's `properties` are the names `shape-at` would list, each with the value `get-at`
-  returns, inherited values and declared defaults included (ADR 0018 section 6), names with no value dropped, sorted by
-  name. One gate implementation serves `get-at` and `query`, so they cannot drift.
+  for the stored object for at least one name. The row's `properties` are the names `shape-at` would list, each with the
+  value `get-at` returns for the stored object, inherited values and declared defaults included (ADR 0018 section 6),
+  names with no value dropped, sorted by name. `query` takes the authority decision and the representation `get-at`
+  uses.
 - An object whose read policy admits the caller and that has no readable value gives no row. `get-at` cannot tell such
   an object from an absent one, so a row would be an existence answer `get-at` does not give; the listing has the same
   rule (O l.174-181).
-- Rows show the invocation's own view, as `get-at` does: the bound object's buffered writes and an HTTP verb's held
-  writes are applied, and a pending path under the prefix that is not yet stored is merged into the candidate stream
-  in key order. A frame holds at most 65 pending paths (ADR 0013 section 7, `MAX_HELD_PATHS`), so the merge is
-  bounded.
+- A row is built from committed state. The frame's own buffered writes (the bound object's, an HTTP verb's held
+  writes and buffered `shared` writes) do not show in it, do not affect order values or predicate matches, and never
+  make an unstored path a row. `get` and `get-at` see them. A write that commits at the call is committed state.
 - Ancestor records read for inheritance are cached for the call.
 - Sealed values do not arise: `sealed-subjects` is not advertised.
+
+Amended 2026-12-22, for #697. `query` reads committed state only, as `shape` does (ADR 0014), and a read of a named
+object sees the invocation's own buffered writes. This is Nathan's ruling of 2026-12-17 on restact/restact#299. A page
+built partly from in-flight rows has no coherent order or cursor. The scan is the only source of candidates, so a
+frame's writes cost a query no reads.
 
 ### 5. Order, predicate, limit and cursor
 
@@ -196,7 +219,7 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 - A cursor the verb made up moves the start: the call returns rows strictly after that position in the requested
   order, still filtered. The comparison runs on readable keys alone, so a made-up cursor shows nothing a verb paging
   from the start would not see. A cursor whose `order-value` does not decode answers a page with no rows and no cursor
-  and reads nothing, as a malformed prefix does.
+  and reads nothing.
 
 ### 6. The examined bound and the refusal
 
@@ -210,7 +233,7 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
   returns a short page with a cursor at that candidate (O l.672-673). When the bound is reached and no candidate gave
   a row, the call cannot advance without naming an object the caller may not see, so it refuses. Amended 2026-12-01,
   for #395: descending path order does the same when the store has `scanDescending`, reading downward through
-  `scan(..., { descending: true })`, with the frame's pending keys merged in descending order and the cursor's position
+  `scan(..., { descending: true })`, with the cursor's position
   the start (rows strictly below it). A store without the flag answers a descending path order as property order is
   answered, by bounded selection, and refuses past the bound.
 - Property order: the call streams every candidate under the prefix and keeps, in a bounded selection, the
@@ -248,11 +271,12 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 The attacker is the author of a verb that other principals invoke, a writer of object members and `$policy`
 (including a shared store this core did not write), or a caller who sends any request with its credential.
 
-- What a verb learns. Rows carry what `get-at` gives the runs-as-caller principal, by the same gate implementation.
-  The predicate and the order read readable values alone, with an unreadable property placed as absent, so neither is
-  an oracle. An object with no readable value gives no row. The cursor names only positions of rows the verb could
-  see, so it never carries an unreadable path.
-- A forged cursor moves the start of the order and nothing else. A malformed prefix or cursor reads nothing.
+- What a verb learns. Rows carry what `get-at` gives the runs-as-caller principal for the stored object, by the same
+  authority decision. The predicate and the order read readable values alone, with an unreadable property placed as
+  absent, so neither is an oracle. An object with no readable value gives no row. The cursor names only positions of
+  rows the verb could see, so it never carries an unreadable path.
+- A forged cursor moves the start of the order and nothing else. A malformed prefix or cursor reads nothing; the prefix
+  refusal (section 3, amended 2026-12-22) has a fixed detail that echoes no input.
 - Timing and the refusal. A call's time, and whether it refuses, show roughly how many objects, readable or not, sit
   under a whole-segment prefix: property order refuses past 10,000 under the prefix, and path order refuses on a run
   of 10,000 objects that give no row. This is the disclosure O l.1243-1250 states for the listing by prefix and
@@ -267,8 +291,8 @@ The attacker is the author of a verb that other principals invoke, a writer of o
   or the authority the verb runs as (O l.776-779).
 - getBytes and getBytesAt answer none for every argument and read nothing, so they disclose nothing.
 
-`query` only reads, through the gate `get-at` already applies. No attacker gains more than the read authority of the
-principal the frame runs as.
+`query` only reads, through the authority decision `get-at` already applies. No attacker gains more than the read
+authority of the principal the frame runs as.
 
 ## Runtimes
 
@@ -296,9 +320,11 @@ dependency is added.
   preempts it.
 - Other refusal answers: `429` `cpu-budget` invites a retry that cannot succeed; `507` `memory-limit` names a limit
   the bounded selection does not reach. SQ7 asks the draft.
-- A malformed prefix failing the invocation: `query` has no error channel, and a trap is harsher than SQ3 proposes.
+- A malformed prefix answering a page with no rows and no cursor (amended 2026-12-22, for #690): a verb cannot tell it
+  from a prefix with no objects under it, and restact/restact#291 requires the invocation to fail.
 - Rows for objects with no readable value: an existence answer `get-at` does not give.
-- Committed state alone: `get-at` and `query` would disagree inside one frame after the verb writes.
+- Rows with the invocation's own view, the buffered writes merged into the candidate stream: a page built partly from
+  in-flight rows has no coherent order or cursor (amendment, 2026-12-22).
 - A scan of paths alone with one `getObject` per row: one round trip per row on an async driver.
 - An empty page from `query` under `full` without `scan`: hides from a verb that the answer is incomplete.
 - For `getBytes`: implementing binary-values now (D5 option b, #344), or keeping the `501` (D5 option c), which ends
@@ -330,9 +356,11 @@ Each is filed in restact/restact; none is worked around here.
   text("")." Section 5 implements the proposal. restactd's `query` is to be checked first.
 - SQ3 (restact/restact#230). The `query` prefix has no grammar and `query` has no error return. Proposed text: "prefix is empty or ends in
   /, as the object-listing prefix; any other prefix returns a query-page with no rows and no cursor." Section 3
-  implements the proposal.
+  implements the proposal. Amended 2026-12-22, for #690: restact/restact#291 rules the other way, and section 3
+  follows the ruled text.
 - SQ1 (from #162). The draft says nothing about U+0000 or ill-formed text in a path a verb names. Section 3 refuses
-  both in a prefix through the SQ3 answer, whatever SQ1 settles.
+  both in a prefix through the SQ3 answer, whatever SQ1 settles. Amended 2026-12-22, for #690: that answer is now the
+  `invalid-input` refusal of section 3.
 - SQ7 (restact/restact#231). The draft lets a server bound the children one `shape` call examines (O l.625-631) but names no bound
   and no answer for the objects one `query` call examines, and `query` has no error return. Proposed text: "A server
   MAY bound the objects one query call examines, at a limit not less than 10,000 (a host option, `queryExaminedLimit`), counting objects the caller may not
@@ -366,13 +394,14 @@ Each slice starts with test-engineer writing failing tests; ts-engineer follows.
    readable value gives no row; an unreadable `order-by` orders as `text("")` and an unreadable predicate key never
    matches; type ranks, code-point string order, numeric order, path tie-break, `descending`; the predicate's string
    and canonical JSON matches; `limit` 0, 1, 100 and 4294967295; the 4 MiB budget and the one-row minimum; every
-   malformed prefix of section 3 and an undecodable cursor read nothing; a forged cursor moves the start; the cursor
-   never carries an unreadable path, checked over a prefix of unreadable objects; path order with 10,001 unreadable
-   objects then a readable one refuses, and with a readable one inside the first 10,000 returns a short page with a
-   cursor; property order refuses at 10,001 under the prefix and answers at 10,000; the refusal is `501` with the fixed
-   detail and drops buffered writes; buffered and held writes show in rows and a pending path is merged in order; a
-   store failure answers `503`, a deadline `504`; a store wrapper returning an out-of-order item answers `503`; reserved
-   keys never appear; a `function` verb may call it; each run on the pool and in process.
+   malformed prefix of section 3 and an undecodable cursor read nothing (amended 2026-12-22, for #690: the prefix is
+   refused `422` `invalid-input`, and the cursor answers a page with no rows); a forged cursor moves the start; the
+   cursor never carries an unreadable path, checked over a prefix of unreadable objects; path order with 10,001
+   unreadable objects then a readable one refuses, and with a readable one inside the first 10,000 returns a short
+   page with a cursor; property order refuses at 10,001 under the prefix and answers at 10,000; the refusal is `501`
+   with the fixed detail and drops buffered writes; buffered and held writes do not show in rows and an unstored
+   pending path is no row; a store failure answers `503`, a deadline `504`; a store wrapper returning an out-of-order
+   item answers `503`; reserved keys never appear; a `function` verb may call it; each run on the pool and in process.
 5. Documentation (docs-keeper, S). `packages/core/README.md` (the query section, the bound and the refusal, the scan
    member for host stores, `getBytes` answering none), `packages/store-sql/README.md` (the Postgres collation),
    amendments to ADR 0013 section 1 and ADR 0025 sections 2 and 3 with this record's date, and the conformance counts.

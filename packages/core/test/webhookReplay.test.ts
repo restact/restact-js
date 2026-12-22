@@ -168,7 +168,7 @@ describe("the replay guard", () => {
     assert.equal(r.runs.length, 2);
   });
 
-  it("a concurrent duplicate is 409 conflict while the first runs, then a replay once it finishes", async () => {
+  it("a concurrent duplicate is 409 request-in-flight while the first runs, then a replay once it finishes", async () => {
     const r = pipeRig();
     await ready(r);
     let open!: () => void;
@@ -189,7 +189,10 @@ describe("the replay guard", () => {
     const first = send(r, { t });
     await started;
     const dup = await send(r, { t });
-    await assertProblem(dup, 409, "conflict");
+    const body = await assertProblem(dup, 409, "request-in-flight");
+    assert.equal(dup.headers.get("retry-after"), "1");
+    assert.equal(body.title, "Request in flight");
+    assert.equal(body.detail, "a delivery with this signature is still in flight");
     assert.deepEqual(
       r.audits.map((a) => a.reason),
       ["in-flight"],

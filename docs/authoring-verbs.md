@@ -208,9 +208,9 @@ A write refused by a property's ACL, or by a `final` property, ends the call wit
 catches it, so a verb cannot probe which properties it may write.
 
 Writes to the bound object are buffered and committed when `invoke` returns. A throw that ends the call discards
-them, and so does a refused commit, which becomes the call's answer. Reads see the call's own buffered writes.
-Writes to other paths, and every `setAtIf`, go to the store as each call is made. An HTTP verb buffers every write
-and refuses `setAtIf`.
+them, and so does a refused commit, which becomes the call's answer. `obj.get` and `obj.getAt` see the call's own
+buffered writes; `obj.query` and `obj.shape` read committed state. Writes to other paths, and every `setAtIf`, go to
+the store as each call is made. An HTTP verb buffers every write and refuses `setAtIf`.
 
 All of the writes need a store that can write and list children (`memoryStore()` and `@restact/store-sql` can).
 On a read-only store the reads work, `obj.shape()` answers empty lists and every write throws `forbidden`; see
@@ -230,17 +230,38 @@ advertises `verb-object-query`. All options are optional:
 
 | Option       | Type           | Meaning                                                                                                                                                                  |
 | ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. Any other prefix gives an empty page.                                                                                |
+| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. A malformed prefix ends the call with `422` `invalid-input`.                                                         |
 | `orderBy`    | string         | The property to order by.                                                                                                                                                |
 | `descending` | boolean        | Reverse the order.                                                                                                                                                       |
 | `limit`      | number         | Page size, 1 to 100. Leaving it out, or `0`, gives 100.                                                                                                                  |
 | `predicate`  | `{key, value}` | Keep only objects whose property `key` equals `value`. `value` is a string; for a property that is not text it is read as a JSON literal, so `"2"` matches the number 2. |
 | `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
 
+Write `"notes/"`, not `"notes"`. A prefix that does not end in `/`, or that no object path can begin with, ends the
+call with `422` `invalid-input`, and catching the error does not change the answer. A prefix longer than the server's
+path limit (`maxPathBytes`) is refused the same way. A verb that builds a prefix from a row's path
+(`row.path + "/"`) gets the refusal for a path at the limit, and any principal who may create an object in that
+collection can make such a path, so check the length before the call.
+
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
 A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call
 with `501`; in path order it returns a short page with a `cursor` instead. See
 [Query](../packages/core/README.md#query) for the order rules.
+
+A query reads committed state, so its rows leave out what the call has written and not yet committed. Say this verb
+is bound to `notes/1`, whose `title` is `"Old"`, and gets the input `New`:
+
+```js
+function invoke(input) {
+  obj.set("title", input);
+  const page = obj.query({ prefix: "notes/" });
+  const row = page.objects.find((o) => o.path === obj.path());
+  return { stored: row?.properties.title, written: obj.get("title") };
+}
+```
+
+It returns `{"stored":"Old","written":"New"}`. Use `obj.get` or `obj.getAt` for a value the call has just written, or
+run the query in a later call.
 
 ### `compose`: calling another verb
 

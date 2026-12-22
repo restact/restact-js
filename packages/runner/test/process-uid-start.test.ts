@@ -25,6 +25,9 @@
 //    process of the range. Until task 6c.5 a canary ends by that group SIGKILL (a canary does not fork) and the uid is
 //    checked clear after.
 //
+// 6c.C08 K0 (#693): one Node at a time, started as uid 0 by setpriv, that reads its own status and exits; no helper, no
+// slot. It also runs without RESTACT_UID under RESTACT_UNSHARE=1, as the root of a user namespace.
+//
 // Choices where the note leaves room:
 //  - launcherFor(o, host, layout, maxProcesses): a fourth argument, the number of slots, which the pool passes
 //    from the checked options' maxProcesses; the note makes range.slots the proof's maxProcesses. Under uid a missing,
@@ -69,7 +72,7 @@ import { checkProcessOptions } from "../src/process/options.ts";
 import { parseLimits } from "../src/process/procfs.ts";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { classifyStart, type StartOutcome } from "../src/process/start.ts";
-import { judgeIdState, slotArgv } from "../src/process/uid.ts";
+import { judgeIdState, SETPRIV, slotArgv } from "../src/process/uid.ts";
 import {
   ask,
   type Live,
@@ -92,6 +95,7 @@ import {
   K3,
   killGroup,
   NO_LAYOUT,
+  needUid,
   noneOf,
   ownCapEff,
   SLOTS,
@@ -897,5 +901,90 @@ test(
           four(r.base),
       );
     });
+  },
+);
+
+// ---- 6c.C08: a uid 0 host whose own start left it without the capabilities (#693) ------------------------------------------
+
+// The uid job's host holds the four capabilities, so setpriv starts a uid 0 host from it; elsewhere a user namespace gives
+// the uid 0. The gate is process-reach-bwrap.test.ts's: Ubuntu refuses unshare's uid map.
+const IN_UID_JOB = process.env.RESTACT_UID === "1";
+const K0 = {
+  skip:
+    process.platform !== "linux"
+      ? LINUX
+      : IN_UID_JOB || process.env.RESTACT_UNSHARE === "1"
+        ? false
+        : "set RESTACT_UID=1 (CI's uid job) or RESTACT_UNSHARE=1: this test starts a host as uid 0",
+  timeout: 15_000,
+};
+const JUDGE_SELF = `
+import { readStatic } from ${JSON.stringify(new URL("../src/node/process/readings.ts", import.meta.url).href)};
+import { judgeUidHost } from ${JSON.stringify(new URL("../src/process/uid.ts", import.meta.url).href)};
+const { status } = readStatic();
+if (status.k !== "ok") throw new Error("the status is " + status.k);
+const { uid, capBnd } = status.v;
+console.log(JSON.stringify({ uid, capBnd: capBnd.toString(16), refusal: judgeUidHost(status.v) ?? null }));
+`;
+type Judged = {
+  uid: number[];
+  capBnd: string;
+  refusal: { code: string; values: { missing: string } } | null;
+};
+
+// Starts Node as uid 0 with setpriv's options and gives what that host reads and judges of itself. The inheritable and
+// ambient sets are emptied first: the job's non-root leg holds the four in both.
+function judgedAsRoot(options: readonly string[]): Judged {
+  if (IN_UID_JOB) needUid();
+  const toRoot = IN_UID_JOB
+    ? [SETPRIV, "--reuid=0", "--regid=0", "--clear-groups"]
+    : ["/usr/bin/unshare", "--user", "--map-root-user", SETPRIV];
+  const [program = "", ...args] = [
+    ...toRoot,
+    "--inh-caps=-all",
+    "--ambient-caps=-all",
+    ...options,
+    process.execPath,
+    "--input-type=module",
+    "-e",
+    JUDGE_SELF,
+  ];
+  const r = cp.spawnSync(program, args, { env: {}, timeout: 10_000, encoding: "utf8" });
+  assert.equal(r.status, 0, "the uid 0 host ran: " + String(r.error ?? r.stderr));
+  const judged = JSON.parse(r.stdout) as Judged;
+  assert.deepEqual(judged.uid, [0, 0, 0, 0]);
+  return judged;
+}
+const FOUR = 0x1e0n;
+
+test(
+  "6c.C08 K0 a uid 0 host whose bounding set is the four capabilities is not refused",
+  K0,
+  () => {
+    const j = judgedAsRoot(["--bounding-set=-all,+setuid,+setgid,+kill,+setpcap"]);
+    assert.equal(j.capBnd, "1e0");
+    assert.equal(j.refusal, null);
+  },
+);
+
+test(
+  "6c.C08 K0 a uid 0 host started with no CAP_KILL in its bounding set is refused uid-capabilities",
+  K0,
+  () => {
+    const j = judgedAsRoot(["--bounding-set=-kill"]);
+    assert.equal(BigInt("0x" + j.capBnd) & FOUR, 0x1c0n, "the bounding set lacks CAP_KILL alone");
+    assert.equal(j.refusal?.code, "uid-capabilities");
+    assert.equal(j.refusal?.values.missing, "CAP_KILL");
+  },
+);
+
+test(
+  "6c.C08 K0 a uid 0 host started under SECBIT_NOROOT with nothing ambient is refused uid-capabilities",
+  K0,
+  () => {
+    const j = judgedAsRoot(["--securebits=+noroot"]);
+    assert.equal(BigInt("0x" + j.capBnd) & FOUR, FOUR, "the bounding set still holds the four");
+    assert.equal(j.refusal?.code, "uid-capabilities");
+    assert.equal(j.refusal?.values.missing, "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP");
   },
 );

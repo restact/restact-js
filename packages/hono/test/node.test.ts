@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http2 from "node:http2";
 import { after, before, describe, it } from "node:test";
-import { BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
+import { anchored, BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
 
 // The adapter on @hono/node-server over a real socket (ADR 0004; ADR 0008 serves the harness this way).
 describe("restact(core) on @hono/node-server", () => {
@@ -239,6 +239,20 @@ describe("restact(core) on @hono/node-server", () => {
       ),
       norm(direct.headers).filter(([k]) => !["content-length"].includes(k)),
     );
+  });
+
+  // #691: the shared core's script default, seen through the adapter.
+  it("a verb deployed without produces answers application/json", async () => {
+    await anchored(srv.origin, "a:plain");
+    const dep = await fetch(`${srv.origin}${BASE}/act/modules?verb=a%3Aplain&kind=action`, {
+      method: "POST",
+      headers: { "content-type": "text/javascript" },
+      body: "export default () => 1",
+    });
+    assert.equal(dep.status, 201, await dep.clone().text());
+    const res = await fetch(`${srv.origin}${BASE}/act/a:plain`, { method: "POST", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("content-type"), "application/json");
   });
 
   // ADR 0004 "The core treats host as opaque": the Hono context is what the principal provider receives.

@@ -514,7 +514,12 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
         for (const f of HTTP_FNS) {
           await put(r, "p:x" + f.fn, {
             src: probe(f.call),
-            ...(row.asHttp ? { query: "http=true&request_headers=accept" } : {}),
+            // The type the setContentType probe sets must be declared.
+            ...(row.asHttp
+              ? {
+                  query: "http=true&request_headers=accept&produces=application%2Foctet-stream",
+                }
+              : {}),
           });
         }
         const got: Record<string, Class> = {};

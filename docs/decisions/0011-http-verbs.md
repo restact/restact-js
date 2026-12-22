@@ -30,6 +30,10 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a verified 
 owner runs as that owner's attenuated principal, not the anonymous one (ADR 0038 section 8). The authority bullet holds
 for a verb that runs as its caller.
 
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 1's minted `invalid-verb-response` row
+answers a fixed `detail` for a `handle` return whose shape is wrong, and the runner's message goes in `restact_failure`
+to a caller who may replace the failed verb's code.
+
 ## Context
 
 The HTTP Verbs extension lets a verb deployed with `http=true` read the request header fields it declared and set its
@@ -158,7 +162,8 @@ is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (
 These are `400`s and sit with the other `400`s of a deploy, before its `415` and `501` (ADR 0009, ADR 0010). The record
 stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the declared names sorted, then the effective
 `produces` type (the declared one, or `application/octet-stream`) followed by the `http_produces` types not already
-listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
+listed, then the grant (for a script verb's default, see
+[ADR 0046](0046-script-produces-default.md)). A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
 The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect

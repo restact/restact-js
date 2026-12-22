@@ -42,7 +42,7 @@ for the schemas. The `calls` declaration tells the host which other verb this on
 curl -sS "$BASE/act/modules" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: text/javascript' \
   --url-query 'verb=shelf:suggest' --url-query 'kind=function' \
-  --url-query 'calls=shelf:fits' --url-query 'produces=application/json' \
+  --url-query 'calls=shelf:fits' \
   --url-query 'description=Find games on the club shelf for this many players.' \
   --url-query 'input_schema={"type":"object","properties":{"players":{"type":"integer","minimum":1}},"required":["players"]}' \
   --url-query 'output_schema={"type":"object","properties":{"games":{"type":"array","items":{"type":"string"}}},"required":["games"]}' \

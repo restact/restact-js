@@ -294,13 +294,13 @@ describe("the feature condition (ADR 0010 section 7)", () => {
 // is accepted and stores nothing. Where it grants none, the host does not implement the capability and "allow" is
 // refused (ADR 0025 section 5).
 describe("compose=allow (#72)", () => {
-  it("deploys 201 on the pool and stores no grants: discovery and meta show none", async () => {
+  it("deploys 201 on the pool and stores no grants: discovery shows none, meta lists both", async () => {
     const r = composeRig();
     const res = await dep(r, "r:v", "compose=allow");
     assert.equal(res.status, 201, await res.clone().text());
     assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
     const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
-    assert.equal(member(meta as Record<string, unknown>, "grants"), undefined);
+    assert.deepEqual(member(meta as Record<string, unknown>, "grants"), ["compose", "object"]);
     // a verb with every grant has no grants member (ADR 0010 section 7), so nothing is stored either
     assert.equal((await stored(r))[0]?.declarations.grants, undefined);
     assert.deepEqual(await shown(r, "r:v"), [COMPOSE, HOST, OBJECT]);
@@ -378,11 +378,11 @@ describe("compose=deny (ruling N4, l.954)", () => {
       const res = await dep(r, "r:v", "compose=deny");
       assert.equal(res.status, 201, await res.clone().text());
       // The withheld grant is stored as `grants`; discovery and meta show it as the absence of compose from
-      // capabilities.interfaces, never as that member (ADR 0010 section 7).
+      // capabilities.interfaces, never as that stored member (ADR 0010 section 7).
       assert.deepEqual((await stored(r))[0]?.declarations.grants, { compose: "deny" });
       assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
       const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
-      assert.equal(member(meta as Record<string, unknown>, "grants"), undefined);
+      assert.deepEqual(member(meta as Record<string, unknown>, "grants"), ["object"]);
       assert.deepEqual(await shown(r, "r:v"), [HOST, OBJECT]);
     });
   }
@@ -818,7 +818,8 @@ describe("a deploy on a host that grants none of a kind (ADR 0025 section 5)", (
       const r = ceilinged();
       await depOn(r, route + ":one", "");
       const rec = (await stored(r))[0];
-      assert.deepEqual(Object.keys(rec?.declarations ?? {}).sort(), ["kind"]);
+      // produces is the script default, which no ceiling decides.
+      assert.deepEqual(Object.keys(rec?.declarations ?? {}).sort(), ["kind", "produces"]);
     });
   }
 

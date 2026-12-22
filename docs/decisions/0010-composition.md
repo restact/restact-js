@@ -38,6 +38,9 @@ Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by 
 compose import passes the owner the calling verb's record pinned for the admitting edge, and a child below a switch that
 belongs to neither the lender nor that owner is refused `unavailable` before it runs.
 
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5 hands a parent a child's code and the
+fixed text for a `trap`, a `script-error` or the runner's `invalid-verb-response`, and only the root adds `restact_failure`.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`

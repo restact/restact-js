@@ -7,6 +7,10 @@ export const NOTHING_RAN = "nothing ran, so the request can be retried";
 export const MAY_HAVE_WRITTEN = "the verb may have written, so check state before retrying";
 export const UNAVAILABLE = "the verb runner is unavailable";
 export const FAILED = "the verb runner failed during the call";
+// ADR 0045: what every caller reads where the text would be the runtime's own.
+export const SCRIPT_FAILED = "the verb's script failed";
+export const TRAPPED = "the verb's code faulted while it ran";
+export const UNSENDABLE = "the verb returned a response the server cannot send";
 // Raised before the root frame's driver call: a store read, a rebuild, or the executor itself refusing.
 export const NOT_STARTED = "the verb could not be started";
 export const INTEGRITY =

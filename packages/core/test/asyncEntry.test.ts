@@ -75,7 +75,8 @@ for (const d of drivers) {
       const r = rig({ runner });
       await put(r, "a:t", { src: "async function invoke(input) { throw new Error('boom'); }" });
       const body = await verbProblem(await post(r, "/a:t"), 422, "script-error", ":t");
-      assert.match(String(body.detail), /boom/);
+      assert.equal(body.detail, "the verb's script failed");
+      assert.match(String((body.restact_failure as { message?: string })?.message), /boom/);
     });
 
     it("a sync invoke returning Promise.reject is 422 script-error with its message", async () => {
@@ -84,7 +85,8 @@ for (const d of drivers) {
         src: "function invoke(input) { return Promise.reject(new Error('boom')); }",
       });
       const body = await verbProblem(await post(r, "/a:r"), 422, "script-error", ":r");
-      assert.match(String(body.detail), /boom/);
+      assert.equal(body.detail, "the verb's script failed");
+      assert.match(String((body.restact_failure as { message?: string })?.message), /boom/);
     });
 
     // The runner's wire tag, as the sync verbs carry a host code; the status follows the code.
@@ -121,7 +123,8 @@ for (const d of drivers) {
         src: "function invoke(input) { Promise.reject(new Error('stray')); return 'fine'; }",
       });
       const body = await verbProblem(await post(r, "/a:s"), 422, "script-error", ":s");
-      assert.match(String(body.detail), /stray/);
+      assert.equal(body.detail, "the verb's script failed");
+      assert.match(String((body.restact_failure as { message?: string })?.message), /stray/);
     });
 
     it("a rejection after writes is 422 and the object is unchanged", async () => {
@@ -142,7 +145,11 @@ for (const d of drivers) {
         query: "wall_ms=2000",
       });
       const body = await verbProblem(await post(r, "/a:n"), 422, "script-error", ":n");
-      assert.match(String(body.detail), /never settled/);
+      assert.equal(body.detail, "the verb's script failed");
+      assert.match(
+        String((body.restact_failure as { message?: string })?.message),
+        /never settled/,
+      );
     });
 
     it("an awaited infinite loop is 504 timeout and the host answers afterwards", async () => {

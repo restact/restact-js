@@ -41,7 +41,7 @@ or [Express](../examples/express-node/README.md#run). Once you’ve set `BASE` a
 ```sh
 curl -sS -X PUT "$BASE/act/games/kites" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"plays":0}'
-curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' --data-binary @tally.js
 ```
 
@@ -122,11 +122,11 @@ A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 - An async entry point that throws, or one that returns a rejected promise, fails the call as the same throw would:
   the rejection maps by the [Errors](#errors) table. An `Error` carrying `conflict` answers `409`, one carrying
   `not-found` answers `404`, one carrying a code only the server may raise answers `422` `invalid-input`, and an
-  ordinary `Error` answers `422` `script-error` with the message.
+  ordinary `Error` answers `422` `script-error`.
 - A rejection nobody handles fails the call even when `invoke` returns a value. A rejection handled before the queue
   empties does not.
-- An entry promise that never settles answers `422` `script-error` with "the entry point returned a promise that never
-  settled".
+- An entry promise that never settles answers `422` `script-error`, with the message "the entry point returned a
+  promise that never settled" for those who [may read it](#errors).
 - After a synchronous throw no queued job runs.
 - A rejection leaves the object unchanged, writes made before an `await` included.
 - A loop after an `await`, such as `await null; for (;;) {}`, ends `504` `timeout` like any loop.
@@ -140,8 +140,21 @@ A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 | a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                                    |
 | anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives its resolved value |
 
-The response type is the verb's `produces` type, or `application/octet-stream` when it declared none. Returning
-an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from the entry point or return a rejected promise (see [Errors](#errors)).
+The response type is the verb's `produces` type. A script verb deployed without `produces` declares
+`application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` declares
+`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and declares
+`application/json` when it creates the verb.
+
+A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
+that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
+declared type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
+
+A [component](../packages/core/README.md#webassembly-components), a
+[native verb](../packages/core/README.md#native-verbs) and a stored record without `produces` answer
+`application/octet-stream`.
+
+Returning an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from
+the entry point or return a rejected promise (see [Errors](#errors)).
 
 ## Globals
 
@@ -208,9 +221,9 @@ A write refused by a property's ACL, or by a `final` property, ends the call wit
 catches it, so a verb cannot probe which properties it may write.
 
 Writes to the bound object are buffered and committed when `invoke` returns. A throw that ends the call discards
-them, and so does a refused commit, which becomes the call's answer. Reads see the call's own buffered writes.
-Writes to other paths, and every `setAtIf`, go to the store as each call is made. An HTTP verb buffers every write
-and refuses `setAtIf`.
+them, and so does a refused commit, which becomes the call's answer. `obj.get` and `obj.getAt` see the call's own
+buffered writes; `obj.query` and `obj.shape` read committed state. Writes to other paths, and every `setAtIf`, go to
+the store as each call is made. An HTTP verb buffers every write and refuses `setAtIf`.
 
 All of the writes need a store that can write and list children (`memoryStore()` and `@restact/store-sql` can).
 On a read-only store the reads work, `obj.shape()` answers empty lists and every write throws `forbidden`; see
@@ -230,17 +243,38 @@ advertises `verb-object-query`. All options are optional:
 
 | Option       | Type           | Meaning                                                                                                                                                                  |
 | ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. Any other prefix gives an empty page.                                                                                |
+| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. A malformed prefix ends the call with `422` `invalid-input`.                                                         |
 | `orderBy`    | string         | The property to order by.                                                                                                                                                |
 | `descending` | boolean        | Reverse the order.                                                                                                                                                       |
 | `limit`      | number         | Page size, 1 to 100. Leaving it out, or `0`, gives 100.                                                                                                                  |
 | `predicate`  | `{key, value}` | Keep only objects whose property `key` equals `value`. `value` is a string; for a property that is not text it is read as a JSON literal, so `"2"` matches the number 2. |
 | `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
 
+Write `"notes/"`, not `"notes"`. A prefix that does not end in `/`, or that no object path can begin with, ends the
+call with `422` `invalid-input`, and catching the error does not change the answer. A prefix longer than the server's
+path limit (`maxPathBytes`) is refused the same way. A verb that builds a prefix from a row's path
+(`row.path + "/"`) gets the refusal for a path at the limit, and any principal who may create an object in that
+collection can make such a path, so check the length before the call.
+
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
 A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call
 with `501`; in path order it returns a short page with a `cursor` instead. See
 [Query](../packages/core/README.md#query) for the order rules.
+
+A query reads committed state, so its rows leave out what the call has written and not yet committed. Say this verb
+is bound to `notes/1`, whose `title` is `"Old"`, and gets the input `New`:
+
+```js
+function invoke(input) {
+  obj.set("title", input);
+  const page = obj.query({ prefix: "notes/" });
+  const row = page.objects.find((o) => o.path === obj.path());
+  return { stored: row?.properties.title, written: obj.get("title") };
+}
+```
+
+It returns `{"stored":"Old","written":"New"}`. Use `obj.get` or `obj.getAt` for a value the call has just written, or
+run the query in a later call.
 
 ### `compose`: calling another verb
 
@@ -305,6 +339,8 @@ function handle(input) {
 ```
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
+`detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is
+in `restact_failure` for a caller who may replace the verb's code.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules. An HTTP verb's writes commit
 only when its status is below 400.
@@ -337,19 +373,38 @@ An uncaught exception in an entry point fails the call, and so does a rejected p
 
 | Thrown                                                                             | Answer                                                     |
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with the message in `detail`         |
+| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with a fixed `detail`                |
 | A host error the script did not catch, or rethrew unchanged                        | The host's code and status, such as `409` `property-final` |
 | An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`        | That code, with `403`, `404`, `409` or `422`               |
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
 
 A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
-follows the table above, so an ordinary `Error` is `422` `script-error` with the message in `detail` and a host code keeps
-its status. An entry promise that never settles is `422` `script-error` with
-"the entry point returned a promise that never settled".
+follows the table above, so an ordinary `Error` is `422` `script-error` and a host code keeps its status. An entry
+promise that never settles is `422` `script-error` too.
 
-The message of a thrown error reaches the caller in `detail`, QuickJS source location included. Keep secrets out of
-error messages.
+For `script-error`, `detail` is "the verb's script failed" whatever was thrown. The thrown message and its line and
+column are in `restact_failure`, which only a caller who may replace the verb's code receives. See
+[when a verb fails while it runs](../packages/core/README.md#when-a-verb-fails-while-it-runs).
+
+To tell every caller why, throw an error with a code of your own. This action refuses an unknown title with `422`
+`no-such-game` and the detail "Pick a game on the shelf":
+
+```js
+function refusal(code, message) {
+  return new Error(`\u0001restact-host-error\u0001${code}\u0001${message}`);
+}
+
+function invoke(title) {
+  if (!obj.get("games").some((g) => g.title === title)) {
+    throw refusal("no-such-game", "Pick a game on the shelf");
+  }
+  obj.set("lastPlayed", title);
+  return { lastPlayed: title };
+}
+```
+
+That text is sent to whoever called the verb, so put nothing in it that the caller may not read.
 
 ### Telling host errors apart
 
@@ -378,12 +433,10 @@ function invoke(input) {
 }
 ```
 
-Rethrowing the error you caught keeps its code and status. To raise a code of your own, throw an `Error` whose
-message has the same form:
+The example returns text, so deploy it with `produces=text/plain`.
 
-```js
-throw new Error("\u0001restact-host-error\u0001conflict\u0001that name is taken");
-```
+Rethrowing the error you caught keeps its code and status. A code of your own uses the same message form, as
+`refusal` does above.
 
 The codes a server attests, such as `unauthorized`, `quota`, `timeout` and `cpu-budget`, cannot be raised this
 way: the call is answered `422` `invalid-input` instead. The one exception is rethrowing, unchanged, an error an
@@ -413,7 +466,7 @@ With Alice’s object `alice/notes` already created and separate tokens in `ALIC
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @note.js \
-  "$BASE/act/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
+  "$BASE/act/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner&produces=text/plain"
 curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data '{"note":"hi"}' \
   "$BASE/act/alice/notes:touch"
 ```

@@ -61,7 +61,7 @@ alice GET    /act/loans:mine
 alice PUT    /act/members/alice
       201  {"name":"alice"}  (with an ETag)
 alice POST   /act/modules?verb=members/alice:titles&kind=function&calls=loans:mine
-      201  {"route":"members/alice:titles","verb":{"name":"titles","kind":"function","callGraph":[{"verb":"loans:mine","k
+      201  {"route":"members/alice:titles","verb":{"name":"titles","kind":"function","produces":"application/json","callG
 alice GET    /act/members/alice:titles
       200  ["Azul"]  (with an ETag)
 bob   GET    /act/members/alice:titles

@@ -2,9 +2,11 @@
 // not replace the code or change the policy of a verb that runs as its owner, even when it is the owner's own.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { CallInit } from "./dataPlane.helpers.ts";
 import { putCode, putPolicy, SRC2 } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
-import { declsOf, dep, OWNER_ONLY, PATH, problemWith, raRig } from "./runsAs.helpers.ts";
+import { assertProblem, outErr, stubRunner } from "./helpers.ts";
+import { declsOf, dep, OWNER_ONLY, PATH, problemWith, ROUTE, raRig } from "./runsAs.helpers.ts";
+import { assertAdmitted, assertWithheld, thrown } from "./withheld.helpers.ts";
 
 const DELEGATED = { sub: "alice", claims: { act: '{"sub":"svc"}' } };
 const BOB_DELEGATED = { sub: "bob", claims: { act: '{"sub":"svc"}' } };
@@ -93,5 +95,34 @@ describe("controls that stay allowed", () => {
     assert.ok(res.status === 200 || res.status === 201, await res.clone().text());
     const d = await declsOf(r);
     assert.ok(d && !("runsAs" in d) && !("runsAsBy" in d), JSON.stringify(d));
+  });
+});
+
+// ADR 0045: an owner-run verb that fails lent its own owner's authority to the frame that failed.
+describe("the message of a failed verb that runs as its owner", () => {
+  const failing = async (query: string) => {
+    const r = raRig({
+      runner: stubRunner(() => outErr("script-error", thrown(), false)),
+    });
+    assert.equal((await dep(r, "alice", query)).status, 201);
+    const grant = await putPolicy(r, PATH, { execute: ["public"], write: ["owner", "sub:bob"] });
+    assert.equal(grant.status, 200, await grant.clone().text());
+    return r;
+  };
+  const post = (r: ReturnType<typeof raRig>, as: CallInit["as"]) =>
+    r.call("POST", PATH, { as, body: "x" });
+
+  it("goes to the owner with full authority", async () => {
+    const r = await failing("runs_as=owner");
+    await assertAdmitted(await post(r, "alice"), ROUTE);
+  });
+  it("never to a delegated owner credential or a write grantee", async () => {
+    const r = await failing("runs_as=owner");
+    await assertWithheld(await post(r, DELEGATED));
+    await assertWithheld(await post(r, "bob"));
+  });
+  it("goes to a delegated owner credential when the verb runs as its caller, which may replace it", async () => {
+    const r = await failing("");
+    await assertAdmitted(await post(r, DELEGATED), ROUTE);
   });
 });

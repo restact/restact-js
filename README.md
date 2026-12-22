@@ -73,7 +73,7 @@ Name the function `fits`. Everything inside `--data` is the program you’re ins
 `obj.get("games")` reads the shelf each time someone calls it.
 
 ```sh
-curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(input) {
     const n = Number(input);

@@ -537,7 +537,7 @@ export function idempotencySuite(a: Adapter) {
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
-            params: { name: "invoke_verb", arguments: { route: "a:rand", input: {} } },
+            params: { name: "call_action", arguments: { route: "a:rand", input: {} } },
           }),
         });
         assert.equal(res.status, 200);

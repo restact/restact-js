@@ -20,7 +20,8 @@ export type CheckedExternalOptions = Readonly<{
   trustedLocalUsers: boolean;
   uncontained: boolean;
   tenantKey: Uint8Array<ArrayBuffer>;
-  onEvent?: (e: ExecutorEvent) => unknown;
+  // Always set, so an absent one is never read from Object.prototype.
+  onEvent: ((e: ExecutorEvent) => unknown) | undefined;
 }>;
 
 // Only the two loopback literals: a name could resolve elsewhere, and a path or user info is never needed.
@@ -165,6 +166,6 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
     trustedLocalUsers,
     uncontained,
     tenantKey,
-    ...(onEvent === undefined ? {} : { onEvent }),
+    onEvent,
   });
 }

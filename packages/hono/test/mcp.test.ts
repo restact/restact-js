@@ -44,20 +44,36 @@ describe("mcp through hono", () => {
     assert.ok(r.hosts.length > before, "the tool call itself authenticated");
   });
 
+  it("call_function of an action is a 405 tool error, as GET of it is", async () => {
+    const http = await fetch(`${srv.origin}${BASE}/act/a:echo`, {
+      headers: { authorization: "Bearer t" },
+    });
+    assert.equal(http.status, 405);
+    await http.arrayBuffer();
+    const res = await call("call_function", { route: "a:echo" });
+    const out = (await res.json()) as {
+      result?: { isError?: boolean; structuredContent?: { status?: number } };
+      error?: unknown;
+    };
+    assert.equal(out.error, undefined, JSON.stringify(out.error));
+    assert.equal(out.result?.isError, true);
+    assert.equal(out.result?.structuredContent?.status, 405);
+  });
+
   it("GET /mcp is 405", async () => {
     const res = await fetch(`${srv.origin}${BASE}/mcp`, { headers: { authorization: "Bearer t" } });
     assert.equal(res.status, 405);
   });
 
-  it("a 2 MiB invoke_verb input passes the default cap", async () => {
-    const res = await call("invoke_verb", { route: "a:echo", input: { pad: "x".repeat(2 * MiB) } });
+  it("a 2 MiB call_action input passes the default cap", async () => {
+    const res = await call("call_action", { route: "a:echo", input: { pad: "x".repeat(2 * MiB) } });
     assert.equal(res.status, 200);
     const out = (await res.json()) as { result?: { isError?: boolean } };
     assert.notEqual(out.result?.isError, true);
   });
 
-  it("a 5 MiB invoke_verb input is 413", async () => {
-    const res = await call("invoke_verb", { route: "a:echo", input: { pad: "x".repeat(5 * MiB) } });
+  it("a 5 MiB call_action input is 413", async () => {
+    const res = await call("call_action", { route: "a:echo", input: { pad: "x".repeat(5 * MiB) } });
     assert.equal(res.status, 413);
     await res.arrayBuffer();
   });

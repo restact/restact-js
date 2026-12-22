@@ -119,22 +119,22 @@ describe("a script verb deployed without produces", () => {
     assert.equal(out.contentType, JSON_TYPE);
   });
 
-  it("keeps the raw text in the MCP invoke_verb text item", async () => {
+  it("keeps the raw text in the MCP call_action text item", async () => {
     for (const raw of ["woof", '{ "a" : 1 }']) {
       const r = rig({ mcp: true });
       await deployed(r);
       r.stub.handler = () => outOk(raw);
-      const out = await mcpTool(r, "invoke_verb", { route: ROUTE });
+      const out = await mcpTool(r, "call_action", { route: ROUTE });
       assert.equal(out.content[0]?.text, raw);
       if (raw === "woof") assert.equal("structuredContent" in out, false, "not JSON");
     }
   });
 
-  it("parses JSON text into the MCP invoke_verb structuredContent", async () => {
+  it("parses JSON text into the MCP call_action structuredContent", async () => {
     const r = rig({ mcp: true });
     await deployed(r);
     r.stub.handler = () => outOk('{"a":1}');
-    const out = await mcpTool(r, "invoke_verb", { route: ROUTE });
+    const out = await mcpTool(r, "call_action", { route: ROUTE });
     assert.deepEqual(out.structuredContent, { a: 1 });
   });
 });
@@ -197,18 +197,18 @@ describe("an HTTP script verb deployed without produces", () => {
     assert.equal(res.headers.get("content-type"), OCTETS);
   });
 
-  it("gives MCP invoke_verb _meta contentType application/json", async () => {
+  it("gives MCP call_action _meta contentType application/json", async () => {
     const r = mcpHttpRig();
     await hput(r, "a:v", [["out", "plain"]]);
-    const out = await mcpTool(r, "invoke_verb", { route: "a:v" });
+    const out = await mcpTool(r, "call_action", { route: "a:v" });
     assert.equal(out._meta?.["restact/http-response"]?.contentType, JSON_TYPE);
     assert.equal(out.content[1]?.text, "plain");
   });
 
-  it("parses JSON text into the MCP invoke_verb structuredContent.body", async () => {
+  it("parses JSON text into the MCP call_action structuredContent.body", async () => {
     const r = mcpHttpRig();
     await hput(r, "a:v", [["out", '{"a":1}']]);
-    const out = await mcpTool(r, "invoke_verb", { route: "a:v" });
+    const out = await mcpTool(r, "call_action", { route: "a:v" });
     assert.deepEqual(out.structuredContent, { status: 200, body: { a: 1 } });
   });
 });
@@ -300,7 +300,7 @@ describe("what the script default does not reach", () => {
   });
 
   it("a stored HTTP record without produces gives MCP _meta contentType octet-stream", async () => {
-    const out = await mcpTool(await bareHttpRecord(), "invoke_verb", { route: "a:v" });
+    const out = await mcpTool(await bareHttpRecord(), "call_action", { route: "a:v" });
     assert.equal(out._meta?.["restact/http-response"]?.contentType, OCTETS);
   });
 

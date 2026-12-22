@@ -19,7 +19,7 @@ answers alike on both servers.
 
 - `POST /act/modules` with JavaScript source and no `produces` stores `declarations.produces = "application/json"`.
   An explicit `produces` wins. A redeploy without `produces` declares `application/json` again, over an explicit type
-  too, as a redeploy re-declares every other declaration.
+  too.
 - With `http=true` and no `produces`, `httpVerb.produces` leads with `application/json`. The verb may set
   `application/octet-stream` only when `http_produces` lists it.
 - `PUT …:verb/code` over an existing record keeps its declarations. When it creates a verb from JavaScript source, the

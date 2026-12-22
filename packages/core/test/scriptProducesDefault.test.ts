@@ -279,7 +279,7 @@ describe("produces on redeploy and PUT :verb/code", () => {
 });
 
 describe("what the script default does not reach", () => {
-  // Only a record another writer put in the store lacks `produces` on an HTTP script verb.
+  // An HTTP script record without `produces`, as another writer may store it.
   async function bareHttpRecord() {
     const r = mcpHttpRig();
     await putRaw(r, "a:v", {

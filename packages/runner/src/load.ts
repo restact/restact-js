@@ -106,7 +106,7 @@ export async function compileModules(
       names.map(async (name) => {
         // Copy first: a source that keeps its buffer could swap the bytes between the hash and the compile.
         // A fresh copy: Buffer.slice() would share memory with the source.
-        const b = new Uint8Array(await bytes(name));
+        const b = new Uint8Array(await bytes.call(source, name));
         // Hash before compile: refused bytes never reach the WebAssembly compiler.
         const got = digest
           ? await digest(b)

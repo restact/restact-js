@@ -276,8 +276,9 @@ test("a wasm source's members come from the source or its class, never from Obje
   };
   assert.deepEqual(await pollutedAsync("modules", {}, () => call(wasm)), [true, true]);
   class Source {
+    from = wasm;
     async bytes(n: string) {
-      return wasm.bytes(n);
+      return this.from.bytes(n);
     }
   }
   assert.deepEqual(await call(new Source()), [true, true]);

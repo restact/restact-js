@@ -726,3 +726,10 @@ does not serve. None of the three may join an expected-red list.
 
 Amendment line, 2026-12-05 (#463, #312): built instead, `OBJ/READ-TIER-GET` only, in the second pass of the existing
 run, where it skips until #186 serves a verb's `/props`; ADR 0008 has the pass.
+
+Amendment line, 2026-12-22 (#699, restact/restact#326): `GET …:verb/meta`, and with it the deploy answer and the code
+`PUT` answer, carries `grants`, the flag names of the gated capabilities the verb is granted, `compose` before
+`object`. It is derived from the `capabilities.interfaces` of the same `effectiveGrants` answer that `imports` lists, so
+the two agree, and it is always sent, `[]` included. Discovery and `list_verbs` entries have no `grants` member, and
+the stored `declarations.grants` deny record is not shown. The draft's optional `sourceMediaType` and `limits` members
+of `meta` are not sent.

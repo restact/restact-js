@@ -1,5 +1,5 @@
 import type { Core } from "@restact/core";
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 
 type Incoming = { url?: unknown; complete?: unknown; httpVersionMajor?: unknown };
 
@@ -25,5 +25,26 @@ export function restact(core: Core<Context>): (c: Context) => Promise<Response> 
       return closing;
     }
     return res;
+  };
+}
+
+// ADR 0048, mounted in front of the core: app.use("/restact/*", restactCors(core)).
+export function restactCors(core: Pick<Core, "cors">): MiddlewareHandler {
+  const { origins, exposeHeaders, preflight } = core.cors;
+  const allowed = new Set(origins);
+  const expose = exposeHeaders.join(", ");
+  return async (c, next) => {
+    const answer = preflight(c.req.raw);
+    if (answer) return answer;
+    await next();
+    // After next(), since a Vary set before it replaces the core's. c.header copies a response with immutable headers.
+    const vary = c.res.headers.get("vary") ?? "";
+    if (!vary.split(",").some((name) => name.trim().toLowerCase() === "origin")) {
+      c.header("vary", "Origin", { append: true });
+    }
+    const origin = c.req.header("origin");
+    if (origin === undefined || !allowed.has(origin)) return;
+    c.header("access-control-allow-origin", origin);
+    c.header("access-control-expose-headers", expose);
   };
 }

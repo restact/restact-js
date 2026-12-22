@@ -11,6 +11,8 @@ export type ExpressRequest = IncomingMessage & {
   rawBody?: unknown;
 };
 
+type VaryResponse = ServerResponse & { vary(field: string): void };
+
 const SETUP =
   "The request body was already read or parsed before the REST:ACT adapter. Mount the adapter before body " +
   "parsers, or mount express.raw({ type: () => true, inflate: false, limit }) on the base path.";
@@ -31,12 +33,41 @@ export function restact(
   };
 }
 
-async function handle(
-  core: Core<ExpressRequest>,
-  req: ExpressRequest,
-  res: ServerResponse,
-  wrapped: { detach: () => void },
-) {
+// ADR 0048, mounted in front of the adapter: app.use("/restact", restactCors(core)). The fields are set before next(),
+// so an error page has them too.
+export function restactCors(
+  core: Pick<Core, "cors">,
+): (req: ExpressRequest, res: ServerResponse, next: (err?: unknown) => void) => void {
+  const { origins, exposeHeaders, preflight } = core.cors;
+  const allowed = new Set(origins);
+  const expose = exposeHeaders.join(", ");
+  return (req, res, next) => {
+    if (req.method === "OPTIONS") {
+      const { url, headers } = incoming(req);
+      let request: Request | null = null;
+      // A request that cannot be built goes on to the adapter, which answers its 400.
+      try {
+        if (url) request = new Request(url, { method: "OPTIONS", headers });
+      } catch {}
+      const answer = request && preflight(request);
+      if (answer) {
+        write(res, answer).then(() => {
+          if (!req.readableEnded && !req.destroyed) discard(req);
+        }, next);
+        return;
+      }
+    }
+    (res as VaryResponse).vary("Origin");
+    const origin = req.headers.origin;
+    if (origin !== undefined && allowed.has(origin)) {
+      res.setHeader("access-control-allow-origin", origin);
+      res.setHeader("access-control-expose-headers", expose);
+    }
+    next();
+  };
+}
+
+function incoming(req: ExpressRequest): { url: URL | null; headers: Headers } {
   const target = req.originalUrl;
   // Scheme and Host come from the socket and the Host field only, never req.host or X-Forwarded-*, so no
   // forwarding field steers the core's hosts check or its links.
@@ -55,6 +86,17 @@ async function handle(
   } catch {
     url = null;
   }
+  return { url, headers };
+}
+
+async function handle(
+  core: Core<ExpressRequest>,
+  req: ExpressRequest,
+  res: ServerResponse,
+  wrapped: { detach: () => void },
+) {
+  const target = req.originalUrl;
+  const { url, headers } = incoming(req);
   if (!url) return write(res, problem(400, "invalid-input"));
 
   let body: BodyInit | null = null;
@@ -135,7 +177,7 @@ async function write(res: ServerResponse, response: Response): Promise<void> {
   // keeps each Set-Cookie line. Vary is the union, so a cache keeps the Vary: Origin that cors sets.
   res.setHeaders(response.headers);
   // Express's res.vary appends without duplicates, case-insensitively.
-  if (vary) (res as ServerResponse & { vary(f: string): void }).vary([vary].flat().join(", "));
+  if (vary) (res as VaryResponse).vary([vary].flat().join(", "));
   // Never res.send: its ETag and freshness check would answer 304 where the core must not (ADR 0011).
   if (!response.body) return void res.end();
   try {

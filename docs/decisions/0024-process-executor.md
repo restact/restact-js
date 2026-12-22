@@ -480,6 +480,11 @@ non-root form. `uidBase`'s range, its last id the helper's, holds neither the ho
 supplementary groups; with the host as uid 1000 and `uidBase` 998 startup refuses with `uid-range`, "the id 1000 of the
 uid preset's range is the host's own uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
 
+The form above starts the host with `--clear-groups`, so the range check can't see the groups the container was given (by
+reading, not measured). Its volumes may still belong to them, and a slot with such an id would reach those files. Choose
+a range that holds neither the pod's `fsGroup` nor any `--group-add` id: this is a case of a range that must own no
+files, which startup does not detect.
+
 Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace outside CI's
 root leg, a non-root host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the
 exec clears the ambient set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host

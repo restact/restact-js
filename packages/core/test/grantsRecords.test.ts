@@ -197,8 +197,12 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
     });
     assert.equal(d.status, 201, await d.clone().text());
     const [rec] = await stored(r);
-    const { httpProduces, ...rest } = rec?.declarations.httpVerb as Record<string, unknown>;
-    assert.deepEqual(httpProduces, ["text/plain"], "the list as sent is stored (ADR 0011 section 3)");
+    const { httpProduces, ...rest } = (rec?.declarations.httpVerb ?? {}) as Record<string, unknown>;
+    assert.deepEqual(
+      httpProduces,
+      ["text/plain"],
+      "the list as sent is stored (ADR 0011 section 3)",
+    );
     assert.equal(JSON.stringify(await shown(r, "a/b:h")), JSON.stringify(rest));
   });
 });

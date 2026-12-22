@@ -52,7 +52,7 @@ const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BU
 const LOOP_LOG = `function invoke(input) { for (;;) { console.log('x'); ${BUSY}} }`;
 const SLOW_B =
   "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
-// p4 at concurrency 1: B logs as it starts, so the check can tell a wait behind A from a run beside it.
+// p4 at concurrency 1: B logs as it starts, so the check can tell a start after A's end from a run beside it.
 const LOGGED_B = SLOW_B.replace("{ ", "{ console.log('b'); ");
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
@@ -349,6 +349,7 @@ async function endOneNotQueued(c: Ctx): Promise<Verdict> {
     aSettled = true;
   });
   await sleep(100);
+  const aEndedFirst = aSettled;
   const b = observe(
     () =>
       c.driver.invoke(LOGGED_B, EMPTY, {
@@ -361,7 +362,10 @@ async function endOneNotQueued(c: Ctx): Promise<Verdict> {
   );
   const as = await a;
   const bs = await b;
-  const note = !aStarted ? "A did not start" : bBeside ? "B ran beside A" : "B waited behind A";
+  let note = "B started after A ended";
+  if (!aStarted) note = "A did not start";
+  else if (aEndedFirst) note = "A ended before B was sent";
+  else if (bBeside) note = "B ran beside A";
   const t = timedOut(as);
   if (!t.ok) return fail({ A: view(as), B: view(bs), note }, as.ms);
   if (bs.kind === "value" && outText(bs.value) === "b") return pass(note, as.ms);

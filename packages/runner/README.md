@@ -582,7 +582,7 @@ executor after a timeout to see that none receives the late reply, so a lower va
 The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
 both fail on a correct driver. A value outside 1 to 9 is a `RangeError` from `runContract` and a `fail` result from one
 check's `run`. The check for promise 4 ends one call while another runs. At `concurrency: 1` the other call is queued
-behind it instead, and must still answer; the result's message says which was shown.
+behind it instead, and must still answer; the result's message says what was seen.
 
 Each result has a `status`:
 

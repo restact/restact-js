@@ -187,6 +187,7 @@ type FakeOpts = {
   asyncImports?: boolean;
   close?: "hang" | "reject";
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
+  aMs?: number; // p4's guest A ends after this many ms instead of at its deadline
   aSilent?: boolean; // p4's guest A reaches its deadline before its start line: a slow executor start
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
   compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
@@ -236,6 +237,7 @@ const text = (v: unknown) =>
 const LOOP = /for\s*\(\s*;\s*;\s*\)/;
 const COMPOSE = /compose\s*\(/;
 const A_START = /console\.log\(\s*['"]a['"]\s*\)/; // p4's guest A logs one line before it loops
+const B_START = /console\.log\(\s*['"]b['"]\s*\)/; // guest B's start line, sent at concurrency 1 only
 const SHA = "ab".repeat(32);
 const ARTIFACT = Uint8Array.of(1, 2, 3, 4);
 
@@ -480,7 +482,7 @@ function makeFake(o: FakeOpts = {}) {
           rec.aLogged++;
           opts.onLog({ stream: "log", level: "info", line: '"a"', truncated: false });
         }
-        await later(d);
+        await later(o.aMs ?? d);
         if (o.flaw === "end-other") {
           fire();
           for (const other of running) other(timeout());
@@ -489,7 +491,9 @@ function makeFake(o: FakeOpts = {}) {
         return timeout();
       }
       if (/return\s*['"]b['"]/.test(source)) {
-        opts.onLog?.({ stream: "log", level: "info", line: '"b"', truncated: false });
+        if (B_START.test(source)) {
+          opts.onLog?.({ stream: "log", level: "info", line: '"b"', truncated: false });
+        }
         return new Promise((res) => {
           running.add(res);
           void later(o.bMs ?? 1_500).then(() => res(okOut("b")));
@@ -1119,7 +1123,7 @@ describe("what the suite asks of a driver", () => {
       const { f, r } = p4({ serial: true });
       const got = await r;
       assert.equal(got.status, "pass", got.message);
-      assert.match(got.message, /B waited behind A/);
+      assert.match(got.message, /B started after A ended/);
       const calls = f.rec.calls.filter((c) => c.kind === "invoke");
       assert.equal(calls.length, 3, "one warm call, A and B");
       const [, a, b] = calls;
@@ -1145,11 +1149,23 @@ describe("what the suite asks of a driver", () => {
       assert.match(got.message, /B ran beside A/);
     });
 
+    test("a driver that ends A past the bound fails, and the line shows A", async () => {
+      const got = await p4({ serial: true, aMs: 2_500 }).r;
+      await assertFailLine(got, "p4-end-one-not-other");
+      assert.match(got.message, /"A":\{"ok":false,"error":\{"code":"timeout"/);
+    });
+
+    test("it says so when A ended before B was sent", async () => {
+      const got = await p4({ serial: true, aMs: 0 }).r;
+      assert.equal(got.status, "pass", got.message);
+      assert.match(got.message, /A ended before B was sent/);
+    });
+
     test("it says A did not start when A's limit passed before its start line", async () => {
       const got = await p4({ serial: true, aSilent: true }).r;
       assert.equal(got.status, "pass", got.message);
       assert.match(got.message, /A did not start/);
-      assert.doesNotMatch(got.message, /waited behind|beside/);
+      assert.doesNotMatch(got.message, /B started|beside/);
     });
 
     test("a real pool of one passes", { timeout: 60_000 }, async () => {
@@ -1162,7 +1178,7 @@ describe("what the suite asks of a driver", () => {
         },
       );
       assert.equal(got.status, "pass", got.message);
-      assert.match(got.message, /B waited behind A/);
+      assert.match(got.message, /B started after A ended/);
     });
   });
 

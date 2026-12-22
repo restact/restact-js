@@ -959,6 +959,8 @@ test(
       const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
       assert.equal(w.groupKills, 1, mode + ": one group kill (the intercept fired)");
       assert.equal(v.fallbackAt, 700, mode + ": " + show(v));
+      // The wait after the kill runs on the real clock, so it sees the child go.
+      if (mode === "blocked") assert.equal(v.why, "helper-down", show(v));
     }
   },
 );

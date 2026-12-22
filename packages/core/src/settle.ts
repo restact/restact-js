@@ -38,6 +38,7 @@ const SERVER_ONLY = new Set([
   "verb-unlinkable",
   "internal",
   "unavailable",
+  "request-in-flight",
   "invalid-source",
   "unsupported-language",
   "cancelled",

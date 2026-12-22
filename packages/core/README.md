@@ -1393,7 +1393,7 @@ list a pin by redeploying while read-only replicas run on another one.
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
-that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
+that `get` and `getAt` read back (`query` and `shape` do not) and that commits as one conditional write, decided again, when the verb returns successfully; a
 `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
 property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
 read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected` is. A write refused
@@ -1411,7 +1411,7 @@ write gets what the same call gets at a path holding no object, so a refusal rev
 `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a removal is never refused for
 size. An HTTP verb's writes, to its bound object and to other paths, are held per path and commit only when the status
 is below `400`, the bound path first and then the others in the order written; `get` and `getAt` of a path read its held
-writes. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
+writes, and [`query`](#query) and `shape` do not. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
 refusal's status, not the verb's. A frame holds a bounded amount: held writes to other paths share a budget of
 `maxObjectBytes` (names and values, a removal counting by its name, and every entry a fixed 32 bytes more) over at most
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
@@ -1469,12 +1469,15 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
   before any store read. Buffered writes are dropped and the answer holds whatever the verb does after, as for the bound
   refusal below. The detail never holds the prefix. A cursor that does not decode, with a well-formed prefix, answers a
   page with no rows and no cursor and reads nothing.
-- **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
-  name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives (inherited values and
-  defaults included, `shared` names with a set value included), sorted by name. The same gate serves `getAt` and
-  `query`, and the row shows the invocation's own view: the bound object's buffered writes and an HTTP verb's held
-  writes apply, and a pending path not yet stored is merged in key order. A key with a segment beginning with `@` is
-  never a row.
+- **Rows.** An object is a row when its `read` policy admits the caller and the stored object gives `getAt` a value for
+  at least one name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives for the
+  stored object (inherited values and defaults included, `shared` names with a set value included), sorted by name. The
+  authority decision is the one `getAt` makes. A row is built from committed state. The invocation's own buffered writes
+  (to the bound object, an HTTP verb's held writes and buffered `shared` writes) do not show in a row or move its place
+  in the order, and a path that only the buffer holds is not a row: a page built partly from in-flight rows has no
+  coherent order or cursor. `get` and `getAt` see those writes. A write that commits at the call (`setAt` to another
+  path in a verb that is not an HTTP verb, and every `setAtIf`) is committed state and shows. A key with a segment
+  beginning with `@` is never a row.
 - **Order.** With no `orderBy` the path orders. With a name, the row's readable value of that name does: strings (an
   absent, unreadable, `$`/`@` or JSON null value counts as `""`) first by code point, then numbers numerically, `false` before
   `true`, arrays, then objects (the last two compare equal), and the path breaks every tie by code point.
@@ -1870,8 +1873,10 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   that the caller may read, and is none otherwise.
 - A frame buffers its `shared` writes and commits them when the verb returns, each at the version the frame first saw.
   If another invocation moved a record meanwhile, the frame ends `409` `conflict` and the output is dropped, so of two
-  concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a
-  record, so writers of different names on it can conflict. Records that committed before the conflict stay written.
+  concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a record,
+  so writers of different names on it can conflict. Records that committed before the conflict stay written. A frame
+  reads each shared record once, so a later `get`, `shape` or `query` in it does not see another invocation's commit to
+  that record, a composed child's included.
 - Discovery advertises `data-properties`, `put-null-removes` and `property-inheritance` with the writable data plane.
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
@@ -2162,8 +2167,9 @@ step 1's length check, and the run to the verb owner from after step 6:
 5. The key: one `503` `unavailable` for every cause on the receiver's side.
 6. The signature: `403` `signature-invalid`, "does not match".
 7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
-   the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
-   `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+   the MAC). A duplicate in flight is `409` `request-in-flight` with `Retry-After: 1`, a
+   finished one is `200` with an empty body and `Restact-Webhook-Replay: 1` and does not run, and a full ledger is
+   `503`.
    Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim
    taken.
 8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
@@ -2313,10 +2319,10 @@ them. A call made after the handler has returned is refused.
 The handler returns bytes of at most 12 MiB for a `200`. A larger result is `500`, and a result that is not a
 `Uint8Array` is `500`. A `VerbError` the handler constructs reaches the caller with the code's usual status:
 `forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`, `409` and `422`. A code only the server
-attests (`unavailable`, `quota`, `timeout`) built by hand becomes `422` `invalid-input`, as does a malformed code. Any
-other code is the verb's own and is `422`. Any other throw is `500` with a
-fixed detail, and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context
-function passes through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
+attests (`unavailable`, `quota`, `timeout`, `request-in-flight`) built by hand becomes `422` `invalid-input`, as does a
+malformed code. Any other code is the verb's own and is `422`. Any other throw is `500` with a fixed detail,
+and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context function passes
+through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
 
 A native function's `503` carries `Retry-After` while the tree has made no write through the core and no native action
 has run. A native action's `503` never carries it, because the core cannot see what an action wrote to the host's state.
@@ -2450,8 +2456,8 @@ Content-Type: application/problem+json
  "detail":"the verb runner failed during the call; the verb may have written, so check state before retrying"}
 ```
 
-`Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that gives `retryAfterMs`
-on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
+Among these answers `Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that
+gives `retryAfterMs` on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
 A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
 an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity
 check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
@@ -2527,13 +2533,18 @@ as received, so `"abc"` and `abc` are two keys.
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | a new key                                                         | the verb runs, as it would without a key                                         |
 | the key is repeated with the same request and the first finished  | the stored answer; the verb does not run                                         |
-| the key is repeated while the first request is still running      | `409` `conflict`, at once                                                        |
+| the key is repeated while the first request is still running      | `409` `request-in-flight`, at once, with `Retry-After: 1`                        |
 | the key is repeated with another method, content type or body     | `422` `invalid-input`                                                            |
 | the ledger is full for the caller or in total, or the store fails | `503` `unavailable`, "nothing ran", with `Retry-After: 1`; the verb does not run |
 | the store holds a finished entry with no result                   | the same `503`; the verb does not run                                            |
 
-A client that retries on `409` bounds its retries: a verb can answer `409` too. The caller's current `execute` grant is
-checked before a replay, so a caller whose grant was revoked gets the refusal it would get without a key.
+A client may repeat a request answered `request-in-flight`, and must not repeat it before the time `Retry-After` gives.
+A `409` `conflict` is the verb's own or a write conflict and says nothing about an earlier attempt, so a client does not
+retry it on the ground that one may still be running. Only the server attests `request-in-flight`: a verb that returns
+it gets `422` `invalid-input`.
+
+The caller's current `execute` grant is checked before a replay, so a caller whose grant was revoked gets the refusal it
+would get without a key.
 
 **What is stored.** Only a committed success: a plain action's `200`, and an HTTP verb's status below `400` whose writes
 all committed. Every other outcome frees the key: the verb's own error, an HTTP verb's status of `400` or more, a trap, a
@@ -2542,7 +2553,7 @@ again, as it would without a key, so the verb keeps its own retry safety
 ([Partial commits and retries](#partial-commits-and-retries)). An answer larger than `maxResultBytes` is not stored and
 its key is freed at once: the key guards results up to that size, and the first request's answer is unaffected.
 A release that fails leaves the claim to lapse after the request deadline, the wall ceiling and 60 s, and a repeat is `409`
-until then.
+`request-in-flight` until then.
 
 **Instances.** Every instance needs the same ledger. With a ledger per process, a repeat that reaches another instance
 runs again, and the core cannot see that. Put one database behind them, as with `etagKey`.

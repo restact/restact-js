@@ -1,13 +1,10 @@
 // ADR 0031 sections 4 to 6, the cases that pin the examined bound over ancestor reads, the end of a range, shared
-// declarations, forged path-order cursors, the page budget under a property order, a store that lies about a page,
-// and the code-point order of pending keys.
+// declarations, forged path-order cursors, the page budget under a property order, and a store that lies about a page.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { IN_PROCESS } from "./compose.helpers.ts";
-import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { NONE, objectRig, refusal } from "./object.helpers.ts";
+import { NONE, refusal } from "./object.helpers.ts";
 import {
   answer,
   as,
@@ -15,7 +12,6 @@ import {
   bulk,
   type Cursor,
   EMPTY,
-  FULL,
   HOSTS,
   json,
   mk,
@@ -382,32 +378,6 @@ describe("a store that lies about a page", () => {
         assert.ok(examined <= LIMIT + 1, `the store handed over ${examined} records`);
       });
     }
-  }
-});
-
-// Held writes to paths no object holds yet are candidates in code-point order, not UTF-16 order (U+E000 sorts before
-// U+1F600 by code point and after it by UTF-16 unit).
-describe("pending keys merge in code-point order", () => {
-  const E000 = String.fromCodePoint(0xe000);
-  const EMOJI = String.fromCodePoint(0x1f600);
-  for (const h of FULL) {
-    it(`${h.name}: two held paths written in the opposite order sort by code point among the stored ones`, async () => {
-      const r = objectRig({ ...(h.pool ? {} : { flags: IN_PROCESS }), http: true });
-      await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1 } });
-      await seed(r.inner, "/cp/a", { owner: "alice", policy: PUB, members: { n: 1 } });
-      const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
-      assert.equal(d.status, 201, await d.clone().text());
-      r.use(async (o) => {
-        await o.setAt?.(`cp/${EMOJI}`, "n", json("1"));
-        await o.setAt?.(`cp/${E000}`, "n", json("2"));
-        return ask(o, { prefix: "cp/" });
-      });
-      const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
-      assert.equal(res.status, 200, await res.clone().text());
-      const page = (await res.json()) as Page;
-      assert.deepEqual(paths(page), ["cp/a", `cp/${E000}`, `cp/${EMOJI}`]);
-      assert.equal(page.cursor, null);
-    });
   }
 });
 

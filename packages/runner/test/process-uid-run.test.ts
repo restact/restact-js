@@ -67,6 +67,7 @@ type UidRuntime = {
 type EndIo = {
   readStat?: (pid: number) => string;
   holders?: (uid: number) => readonly number[];
+  now?: () => number;
 };
 type StartFn = (o: StartHelperOptions) => Promise<Helper | Refusal>;
 type SpareScan = (lo: number, hi: number) => readonly number[];
@@ -936,6 +937,28 @@ test(
         Math.abs((v.fallbackAt ?? 0) - (w.groupKillAt ?? 0)) <= 5,
         mode + ": fallbackAt " + String(v.fallbackAt) + " vs sent " + String(w.groupKillAt),
       );
+    }
+  },
+);
+
+// The clock here stands far from the wall clock, so a wall-clock stamp is a different number; 7g.06b holds when the kill
+// goes out.
+test(
+  "7g.06d fallbackAt is the group kill's time on the clock the runtime is given, with the helper down and up",
+  PURE,
+  async () => {
+    for (const mode of ["blocked", "refused"] as const) {
+      const log: string[] = [];
+      const w = world(log, { slot: 3, dieAfterMs: 50 });
+      const h1 = fakeHelper(log, { kill: async () => REFUSED });
+      const r = await rig(h1, [NO_START], { ...w.io, now: () => 700 });
+      if (mode === "blocked") {
+        h1.exit({ code: null, signal: "SIGKILL" });
+        await flush();
+      }
+      const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+      assert.equal(w.groupKills, 1, mode + ": one group kill (the intercept fired)");
+      assert.equal(v.fallbackAt, 700, mode + ": " + show(v));
     }
   },
 );

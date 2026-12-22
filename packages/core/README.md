@@ -587,7 +587,8 @@ The provider is asked once per request and its answer never falls back to the an
 
 - A valid principal is served.
 - `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
-- A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
+- A provider that throws or rejects is `503` (`unavailable`), with no detail from the error. On a verb call or a
+  `POST /mcp` the `detail` says [nothing ran](#when-a-5xx-says-the-verb-ran), with `Retry-After: 1`.
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
   not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
 
@@ -2536,9 +2537,10 @@ An error a verb raises with a code of its own reaches every caller with its code
 A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
 
 Nothing ran, so the request can be retried: the core refused the call before the runner was handed the verb, or the
-runner refused it for want of an executor. An [admission](#admission) refusal is the same: `429` for the caller's own
-limit and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent
-passed up is "the verb may have written", since the root had begun.
+runner refused it for want of an executor. A principal provider that fails on a verb
+route or `POST /mcp` is the first kind. An [admission](#admission) refusal is the same: `429` for the caller's own limit
+and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent passed up
+is "the verb may have written", since the root had begun.
 
 ```http
 HTTP/1.1 503 Service Unavailable
@@ -2564,7 +2566,7 @@ Among these answers `Retry-After` is sent only on a "nothing ran" 503, as whole 
 gives `retryAfterMs` on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
 A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
 an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity
-check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
+check; the operator must reinstall it`. In a `/mcp` tool result and from `core.invoke` the `detail` is the only signal; there is no
 `Retry-After` member. The request deadline's `504` keeps its own sentence, which says writes may have landed.
 
 No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. Without the `idempotency` option restact-js ignores `Idempotency-Key`, and with it

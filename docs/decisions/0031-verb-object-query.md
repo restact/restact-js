@@ -8,6 +8,8 @@ with a bound on the objects one call examines and a fixed refusal past it).
 Amended 2026-12-01, for #395: sections 2 and 6. A store may declare `scanDescending` and walk a scan downward, so a
 descending path order streams like an ascending one. Accepted, approved by Christopher Byrd, 2026-12-01.
 Amended 2026-12-09, for #573: section 5. `0`, or no limit, gives the largest page, as `wit/object.wit` says.
+Amended 2026-12-22, for #690: section 3. A malformed prefix fails the invocation with `invalid-input`, under Chris
+Byrd's ruling of 2026-12-15 on restact/restactd#2202 and the text of restact/restact#291.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -152,8 +154,14 @@ text (#162), and is at most `ctx.maxPathBytes` bytes. It is compared code point 
 no normalization. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself; the empty prefix finds every
 client-addressable object.
 
-`query` has no error return, so a prefix outside the grammar answers a page with no rows and no cursor, reads no
-store and records nothing. This waits on spec question SQ3; if SQ3 is ruled another way, only this answer moves.
+Amended 2026-12-22, for #690. A prefix outside the grammar fails the invocation with `invalid-input` before any object
+is read (restact/restact#291). The call does not return: the frame ends `422` with the fixed detail
+"the query prefix must be empty or end in /, and be a prefix an object path can begin with", by the mechanism of section 6's refusal, so
+buffered writes are dropped and the answer holds whatever the verb does after. Writes already committed stay. The detail
+never holds the prefix, which is verb input. The prefix is judged before the cursor, `order-by` and the predicate, so a
+malformed prefix with an unreadable cursor is the `422`. A withheld `object` grant still answers a page with no rows
+whatever the arguments, and section 7's answers where `query` is false come first. A native verb's
+`ctx.objects.query` (ADR 0040) rejects with the same refusal.
 
 ### 4. Rows and the gate
 
@@ -196,7 +204,7 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 - A cursor the verb made up moves the start: the call returns rows strictly after that position in the requested
   order, still filtered. The comparison runs on readable keys alone, so a made-up cursor shows nothing a verb paging
   from the start would not see. A cursor whose `order-value` does not decode answers a page with no rows and no cursor
-  and reads nothing, as a malformed prefix does.
+  and reads nothing.
 
 ### 6. The examined bound and the refusal
 
@@ -252,7 +260,8 @@ The attacker is the author of a verb that other principals invoke, a writer of o
   The predicate and the order read readable values alone, with an unreadable property placed as absent, so neither is
   an oracle. An object with no readable value gives no row. The cursor names only positions of rows the verb could
   see, so it never carries an unreadable path.
-- A forged cursor moves the start of the order and nothing else. A malformed prefix or cursor reads nothing.
+- A forged cursor moves the start of the order and nothing else. A malformed prefix or cursor reads nothing; the prefix
+  refusal (section 3, amended 2026-12-22) has a fixed detail that echoes no input.
 - Timing and the refusal. A call's time, and whether it refuses, show roughly how many objects, readable or not, sit
   under a whole-segment prefix: property order refuses past 10,000 under the prefix, and path order refuses on a run
   of 10,000 objects that give no row. This is the disclosure O l.1243-1250 states for the listing by prefix and
@@ -296,7 +305,8 @@ dependency is added.
   preempts it.
 - Other refusal answers: `429` `cpu-budget` invites a retry that cannot succeed; `507` `memory-limit` names a limit
   the bounded selection does not reach. SQ7 asks the draft.
-- A malformed prefix failing the invocation: `query` has no error channel, and a trap is harsher than SQ3 proposes.
+- A malformed prefix answering a page with no rows and no cursor (amended 2026-12-22, for #690): a verb cannot tell it
+  from a prefix with no objects under it, and restact/restact#291 requires the invocation to fail.
 - Rows for objects with no readable value: an existence answer `get-at` does not give.
 - Committed state alone: `get-at` and `query` would disagree inside one frame after the verb writes.
 - A scan of paths alone with one `getObject` per row: one round trip per row on an async driver.
@@ -330,9 +340,11 @@ Each is filed in restact/restact; none is worked around here.
   text("")." Section 5 implements the proposal. restactd's `query` is to be checked first.
 - SQ3 (restact/restact#230). The `query` prefix has no grammar and `query` has no error return. Proposed text: "prefix is empty or ends in
   /, as the object-listing prefix; any other prefix returns a query-page with no rows and no cursor." Section 3
-  implements the proposal.
+  implements the proposal. Amended 2026-12-22, for #690: restact/restact#291 rules the other way, and section 3
+  follows the ruled text.
 - SQ1 (from #162). The draft says nothing about U+0000 or ill-formed text in a path a verb names. Section 3 refuses
-  both in a prefix through the SQ3 answer, whatever SQ1 settles.
+  both in a prefix through the SQ3 answer, whatever SQ1 settles. Amended 2026-12-22, for #690: that answer is now the
+  `invalid-input` refusal of section 3.
 - SQ7 (restact/restact#231). The draft lets a server bound the children one `shape` call examines (O l.625-631) but names no bound
   and no answer for the objects one `query` call examines, and `query` has no error return. Proposed text: "A server
   MAY bound the objects one query call examines, at a limit not less than 10,000 (a host option, `queryExaminedLimit`), counting objects the caller may not
@@ -366,7 +378,8 @@ Each slice starts with test-engineer writing failing tests; ts-engineer follows.
    readable value gives no row; an unreadable `order-by` orders as `text("")` and an unreadable predicate key never
    matches; type ranks, code-point string order, numeric order, path tie-break, `descending`; the predicate's string
    and canonical JSON matches; `limit` 0, 1, 100 and 4294967295; the 4 MiB budget and the one-row minimum; every
-   malformed prefix of section 3 and an undecodable cursor read nothing; a forged cursor moves the start; the cursor
+   malformed prefix of section 3 and an undecodable cursor read nothing (amended 2026-12-22, for #690: the prefix is
+   refused `422` `invalid-input`, and the cursor answers a page with no rows); a forged cursor moves the start; the cursor
    never carries an unreadable path, checked over a prefix of unreadable objects; path order with 10,001 unreadable
    objects then a readable one refuses, and with a readable one inside the first 10,000 returns a short page with a
    cursor; property order refuses at 10,001 under the prefix and answers at 10,000; the refusal is `501` with the fixed

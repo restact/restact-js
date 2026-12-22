@@ -230,12 +230,15 @@ advertises `verb-object-query`. All options are optional:
 
 | Option       | Type           | Meaning                                                                                                                                                                  |
 | ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. Any other prefix gives an empty page.                                                                                |
+| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. A malformed prefix ends the call with `422` `invalid-input`.                                                         |
 | `orderBy`    | string         | The property to order by.                                                                                                                                                |
 | `descending` | boolean        | Reverse the order.                                                                                                                                                       |
 | `limit`      | number         | Page size, 1 to 100. Leaving it out, or `0`, gives 100.                                                                                                                  |
 | `predicate`  | `{key, value}` | Keep only objects whose property `key` equals `value`. `value` is a string; for a property that is not text it is read as a JSON literal, so `"2"` matches the number 2. |
 | `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
+
+Write `"notes/"`, not `"notes"`. A prefix that does not end in `/`, or that no object path can begin with, ends the
+call with `422` `invalid-input`, and catching the error does not change the answer.
 
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
 A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call

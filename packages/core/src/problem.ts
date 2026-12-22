@@ -23,7 +23,7 @@ export function problem(
   status: number,
   code: string,
   headers: Record<string, string> = {},
-  extra: { detail?: string; errors?: unknown[] } = {},
+  extra: { detail?: string; errors?: unknown[]; restact_blocking_verbs?: string[] } = {},
 ): Response {
   const body = {
     type: "about:blank",

@@ -359,19 +359,24 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     },
   };
 };
-const metaOf = (h: Head, ctx: VerbsCtx) => ({
-  ...entryOf(h, ctx),
-  ...(h.owner === null ? {} : { owner: h.owner }),
-});
-// The answer to a deploy or a code write: the verb's `meta` and, in `imports`, the gated capabilities it was granted
+// The gated capabilities this core implements, each grant flag with its interface.
+const GATED = { compose: COMPOSE, object: OBJECT } as const;
+// The entry, its owner and, in `grants`, the flags of the gated capabilities the verb is granted: one body for every
+// reader.
+const metaOf = (h: Head, ctx: VerbsCtx) => {
+  const entry = entryOf(h, ctx);
+  return {
+    ...entry,
+    ...(h.owner === null ? {} : { owner: h.owner }),
+    grants: GRANT_FLAGS.filter((f) => entry.verb.capabilities.interfaces.includes(GATED[f])),
+  };
+};
+// The answer to a deploy or a code write: the verb's `meta` and, in `imports`, the interfaces of its `grants`
 // (§deployment, "Capability grants"). No capability this core implements is withheld for want of a flag, so the answer
 // never warns of one.
 const deployedOf = (h: Head, ctx: VerbsCtx) => {
   const meta = metaOf(h, ctx);
-  return {
-    ...meta,
-    imports: meta.verb.capabilities.interfaces.filter((i) => i === COMPOSE || i === OBJECT),
-  };
+  return { ...meta, imports: meta.grants.map((f) => GATED[f]) };
 };
 // A stored record this core did not write may hold declarations that are not an object (500, malformed) or getters
 // that throw on read (503, a failed store read; ADR 0025 section 7). The classification lives here once, so no

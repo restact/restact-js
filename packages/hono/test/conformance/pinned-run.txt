@@ -47,7 +47,7 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   SKIP OPT/CODE-01   core §Verb properties (the program itself) (feature 'verb-conditional-requests' not advertised) [0 ms]
   PASS OPT/CODE-02   core §Verb code: source and executable [1 ms]
   PASS OPT/CODE-03   core §Verb properties (the program itself) [0 ms]
-  FAIL CORE/META-ENTRY core §Verb properties (the program itself) — a server that gates object must send grants: {"owner":"alice","route":"confmeta:og","verb":{"capabilities":{"interfaces":["rest-act:plugin/identity","rest-act:plugin/object"],"maxMemoryBytes":33554432},"ki… [917 ms]
+  FAIL CORE/META-ENTRY core §Verb properties (the program itself) — status 404 (wanted 204); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":props/props"} [1191 ms]
   PASS CORE/VPROP-HEAD core §Verb properties (the program itself) [7 ms]
   PASS CORE/QINPUT-01 core §Verb invocation (the bare verb) [16 ms]
   PASS CORE/QINPUT-02 core §Verb invocation (the bare verb) [1 ms]

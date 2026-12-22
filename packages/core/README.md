@@ -1161,8 +1161,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/demo:greet/meta"
 ```
 
 See [Verb metadata](#verb-metadata) for the members. The verb's discovery entry (`GET $BASE/.well-known/restact`) and
-its entry in the MCP `list_verbs` tool carry the same `route` and `verb`, plus `ownedByCaller` where the caller owns
-the verb, and no `owner` or `grants`:
+its entry in the MCP `list_verbs` tool carry the same `route` and `verb`, plus [`ownedByCaller`](#ownedbycaller) where
+the token is advertised, and no `owner` or `grants`:
 
 ```json
 {

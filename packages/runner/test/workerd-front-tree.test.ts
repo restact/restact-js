@@ -10,6 +10,7 @@ import { pollutedAsync } from "./pollute.ts";
 import {
   type AdmitArg,
   BUSY,
+  type Driver,
   deferred,
   errOf,
   type Fake,
@@ -397,3 +398,73 @@ for (const [name, value] of [
     assert.deepEqual(clean.compile.slots, ["anon:L2:d0"]);
     assert.deepEqual(await deployAndInvoke([name, value]), clean);
   });
+
+// ---- a call's own absent tree or deploy (#760) ----
+
+for (const [verb, call] of [
+  ["invoke", (d: Driver) => d.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never)],
+  [
+    "wasmVerbs.invoke",
+    (d: Driver) =>
+      d.wasmVerbs.invoke(new Uint8Array(8), IN, wasmCall({ tree: { token: "w" } } as never)),
+  ],
+] as const)
+  test(`own deploy: an inherited deploy does not move ${verb} to another tenant's slots`, async () => {
+    const { raw, fake } = await mk({}, { slots: { identified: 1, anonymous: 1 } });
+    const o = await pollutedAsync("deploy", { tenant: "a1".repeat(8) }, () => call(raw));
+    assert.equal(o.ok, true, JSON.stringify(o));
+    assert.deepEqual(
+      fake.ops("tryAdmit").map((a) => a.slot),
+      ["anon:L2:0"],
+    );
+  });
+
+// A nested tree with no live root is refused before anything is sent, so an inherited one shows as an outcome.
+for (const [verb, call] of [
+  ["validate", (d: Driver) => d.validate(SRC, { tree: { token: "v" } })],
+  [
+    "wasmVerbs.compile",
+    (d: Driver) =>
+      d.wasmVerbs.compile(new Uint8Array(8), { recompile: false, tree: { token: "c" } }),
+  ],
+] as const)
+  test(`own tree: an inherited tree does not join ${verb} to a tree`, async () => {
+    const run = async (pollute: boolean) => {
+      const { raw, fake } = await mk({}, { slots: { identified: 1, anonymous: 1 } });
+      const evil = { token: "evil", tenant: "a1".repeat(8), nested: true };
+      const o = await (pollute ? pollutedAsync("tree", evil, () => call(raw)) : call(raw));
+      return {
+        slots: fake.ops("tryAdmit").map((a) => a.slot),
+        code: o.ok ? "ok" : o.error.code,
+      };
+    };
+    const clean = await run(false);
+    assert.deepEqual(clean.slots, ["anon:L2:d0"]);
+    assert.deepEqual(await run(true), clean);
+  });
+
+test("own validate: an inherited validate does not drop an invoke's output", async () => {
+  const { raw } = await mk();
+  const o = await pollutedAsync("validate", true, () =>
+    raw.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never),
+  );
+  assert.deepEqual(o, { ok: true, value: Uint8Array.of(7) });
+});
+
+// A compile's child may send neither, so validate alone shows it.
+test("own log and imports: validate serves no inherited onLog or imports", async () => {
+  let logs = 0;
+  let calls = 0;
+  const { raw } = await mk({
+    run: async (r) => {
+      await r.bridge.log({ stream: "stderr", line: "m" });
+      await r.bridge.call("compose", "invoke", ["v", IN]);
+      return okRun();
+    },
+  });
+  const validate = () => raw.validate(SRC, { tree: { token: "v" } });
+  const served = { compose: { invoke: async () => (calls++, new Uint8Array(1)) } };
+  await pollutedAsync("onLog", () => void logs++, validate);
+  await pollutedAsync("imports", served, validate);
+  assert.deepEqual([logs, calls], [0, 0]);
+});

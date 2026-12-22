@@ -1790,15 +1790,14 @@ followed by the `http_produces` types not already listed. When such a deploy sen
 starts with `application/json`, so the verb may set `application/octet-stream` only when `http_produces` lists it, and
 a component's list starts with `application/octet-stream`.
 
-A replacement of a [verify-gated](#webhook-verification) verb that omits `verify` and `http` rebuilds the list. It starts
-with the replacement's `produces`, or the default above when it sends none, followed by the stored list without its
-first entry, which is the replaced `produces` type. A type is listed once, ignoring case and media type parameters.
-A type that the earlier deploy named in both `produces` and `http_produces` was stored only as that first entry, so
-it is dropped too; `http=true` with `http_produces` restates it.
+A replacement of a [verify-gated](#webhook-verification) verb that omits `verify` and `http` rebuilds the list: the
+replacement's `produces`, or the default above when it sends none, followed by the `http_produces` types the verb was
+deployed with. A type is listed once, ignoring case and media type parameters.
 
-The last three without `http=true` are `400`. `http_produces`, and `produces` of an HTTP verb, may not name
-`application/problem+json`, `application/problem+xml` or `text/event-stream`, including on a replacement that keeps
-a webhook gate. An HTTP verb's `calls` edges are recorded as a function's; an edge to a deployed action is `400` `invalid-call-graph`.
+`request_headers`, `http_produces` and `redirects` without `http=true` are `400`. `http_produces`, and `produces` of an
+HTTP verb, may not name `application/problem+json`, `application/problem+xml` or `text/event-stream`, including on a
+replacement that keeps a webhook gate. An HTTP verb's `calls` edges are recorded as a function's; an edge to a deployed
+action is `400` `invalid-call-graph`.
 
 The ceiling is the reference default (`accept`, `accept-language`, `content-type`, the GitHub, Stripe, Slack and
 Standard Webhooks signature and delivery fields; the list is `DEFAULT_CEILING` in `src/http.ts`) plus `requestHeaders`.

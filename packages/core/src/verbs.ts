@@ -872,7 +872,13 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   if (!(GRANTS as readonly string[]).includes(redirects)) {
     return bad("redirects", "parameter redirects must be none, same-origin or listed-origins");
   }
-  return { requestHeaders: [...names].sort(), produces: typeList(produces, extra), redirects };
+  return {
+    requestHeaders: [...names].sort(),
+    produces: typeList(produces, extra),
+    redirects,
+    // As sent, so a later redeploy that keeps the declaration can rebuild `produces`.
+    ...(q.has("http_produces") ? { httpProduces: extra } : {}),
+  };
 }
 
 // The record a code replacement writes: a verify it keeps is accepted by the subject who kept it (ADR 0032 section 4).
@@ -1027,10 +1033,16 @@ async function gateOf(
     if (!a.httpParam) {
       const refused = serverOnly(a.produces);
       if (refused) return refused;
-      // The first stored entry is the `produces` type this deployment replaces.
-      const rest = Array.isArray(base?.produces) ? base.produces.slice(1) : [];
-      const more = rest.filter((t): t is string => typeof t === "string");
-      base = { ...base, produces: typeList(a.produces, more) };
+      // Another host may have written the record, so server-only types are dropped here too.
+      const { httpProduces, ...rest } = base ?? {};
+      const more = (Array.isArray(httpProduces) ? httpProduces : []).filter(
+        (t): t is string => typeof t === "string" && !SERVER_TYPES.includes(essence(t)),
+      );
+      base = {
+        ...rest,
+        produces: typeList(a.produces, more),
+        ...(more.length ? { httpProduces: more } : {}),
+      };
     }
   } else {
     return { httpVerb: http, listed: 0 };

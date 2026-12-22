@@ -189,7 +189,7 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
     }
   });
 
-  it("for a record this core wrote, it equals the stored member byte for byte", async () => {
+  it("for a record this core wrote, it equals the stored member less httpProduces, byte for byte", async () => {
     const r = objectRig({ http: true });
     const d = await deploy(r, "a/b:h", {
       as: "alice",
@@ -197,11 +197,9 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
     });
     assert.equal(d.status, 201, await d.clone().text());
     const [rec] = await stored(r);
-    assert.ok(rec?.declarations.httpVerb, "the declaration is stored");
-    assert.equal(
-      JSON.stringify(await shown(r, "a/b:h")),
-      JSON.stringify(rec?.declarations.httpVerb),
-    );
+    const { httpProduces, ...rest } = rec?.declarations.httpVerb as Record<string, unknown>;
+    assert.deepEqual(httpProduces, ["text/plain"], "the list as sent is stored (ADR 0011 section 3)");
+    assert.equal(JSON.stringify(await shown(r, "a/b:h")), JSON.stringify(rest));
   });
 });
 

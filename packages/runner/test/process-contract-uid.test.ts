@@ -12,6 +12,7 @@ import {
   SUITE_CONCURRENCY,
   SUITE_MAX_PROCESSES,
   SUITE_POOL_SIZE,
+  SUITE_QUEUED_LIMIT_MS,
   startWith,
   wrapFactory,
 } from "./process-contract-helpers.ts";
@@ -58,7 +59,11 @@ test("7j.K01 the suite on the uid pool: every check passes", {
     return d;
   };
   try {
-    const report = await runContract(make, { concurrency: SUITE_CONCURRENCY, makeGated });
+    const report = await runContract(make, {
+      concurrency: SUITE_CONCURRENCY,
+      queuedLimitMs: SUITE_QUEUED_LIMIT_MS,
+      makeGated,
+    });
     const detail = report.lines.join("\n");
     assert.deepEqual(
       report.results.map((r) => [r.id, r.status]),

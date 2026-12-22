@@ -47,6 +47,8 @@ export type SchedulerJob = {
   imports?: SchedulerImports;
   correlationId?: string;
   deadlineMs: number;
+  // The limit of the job's own run, counted from the moment it is on an executor that is up. Absent: deadlineMs alone.
+  runMs?: number;
   signal?: AbortSignal;
   onLog?: (e: LogEntry) => void; // replaces the pool-level sink for this job
   http?: boolean;
@@ -175,6 +177,8 @@ export type Scheduler = {
 };
 
 export const READY_MS = 10_000; // an executor that is not up by then is a failed start
+// How long an idle executor above `size` is kept, so a second deep tree finds the first one's (#619).
+const REAP_MS = 30_000;
 const LOST_BACKSTOP_MS = 10_000; // an executor that owns its loss and settles neither by then is a lost slot
 const END_MS = 1000; // a killed executor whose end is not observed by then is a lost slot
 const BACKOFF_FIRST_MS = 1000;
@@ -254,6 +258,7 @@ type Job = SchedulerJob & {
   composing: number; // compose imports of this job still running on the host
   deliver?: () => void; // resolves the job's promise; held while a nested job's compose import runs
   expire?: (outcome?: Outcome<never>) => void;
+  arm?: () => void; // starts the job's run limit, when it has one
   tenant: Tenant;
   // What the job was, kept after handedOver drops its component: the outcome of an out-of-memory executor depends on it.
   compile?: "first" | "recompile";
@@ -265,6 +270,9 @@ type Job = SchedulerJob & {
   slot?: Slot;
   settle(o: Outcome<Uint8Array>): void;
 };
+// Read as an own property: nothing on Object.prototype limits a job.
+const runLimit = (job: SchedulerJob): number =>
+  (own(job, "runMs") as number | undefined) ?? Number.POSITIVE_INFINITY;
 type Slot = {
   idx: number;
   exec: Executor;
@@ -277,6 +285,7 @@ type Slot = {
   compose: boolean; // the request it is blocked on is a composed call; set and cleared with `blocked`
   d: Dispatch; // what the executor may send (ADR 0023 section 3); ids count up for its whole life
   readyTimer?: unknown;
+  idleTimer?: unknown; // set while it is idle above `size`
   endTimer?: unknown;
   lost: boolean;
   onLost: (() => void)[]; // close() waiting for this slot's loss
@@ -419,12 +428,18 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     reportStartFailed(idx, classification, job, beginBackoff(), false, reach);
   };
 
+  const stopIdle = (slot: Slot) => {
+    if (slot.idleTimer !== undefined) clearT(slot.idleTimer);
+    slot.idleTimer = undefined;
+  };
+
   // The end is asked for (or already happened); the slot is held until it is observed.
   const retire = (slot: Slot, correlationId: string | null, callEnd: boolean) => {
     slot.state = "ending";
     slot.correlationId = correlationId;
     if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
     slot.readyTimer = undefined;
+    stopIdle(slot);
     const markLost = (pid?: number) => {
       if (slot.endTimer !== undefined) clearT(slot.endTimer);
       slot.endTimer = undefined;
@@ -488,6 +503,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.started = true;
     if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
     slot.readyTimer = undefined;
+    slot.job?.arm?.();
   };
 
   // What a call gets when its executor ran out of memory. The flag is one executor's and reaches only its own call; a JS
@@ -562,6 +578,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       blocked: false,
       compose: false,
       d: createDispatch(),
+      idleTimer: undefined, // own, as a job's compile
       lost: false,
       onLost: [],
       correlationId: null,
@@ -741,9 +758,11 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const assign = (slot: Slot, job: Job) => {
     // A one-job executor stops being a spare here: the pool asks for its replacement.
     if (!slot.exec.reusable) wantWarm = true;
+    stopIdle(slot);
     slot.job = job;
     slot.served = false;
     job.slot = slot;
+    if (slot.started) job.arm?.();
     // Own properties: nothing set on Object.prototype may turn a JS job into a wasm one.
     const wasm = own(job, "wasm") as WasmJob | undefined;
     if (wasm?.op === "compile") job.compile = wasm.recompile ? "recompile" : "first";
@@ -757,7 +776,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         http: own(job, "http") as boolean | undefined,
         heapBytes: own(job, "heapBytes") as number | undefined,
         log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
-        ms: Math.max(0, job.deadlineAt - now()),
+        ms: Math.max(0, Math.min(job.deadlineAt - now(), runLimit(job))),
       });
     } catch {
       // not cloneable: the caller's input was not data
@@ -766,6 +785,20 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       job.settle(failed("host-error", "the request could not be sent to a worker"));
     }
     handedOver(job);
+  };
+
+  // Executors above `size` are started for a deep tree's frames. An idle one is kept for a while, then ended if there
+  // are still more than `size`; the pick takes the lowest index, so the ones above go idle first.
+  const reapLater = () => {
+    const lives = live();
+    if (lives.length <= size) return;
+    for (const slot of lives) {
+      if (slot.job || !slot.exec.reusable || slot.idleTimer !== undefined) continue;
+      slot.idleTimer = setT(() => {
+        slot.idleTimer = undefined;
+        if (live().length > size) kill(slot, null, false);
+      }, REAP_MS);
+    }
   };
 
   // The job's own references to its data end here; the executor holds the copy it was sent.
@@ -828,6 +861,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       if (closed || warmCount() >= size) wantWarm = false;
     }
     if (refuseStalled()) again = true;
+    reapLater();
   };
   const pump = () => {
     if (pumping) {
@@ -921,8 +955,6 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       // own. The executor is replaced, never reused, and the outcome it finished with stands.
       if (v.stray)
         emit("protocol-breach", slot.idx, correlationId, "unread-reply", { security: true });
-      else if (slot.exec.reusable && live().length > size && !queue.some(eligible))
-        kill(slot, correlationId, false); // surplus from a deep tree
       pump();
     } else if (job) {
       slot.served = true;
@@ -1149,6 +1181,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       logFailed: false,
       composing: 0,
       compile: undefined, // own, so nothing on Object.prototype answers for it
+      arm: undefined, // as compile
       settle: () => {},
     };
     // Settles when the job ends, not when a held nested outcome is delivered: close() must not wait on the core's import.
@@ -1202,9 +1235,18 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
           pump();
         }
       };
+      const runMs = runLimit(job);
+      if (runMs < ms)
+        job.arm = () => {
+          job.arm = undefined;
+          if (job.done || now() + runMs >= job.deadlineAt) return;
+          clearT(timer);
+          job.deadlineAt = now() + runMs;
+          timer = setT(() => expire(), runMs);
+        };
       // The listener goes first and cannot throw, so no timer is armed before a step that can still fail (#240).
       const unlisten = listenAbort(signal, () => expire(aborted()));
-      const timer = setT(() => expire(), Math.min(ms, MAX_TIMER_MS));
+      let timer = setT(() => expire(), Math.min(ms, MAX_TIMER_MS));
       job.expire = expire;
       if (job.kind === "run" && job.tree) {
         const rec = trees.get(job.tree.token) ?? { jobs: [], orphans: 0 };

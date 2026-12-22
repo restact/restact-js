@@ -23,6 +23,7 @@ import {
   SUITE_CONCURRENCY,
   SUITE_MAX_PROCESSES,
   SUITE_POOL_SIZE,
+  SUITE_QUEUED_LIMIT_MS,
   startWith,
   until,
   wrapFactory,
@@ -40,7 +41,7 @@ const BWRAP_LIVE =
 // The four cold signal checks are the ones makeGated serves; the pool's own run passes all of the suite's checks, so the
 // expectation here is the id list the suite itself exports, each with the status createPool gets (pass).
 const POOL_CONFIG: Config = { ...NONE, size: SUITE_POOL_SIZE, maxProcesses: SUITE_MAX_PROCESSES };
-const SUITE_OPTS = { concurrency: SUITE_CONCURRENCY };
+const SUITE_OPTS = { concurrency: SUITE_CONCURRENCY, queuedLimitMs: SUITE_QUEUED_LIMIT_MS };
 
 test("7j.01 the suite on the process pool: every check passes, as on createPool", {
   skip: LINUX,
@@ -173,7 +174,7 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
 
 test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   skip: BWRAP_LIVE,
-  // A run takes about 260 to 290 s on an 8-core machine. The bound stops a hang: under the local run line's timeout -k 10 900
+  // A run takes an estimated 330 to 360 s on an 8-core machine. The bound stops a hang: under the local run line's timeout -k 10 900
   // and inside the 30 minutes of CI's ci and test-node24 jobs.
   timeout: 840_000,
 }, async (t) => {

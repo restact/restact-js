@@ -1,6 +1,6 @@
 // ADR 0031 section 4: the rows query gives, the gate each passes, reserved keys, the withheld grant, a function verb,
-// and the invocation's own pending writes. A stub runner over a real core, on the pool and in process, under full and
-// read (the shipped runner's guest surface for query is not exercised here).
+// and what a row shows while the frame has writes it has not committed. A stub runner over a real core, on the pool and
+// in process, under full and read (the shipped runner's guest surface for query is not exercised here).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IN_PROCESS } from "./compose.helpers.ts";
@@ -22,6 +22,7 @@ import {
   pv,
   storeCalls,
   text,
+  walk,
 } from "./objectQuery.helpers.ts";
 
 const DECLS = [
@@ -288,86 +289,289 @@ describe("an unbound verb and the store (ADR 0031 section 4)", () => {
   }
 });
 
-// Rows show the invocation's own view, as get-at does (section 4).
-describe("pending writes show in rows (ADR 0031 section 4)", () => {
-  async function pendingRig(h: (typeof FULL)[number]) {
+// A row is the committed object (section 4): the frame's buffered and held writes show in get-at and not in query,
+// and writes that commit at the call show in both.
+type Got = { p: Page; got: unknown };
+const NINE = json("9");
+const rowsOf = (p: Page) => p.objects.map((x) => [x.path, x.properties]);
+const B_STORED = [
+  ["keep", text("k")],
+  ["n", json("1")],
+];
+const C_STORED = [["n", json("5")]];
+
+// An HTTP verb a/b:h, the only kind that holds writes to paths other than the bound one.
+async function heldRig(
+  h: (typeof FULL)[number],
+  stored: Record<string, Record<string, unknown>>,
+  opts: Parameters<typeof objectRig>[0] = {},
+) {
+  const r = objectRig({ ...(h.pool ? {} : { flags: IN_PROCESS }), ...opts, http: true });
+  for (const [p, members] of Object.entries(stored))
+    await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: members as never });
+  const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+  assert.equal(d.status, 201, await d.clone().text());
+  return async <T>(fn: Parameters<typeof r.use>[0]) => {
+    r.use(fn);
+    const before = r.imports().length;
+    const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.imports().length, before + 1, "the verb ran (the intercept fired)");
+    return { out: (await res.json()) as T, r };
+  };
+}
+
+describe("a row is the committed object, not the frame's view (ADR 0031 section 4)", () => {
+  async function boundRig(h: (typeof FULL)[number]) {
     const r = await mk(h);
     await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1, keep: "k" } });
     await seed(r.inner, "/a/c", { owner: "alice", policy: PUB, members: { n: 5 } });
+    await seed(r.inner, "/a/e", { owner: "alice", policy: PUB, members: {} });
     await put(r, "a/b:w");
+    await put(r, "a/e:w");
     await put(r, "a/{id}:w");
     return r;
   }
-  const writeThenQuery = (removes: boolean) => async (o: Parameters<typeof ask>[0]) => {
-    await o.set?.("n", json("9"));
+  const writeThenQuery = async (o: Parameters<typeof ask>[0]) => {
+    await o.set?.("n", NINE);
     await o.set?.("m", text("x"));
-    if (removes) await o.remove?.("keep");
+    await o.remove?.("keep");
     const p = await ask(o, { prefix: "a/" });
     return { p, got: await o.getAt?.(o.path?.() as string, "n") };
   };
 
   for (const h of FULL) {
-    it(`${h.name}: the bound object's buffered writes are applied`, async () => {
-      const r = await pendingRig(h);
-      const out = await as<{ p: Page; got: unknown }>(r, "alice", writeThenQuery(true), "a/b:w");
-      assert.deepEqual(
-        out.p.objects.map((x) => [x.path, x.properties]),
-        [
+    it(`${h.name}: a buffered set or removal on the bound object is in get-at and not in its row`, async () => {
+      const r = await boundRig(h);
+      const out = await as<Got>(r, "alice", writeThenQuery, "a/b:w");
+      assert.deepEqual(out.got, NINE, "premise: get-at sees the buffered write");
+      assert.deepEqual(rowsOf(out.p), [
+        ["a/b", B_STORED],
+        ["a/c", C_STORED],
+      ]);
+    });
+
+    it(`${h.name}: a bound object not yet stored is not a row`, async () => {
+      const r = await boundRig(h);
+      const out = await as<Got>(r, "alice", writeThenQuery, "a/bb:w");
+      assert.deepEqual(out.got, NINE, "premise: get-at sees the buffered write");
+      assert.deepEqual(rowsOf(out.p), [
+        ["a/b", B_STORED],
+        ["a/c", C_STORED],
+      ]);
+      assert.equal(out.p.cursor, null);
+    });
+
+    it(`${h.name}: a stored object with no property is not made a row by a buffered set`, async () => {
+      const r = await boundRig(h);
+      const out = await as<Got>(r, "alice", writeThenQuery, "a/e:w");
+      assert.deepEqual(out.got, NINE, "premise: get-at sees the buffered write");
+      assert.deepEqual(paths(out.p), ["a/b", "a/c"]);
+    });
+
+    it(
+      h.name +
+        ": an HTTP verb's held writes show in get-at, not in rows, and commit when it answers",
+      async () => {
+        const call = await heldRig(h, { "a/b": { n: 1 }, "a/c": { n: 5, keep: "k" } });
+        const { out, r } = await call<Got & { added: unknown }>(async (o) => {
+          await o.setAt?.("a/c", "n", json("6"));
+          await o.removeAt?.("a/c", "keep");
+          await o.setAt?.("a/cc", "n", json("8"));
+          const p = await ask(o, { prefix: "a/" });
+          return { p, got: await o.getAt?.("a/c", "n"), added: await o.getAt?.("a/cc", "n") };
+        });
+        assert.deepEqual([out.got, out.added], [json("6"), json("8")], "premise: get-at");
+        assert.deepEqual(rowsOf(out.p), [
+          ["a/b", [["n", json("1")]]],
+          [
+            "a/c",
+            [
+              ["keep", text("k")],
+              ["n", json("5")],
+            ],
+          ],
+        ]);
+        assert.deepEqual((await r.inner.getObject("/a/c"))?.members, { n: 6 });
+        assert.deepEqual((await r.inner.getObject("/a/cc"))?.members, { n: 8 });
+      },
+    );
+
+    // A held path with its own absent ancestor would cost a read if query looked at it.
+    it(`${h.name}: held writes add no store call to a query`, async () => {
+      const call = await heldRig(
+        h,
+        { "a/b": { n: 1 }, "pk/a": { n: 1 } },
+        {
+          dataProperties: [{ pattern: "pk", name: "color", inherit: true }],
+        },
+      );
+      const { r } = await call<null>(() => null);
+      const measure = (held: string[]) =>
+        call<string[]>(async (o) => {
+          for (const k of held) await o.setAt?.(k, "n", json("2"));
+          r.spy.calls.length = 0;
+          await ask(o, { prefix: "pk/" });
+          return [...r.spy.calls];
+        });
+      const idle = (await measure([])).out;
+      assert.ok(idle.includes("scan"), "premise: the query reached the store");
+      assert.deepEqual((await measure(["pk/deep/er/new", "pk/other/new"])).out, idle);
+    });
+
+    for (const descending of [false, true]) {
+      const dir = descending ? "descending" : "ascending";
+      const want = (rows: [string, number][]) => (descending ? [...rows].reverse() : rows);
+
+      it(
+        h.name +
+          ", " +
+          dir +
+          ": held writes neither move a row in the order nor change its order-value",
+        async () => {
+          const call = await heldRig(h, {
+            "a/b": { n: 1 },
+            "o/1": { n: 1 },
+            "o/2": { n: 2 },
+            "o/3": { n: 3 },
+            "o/4": { n: 4 },
+          });
+          const { out } = await call<Page["objects"]>(async (o) => {
+            await o.setAt?.("o/1", "n", NINE);
+            await o.removeAt?.("o/2", "n");
+            await o.setAt?.("o/4", "n", json("0"));
+            await o.setAt?.("o/5", "n", json("0"));
+            assert.deepEqual(await o.getAt?.("o/1", "n"), NINE, "premise: held");
+            return (await walk(o, { prefix: "o/", orderBy: "n", descending, limit: 2 })).rows;
+          });
+          assert.deepEqual(
+            out.map((x) => [x.path, x.orderValue]),
+            want([
+              ["o/1", 1],
+              ["o/2", 2],
+              ["o/3", 3],
+              ["o/4", 4],
+            ]).map(([p, n]) => [p, pv(n)]),
+          );
+        },
+      );
+
+      it(`${h.name}, ${dir}: a buffered write on the bound object does not move it`, async () => {
+        const r = await mk(h);
+        for (const n of [1, 2, 3])
+          await seed(r.inner, `/o/${n}`, { owner: "alice", policy: PUB, members: { n } });
+        await put(r, "o/1:w");
+        const out = await as<{ rows: Page["objects"]; got: unknown }>(
+          r,
+          "alice",
+          async (o) => {
+            await o.set?.("n", NINE);
+            const w = await walk(o, { prefix: "o/", orderBy: "n", descending, limit: 1 });
+            return { rows: w.rows, got: await o.get?.("n") };
+          },
+          "o/1:w",
+        );
+        assert.deepEqual(out.got, NINE, "premise: get sees the buffered write");
+        assert.deepEqual(
+          out.rows.map((x) => [x.path, x.orderValue]),
+          want([
+            ["o/1", 1],
+            ["o/2", 2],
+            ["o/3", 3],
+          ]).map(([p, n]) => [p, pv(n)]),
+        );
+      });
+    }
+
+    it(`${h.name}: a held write neither makes a predicate match nor stops one matching`, async () => {
+      const call = await heldRig(h, { "a/b": { n: 1 }, "o/1": { n: 1 }, "o/2": { n: 2 } });
+      const { out } = await call<{ one: string[]; nine: string[] }>(async (o) => {
+        await o.setAt?.("o/1", "n", NINE);
+        await o.setAt?.("o/3", "n", NINE);
+        return {
+          one: paths(await ask(o, { prefix: "o/", predicate: ["n", "1"] })),
+          nine: paths(await ask(o, { prefix: "o/", predicate: ["n", "9"] })),
+        };
+      });
+      assert.deepEqual(out, { one: ["o/1"], nine: [] });
+    });
+
+    for (const removes of [false, true]) {
+      const what = removes ? "removal" : "set";
+      it(`${h.name}: a buffered ${what} of a shared name is in get and not in the row`, async () => {
+        const r = await mk(h, {
+          dataProperties: [
+            {
+              pattern: "sh/{id}",
+              name: "count",
+              scope: "shared",
+              acl: { read: ["public"], write: ["public"] },
+            },
+          ],
+        });
+        await seed(r.inner, "/sh/a", { owner: "alice", policy: PUB, members: { n: 1 } });
+        await seed(r.inner, "/@shared/sh/{id}", { owner: null, members: { count: 7 } });
+        await put(r, "sh/a:w");
+        const out = await as<Got & { match: string[] }>(
+          r,
+          "alice",
+          async (o) => {
+            if (removes) await o.remove?.("count");
+            else await o.set?.("count", json("8"));
+            return {
+              p: await ask(o, { prefix: "sh/" }),
+              match: paths(await ask(o, { prefix: "sh/", predicate: ["count", "7"] })),
+              got: await o.get?.("count"),
+            };
+          },
+          "sh/a:w",
+        );
+        assert.deepEqual(out.got, removes ? "<none>" : json("8"), "premise: get sees the buffer");
+        assert.deepEqual(rowsOf(out.p), [
+          [
+            "sh/a",
+            [
+              ["count", json("7")],
+              ["n", json("1")],
+            ],
+          ],
+        ]);
+        assert.deepEqual(out.match, ["sh/a"]);
+      });
+    }
+
+    it(
+      h.name +
+        ": writes that commit at the call show in a later query, the buffered one beside them does not",
+      async () => {
+        const r = await boundRig(h);
+        const out = await as<Page>(
+          r,
+          "alice",
+          async (o) => {
+            await o.set?.("n", NINE);
+            await o.setAt?.("a/c", "n", json("6"));
+            await o.setAt?.("a/d", "n", json("7"));
+            await o.setAtIf?.("a/b", "m", text("y"), undefined);
+            await o.setAtIf?.("a/f", "n", json("2"), undefined);
+            return ask(o, { prefix: "a/" });
+          },
+          "a/b:w",
+        );
+        assert.deepEqual(rowsOf(out), [
           [
             "a/b",
             [
-              ["m", text("x")],
-              ["n", json("9")],
+              ["keep", text("k")],
+              ["m", text("y")],
+              ["n", json("1")],
             ],
           ],
-          ["a/c", [["n", json("5")]]],
-        ],
-      );
-      assert.deepEqual(out.got, json("9"), "premise: get-at sees the buffered write");
-    });
-
-    it(`${h.name}: a bound object not yet stored is merged in key order`, async () => {
-      const r = await pendingRig(h);
-      // /a/bb is not stored: the buffered write alone makes it a candidate, between a/b and a/c
-      const out = await as<{ p: Page }>(r, "alice", writeThenQuery(false), "a/bb:w");
-      assert.deepEqual(paths(out.p), ["a/b", "a/bb", "a/c"]);
-      assert.deepEqual(out.p.objects[1]?.properties, [
-        ["m", text("x")],
-        ["n", json("9")],
-      ]);
-      assert.deepEqual(out.p.objects[0]?.properties, [
-        ["keep", text("k")],
-        ["n", json("1")],
-      ]);
-    });
-  }
-
-  for (const h of FULL) {
-    it(`${h.name}: an HTTP verb's held writes to other objects are applied, and a held path not yet stored is merged in key order`, async () => {
-      const r = objectRig({
-        ...(h.pool ? {} : { flags: IN_PROCESS }),
-        http: true,
-      });
-      await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1 } });
-      await seed(r.inner, "/a/c", { owner: "alice", policy: PUB, members: { n: 5 } });
-      const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
-      assert.equal(d.status, 201, await d.clone().text());
-      r.use(async (o) => {
-        await o.setAt?.("a/c", "n", json("6"));
-        await o.setAt?.("a/cc", "n", json("8"));
-        return ask(o, { prefix: "a/" });
-      });
-      const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
-      assert.equal(res.status, 200, await res.clone().text());
-      const page = (await res.json()) as Page;
-      assert.deepEqual(
-        page.objects.map((x) => [x.path, x.properties]),
-        [
-          ["a/b", [["n", json("1")]]],
           ["a/c", [["n", json("6")]]],
-          ["a/cc", [["n", json("8")]]],
-        ],
-      );
-    });
+          ["a/d", [["n", json("7")]]],
+          ["a/f", [["n", json("2")]]],
+        ]);
+      },
+    );
   }
 });

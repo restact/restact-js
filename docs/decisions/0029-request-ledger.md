@@ -14,6 +14,11 @@ accessor is a bare-path request, so `Idempotency-Key` is ignored on it, includin
 Amended by [ADR 0032](0032-webhook-verification.md) (2026-12-05), for #537: the webhook default `totalCount`, set in
 that record's ruling of the same date; this record's sections are unchanged.
 
+Amended 2026-12-22, for #700, by the ruling on restact/restact#302 (Nathan Byrd, 2026-12-17): a repeat of a request still
+in flight is `409` `request-in-flight` with `Retry-After: 1`, not `conflict`, and the code is one only the server attests,
+so a verb that returns it gets `422` `invalid-input` (ADR 0009). The header is a fixed 1 second because the ledger's
+claim answer carries no remaining lease, and the first request usually ends well inside its lease.
+
 Built 2026-12-03, slices L3 and L4 (#265, #368); the as-built differences are under "Amendment, 2026-12-03".
 
 Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
@@ -242,6 +247,9 @@ on main: resolution, the method and request checks, the execute policy, the decl
    - `mismatch`: `422` `invalid-input` with the detail "this Idempotency-Key was used with a different request".
    - `full`: `503` `unavailable` with ADR 0023's "nothing ran" text and `Retry-After: 1`.
    - a store failure or throw: `503` `unavailable`, "nothing ran", and the verb does not run.
+
+Amended 2026-12-22, for #700: the `in-flight` answer above is `409` `request-in-flight` with `Retry-After: 1`, with the
+same detail.
 
 The execute re-check of D7 is this order: every replay passes resolution and the caller's current execute policy
 first, so a caller whose grant was revoked gets the refusal it would get without a key, never the stored result. A verb

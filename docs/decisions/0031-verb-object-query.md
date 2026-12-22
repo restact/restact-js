@@ -167,8 +167,9 @@ with no rows whatever the arguments, and section 7's answers where `query` is fa
 Amended 2026-12-22, for #690. A segment holding `{` or `}` is inside the grammar: this server stores objects under
 such paths, so an object path can begin with it and the MUST of restact/restact#291 does not cover it. A fatal refusal
 would let any writer of `posts/{x}` end a shared verb that queries each row's path. A segment holding `:` stays
-refused, because no object key holds one. A prefix over `maxPathBytes` bytes stays refused, so a verb that builds one
-from a row's path at the limit gets the `422`.
+refused, because no object key holds one. A prefix over `maxPathBytes` bytes stays refused, since no object path can
+begin with it. A verb that builds one from a row's path at the limit gets the `422`, and a writer of a path at the
+limit can cause that in a shared verb; #743 tracks it.
 
 ### 4. Rows and the gate
 

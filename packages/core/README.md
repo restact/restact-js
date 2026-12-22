@@ -1452,9 +1452,10 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 
 - **Prefix.** Empty (every client-addressable object) or a string ending in `/` that an object path can begin with:
   no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate, and within
-  `maxPathBytes`. A segment may hold `{` or `}`, as a stored path may. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is the
-  empty prefix, while `//ws/1/` is malformed. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
-  code point by code point and case-sensitive.
+  `maxPathBytes`. A segment may hold `{` or `}`, as a stored path may; `getAt` takes no path with a brace, so a verb
+  reads such a row from the page. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is
+  the empty prefix, while `//ws/1/` is malformed. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself,
+  compared code point by code point and case-sensitive.
 - **Malformed prefix.** Any other prefix ends the invocation `422`
   (`invalid-input`, "the query prefix must be empty or end in /, and be a prefix an object path can begin with")
   before any store read. Buffered writes are dropped and the answer holds whatever the verb does after, as for the bound

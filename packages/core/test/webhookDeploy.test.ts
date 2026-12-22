@@ -6,7 +6,7 @@ import { prog } from "./compose.helpers.ts";
 import { deploy, entryFor, member, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { backendOf, MOUNTS } from "./secrets.helpers.ts";
-import { deployWasm, wasmRig } from "./wasm.helpers.ts";
+import { deployWasm, envelope, fakeWasm, IMPORTS, putWasm, wasmRig } from "./wasm.helpers.ts";
 import {
   dep,
   durableLedger,
@@ -1134,5 +1134,115 @@ describe("a verify_secret without a leading slash names the same reference", () 
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(storedVerify(await verbRecord(r))?.secret, REF);
     assert.equal(storedVerify(await verbRecord(r))?.scheme, storedVerify(before)?.scheme);
+  });
+});
+
+// Such a redeploy is of an HTTP verb, whatever it states, so the HTTP verb's checks judge it (#783).
+describe("a replacement that keeps the gate is checked as an HTTP verb", () => {
+  const calls = (route: string) => `calls=${encodeURIComponent(route)}`;
+  const graphOf = async (r: ReturnType<typeof whRig>) =>
+    (await verbRecord(r))?.declarations.callGraph;
+  const target = async (r: ReturnType<typeof whRig>, kind: "action" | "function") => {
+    assert.equal((await deploy(r, "t:go", { as: "alice", kind, src: NEW })).status, 201);
+  };
+
+  it("calls naming a deployed action is 400 invalid-call-graph with and without http=true, and keeps the record", async () => {
+    const r = await ready();
+    await target(r, "action");
+    assert.equal((await dep(r)).status, 201);
+    const before = await verbRecord(r);
+    for (const q of ["exec=public", "http=true&exec=public"]) {
+      const res = await deploy(r, ROUTE, { as: "alice", query: `${q}&${calls("t:go")}`, src: NEW });
+      const b = await assertProblem(res, 400, "invalid-call-graph");
+      assert.deepEqual(errParam(b), ["calls"], q);
+      assert.deepEqual(await verbRecord(r), before, q);
+    }
+  });
+
+  it("calls naming a function, or nothing yet, records a function edge", async () => {
+    const r = await ready();
+    await target(r, "function");
+    assert.equal((await dep(r)).status, 201);
+    for (const route of ["t:go", "none:yet"]) {
+      const res = await deploy(r, ROUTE, {
+        as: "alice",
+        query: `exec=public&${calls(route)}`,
+        src: NEW,
+      });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.deepEqual(await graphOf(r), [{ verb: route, kind: "function" }]);
+    }
+  });
+
+  it("a plain action's redeploy, and one that clears the gate, still record an action edge", async () => {
+    const r = await ready();
+    await target(r, "action");
+    const q = calls("t:go");
+    for (const status of [201, 200]) {
+      const res = await deploy(r, ROUTE, { as: "alice", query: q, src: NEW });
+      assert.equal(res.status, status, await res.clone().text());
+      assert.deepEqual(await graphOf(r), [{ verb: "t:go", kind: "action" }]);
+    }
+    assert.equal((await dep(r)).status, 200);
+    const cleared = await deploy(r, ROUTE, { as: "alice", query: `verify=none&${q}`, src: NEW });
+    assert.equal(cleared.status, 200, await cleared.clone().text());
+    assert.deepEqual(await graphOf(r), [{ verb: "t:go", kind: "action" }]);
+  });
+
+  const HTTP = ["rest-act:plugin/request@0.1.0", "rest-act:plugin/response@0.1.0"];
+  const component = async () => {
+    const r = wasmRig({
+      secrets: { mounts: MOUNTS, backend: backendOf() },
+      webhooks: { ledger: durableLedger() },
+      wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, ...HTTP] })),
+    });
+    await putRef(r);
+    return r;
+  };
+  const undeclared = async (res: Response) => {
+    const b = await assertProblem(res, 400, "invalid-input");
+    assert.match(String(b.detail), /request@0\.1\.0 but is deployed without the http parameter/);
+    assert.deepEqual(errParam(b), ["http"]);
+  };
+
+  it("a component importing request and response is redeployed, by POST as by PUT code", async () => {
+    const r = await component();
+    const made = await deployWasm(r, ROUTE, { query: query(GATED) });
+    assert.equal(made.status, 201, await made.clone().text());
+    const res = await deployWasm(r, ROUTE, { query: "exec=public" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(((await res.json()) as { kept?: unknown }).kept, [
+      "http",
+      "verify",
+      "verify_secret",
+    ]);
+    const rec = await verbRecord(r);
+    assert.equal(storedVerify(rec)?.secret, REF);
+    for (const i of HTTP)
+      assert.ok(((rec?.declarations.imports ?? []) as string[]).includes(i.replace(/@.*/, "")), i);
+    assert.equal((await putWasm(r, PATH)).status, 200);
+  });
+
+  it("the component is 400 naming http where no HTTP declaration is kept, and nothing is written", async () => {
+    const r = await component();
+    await undeclared(await deployWasm(r, ROUTE));
+    assert.equal(await verbRecord(r), undefined, "a new route");
+    // An HTTP verb with no gate keeps nothing on a POST.
+    assert.equal((await plain(r)).status, 201);
+    let before = await verbRecord(r);
+    await undeclared(await deployWasm(r, ROUTE));
+    assert.deepEqual(await verbRecord(r), before, "over an ungated HTTP verb");
+    assert.equal((await dep(r)).status, 200);
+    before = await verbRecord(r);
+    await undeclared(await deployWasm(r, ROUTE, { query: "verify=none" }));
+    await undeclared(await deployWasm(r, ROUTE, { query: "http=false" }));
+    assert.deepEqual(await verbRecord(r), before, "over a gated verb");
+    assert.deepEqual(r.artifacts?.calls ?? [], [], "no artifact put");
+  });
+
+  it("a caller who may not write is 403 before the component's http answer", async () => {
+    const r = await component();
+    assert.equal((await deployWasm(r, ROUTE, { query: query(GATED) })).status, 201);
+    await assertProblem(await deployWasm(r, ROUTE, { as: "bob" }), 403, "forbidden");
   });
 });

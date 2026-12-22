@@ -1201,6 +1201,18 @@ ADR 0002 entry took effect with X1c on 2026-12-15.
 - ADR 0019 (X7): its Consequences say that on self-hosted workerd the external driver preempts.
 - ADR 0002 (X1): the new export of `gen/integrity.js`.
 
+Amended 2026-12-22 (issue #247; rulings by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482) and
+[2026-12-18](https://github.com/restact/restact-js/issues/247#issuecomment-7849821152)):
+
+- R9: ADR 0024 slice 7 is built, with the pool's forwarding mode, so X4b and X5 can start. The pool refuses a non-empty
+  list of extra reach targets until X5 is built, so a test of the server on a real pool that passes one needs X5.
+- A job's `correlationId` is 1 to 128 printable ASCII characters, matching the pool. This replaces the 256 bytes in
+  sections 2 and 10 and in Proposals. `src/external/wire.ts` still allows 256, and X4b brings the check to 128.
+- A frame composed after its parent ended is refused `parent-ended`, answered as `closed` is: nothing ran, retry after
+  1 s.
+- The wire stays at version 1 and changes in place until a release ships it.
+
 ## Consequences
 
 - Self-hosted workerd on Linux gets an untrusted-verb path once X6 is green, with the process executor's containment and

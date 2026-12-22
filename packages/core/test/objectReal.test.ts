@@ -10,6 +10,7 @@ import { rig, seed } from "./dataPlane.helpers.ts";
 import { noScan } from "./grants.helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 import { asyncStore, keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
+import { refusedPrefix } from "./objectQuery.helpers.ts";
 
 keepEvidence();
 
@@ -144,6 +145,20 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
       );
       assert.equal((await run(r, "ok:v")).out, "up");
     });
+
+    // The runner's bridge carries the refusal out of the guest, where catching it does not help.
+    for (const [label, body] of [
+      ["uncaught", "obj.query({ prefix: 'ws' }); return 'x'"],
+      ["caught", "try { obj.query({ prefix: 'ws' }); } catch (e) {} return 'x'"],
+    ] as const) {
+      it(`obj.query with a malformed prefix, ${label}, ends 422 invalid-input`, async () => {
+        const r = rig({ runner: mk().runner() as never });
+        await put(r, "a/b:v", { src: verb(body) });
+        await put(r, "ok:v", { src: verb("return 'up'") });
+        await refusedPrefix(await r.call("POST", "/a/b:v", { as: "alice", body: "x" }));
+        assert.equal((await run(r, "ok:v")).out, "up");
+      });
+    }
 
     // shape and shapeAt are supplied (ADR 0014), getBytes and getBytesAt answer none (ADR 0031 section 1), and query
     // is supplied where the store has scan (section 7). Unsupplied, the runner ends the invocation even when the verb

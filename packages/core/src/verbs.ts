@@ -692,14 +692,30 @@ async function overrideBase(
 ): Promise<VerbRecord | Response> {
   const from = await readableDefinition(ctx, p, r, "code");
   if (from instanceof Response) return from;
-  const d = descriptor(from, ctx);
+  const d = calleeKind(from, ctx);
   if (typeof d === "number") return unread(d, ctx);
+  // A foreign record can hold an accessor of the wrong kind, which a dispatch to it answers 500 as well.
+  const want = ACCESSOR.test(r.name) && ACCESSOR_KIND[r.name as keyof typeof ACCESSOR_KIND];
+  if (want && d.kind !== want) return problem(500, "internal");
   const holds = heldAuthority(from);
   if (holds === "unreadable") return unavailable(ctx.dl);
   if (holds) {
     const detail = `the inherited verb ${holds}; create this definition with POST /act/modules`;
     return problem(409, "conflict", {}, { detail });
   }
+  try {
+    return overrideRecord(from, p, r);
+  } catch {
+    // A foreign record's getter that throws is a failed store read.
+    return unavailable(ctx.dl);
+  }
+}
+
+function overrideRecord(
+  from: VerbRecord,
+  p: Principal,
+  r: { pattern: string; name: string },
+): VerbRecord {
   // The `write` rule stays behind, so the new definition's is its owner alone.
   const { read, execute } = from.policy ?? {};
   const policy = {
@@ -709,6 +725,8 @@ async function overrideBase(
   const { policy: _policy, declBy: _declBy, ...rest } = from;
   return {
     ...rest,
+    // Copied here, so a getter among them throws before anything else reads it.
+    declarations: { ...from.declarations },
     pattern: r.pattern,
     owner: p.sub,
     ...(p.sub === null ? {} : { declBy: p.sub }),
@@ -717,7 +735,8 @@ async function overrideBase(
 }
 
 // The authority of a stored verb that only a deployment can state, so a code write cannot carry it: the runs-as-owner
-// opt-in, a webhook gate and a redirect grant. Any stored value counts, whatever this server runs.
+// opt-in, a webhook gate and a redirect grant. Any stored value of the three counts, whatever this server runs. A stored
+// `grants` member is copied, since this core reads each one as withheld.
 function heldAuthority(h: Head): string | undefined {
   const runsAs = carriesRunsAs(h);
   if (runsAs) return runsAs === "unreadable" ? runsAs : "runs as its owner";

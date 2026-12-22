@@ -78,8 +78,8 @@ latest declarations write. A code or declarations write by another principal, or
 A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only, and a code
 PUT by anyone else that changes a derived declaration (a component's imports, a script's dropped memory limit) leaves
 the declarations writer unset. A policy write does not count, and the anonymous caller always reads `false`. The
-writers are recorded on create, a code PUT that overrides an inherited verb included, and on deploy, and a code-only PUT records the code writer and keeps the declarations writer
-unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
+writers are recorded on deploy and on a code PUT that overrides an inherited verb. A code PUT over an existing
+definition records the code writer and keeps the declarations writer unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
 With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry carries the member beside `route` and
 `verb`. Without it, the member is absent.
 
@@ -1155,8 +1155,8 @@ and its imports before storing anything. It caps stored fuel at 1e11 and memory 
 
 A component with `http=true` runs in mode `0x03` with the frame’s `request` and
 `response`. After checking authorization, `PUT …:verb/code` rejects a component
-importing either interface if the verb lacks that declaration or doesn’t exist.
-The response is `400` naming `http`.
+importing either interface if the verb, its own or inherited, lacks that declaration.
+The response is `400` naming `http`. With no verb to edit or override it is `404`.
 
 ### Verb schemas
 

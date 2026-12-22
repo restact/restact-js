@@ -41,8 +41,12 @@ const textOf = async (r: R, pattern?: string) => {
   return rec && new TextDecoder().decode(rec.code);
 };
 // Rewrites the stored inherited record as another host might have left it.
-async function rewrite(r: R, f: (d: Record<string, unknown>) => Record<string, unknown>) {
-  const cur = await recordOf(r, "offices");
+async function rewrite(
+  r: R,
+  f: (d: Record<string, unknown>) => Record<string, unknown>,
+  name?: string,
+) {
+  const cur = await recordOf(r, "offices", name);
   assert.ok(cur);
   const { version, ...rec } = cur;
   const next = { ...rec, declarations: f(rec.declarations as Record<string, unknown>) };
@@ -152,8 +156,37 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
     await made(r, TOP, { as: "alice", kind: "function" });
     await made(r, "mine:own", { as: "bob" });
     const res = await putCode(r, AT, { as: "bob" });
-    assert.ok(res.status >= 400, String(res.status));
+    await assertProblem(res, 429, "quota");
     assert.equal(await recordOf(r), undefined);
+  });
+});
+
+describe("an override of a foreign record", () => {
+  it("is 503 when a declaration it copies throws", async () => {
+    const r = open();
+    await made(r, TOP, { as: "alice", kind: "function" });
+    const get = r.innerVerbs.get.bind(r.innerVerbs);
+    r.innerVerbs.get = async (p: string, v: string) => {
+      const rec = await get(p, v);
+      if (!rec || p !== "offices") return rec;
+      const declarations = Object.defineProperty({ ...rec.declarations }, "world", {
+        enumerable: true,
+        get() {
+          throw new Error("store");
+        },
+      });
+      return { ...rec, declarations };
+    };
+    await assertProblem(await putCode(r, AT, { as: "bob" }), 503, "unavailable");
+    assert.equal(await recordOf(r), undefined);
+  });
+
+  it("is 500 for an accessor of the wrong kind, and stores nothing", async () => {
+    const r = open({ accessors: { implicitBinding: "allow" } });
+    await made(r, "offices:get", { as: "alice", kind: "function" });
+    await rewrite(r, (d) => ({ ...d, kind: "action" }), "get");
+    await assertProblem(await putCode(r, "/offices/paris:get", { as: "bob" }), 500, "internal");
+    assert.equal(await recordOf(r, "offices/paris", "get"), undefined);
   });
 });
 

@@ -238,7 +238,9 @@ advertises `verb-object-query`. All options are optional:
 | `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
 
 Write `"notes/"`, not `"notes"`. A prefix that does not end in `/`, or that no object path can begin with, ends the
-call with `422` `invalid-input`, and catching the error does not change the answer.
+call with `422` `invalid-input`, and catching the error does not change the answer. A prefix longer than the server's
+path limit (`maxPathBytes`) is refused the same way, so a verb that builds one from a row's path (`row.path + "/"`)
+should expect the refusal for a path at the limit.
 
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
 A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call

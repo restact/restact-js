@@ -1451,11 +1451,11 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 `object` grant gives a page with no rows and no cursor whatever the arguments, and reads no store.
 
 - **Prefix.** Empty (every client-addressable object) or a string ending in `/` that an object path can begin with:
-  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, `{`, `}`, U+0000 or lone surrogate,
-  and within `maxPathBytes`. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is the
+  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate, and within
+  `maxPathBytes`. A segment may hold `{` or `}`, as a stored path may. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is the
   empty prefix, while `//ws/1/` is malformed. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
   code point by code point and case-sensitive.
-- **Malformed prefix.** Any other prefix, a value that is not a string included, ends the invocation `422`
+- **Malformed prefix.** Any other prefix ends the invocation `422`
   (`invalid-input`, "the query prefix must be empty or end in /, and be a prefix an object path can begin with")
   before any store read. Buffered writes are dropped and the answer holds whatever the verb does after, as for the bound
   refusal below. The detail never holds the prefix. A cursor that does not decode, with a well-formed prefix, answers a
@@ -2282,7 +2282,8 @@ The core calls `handler(ctx)` once per invocation.
   not advertise composition, in process, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
   the write scope, the owner quota and function purity hold as they do for a script. A [`query`](#query) with a
-  malformed prefix rejects with `invalid-input`, and the invocation answers `422` even if the handler catches it.
+  malformed prefix, a value that is not a string included, rejects with `invalid-input`, and the invocation answers
+  `422` even if the handler catches it.
 - `log(line, level?)`: an entry on the tree's log sink.
 - `unavailable(retryAfterSeconds?)`: returns the error to throw when a backend the handler needs cannot serve. The value
   is an integer from 1 to 30, and 1 when absent. Any other value throws a `TypeError`.

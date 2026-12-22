@@ -9,7 +9,8 @@ Amended 2026-12-01, for #395: sections 2 and 6. A store may declare `scanDescend
 descending path order streams like an ascending one. Accepted, approved by Christopher Byrd, 2026-12-01.
 Amended 2026-12-09, for #573: section 5. `0`, or no limit, gives the largest page, as `wit/object.wit` says.
 Amended 2026-12-22, for #690: section 3. A malformed prefix fails the invocation with `invalid-input`, under Chris
-Byrd's ruling of 2026-12-15 on restact/restactd#2202 and the text of restact/restact#291.
+Byrd's ruling of 2026-12-15 on restact/restactd#2202 and the text of restact/restact#291. A segment holding `{` or `}`
+is inside the grammar, and a prefix over `maxPathBytes` is refused.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -155,13 +156,19 @@ no normalization. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself; 
 client-addressable object.
 
 Amended 2026-12-22, for #690. A prefix outside the grammar fails the invocation with `invalid-input` before any object
-is read (restact/restact#291). The call does not return: the frame ends `422` with the fixed detail
-"the query prefix must be empty or end in /, and be a prefix an object path can begin with", by the mechanism of section 6's
-refusal, so buffered writes are dropped and the answer holds whatever the verb does after. Writes already committed stay. The detail
-never holds the prefix, which is verb input. The prefix is judged before the cursor, `order-by` and the predicate, so a
-malformed prefix with an unreadable cursor is the `422`. A withheld `object` grant still answers a page with no rows
-whatever the arguments, and section 7's answers where `query` is false come first. A native verb's
+is read (restact/restact#291). The call does not return: the frame ends `422` with the fixed detail "the query prefix
+must be empty or end in /, and be a prefix an object path can begin with", by the mechanism of section 6's refusal, so
+buffered writes are dropped and the answer holds whatever the verb does after. Writes already committed stay. The
+detail never holds the prefix, which is verb input. The prefix is judged before the cursor, `order-by` and the
+predicate, so a malformed prefix with an unreadable cursor is the `422`. A withheld `object` grant still answers a page
+with no rows whatever the arguments, and section 7's answers where `query` is false come first. A native verb's
 `ctx.objects.query` (ADR 0040) rejects with the same refusal.
+
+Amended 2026-12-22, for #690. A segment holding `{` or `}` is inside the grammar: this server stores objects under
+such paths, so an object path can begin with it and the MUST of restact/restact#291 does not cover it. A fatal refusal
+would let any writer of `posts/{x}` end a shared verb that queries each row's path. A segment holding `:` stays
+refused, because no object key holds one. A prefix over `maxPathBytes` bytes stays refused, so a verb that builds one
+from a row's path at the limit gets the `422`.
 
 ### 4. Rows and the gate
 
@@ -379,8 +386,8 @@ Each slice starts with test-engineer writing failing tests; ts-engineer follows.
    matches; type ranks, code-point string order, numeric order, path tie-break, `descending`; the predicate's string
    and canonical JSON matches; `limit` 0, 1, 100 and 4294967295; the 4 MiB budget and the one-row minimum; every
    malformed prefix of section 3 and an undecodable cursor read nothing (amended 2026-12-22, for #690: the prefix is
-   refused `422` `invalid-input`, and the cursor answers a page with no rows); a forged cursor moves the start; the cursor
-   never carries an unreadable path, checked over a prefix of unreadable objects; path order with 10,001 unreadable
+   refused `422` `invalid-input`, and the cursor answers a page with no rows); a forged cursor moves the start; the
+   cursor never carries an unreadable path, checked over a prefix of unreadable objects; path order with 10,001 unreadable
    objects then a readable one refuses, and with a readable one inside the first 10,000 returns a short page with a
    cursor; property order refuses at 10,001 under the prefix and answers at 10,000; the refusal is `501` with the fixed
    detail and drops buffered writes; buffered and held writes show in rows and a pending path is merged in order; a

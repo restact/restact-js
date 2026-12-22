@@ -23,6 +23,9 @@ its header fields before its body is read, and the body is charged to that calle
 is an HTTP `401` before any byte is read, for every message. Sections 2, 3 and 5 carry notes, and so does the first of
 the Alternatives.
 
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 6's tool error carries `restact_failure` when
+the request's principal may replace the failed verb's code.
+
 ## Context
 
 A host that mounts restact-js cannot offer its verbs to a Model Context Protocol client, such as an agent. The MCP

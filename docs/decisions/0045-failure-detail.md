@@ -2,7 +2,7 @@
 
 [Decision records](README.md) · [Invoking verbs](../../packages/core/README.md#verbs-resolution-and-invocation)
 
-Status: Proposed, 2026-12-22, for [#704](https://github.com/restact/restact-js/issues/704). It amends ADR 0009 section 5,
+Status: Accepted, 2026-12-22, for [#704](https://github.com/restact/restact-js/issues/704). It amends ADR 0009 section 5,
 ADR 0010 section 5 and ADR 0017 section 6 (listed under Consequences).
 
 References: [restact/restact#309](https://github.com/restact/restact/issues/309) (the ruling, 2026-12-17),
@@ -79,10 +79,11 @@ the caller passes the gate, it adds the member. No other code writes `restact_fa
 
 The gate tests the request's principal, never the principal a frame ran as, against the verb that failed:
 
-1. The core would accept `PUT …:verb/code` for that definition from this principal. The handler's authority checks become
-   one function that both the handler and the gate call. It covers a writable verb store, the anonymous refusal, root
-   scope, object binding, native routes, the `write` policy, the owner-only rules of ADRs 0032 and 0038, the delegated
-   credential rule and the held-record rules. The gate writes nothing.
+1. The core would accept `PUT …:verb/code` for that definition from this principal. The handler's authority checks are two
+   helpers, which `mayReplaceCode` combines for the gate: `codeRouteRefusal`, which the `PUT` runs before it reads the
+   body, and `codeWriteDecision`, which reads the stored record. They cover a writable verb store, the anonymous
+   refusal, root scope, object binding, native routes, the `write` policy, the owner-only rules of ADRs 0032 and 0038,
+   the delegated credential rule and the held-record rules. The gate writes nothing.
 2. If the frame ran on lent authority (ADR 0038 section 6), the principal is also the failed verb's owner and holds the
    full-authority mark of ADR 0027. The draft requires the owner and permits the mark.
 
@@ -105,8 +106,8 @@ answer otherwise as it was. The gate runs only for an answer that has a failure.
 - `source.name` is the failed definition's route key, the form `calls` and the call graph use. A pattern verb is named by
   its pattern (`orders/{id}:view`).
 - `line` and `column` come from the stack at the end of the message: the first `eval_script` frame of the unbroken run of
-  `at` lines that ends the text. At most the last 8 KiB is read. When nothing matches, all three position members are
-  absent, as they always are for a component.
+  `at` lines that ends the text. At most the last 8,192 characters are read. When nothing matches, all three position
+  members are absent, as they always are for a component.
 - `stackFrames` is not sent. The frames are in `message`, and all of them lie in the failed verb's own code, since a
   composed call runs in another instance.
 

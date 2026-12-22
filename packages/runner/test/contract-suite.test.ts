@@ -1993,17 +1993,15 @@ describe("the long runs", { concurrency: true }, () => {
   });
 });
 
-// ----------------------------------------------------------------------------------------------- the probe
-
-// Outside "the long runs": one test here blocks the event loop, which would stretch the abort windows of checks running
-// beside it.
+// Outside "the long runs": two tests here block the event loop, which would stretch the abort windows of checks running
+// beside them.
 describe("the run checks and the clock", () => {
   // The host stalls straight after the import is called, before the check can act on it: the import is inside the window
   // and the abort is past it. The call's deadline is then 800 ms from the abort, so an ignored abort looks honoured.
   test("p1-signal-invoke-run fails a driver that ignores the abort when the host stalls between the import and the abort", {
     timeout: 30_000,
   }, async () => {
-    const IMPORT_AT_MS = 4_900;
+    const IMPORT_AT_MS = 4_300;
     const STALL_TO_MS = 5_700;
     const seen = { reachedAt: 0, stalledTo: 0, abortedAt: 0 };
     const make = (): ContractDriver => ({
@@ -2045,7 +2043,8 @@ describe("the run checks and the clock", () => {
       "the abort came past the window: " + seen.abortedAt,
     );
     await assertFailLine(r, "p1-signal-invoke-run");
-    assert.match(observed(r), /reach/i);
+    assert.match(observed(r), /"importReached":true/);
+    assert.match(observed(r), /the abort came \d+ ms into the call/);
   });
 
   // A stalled host fires the reach window's timer late, so the import can be seen before it. The window is a time, not
@@ -2053,7 +2052,7 @@ describe("the run checks and the clock", () => {
   test("p1-signal-invoke-run fails a driver whose import is reached past the window while the host is stalled", {
     timeout: 30_000,
   }, async () => {
-    const STALL_FROM_MS = 4_900; // under REACH_MS, and before its timer
+    const STALL_FROM_MS = 4_300; // under REACH_MS, and before its timer
     const STALL_TO_MS = 5_700; // past REACH_MS; the call's own deadline is then 800 ms away, inside the abort window
     const seen = { stalledFrom: 0, reachedAt: 0, aborts: 0 };
     const make = (): ContractDriver => ({
@@ -2136,6 +2135,8 @@ describe("the run checks and the clock", () => {
     assert.ok(out.heldMs < 2_000, `the finished check held Node for ${Math.round(out.heldMs)} ms`);
   });
 });
+
+// ----------------------------------------------------------------------------------------------- the probe
 
 describe("the embedded probe", () => {
   test("src/contract/probe.ts holds probe.wasm byte for byte, with its sha256", () => {

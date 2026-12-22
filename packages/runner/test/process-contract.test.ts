@@ -2,8 +2,9 @@
 //
 // 7j.01 to 7j.04 are B2: the real executor factory and real children, with only the containment proof canned, under the
 // uncontained preset. 7j.L01 is B3 (bubblewrap) and is skipped unless its gates are set; the orchestrator and CI run it.
-// The rulings on issue 247 changed four checks for every driver: the two silence checks and the two during-the-run signal
-// checks. The suite and the fault hook make no exception for the pool: a check that cannot pass here stays red.
+// The two silence checks and the two during-the-run signal checks give their call time for an executor's start, for every
+// driver (rulings on issue 247). The suite and the fault hook make no exception for the pool: a check that cannot pass
+// here stays red.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runFaultChecks } from "../src/contract/faults.ts";
@@ -172,9 +173,9 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
 
 test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   skip: BWRAP_LIVE,
-  // Locally under the run line's timeout -k 10 300, so node:test names a hung check before the outer kill. CI's ci and
-  // test-node24 jobs run this file beside others and have no per-file kill, so the bound there is wider, inside their 30 min.
-  timeout: process.env.GITHUB_ACTIONS === "true" ? 840_000 : 280_000,
+  // A run takes about 260 to 290 s on an 8-core machine. The bound stops a hang: under the local run line's timeout -k 10 900
+  // and inside the 30 minutes of CI's ci and test-node24 jobs.
+  timeout: 840_000,
 }, async (t) => {
   const t0 = performance.now();
   const options = {

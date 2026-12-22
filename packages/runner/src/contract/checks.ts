@@ -629,8 +629,11 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
     const s = await running;
     return fail(
       {
-        importReached: false,
-        note: `the import was not reached within ${REACH_MS} ms`,
+        importReached: first === "in",
+        note:
+          first === "in"
+            ? `the import was reached, but the abort came ${Math.round(abortedAt - startedAt)} ms into the call, past ${REACH_MS} ms`
+            : `the import was not reached within ${REACH_MS} ms`,
         call: view(s),
       },
       s.ms,

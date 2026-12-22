@@ -338,7 +338,7 @@ test("7f.06 a child-pid naming a stranger is refused by afterHello and never sig
   assert.deepEqual(stray, []);
   // With no checked init only the child's own group is signalled, once, and the end is not counted.
   assert.equal(v?.counted, false);
-  assert.equal(v?.why, "no checked init");
+  assert.equal(v?.why, "init-unchecked");
   assert.equal(w.groupKills(), 1);
   assert.ok(v?.fallbackAt !== undefined && v.fallbackAt >= t0, "fallbackAt names the group kill");
 });
@@ -461,7 +461,7 @@ for (const [i, [name, read]] of unreadable.entries()) {
     const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
     assert.ok(probed > 0, "the seam was read for found.pid");
     assert.equal(v?.counted, false, JSON.stringify(v));
-    assert.equal(v?.why, "no checked init");
+    assert.equal(v?.why, "init-unchecked");
     assert.deepEqual(w.kills, []);
     assert.deepEqual(stray, []);
   });

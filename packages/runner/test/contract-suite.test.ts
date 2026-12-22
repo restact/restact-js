@@ -1897,11 +1897,14 @@ describe("the long runs", { concurrency: true }, () => {
       "p1-signal-wasm-invoke-queue",
       "p1-signal-wasm-invoke-cold",
     ]) {
-      test(id + " still gives its call a 3,000 ms deadline", { timeout: 30_000 }, async () => {
+      test(id + " gives its call a deadline past the window of the latest abort it accepts", {
+        timeout: 30_000,
+      }, async () => {
         const f = makeFake({ wasm: true, slots: 2 });
         const r = await run(id, f.make, { makeGated: f.makeGated });
         assert.equal(r.status, "pass", r.message);
-        assert.deepEqual(subjectDeadlines(f.rec, id), [3_000]);
+        assert.deepEqual(subjectDeadlines(f.rec, id), [5_500]);
+        assert.ok(checks.SUBJECT_MS >= checks.ABORT_BY_MS + 1_000 + 500);
       });
     }
   });
@@ -2033,6 +2036,82 @@ describe("the long runs", { concurrency: true }, () => {
       assert.equal(report.lines.length, IDS.length);
     });
   });
+});
+
+// Outside "the long runs", as the next block is: one test's Math.random is fixed and the others block the event loop.
+describe("the queue and cold checks and the abort's time", () => {
+  const STAGES = ["queue", "cold"] as const;
+  // A good fake whose call under test is answered by `answer` in place of the fake's own reply.
+  const withSubject = (answer: (opts: Call) => Promise<Outcome<Uint8Array>>) => {
+    const f = makeFake({ slots: 2 });
+    const wrap = (d: ContractDriver): ContractDriver => ({
+      ...d,
+      invoke: (source, input, opts) =>
+        COMPOSE.test(source) ? answer(opts) : d.invoke(source, input, opts),
+    });
+    const make = async () => wrap(await f.make());
+    const makeGated: GatedMake = async (gate) => wrap(await f.makeGated(gate));
+    return { make, makeGated };
+  };
+
+  test("the abort's delay is drawn from a range wider than the 1 s window, and its latest is inside the accepted time", () => {
+    const first = checks.abortDelay(() => 0);
+    const last = checks.abortDelay(() => 1 - Number.EPSILON);
+    assert.equal(first, 100);
+    assert.ok(last - first >= 2_000, "at most half the draws fit one fixed answer: " + last);
+    assert.ok(last + 1_000 <= checks.ABORT_BY_MS, "a host may fire it a second late: " + last);
+    assert.ok(new Set(Array.from({ length: 20 }, () => checks.abortDelay())).size > 1);
+  });
+
+  // The answer comes 700 ms into the call whatever the signal does: inside the window of an abort at 100 ms, and before
+  // the abort of a later draw.
+  for (const stage of STAGES) {
+    test("p1-signal-invoke-" +
+      stage +
+      " fails a driver that answers on a fixed clock when the draw is late", {
+      timeout: 30_000,
+    }, async (t) => {
+      t.mock.method(Math, "random", () => 0.9);
+      const d = withSubject(
+        () => new Promise((resolve) => setTimeout(() => resolve(timeout()), 700)),
+      );
+      const r = await run("p1-signal-invoke-" + stage, d.make, { makeGated: d.makeGated });
+      await assertFailLine(r, "p1-signal-invoke-" + stage);
+      assert.match(observed(r), /before the abort, due 2350 ms into the call/);
+    });
+  }
+
+  // The host stalls from before the abort until 400 ms before the call's own deadline, so the overdue abort fires and the
+  // deadline then ends the call inside the abort's window.
+  for (const stage of STAGES) {
+    test("p1-signal-invoke-" +
+      stage +
+      " fails a driver that ignores the abort when the host stalls past the latest abort", {
+      timeout: 30_000,
+    }, async () => {
+      const seen = { abortedAt: 0, endedAt: 0 };
+      const d = withSubject((opts) => {
+        const t0 = performance.now();
+        opts.signal?.addEventListener("abort", () => (seen.abortedAt = performance.now() - t0), {
+          once: true,
+        });
+        setTimeout(() => {
+          while (performance.now() - t0 < opts.deadlineMs - 400) {}
+        }, 50);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            seen.endedAt = performance.now() - t0;
+            resolve(timeout());
+          }, opts.deadlineMs);
+        });
+      });
+      const r = await run("p1-signal-invoke-" + stage, d.make, { makeGated: d.makeGated });
+      assert.ok(seen.abortedAt > 0 && seen.endedAt > seen.abortedAt, "the abort came first");
+      assert.ok(seen.endedAt - seen.abortedAt <= 1_000, "the deadline fell in the abort's window");
+      await assertFailLine(r, "p1-signal-invoke-" + stage);
+      assert.match(observed(r), /the abort came \d+ ms into the call, past 4000 ms/);
+    });
+  }
 });
 
 // Outside "the long runs": two tests here block the event loop, which would stretch the abort windows of checks running

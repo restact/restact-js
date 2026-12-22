@@ -156,8 +156,8 @@ client-addressable object.
 
 Amended 2026-12-22, for #690. A prefix outside the grammar fails the invocation with `invalid-input` before any object
 is read (restact/restact#291). The call does not return: the frame ends `422` with the fixed detail
-"the query prefix must be empty or end in /, and be a prefix an object path can begin with", by the mechanism of section 6's refusal, so
-buffered writes are dropped and the answer holds whatever the verb does after. Writes already committed stay. The detail
+"the query prefix must be empty or end in /, and be a prefix an object path can begin with", by the mechanism of section 6's
+refusal, so buffered writes are dropped and the answer holds whatever the verb does after. Writes already committed stay. The detail
 never holds the prefix, which is verb input. The prefix is judged before the cursor, `order-by` and the predicate, so a
 malformed prefix with an unreadable cursor is the `422`. A withheld `object` grant still answers a page with no rows
 whatever the arguments, and section 7's answers where `query` is false come first. A native verb's

@@ -674,7 +674,7 @@ Amended 2026-12-22 (issue #247), as built in slice 7:
 - A lost child's pipes are closed, bubblewrap's status stream among them.
 - An `end` that does not count emits `end-rerun`, at most once a second, with the child's pid where the host has it. Its
   classification is `end-timeout`, `end-before-exit`, `end-not-counted`, or the preset's own word: `helper-down`,
-  `uid-holders`, `helper-answer` and `not-ended` from the uid preset, and `init-unchecked` (its init was never checked)
+  `uid-holders`, `helper-answer` and `not-ended` from the uid preset, and `init-unchecked` (no init passed the check)
   or a refusal code from bubblewrap's.
 - A failed start emits `start-failed`, or `reach-failed` (`security: true`) for a `reach-*` code. The classification is
   a refusal code of section 4's catalogue, among them `preset-check-failed` for a preset's own check that threw or

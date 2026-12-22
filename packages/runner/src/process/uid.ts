@@ -123,10 +123,13 @@ const CAP_NAMES: readonly (readonly [string, bigint])[] = [
   ["CAP_SETPCAP", 0x100n],
 ];
 
-// The host holds the four capabilities in its effective set. Where the host's effective uid is 0 the kernel's root rule
-// gives setpriv the bounding and inheritable sets, and the effective set stands in for them; where it is not 0, setpriv
-// gets the ambient set alone (capabilities(7)), so the four must be there too. A host with real uid 0 and another
-// effective uid is judged by the stricter reading: the ambient set is required.
+// The host holds the four capabilities in its effective set. Where the host's effective uid is 0 that set is exact for a
+// host started by an exec: the kernel rule that will give setpriv its set (the root rule over the bounding and
+// inheritable sets, or the ambient set alone under SECBIT_NOROOT) gave the host its own. Only a process that cuts its own
+// bounding set later differs, which Node cannot do without a native add-on: setpriv then fails (helper-start), or, for
+// CAP_KILL, never needed it. Where the effective uid is not 0, setpriv gets the ambient set alone (capabilities(7)), so
+// the four must be there too. A host with real uid 0 and another effective uid is judged by the stricter reading: the
+// ambient set is required.
 export function judgeUidHost(status: Status): Refusal | undefined {
   const ambient = status.uid[1] !== 0;
   const missing = CAP_NAMES.filter(

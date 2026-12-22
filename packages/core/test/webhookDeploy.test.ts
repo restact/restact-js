@@ -5,14 +5,19 @@ import { describe, it } from "node:test";
 import { prog } from "./compose.helpers.ts";
 import { deploy, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
+import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { deployWasm, wasmRig } from "./wasm.helpers.ts";
 import {
   dep,
+  durableLedger,
+  GATED,
   KEY,
   listing,
   metaOf,
   PATH,
   plain,
   putRef,
+  query,
   REF,
   ROUTE,
   refused,
@@ -744,6 +749,163 @@ describe("a replacement that keeps the gate names what it kept", () => {
       await deploy(r, ROUTE, { as: "alice", query: "exec=public", src: NEW })
     ).text();
     assert.ok(!text.includes(REF) && !text.includes(KEY) && !text.includes("acceptedBy"));
+  });
+});
+
+// A redeploy that keeps the gate keeps the HTTP declaration, whose produces list must still lead with the verb's own
+// produces type (H§http-content-type).
+describe("a replacement that keeps the gate rebuilds the produces list", () => {
+  const redeploy = (r: ReturnType<typeof whRig>, q: Record<string, string> = {}, as = "alice") =>
+    deploy(r, ROUTE, { as, query: query({ exec: "public", ...q }), src: NEW });
+  const httpVerbOf = async (r: ReturnType<typeof whRig>) =>
+    (await metaOf(r)).httpVerb as Record<string, unknown>;
+
+  // [name, first deployment's parameters, redeploy's parameters, kept list after]
+  const lists: [string, Record<string, string>, Record<string, string>, string[]][] = [
+    [
+      "a stated type replaces the old one",
+      { produces: "text/plain" },
+      { produces: "application/json" },
+      ["application/json"],
+    ],
+    [
+      "a script that states none leads with application/json",
+      { produces: "text/plain" },
+      {},
+      ["application/json"],
+    ],
+    [
+      "the http_produces types stay behind the new type",
+      { produces: "text/plain", http_produces: "text/html,application/xml" },
+      { produces: "application/json" },
+      ["application/json", "text/html", "application/xml"],
+    ],
+    [
+      "a new type already among them moves to the front once, compared by essence",
+      { produces: "text/plain", http_produces: "application/xml,TEXT/HTML;level=1" },
+      { produces: "Text/Html; charset=utf-8" },
+      ["Text/Html; charset=utf-8", "application/xml"],
+    ],
+  ];
+  for (const [name, first, second, want] of lists) {
+    it(name, async () => {
+      const r = await ready();
+      assert.equal((await dep(r, { over: first })).status, 201);
+      const res = await redeploy(r, second);
+      assert.equal(res.status, 200, await res.clone().text());
+      const meta = await metaOf(r);
+      assert.equal(meta.produces, second.produces ?? "application/json");
+      assert.deepEqual((meta.httpVerb as Record<string, unknown>).produces, want);
+    });
+  }
+
+  it("the rest of the declaration and the kept answer survive the rebuild", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", request_headers: "accept" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    const res = await redeploy(r, { produces: "application/json" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(((await res.json()) as { kept?: unknown }).kept, [
+      "http",
+      "verify",
+      "verify_secret",
+    ]);
+    assert.deepEqual((await verbRecord(r))?.declarations.httpVerb, {
+      requestHeaders: ["accept"],
+      produces: ["application/json"],
+      redirects: "none",
+      verify: { scheme: "github", secret: REF, acceptedBy: "alice" },
+    });
+  });
+
+  it("PUT code after a redeploy keeps the declaration as it is", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", http_produces: "text/html" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    assert.equal((await redeploy(r, { produces: "application/json" })).status, 200);
+    const before = (await verbRecord(r))?.declarations;
+    assert.equal((await putCode(r, PATH, { as: "alice", src: NEW })).status, 200);
+    assert.deepEqual((await verbRecord(r))?.declarations, before);
+  });
+
+  it("a redeploy with http=true takes the list from its own parameters alone", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", http_produces: "text/html" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    assert.equal((await redeploy(r, { http: "true", produces: "application/json" })).status, 200);
+    assert.deepEqual((await httpVerbOf(r)).produces, ["application/json"]);
+  });
+
+  it("a component that states none leads with application/octet-stream", async () => {
+    const r = wasmRig({
+      secrets: { mounts: MOUNTS, backend: backendOf() },
+      webhooks: { ledger: durableLedger() },
+    });
+    await putRef(r);
+    const first = { ...GATED, produces: "text/plain" };
+    const made = await deployWasm(r, ROUTE, { query: query(first) });
+    assert.equal(made.status, 201, await made.clone().text());
+    const res = await deployWasm(r, ROUTE, { query: "exec=public" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const hv = (await verbRecord(r))?.declarations.httpVerb as { produces?: unknown } | undefined;
+    assert.deepEqual(hv?.produces, ["application/octet-stream"]);
+  });
+
+  it("a delivery whose verb sets the new type is answered, not refused", async () => {
+    const r = pipeRig();
+    await putRef(r as unknown as Parameters<typeof putRef>[0]);
+    assert.equal((await dep(r, { over: { produces: "text/plain" } })).status, 201);
+    const bare = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "exec=public&produces=application/json",
+      src: NEW,
+    });
+    assert.equal(bare.status, 200, await bare.clone().text());
+    let set = 0;
+    r.run((_o, c) => {
+      const res = (c.opts.imports as { response: { setContentType(t: string): void } }).response;
+      set++;
+      res.setContentType("application/json");
+      return "ok";
+    });
+    const out = await send(r);
+    assert.equal(set, 1, "the verb set its content type");
+    assert.equal(out.status, 200, await out.clone().text());
+    assert.equal(out.headers.get("content-type"), "application/json");
+  });
+
+  // Only the server sends these types (H§http-content-type), and a bare redeploy still writes them into the verb.
+  const serverOnly = [
+    "application/problem+json",
+    "application/problem+xml",
+    "text/event-stream",
+    "Application/Problem+JSON; charset=utf-8",
+    "TEXT/Event-Stream",
+  ];
+  for (const type of serverOnly) {
+    it("produces=" + type + " is 400 naming produces and keeps the record", async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      const before = await verbRecord(r);
+      const b = await assertProblem(await redeploy(r, { produces: type }), 400, "invalid-input");
+      assert.ok(errParam(b)?.includes("produces"), JSON.stringify(b));
+      assert.deepEqual(await verbRecord(r), before, "nothing was written");
+    });
+  }
+
+  // No exec here: only the owner may send it, and the refusal asked about is the one about authority.
+  it("a write-grantee is refused 403 for a server-only type and learns nothing of the record", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    await bobMayWrite(r);
+    const before = await verbRecord(r);
+    const res = await deploy(r, ROUTE, {
+      as: "bob",
+      query: query({ produces: "application/problem+json" }),
+      src: NEW,
+    });
+    await assertProblem(res, 403, "forbidden");
+    assert.deepEqual(await verbRecord(r), before);
   });
 });
 

@@ -318,8 +318,9 @@ invocation. Any other throw is `host-error` and ends the invocation, as do a dea
 On the pool, and on the workerd and external drivers, each interface object and each of its functions must be own data
 properties: an inherited function (a class's prototype method) or a getter is refused with `unsupported-feature`, like
 one you did not supply. Each interface object must be an object that is not an array: a function, a class with static
-methods or an array is refused. A Proxy is read by its property descriptors, so one that supplies functions only through
-a `get` trap is refused. To pass a class instance, wrap its methods in a plain object, such as
+methods or an array is refused. A Proxy must report each member as an own data property, so one that
+supplies functions only through a `get` trap is refused. Where it does, the function its `get` trap returns is the one
+called. To pass a class instance, wrap its methods in a plain object, such as
 `object: { get: (path) => store.get(path) }`. The in-process runner reads `imports` by plain property access.
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller

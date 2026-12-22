@@ -13,7 +13,7 @@ import {
 } from "./events.ts";
 import type { Forwarding, UnavailableReason } from "./forwarding.ts";
 import { MIN_QUEUED_BYTES } from "./limits.ts";
-import { isObj, own } from "./own.ts";
+import { isObj, member, own } from "./own.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
@@ -955,8 +955,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         const fw = job[FORWARD];
         // The frame host's rule: the interface object and the function are own data properties.
         const imports = own(job, "imports") as object | undefined;
-        const target = imports ? own(imports, m.iface) : undefined;
-        const f = isObj(target) ? own(target, m.fn) : undefined;
+        const target = imports ? member(imports, m.iface) : undefined;
+        const f = isObj(target) ? member(target, m.fn) : undefined;
         if (!fw && typeof f !== "function") {
           r = { k: "unsupported" };
         } else {

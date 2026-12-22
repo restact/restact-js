@@ -1419,7 +1419,7 @@ describe("the long runs", { concurrency: true }, () => {
       ["every time", Number.POSITIVE_INFINITY, 0],
       ["once", 1, 1],
     ] as const) {
-      test("a driver whose close getter throws " + name + " is a fail, with close attempted at most once", async () => {
+      test(`a driver whose close getter throws ${name} is a fail, with close attempted at most once`, async () => {
         let reads = 0;
         let closed = 0;
         const driver = {

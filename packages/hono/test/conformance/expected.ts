@@ -9,12 +9,15 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // The meta body does not list the verb's grants yet: the core answers the discovery entry and the owner.
+  // Where discovery lists data-properties, the check declares a property with a PUT of the verb's /props and does not
+  // ask first whether the server exposes it. The core does not serve /props (#186), so that leg is 404 after the legs
+  // on route, verb, grants and one body for every reader have passed.
   {
     id: "CORE/META-ENTRY",
     outcome: "FAIL",
-    issue: "#699",
-    detail: "a server that gates object must send grants",
+    issue: "restact/restactd#2313",
+    detail:
+      'status 404 (wanted 204); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":props/props"}',
   },
   // The check deploys its verb with event=allow, which the core refuses with 400 because it does not implement
   // event (restact/restact#295), so the leading-slash cell never runs. The check is not gated on the event capability.

@@ -33,6 +33,10 @@ What setpriv's loader and libraries, and the shell's utilities, leave open is is
 other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
 under Evidence.
 
+The wire layout, the item cap and the version rule of section 3, the order of the option check and what the limits and
+`memory.oom.group` checks read (section 6) are recorded 2026-12-22 for issue #406, as built and as Nathan ruled on
+2026-12-02 (issue #247). The kernel floor stays with issue #413.
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
@@ -117,6 +121,31 @@ so a declared length allocates and reserves nothing. Over 64 MiB it ends the cal
 property beside `maxMemoryBytes`. By estimate a 24 MiB heap cannot produce that much UTF-8. The child cuts a `compose`
 input over 12 MiB to one byte past it, which the core answers `413` as on the pool (ADR 0010). An import result over the
 cap is not sent and ends the call `host-error`.
+
+The layout (`src/process/frames.ts` and `wire.ts`, pinned by the tests' golden bytes) is the same in both directions. A
+9-byte header holds the length, a little-endian u32 that counts the bytes after itself, then the type, a u8, and the id,
+a little-endian u32. Only a `call` and its `result` carry a request's id; every other frame has 0.
+
+| From      | Types                                                              | Proof only                                                    |
+| --------- | ------------------------------------------------------------------ | ------------------------------------------------------------- |
+| the child | 0x01 hello, 0x02 start error, 0x03 `call`, 0x04 `log`, 0x05 `done` | 0x20 grown, 0x21 pong, 0x22 state, of 0x20 to 0x2f            |
+| the host  | 0x81 job, 0x82 `result`                                            | 0xa0 grow, 0xa1 ping, 0xa2 loop, 0xa3 report, of 0xa0 to 0xaf |
+
+Fields follow in a fixed order with no names and no type tags, so a decoder reads each one from the frame's own row or
+the WIT table. A record is its fields in the table's order, and an optional field is a byte, 0 or 1, before its value. A
+string, a byte array and a list start with a u32 count, and an enum or a variant is its case's index in a u8. A frame
+with bytes left over is refused.
+
+The 64 MiB cap, 67,108,864 bytes, counts the whole frame, its length field included. A `done` frame spends 14 of them on
+the header, the outcome's tag and the output's length, so `maxOutputBytes` is 67,108,850. A frame from a child also holds
+at most 65,536 list items, counted across all its lists (ruling, Nathan, 2026-12-02, issue #247), since 64 MiB of empty
+records would decode to millions of objects. After the hello, a frame over either cap ends the call `memory-limit`;
+before it, the start fails. The cost: a verb whose one import call or compile envelope holds more items gets `507` here
+and works on the thread pool. The host is trusted, so its frames have no item cap.
+
+The protocol version is 1. The hello's type and its first field, the version as a u32, never change between versions. A
+host reads the version first and, when it is not its own, fails the start with `protocol-version` and reads no further,
+since the rest may have a layout it does not know. There is no negotiation: host and child come from one package.
 
 ### 4. Reach
 
@@ -280,12 +309,13 @@ the JavaScript heap, to a stop the host plans.
    limit, from `/proc/self/limits`, which its permission flags name. The host also compares the data-limit row of its
    own `/proc/<pid>/limits` read with the configured limit, soft and hard (`unlimited` for the control), and the stack
    row with 8 MiB, soft and hard, for every canary, the control's too, and refuses with `proof-limits` when either
-   differs. Under the uid preset the host cannot read a slot's `/proc/<pid>/fd` or `environ`: it lacks
-   `CAP_SYS_PTRACE`, and ptrace's read access needs the reader's ids to equal the target's three uids and gids. A short
-   process started as the slot's uid makes those two reads instead, from a fixed text with the canary's pid as its
-   argument, and reports whether `fd/3` is there and whether `environ` holds a first byte. A timeout, an output it was
-   not built to print and a start that failed read as denied, never as a pass (ruling, Nathan, 2026-12-05). The limits
-   rows are still the host's own read.
+   differs. The canary's report and the host's read are each held to the wanted CPU, core, data, stack and, under a task
+   limit, process rows; the two tables are not compared whole. Under the uid preset the host cannot read a slot's
+   `/proc/<pid>/fd` or `environ`: it lacks `CAP_SYS_PTRACE`, and ptrace's read access needs the reader's ids to equal
+   the target's three uids and gids. A short process started as the slot's uid makes those two reads instead, from a
+   fixed text with the canary's pid as its argument, and reports whether `fd/3` is there and whether `environ` holds a
+   first byte. A timeout, an output it was not built to print and a start that failed read as denied, never as a pass
+   (ruling, Nathan, 2026-12-05). The limits rows are still the host's own read.
 5. In the uid preset the helper (section 8) first reports its uids and capability sets, and makes each end. A shell run
    as a slot leaves a background process and exits, and the helper's kill has to leave no process of that uid, zombies
    included, within 1 s. Where pid 1 does not reap, startup refuses (ruling 14), so a default container whose host is
@@ -313,17 +343,21 @@ limit, counts as one more slot (ruling, Nathan, 2026-12-05). Where a cgroup v2 t
 and a child, by the `/proc/<pid>/cgroup` of each, has `memory.oom.group` 1, the kernel ends the host with the child
 (measured). There the threat model's worst case has to fit in `MemAvailable` and in each `memory.max`, less
 `memory.current` without `inactive_file`, the page cache the kernel drops first. A file that is there and cannot be read
-rejects. Not seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make
-one where the host's uid owns the cgroup and a nested user namespace lets it mount cgroup2: `memory.oom.group` is
-writable there under `nsdelegate` too, and `cgroup.kill` without it (source). `--disable-userns` is against that.
+rejects. In an out-of-memory kill the kernel ends the highest cgroup with `memory.oom.group` 1, looking no higher than
+the one whose limit was hit (source), while the refusal `cgroup-oom-group` names the nearest such level to the host's
+own. So a `memory.max` below that level cannot end the host, and counting each one refuses more than it needs to. Not
+seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make one where the
+host's uid owns the cgroup and a nested user namespace lets it mount cgroup2: `memory.oom.group` is writable there under
+`nsdelegate` too, and `cgroup.kill` without it (source). `--disable-userns` is against that.
 
-Every static precondition (options, platform, the preset's binary and, under the uid preset, setpriv's path, `CapEff`,
-the uid range's maps and account files, `pids.max`, the cgroup files, `MemAvailable`, and pid 1's reaping where it
-shows before a canary) is evaluated, and one rejection lists each failure; the behavioural steps stop at the first. The
-uid range's scan of processes is the first behavioural step, after the helper starts, with its own refusal
-`uid-range-busy` (ruling, Nathan, 2026-12-05). These refusals print their arithmetic and the options that change it,
-pod-level fixes first, the `memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs
-give a sizing table from pod memory to `maxProcesses` to composition depth.
+Options are checked first, and one error names every bad one: a `TypeError` if any is a type error, else a `RangeError`
+(ruling, Nathan, 2026-12-02, issue #247). With valid options, every static precondition (platform, the preset's binary
+and, under the uid preset, setpriv's path, `CapEff`, the uid range's maps and account files, `pids.max`, the cgroup
+files, `MemAvailable`, and pid 1's reaping where it shows before a canary) is evaluated, and one rejection lists each
+failure; the behavioural steps stop at the first. The uid range's scan of processes is the first behavioural step, after
+the helper starts, with its own refusal `uid-range-busy` (ruling, Nathan, 2026-12-05). These refusals print their
+arithmetic and the options that change it, pod-level fixes first, the `memory.oom.group` one the largest `maxProcesses`
+and `memoryLimitBytes` that fit; the docs give a sizing table from pod memory to `maxProcesses` to composition depth.
 
 ### 7. The launcher
 

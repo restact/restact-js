@@ -304,7 +304,7 @@ const helloValue = (h: ExecutorHello, name: string): string => {
 };
 
 export async function runCall(given: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> {
-  const ref: { cleanup?: () => void } = {};
+  const ref: { cleanup: (() => void) | undefined } = { cleanup: undefined };
   try {
     // The driver leaves absent fields off. With no prototype, the reads below find nothing on Object.prototype.
     const spec: CallSpec = Object.assign(Object.create(null), given);
@@ -318,7 +318,7 @@ export async function runCall(given: CallSpec, ctx: CallContext): Promise<Outcom
 async function run(
   spec: CallSpec,
   ctx: CallContext,
-  ref: { cleanup?: () => void },
+  ref: { cleanup: (() => void) | undefined },
 ): Promise<Outcome<unknown>> {
   const { clock, backoff } = ctx;
   const admitted = backoff.admit();

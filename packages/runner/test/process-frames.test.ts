@@ -23,6 +23,7 @@ import {
   PROTOCOL_VERSION,
   type WireJob,
 } from "../src/process/frames.ts";
+import { logFrameFor } from "../src/process/job.ts";
 import { createFrameReader } from "../src/process/reader.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
 import { polluted } from "./pollute.ts";
@@ -766,6 +767,21 @@ test("5.85 a limit with no cap of its own takes no inherited cap", () => {
   const read = () =>
     plain(decodeFromHost(unframe(okBytes(encodeJob(JOB))), { k: "job" }, { maxItems: 9 }));
   assert.deepEqual(polluted("maxItems", 1, read), read());
+});
+
+test("5.87 a log line with no level takes no inherited one", () => {
+  const line = { stream: "log", line: "m" } as const;
+  const clean = toHex(okBytes(encodeLog(line)));
+  assert.equal(
+    polluted("level", "error", () => toHex(okBytes(encodeLog(line)))),
+    clean,
+  );
+  assert.equal(
+    polluted("level", "error", () =>
+      toHex(logFrameFor({ ...line, truncated: false }) as Uint8Array),
+    ),
+    clean,
+  );
 });
 
 test("5.86 a frame reader takes no inherited capOf", () => {

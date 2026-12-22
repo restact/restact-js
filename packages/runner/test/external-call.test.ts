@@ -1287,3 +1287,24 @@ for (const [name, value, open] of [
     assert.equal(events.length, 1);
     assert.equal((events[0] as { untrustedHead?: string }).untrustedHead, undefined);
   });
+
+for (const name of ["status", "message", "reference"] as const)
+  test(`own handshake: a connect with no hello reports no inherited ${name}`, async () => {
+    const mod = await loadCall();
+    for (const [onHello, wait] of [
+      [undefined, 5_000],
+      [(c: ServerConn) => c.close(), 0],
+    ] as const) {
+      const clock = new FakeClock();
+      const server = scriptedServer({ hello: "none", ...(onHello ? { onHello } : {}) }, clock);
+      live.push(server);
+      const r = await pollutedAsync(name, "evil", async () => {
+        const p = mod.openAndReadHello(server.upgrade, { deadlineAt: LIMIT, clock });
+        await flush();
+        if (wait) clock.advance(wait);
+        return p.then((x) => [x.k, x.classification, x[name]]);
+      });
+      assert.deepEqual(r, ["connect-failed", "hello", undefined]);
+      await server.settled();
+    }
+  });

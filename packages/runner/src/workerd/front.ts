@@ -388,18 +388,19 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const startFailed = (
     correlationId: string | undefined,
     classification: string,
-    extra: { fix?: string; message?: unknown } = {},
+    fix?: string,
+    message?: unknown,
   ) => {
     // The executor's text reaches a subscriber only as untrustedHead.
     const untrustedHead =
-      typeof extra.message === "string" ? escapeAndCut(extra.message).line.slice(1, -1) : undefined;
+      typeof message === "string" ? escapeAndCut(message).line.slice(1, -1) : undefined;
     emitter.emit({
       kind: "start-failed",
       slot: null,
       correlationId: correlationId ?? null,
       classification,
       security: false,
-      ...(extra.fix === undefined ? {} : { fix: extra.fix }),
+      ...(fix === undefined ? {} : { fix }),
       ...(untrustedHead === undefined ? {} : { untrustedHead }),
     });
   };
@@ -408,8 +409,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const budgetRefused = (reason: string, correlationId: string | undefined): string => {
     if (reason === "budget-spent" || reason === "budget-unreachable")
       startFailed(correlationId, reason);
-    else if (reason === "budget-wire-mismatch")
-      startFailed(correlationId, reason, { fix: BUDGET_WIRE_FIX });
+    else if (reason === "budget-wire-mismatch") startFailed(correlationId, reason, BUDGET_WIRE_FIX);
     return budgetText(reason);
   };
 
@@ -484,10 +484,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (a.status === "unavailable") {
         // The executor's text is untrusted, so only its reason field classifies a mismatch; the fix text is the front's.
         const wire = a.wireMismatch;
-        startFailed(correlationId, wire ? "wire-mismatch" : "executor-unavailable", {
-          message: a.message,
-          ...(wire ? { fix: `${WIRE_FIX}.` } : {}),
-        });
+        startFailed(
+          correlationId,
+          wire ? "wire-mismatch" : "executor-unavailable",
+          wire ? `${WIRE_FIX}.` : undefined,
+          a.message,
+        );
       } else startFailed(correlationId, "bad-admit-answer");
       return undefined;
     };

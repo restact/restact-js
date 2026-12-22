@@ -511,3 +511,16 @@ test("own session: a call that ends before admission releases no inherited sessi
   assert.equal(o.ok, false, JSON.stringify(o));
   assert.equal(used, 0);
 });
+
+for (const name of ["fix", "message"] as const)
+  test(`own event: a failed admit reports no inherited ${name}`, async () => {
+    const { raw, events } = await mk({
+      tryAdmit: () => {
+        throw new Error("rpc");
+      },
+    });
+    await pollutedAsync(name, "evil", () => owner(raw));
+    const [e] = events.filter((x) => x.classification === "executor-rpc-failed");
+    assert.ok(e, JSON.stringify(events));
+    assert.ok(!JSON.stringify(e).includes("evil"), JSON.stringify(e));
+  });

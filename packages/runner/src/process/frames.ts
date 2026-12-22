@@ -5,6 +5,7 @@
 // ES2022, no node: import, so the host and the child load it alike; dispatch.ts and runner.ts come in as types only.
 import type { Breach, Expect, Reply } from "../dispatch.ts";
 import type { LogLine } from "../forwarding.ts";
+import { own } from "../own.ts";
 import type { Outcome } from "../runner.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_RESULT_TYPES, WIT_TYPES } from "../wit.ts";
 import type { RawFrame } from "./reader.ts";
@@ -301,7 +302,7 @@ export function encodeCall(
 
 export function encodeLog(e: LogLine, l?: Limits): Encoded {
   l = checkLimits(l, FRAME_CAPS);
-  return build(FROM_CHILD.log, 0, partsOf(LAYOUTS.log, [e.stream, e.level, e.line]), l);
+  return build(FROM_CHILD.log, 0, partsOf(LAYOUTS.log, [e.stream, own(e, "level"), e.line]), l);
 }
 
 export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Encoded {

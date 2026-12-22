@@ -7,10 +7,13 @@
 // "return 1" (warm calls), "return +;" (the syntax-error source), and for p4's guest A "console.log('a')" before its
 // "for (;;)" (the start line counted through onLog). Whitespace inside "for (;;)" may vary. Counts are fixed and small: at most 9 warm calls, one pool per pool test.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { promisify } from "node:util";
+import * as checks from "../src/contract/checks.ts";
 import type {
   ContractCall as Call,
   ContractCheck as Check,
@@ -168,7 +171,7 @@ type Flaw =
   | "sig-run-ignored" // a running call ignores the abort
   | "sig-queue-early" // a call that would wait for a slot answers a minted timeout at once, before any abort
   | "sig-cold-early" // a call that would wait for the gate answers a minted timeout at once, before any abort
-  | "sig-run-late" // a running call ignores the abort and reaches its import 2.3 s in, so its own deadline ends it
+  | "sig-run-late" // a running call ignores the abort and reaches its import 5.7 s in, so its own deadline ends it
   | "sig-host-error" // an abort is answered host-error
   | "sig-unminted" // an abort is answered with a timeout the host did not mint
   | "compile-undefined-reject" // compile rejects when called with undefined options
@@ -186,6 +189,7 @@ type FakeOpts = {
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
   compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
+  reachMs?: number; // a compose guest reaches its import this long into the call: a slow executor start
 };
 type Rec = {
   made: number;
@@ -243,7 +247,7 @@ type Channel = {
   wake?: () => void;
 };
 const EXECUTORS = 9;
-const LATE_REACH_MS = 2_300; // past the 1,500 ms an import may take to be reached, inside the subject's 3,000 ms
+const LATE_REACH_MS = 5_700; // past the 5,000 ms an import may take to be reached, inside the run call's 6,500 ms
 
 function makeFake(o: FakeOpts = {}) {
   const rec: Rec = {
@@ -458,14 +462,16 @@ function makeFake(o: FakeOpts = {}) {
       }
     };
 
+    const reachMs = o.reachMs ?? (o.flaw === "sig-run-late" ? LATE_REACH_MS : 0);
+
     const guest = async (source: string, opts: Call): Promise<Outcome<Uint8Array>> => {
       let d = opts.deadlineMs;
       if (o.flaw === "sig-run-ignored") noteAbort(opts.signal);
       // The deadline runs from the call's start, so the wait before the import comes off it.
-      if (o.flaw === "sig-run-late" && COMPOSE.test(source) && !LOOP.test(source)) {
-        fire();
-        await later(LATE_REACH_MS);
-        d -= LATE_REACH_MS;
+      if (reachMs > 0 && COMPOSE.test(source) && !LOOP.test(source)) {
+        if (o.flaw) fire();
+        await later(reachMs);
+        d -= reachMs;
       }
       if (A_START.test(source) && LOOP.test(source)) {
         if (opts.onLog) {
@@ -727,10 +733,10 @@ function makeFake(o: FakeOpts = {}) {
                 return new Promise(() => {});
               }
               let timed = opts;
-              if (o.flaw === "sig-run-late") {
-                fire();
-                await later(LATE_REACH_MS);
-                timed = { ...opts, deadlineMs: opts.deadlineMs - LATE_REACH_MS };
+              if (reachMs > 0) {
+                if (o.flaw) fire();
+                await later(reachMs);
+                timed = { ...opts, deadlineMs: opts.deadlineMs - reachMs };
               }
               const { first } = await composeRace(timed);
               if (first !== "deadline") return hostErr("import failed");
@@ -1470,8 +1476,8 @@ describe("the long runs", { concurrency: true }, () => {
   });
 
   // ------------------------------------------------------------------------------------------- the signal checks
-  // Abort timings are real but small: each check is under about 3 s on a fake. The fakes honour signal at every
-  // stage unless a flaw says otherwise; slots: 2 is the default concurrency, so the queue checks have a queue.
+  // Abort timings are real: a check on a fake takes a few seconds, the longest about 9.3 s. The fakes honour signal at
+  // every stage unless a flaw says otherwise; slots: 2 is the default concurrency, so the queue checks have a queue.
   const kindOf = (id: string) =>
     id.includes("wasm-invoke")
       ? "wasm"
@@ -1729,8 +1735,9 @@ describe("the long runs", { concurrency: true }, () => {
         after: gatedIt,
       },
     ]),
-    // A call that ignores the abort and reaches its import 2.3 s in is ended by its own 3 s deadline 0.7 s after the
-    // abort: inside the window, but the import was reached later than the check allows.
+    // A call that ignores the abort and reaches its import 5.7 s in is ended by its own 6.5 s deadline 0.8 s after
+    // that: an abort fired on reaching the import would look honoured, but the import was reached later than the
+    // check allows.
     {
       id: "p1-signal-invoke-run",
       flaw: "sig-run-late",
@@ -1782,6 +1789,77 @@ describe("the long runs", { concurrency: true }, () => {
           "the check fails at its own backstop, not a hang: " + wall + " ms",
         );
         if (lagMs) assert.ok(r.ms >= 1_000, "ms is the measured time, over the window: " + r.ms);
+      });
+    }
+  });
+
+  // A one-job executor's start counts against the call's deadline, so the run checks allow 5 s to reach the import.
+  // The abort still has 1 s to end the call.
+  const RUN_REACH_MS = 5_000;
+  const RUN_CHECKS = ["p1-signal-invoke-run", "p1-signal-wasm-invoke-run"] as const;
+  const subjectDeadlines = (rec: Rec, id: string) =>
+    rec.calls
+      .filter((c) => c.kind === kindOf(id) && c.signalled && !LOOP.test(c.source ?? ""))
+      .map((c) => optsOf(c).deadlineMs);
+
+  describe("the run checks and an executor that is slow to start", { concurrency: true }, () => {
+    for (const id of RUN_CHECKS) {
+      test(id + " passes a driver that reaches the import 2.5 s in and honours the abort", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2, reachMs: 2_500 });
+        const r = await run(id, f.make);
+        assert.equal(r.status, "pass", r.message);
+        assert.ok(f.rec.imports >= 1, "the import was reached");
+        assert.ok(f.rec.aborts >= 1, "the fake answered the abort");
+        // A timer may fire a fraction of a millisecond early.
+        assert.ok(r.ms >= 2_490, "the fake delayed the call: " + r.ms);
+      });
+
+      // The guard: the longer reach window must not let an ignored abort pass.
+      test(id + " fails a driver that reaches the import 4.5 s in and ignores the abort", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2, reachMs: 4_500, flaw: "sig-run-ignored" });
+        const r = await run(id, f.make);
+        await assertFailLine(r, id);
+        assert.ok(f.rec.fired > 0, "the flawed branch of the fake never ran");
+        const obs = observed(r);
+        assert.doesNotMatch(obs, /reach/i, "the failure is about the time after the abort");
+        assert.match(obs, /"code":"timeout"/);
+        assert.ok(f.rec.imports >= 1, "the import was reached");
+        // The call ran to its deadline, more than the 1 s window after an abort at 4.5 s.
+        assert.ok(r.ms > 5_500, "ms is the call's time: " + r.ms);
+      });
+
+      test(id + " gives the call a deadline past the reach window and the abort window", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2 });
+        await run(id, f.make);
+        const seen = subjectDeadlines(f.rec, id);
+        assert.equal(seen.length, 1, "the fake saw the call under test");
+        assert.ok(
+          (seen[0] as number) >= RUN_REACH_MS + 1_000 + 500,
+          `the run call's deadline is ${seen[0]} ms; expected at least ${RUN_REACH_MS + 1_500}`,
+        );
+        const named = checks as Record<string, unknown>;
+        assert.equal(named.REACH_MS, RUN_REACH_MS);
+        assert.equal(named.RUN_SUBJECT_MS, RUN_REACH_MS + 1_500);
+      });
+    }
+
+    for (const id of [
+      "p1-signal-invoke-queue",
+      "p1-signal-invoke-cold",
+      "p1-signal-wasm-invoke-queue",
+      "p1-signal-wasm-invoke-cold",
+    ]) {
+      test(id + " still gives its call a 3,000 ms deadline", { timeout: 30_000 }, async () => {
+        const f = makeFake({ wasm: true, slots: 2 });
+        const r = await run(id, f.make, { makeGated: f.makeGated });
+        assert.equal(r.status, "pass", r.message);
+        assert.deepEqual(subjectDeadlines(f.rec, id), [3_000]);
       });
     }
   });
@@ -1912,6 +1990,149 @@ describe("the long runs", { concurrency: true }, () => {
       assert.equal(report.ok, true, detail);
       assert.equal(report.lines.length, IDS.length);
     });
+  });
+});
+
+// Outside "the long runs": two tests here block the event loop, which would stretch the abort windows of checks running
+// beside them.
+describe("the run checks and the clock", () => {
+  // The host stalls straight after the import is called, before the check can act on it: the import is inside the window
+  // and the abort is past it. The call's deadline is then 800 ms from the abort, so an ignored abort looks honoured.
+  test("p1-signal-invoke-run fails a driver that ignores the abort when the host stalls between the import and the abort", {
+    timeout: 30_000,
+  }, async () => {
+    const IMPORT_AT_MS = 4_300;
+    const STALL_TO_MS = 5_700;
+    const seen = { reachedAt: 0, stalledTo: 0, abortedAt: 0 };
+    const make = (): ContractDriver => ({
+      preempts: true,
+      asyncImports: true,
+      validate: async () => ({ ok: true, value: undefined }),
+      invoke(source, _input, opts) {
+        if (!COMPOSE.test(source)) return Promise.resolve(okOut("1"));
+        const t0 = performance.now();
+        // The abort is ignored: only the call's deadline, set at its start, ends it.
+        opts.signal?.addEventListener(
+          "abort",
+          () => {
+            seen.abortedAt = performance.now() - t0;
+          },
+          { once: true },
+        );
+        const out = new Promise<Outcome<Uint8Array>>((resolve) => {
+          setTimeout(() => resolve(timeout()), opts.deadlineMs);
+        });
+        setTimeout(() => {
+          seen.reachedAt = performance.now() - t0;
+          void opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: 1 });
+          while (performance.now() - t0 < STALL_TO_MS) {}
+          seen.stalledTo = performance.now() - t0;
+        }, IMPORT_AT_MS);
+        return out;
+      },
+      close: async () => {},
+    });
+    const r = await run("p1-signal-invoke-run", make);
+    assert.ok(
+      seen.reachedAt > 0 && seen.reachedAt < checks.REACH_MS,
+      "the import was reached inside the window: " + seen.reachedAt,
+    );
+    assert.ok(seen.stalledTo >= STALL_TO_MS, "the host stalled after the import");
+    assert.ok(
+      seen.abortedAt > checks.REACH_MS,
+      "the abort came past the window: " + seen.abortedAt,
+    );
+    await assertFailLine(r, "p1-signal-invoke-run");
+    assert.match(observed(r), /"importReached":true/);
+    assert.match(observed(r), /the abort came \d+ ms into the call/);
+  });
+
+  // A stalled host fires the reach window's timer late, so the import can be seen before it. The window is a time, not
+  // the order of two callbacks: an import past it fails the check, whichever callback runs first.
+  test("p1-signal-invoke-run fails a driver whose import is reached past the window while the host is stalled", {
+    timeout: 30_000,
+  }, async () => {
+    const STALL_FROM_MS = 4_300; // under REACH_MS, and before its timer
+    const STALL_TO_MS = 5_700; // past REACH_MS; the call's own deadline is then 800 ms away, inside the abort window
+    const seen = { stalledFrom: 0, reachedAt: 0, aborts: 0 };
+    const make = (): ContractDriver => ({
+      preempts: true,
+      asyncImports: true,
+      validate: async () => ({ ok: true, value: undefined }),
+      invoke(source, _input, opts) {
+        if (!COMPOSE.test(source)) return Promise.resolve(okOut("1"));
+        const t0 = performance.now();
+        // The abort is ignored: only the call's deadline, set at its start, ends it.
+        opts.signal?.addEventListener("abort", () => seen.aborts++, { once: true });
+        const out = new Promise<Outcome<Uint8Array>>((resolve) => {
+          setTimeout(() => resolve(timeout()), opts.deadlineMs);
+        });
+        setTimeout(() => {
+          seen.stalledFrom = performance.now() - t0;
+          while (performance.now() - t0 < STALL_TO_MS) {}
+          seen.reachedAt = performance.now() - t0;
+          void opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: 1 });
+        }, STALL_FROM_MS);
+        return out;
+      },
+      close: async () => {},
+    });
+    const r = await run("p1-signal-invoke-run", make);
+    assert.ok(
+      seen.stalledFrom > 0 && seen.stalledFrom < checks.REACH_MS,
+      "the stall began inside the window",
+    );
+    assert.ok(seen.reachedAt > checks.REACH_MS, "the import was reached past the window");
+    assert.equal(seen.aborts, 1, "the check aborted the call");
+    await assertFailLine(r, "p1-signal-invoke-run");
+    assert.match(observed(r), /the abort came \d+ ms into the call/);
+  });
+
+  // A host that runs the suite exits when its checks are done. A child process shows it: what keeps Node alive is read
+  // without the timers of this file's other tests.
+  test("a passing run check leaves no reach timer holding the process", {
+    timeout: 30_000,
+  }, async () => {
+    const script = `
+      const { contractChecks } = await import(${JSON.stringify(
+        new URL("../src/contract/index.ts", import.meta.url).href,
+      )});
+      let imports = 0;
+      const ok = { ok: true, value: new Uint8Array() };
+      const make = () => ({
+        preempts: true,
+        asyncImports: true,
+        validate: async () => ok,
+        invoke(source, input, opts) {
+          if (!source.includes("compose(")) return Promise.resolve(ok);
+          return new Promise((resolve) => {
+            const end = () => {
+              clearTimeout(t);
+              resolve({ ok: false, error: { code: "timeout", message: "deadline exceeded", minted: true } });
+            };
+            const t = setTimeout(end, opts.deadlineMs);
+            opts.signal.addEventListener("abort", end, { once: true });
+            imports++;
+            void opts.imports.compose.invoke("v", new Uint8Array(), { remainingMs: 1 });
+          });
+        },
+        close: async () => {},
+      });
+      const r = await contractChecks.find((c) => c.id === "p1-signal-invoke-run").run(make);
+      const done = performance.now();
+      process.on("exit", () => {
+        console.log(JSON.stringify({ status: r.status, imports, heldMs: performance.now() - done }));
+      });
+    `;
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ["--input-type=module", "-e", script],
+      { timeout: 20_000 },
+    );
+    const out = JSON.parse(stdout) as { status: string; imports: number; heldMs: number };
+    assert.equal(out.status, "pass", stdout);
+    assert.equal(out.imports, 1, "the run check reached the import");
+    assert.ok(out.heldMs < 2_000, `the finished check held Node for ${Math.round(out.heldMs)} ms`);
   });
 });
 

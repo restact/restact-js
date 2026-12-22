@@ -201,9 +201,10 @@ jobs:
         timeout-minutes: 5
 
   # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need the four
-  # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. They run twice, as root and as
-  # a non-root host (uid 299000) that holds the four as ambient capabilities, because the preset allows both (ADR 0024
-  # section 7, #671); the file-capability form (setcap on Node) is not run here. They run from root-owned copies of the
+  # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. The helper, start, end, reach
+  # and proof files run twice, as root and as a non-root host (uid 299000) that holds the four as ambient capabilities,
+  # because the preset allows both (ADR 0024 section 7, #671); the contract suite (7j.K01) runs as root only, and the
+  # file-capability form (setcap on Node) is not run here. They run from root-owned copies of the
   # workspace and of Node under /restact-ci, so that the slot uids can write neither the package, nor Node, nor any
   # directory above them (the image's /opt and its tool cache are writable by others, and the reach test refuses them);
   # the copy is not a defence against the runner user, who has passwordless sudo. They skip in the ci job, which sets no
@@ -213,9 +214,9 @@ jobs:
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs; the four test steps are bounded below by their own timeouts (18, 8, 18 and 8
-    # minutes, about 15, 6, 15 and 3 of tests), and the rest is setup and install.
-    timeout-minutes: 65
+    # Stops a hang once the job runs. The five test steps have their own timeouts below (18, 8, 18, 18 and 8 minutes, 70
+    # in all), and the rest is setup and install.
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,6 +274,14 @@ jobs:
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
             timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \
             test/process-uid-proof.test.ts
+      - name: Run the uid contract suite as root
+        timeout-minutes: 18
+        run: |
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            timeout -k 10 900 "$N" --test --test-concurrency=1 test/process-contract-uid.test.ts
       # The same five files with the host as uid and gid 299000, which holds the four capabilities as ambient (setpriv, as
       # a systemd AmbientCapabilities= start would) and nothing else: the bounding set is cut to them. 299000 sits just
       # below the slot range (300000 to 300016) and must be no account and in no subordinate span, or the range check

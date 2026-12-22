@@ -557,9 +557,10 @@ afterwards, so a check never sees another's state; a skipped check does not call
 an object with `invoke`, `validate` and `close` fails the check, and a driver that arrives after the 30 s wait is
 closed. One check alone runs as
 `contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
-or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop
-of its limit plus 1 s plus 5 s: 6.5 s for a call, 16 s for `validate` and `compile`, 36 s for a warm-up call, 30 s
-for `make` and 5 s for `close`.
+or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop.
+A wait on a call gives up at its limit plus 1 s plus 5 s: 6.5 s for a call with the 500 ms limit, 11 s for the call of
+the two silence checks (5 s limit), 9 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
+and `compile`, and 36 s for a warm-up call. The wait for `make` is 30 s and for `close` 5 s.
 
 The promises of a `preempts: true` driver, each shown through what the host can see:
 
@@ -616,8 +617,9 @@ What an ignored abort looks like depends on the stage:
 - `queue`, `cold`: the subject's own deadline is 3 s, so `invoke` and the wasm `invoke` end after the 1 s window and the
   check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s limit
   does, or never, and the check fails at its 9 s backstop at the latest.
-- `run`: the import must be reached within 1.5 s, so that an ignored abort outlasts the window. A call that reaches it
-  later fails, because its own deadline would end it inside the window and pass for an honoured abort.
+- `run`: the import must be reached within 5 s, which covers an executor's start. The subject's own deadline is 6.5 s,
+  so an ignored abort outlasts the window. A call that reaches the import later fails, because its own deadline could
+  end it inside the window and pass for an honoured abort.
 
 The queue and cold checks measure from the moment the abort fires, and fail a call that settled before it. A fifteenth
 check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options and with a detached component;

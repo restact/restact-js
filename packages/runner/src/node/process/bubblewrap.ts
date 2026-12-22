@@ -148,12 +148,15 @@ const VERSION_MAX = 64;
 export type SpawnFn = typeof spawn;
 
 const KILL_GRACE_MS = 1000;
+// 'exit' can come before the output is read when another child ends at the same moment; a grandchild that holds a pipe
+// cannot hold the run past this.
+const DRAIN_MS = 200;
 
 /**
  * The probe's io over a spawn function. One short run: no shell, stdin /dev/null, the given environment, output kept to
- * maxBytes a stream, killed at the timeout. The 'error' listener is attached before any stream is touched: under
- * descriptor exhaustion spawn returns a child with null streams and queues an 'error', which an unlistened event would
- * turn into the host's crash.
+ * maxBytes a stream, killed at the timeout, and settled on 'close' or a short drain after 'exit'. The 'error' listener
+ * is attached before any stream is touched: under descriptor exhaustion spawn returns a child with null streams and
+ * queues an 'error', which an unlistened event would turn into the host's crash.
  */
 export function makeProbeIo(
   spawnFn: SpawnFn,
@@ -180,10 +183,12 @@ export function makeProbeIo(
         let exit: { status: number | null; signal: string | null } | undefined;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
         const stop = (): void => {
           done = true;
           clearTimeout(timer);
           clearTimeout(graceTimer);
+          clearTimeout(drainTimer);
           child.stdout?.destroy();
           child.stderr?.destroy();
         };
@@ -228,11 +233,14 @@ export function makeProbeIo(
             finish();
           }, graceMs);
         }, limits.timeoutMs);
-        // The process is reaped at 'exit'; its pipes may stay open in a grandchild, so the result does not wait for
-        // them past it.
+        // The process is reaped at 'exit', so the deadline no longer applies; the pipes get until 'close' or the drain.
+        // The kill grace keeps running, as the outer bound.
         child.on("exit", (status, signal) => {
           exit = { status, signal };
-          setImmediate(finish);
+          clearTimeout(timer);
+          if (done) return;
+          drainTimer = setTimeout(finish, DRAIN_MS);
+          child.once("close", finish);
         });
       });
     },

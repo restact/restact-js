@@ -30,6 +30,7 @@ import {
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
+import { syncGlue } from "./syncGlue.ts";
 import { checkTree, type Tree } from "./tree.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
@@ -287,11 +288,16 @@ export function createWasmVerbs(
                   compose as (v: string, i: Uint8Array) => Promise<unknown>,
                 ),
               } as never)
-            : await instantiateRunner(get, {
-                ...stubs,
-                ...w.plugin,
-                [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
-              } as never);
+            : await instantiateRunner(
+                get,
+                {
+                  ...stubs,
+                  ...w.plugin,
+                  [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
+                } as never,
+                undefined,
+                syncGlue(),
+              );
           if (isClosed()) return closed();
           if (jspi) {
             return await jspi.runOn(
@@ -351,11 +357,16 @@ export function createWasmVerbs(
       const stubs = createWasiStubs({ capture: true });
       hook?.(stubs);
       try {
-        const root = await instantiate((name) => {
-          const m = mods[`wasm_compiler/${name}`];
-          if (!m) throw new Error(`missing core module ${name}`);
-          return m;
-        }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
+        const root = await instantiate(
+          (name) => {
+            const m = mods[`wasm_compiler/${name}`];
+            if (!m) throw new Error(`missing core module ${name}`);
+            return m;
+          },
+          stubs as never,
+          undefined,
+          syncGlue(),
+        ); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();
         if (isAborted(signal)) return aborted();
         const env = decodeEnvelope(root.invoke(frame));

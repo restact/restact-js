@@ -86,7 +86,7 @@ export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
         if (c.spawned.reaped() && nodeGone) return { counted: true };
         return {
           counted: false,
-          why: "no checked init",
+          why: "init-unchecked",
           ...(sent ? { fallbackAt: (io.now ?? Date.now)() } : {}),
         };
       }

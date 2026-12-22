@@ -461,7 +461,7 @@ describe("paths (section 3)", () => {
   it("shapeAt of an invalid path is the empty shape with no store call", async () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { policy: PUB });
-    const bad = ["", "a//b", "a/./b", "@x", "a:b", "a/{id}"];
+    const bad = ["", "a//b", "a/./b", "@x", "a:b"];
     r.use((o) => bad.map((p) => o.shapeAt?.(p)));
     await put(r, "k:go");
     r.spy.calls.length = 0;

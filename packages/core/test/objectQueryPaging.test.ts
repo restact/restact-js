@@ -46,25 +46,34 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     ["nope/", []],
     ["ws/a@b/", []],
     [`${"a".repeat(MAX - 1)}/`, []],
+    [`${"a".repeat(MAX)}/`, []],
     // one leading "/" is read as absent: the same rows, and no row's path has one
     ["/", TREE],
     ["/ws/1/", ["ws/1/a", "ws/1/b/c"]],
     ["/ws/10/", ["ws/10/x"]],
   ];
-  // a well-formed prefix, at its length cap in bytes too, reaches the store
+  // The longest prefixes a path of MAX bytes can begin with, in characters and in bytes, reach the store. The leading
+  // "/" is not counted.
   const READS = [
     "ws/a@b/",
-    `${"a".repeat(MAX - 1)}/`,
+    `${"a".repeat(MAX - 2)}/`,
     `${"é".repeat(15)}/`,
     "/ws/1/",
-    // the cap counts the prefix without its leading "/"
-    `/${"a".repeat(MAX - 1)}/`,
+    `/${"a".repeat(MAX - 2)}/`,
+  ];
+  // No path of MAX bytes is longer than these, so none can be under them.
+  const TOO_LONG = [
+    `${"a".repeat(MAX - 1)}/`,
+    `${"a".repeat(MAX)}/`,
+    `/${"a".repeat(MAX)}/`,
+    `${"é".repeat(16)}/`,
+    `{${"a".repeat(MAX)}}/`,
+    "ab/".repeat(100_000),
   ];
   const MALFORMED = [
     "//ws/1/",
     "///",
     "/ws/1",
-    `/${"a".repeat(MAX)}/`,
     "ws/1",
     "ws",
     "ws//1/",
@@ -76,8 +85,12 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     `ws/${cut(0)}/`,
     `ws/${cut(0xd800)}/`,
     `ws/${cut(0xdc00)}${cut(0xd800)}/`,
-    `${"a".repeat(MAX)}/`, // 33 bytes
-    `${"é".repeat(16)}/`, // 17 characters but 33 bytes
+    // the form is judged at any length
+    "a".repeat(MAX + 1),
+    `${"a".repeat(MAX)}//`,
+    `${"a".repeat(MAX)}/@x/`,
+    `${"a".repeat(MAX)}/../`,
+    `${"a".repeat(MAX)}:b/`,
     "./",
     "../",
     "ws/./",
@@ -103,7 +116,21 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
         assert.deepEqual(out[prefix], want, JSON.stringify(prefix));
     });
 
-    it(`${h.name}: a well-formed prefix, at its length cap in bytes too, reaches the store`, async () => {
+    it(`${h.name}: a prefix no path is long enough for is an empty page and makes no store call`, async () => {
+      const r = await mk(h, { maxPathBytes: MAX });
+      for (const prefix of TOO_LONG)
+        for (const extra of [{}, { orderBy: "n" }, { descending: true }]) {
+          let page: Page | undefined;
+          const calls = await storeCalls(r, async (o) => {
+            page = await ask(o, { prefix, ...extra });
+            return "ok";
+          });
+          assert.deepEqual(page, EMPTY, prefix.slice(0, 40));
+          assert.deepEqual(calls, [], prefix.slice(0, 40));
+        }
+    });
+
+    it(`${h.name}: the longest prefix a path can begin with reaches the store`, async () => {
       const r = await mk(h, { maxPathBytes: MAX });
       for (const prefix of READS) {
         const calls = await storeCalls(r, (o) => ask(o, { prefix }));

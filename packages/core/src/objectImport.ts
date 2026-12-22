@@ -50,12 +50,13 @@ import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
 const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.test(n);
 
-// The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
+// The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded. A brace is part of
+// the name, as on the data plane: an object path is no pattern.
 function pathOf(raw: unknown, max: number): string | undefined {
   if (typeof raw !== "string" || !storable(raw)) return undefined;
   const s = raw.replace(/^\//, "");
   if (overBytes(s, max)) return undefined;
-  return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))
+  return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|:/.test(g))
     ? s
     : undefined;
 }

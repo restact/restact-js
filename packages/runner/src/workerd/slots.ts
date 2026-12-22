@@ -16,7 +16,11 @@ export function checkSlots(v: unknown): SlotCounts {
   if (v === undefined) return { ...DEFAULT_SLOTS };
   if (typeof v !== "object" || v === null || Array.isArray(v))
     throw new TypeError("createWorkerdDriver: slots must be { identified?, anonymous? }");
-  const { identified, anonymous } = v as Record<string, unknown>;
+  const { identified, anonymous } = readOptions(
+    v as Record<string, unknown>,
+    "identified",
+    "anonymous",
+  );
   for (const [name, n] of [
     ["identified", identified],
     ["anonymous", anonymous],
@@ -81,6 +85,19 @@ export function parseTree(v: unknown): Tree | undefined | null {
     ...(tenant === undefined ? {} : { tenant }),
     ...(nested === undefined ? {} : { nested }),
   });
+}
+
+/** The named options of an options object, each read once into an object that inherits nothing. An option may sit on the
+ * object or on its class, as a getter too, but never on Object.prototype. */
+export function readOptions<T extends object, K extends keyof T>(o: T, ...names: K[]): Pick<T, K> {
+  const out = Object.create(null) as Pick<T, K>;
+  for (const name of names) {
+    let at: object | null = o;
+    while (at !== null && at !== Object.prototype && !Object.hasOwn(at, name))
+      at = Object.getPrototypeOf(at);
+    if (at !== null && at !== Object.prototype) out[name] = o[name];
+  }
+  return out;
 }
 
 const MIN_KEY_BYTES = 32;

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { aborted } from "../src/call.ts";
+import { own } from "../src/own.ts";
 import { bytes } from "./invoke-helpers.ts";
 import { polluted } from "./pollute.ts";
 import {
@@ -151,6 +152,35 @@ test("own imports: an inherited compose is unsupported and holds no nested outco
   await finish(t, clock);
 });
 
+// A function or an array is not an interface object, whatever own members it has.
+for (const [label, make] of [
+  ["a function", (get: () => void) => Object.assign(() => {}, { get })],
+  ["an array", (get: () => void) => Object.assign([], { get })],
+] as const)
+  test(`own imports: ${label} as the interface object is unsupported`, async () => {
+    let ran = 0;
+    const r = await oneRequest({ object: make(() => void ran++) });
+    assert.deepEqual(r.reply, { k: "unsupported" });
+    assert.equal(ran, 0);
+    await claimUnsupported(r.e, "object.get");
+    assert.equal(r.w.value?.ok === false && r.w.value.error.minted, true);
+    await finish(r.t, r.clock);
+  });
+
+// An accessor has no value of its own, so a polluted `value` must not stand in for one.
+test("own reads: an accessor stays undefined with value on Object.prototype", () => {
+  let ran = 0;
+  const o = {
+    get x() {
+      return ++ran;
+    },
+    y: 1,
+  };
+  const got = polluted("value", "polluted", () => [own(o, "x"), own(o, "y"), own(o, "z")]);
+  assert.deepEqual(got, [undefined, 1, undefined]);
+  assert.equal(ran, 0, "the getter ran");
+});
+
 // ---- R2: options ----------------------------------------------------------------------------------------------------
 
 // No now, setTimeout or clearTimeout in the options: each name on Object.prototype must lose to the default. The read is
@@ -212,6 +242,49 @@ test("own options: clearTimeout on Object.prototype is not the timer's cancel", 
   await r.s.close();
   for (const h of kept) clearTimeout(h as NodeJS.Timeout); // a red run must not wait out the timers it kept
   assert.equal(cleared, 0, "the inherited clearTimeout was called");
+});
+
+// An own option that is not a function is as good as absent.
+async function ownOption(name: "now" | "setTimeout" | "clearTimeout") {
+  const { createScheduler } = await loadScheduler();
+  const f = fakeFactory();
+  const s = createScheduler({
+    factory: f,
+    size: 1,
+    maxWorkers: 1,
+    onEvent: () => {},
+    [name]: 5,
+  } as never);
+  const submit = (deadlineMs: number) =>
+    s.submit({ kind: "run", source: "s", input: bytes(""), deadlineMs } as never);
+  return { f, s, submit };
+}
+
+for (const name of ["now", "clearTimeout"] as const)
+  test(`own options: an own ${name} that is not a function gives the default`, async () => {
+    const r = await ownOption(name);
+    const w = watch(r.submit(60_000));
+    await flush();
+    r.f.busy()?.done();
+    await flush();
+    assert.equal(code(w.value), "ok");
+    await r.s.close();
+  });
+
+test("own options: an own setTimeout that is not a function gives the default", async () => {
+  const r = await ownOption("setTimeout");
+  const p = r.submit(20);
+  let guard: unknown;
+  const out = await Promise.race([
+    p,
+    new Promise<undefined>((res) => {
+      guard = setTimeout(res, 2_000);
+    }),
+  ]);
+  clearTimeout(guard as NodeJS.Timeout);
+  if (!out) r.f.busy()?.done();
+  assert.equal(code(out), "timeout", "the deadline never fired");
+  await r.s.close();
 });
 
 // ---- R3: the tree ---------------------------------------------------------------------------------------------------

@@ -13,7 +13,6 @@ import { polluted } from "./pollute.ts";
 import { fixture } from "./wasm-contract.ts";
 
 const HEX_A = "a1".repeat(8);
-const _MiB = 1024 * 1024;
 const D = 30_000;
 
 const gen = ensureGen();
@@ -224,7 +223,9 @@ for (const [name, value] of SEAMS)
       const first = await call(p, PUBLISH, { imports: { event: { publish } } });
       assert.ok(first.ok, JSON.stringify(first));
       const lag = performance.now() - asked;
-      assert.ok(asked > 0 && lag < 400, `the reply took ${lag} ms`);
+      assert.ok(asked > 0, "the import never ran");
+      // Only __lateNotify delays the reply, and a bound on real time can miss on a loaded machine.
+      if (name === "__lateNotify") assert.ok(lag < 400, `the reply took ${lag} ms`);
       // __extraReply and __crashSecondJob: a second job, with two replies in it.
       let calls = 0;
       const two = await call(

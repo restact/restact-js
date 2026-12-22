@@ -53,6 +53,7 @@
 // The tests that intercept something (TMPDIR in H04, the fake io, the fake ProbeIo) assert the intercept fired.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   accessSync,
   chmodSync,
@@ -71,8 +72,9 @@ import {
 import { getCompileCacheDir } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { realProbeIo } from "../src/node/process/bubblewrap.ts";
+import { makeProbeIo, realProbeIo } from "../src/node/process/bubblewrap.ts";
 import { readStatic } from "../src/node/process/readings.ts";
 import * as uidNode from "../src/node/process/uid.ts";
 import { probeSetpriv, readSetprivBinary, readUidStatics } from "../src/node/process/uid.ts";
@@ -1323,6 +1325,43 @@ test("6c.H06 an argv that is not setpriv's options and --version is an internal 
     const { io, runs } = fakeProbeIo([]);
     await assert.rejects(probeSetpriv(argv, io), TypeError, argv.join(" "));
     assert.equal(runs.length, 0, argv.join(" "));
+  }
+});
+
+// ---- probeSetpriv over the default io and a fake spawn (6b.H20) -----------------------------------------------------
+
+// One SIGCHLD can reap several children, so 'exit' may come before the version line is read.
+function lateChild(status: number, stdout: string) {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: () => true,
+    unref: () => {},
+  });
+  const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  setImmediate(async () => {
+    child.emit("exit", status, null);
+    await turn();
+    await turn();
+    // A destroyed stream takes no write, as a closed pipe read end takes none.
+    if (!child.stdout.destroyed) child.stdout.end(stdout);
+    if (!child.stderr.destroyed) child.stderr.end();
+    await turn();
+    child.emit("close", status, null);
+  });
+  return child;
+}
+
+test("6b.H20 B1 a setpriv version line read after 'exit' is the version, on exit 0 and in the refusal", async () => {
+  const line = SETPRIV_VERSION + "\n";
+  for (const [statuses, want] of [
+    [[0], { ok: true, version: SETPRIV_VERSION }],
+    [[1, 0], { code: "setpriv-options", values: { status: "exit 1", version: SETPRIV_VERSION } }],
+  ] as const) {
+    let spawns = 0;
+    const spawnFn = () => lateChild(statuses[spawns++] ?? 0, line);
+    assert.deepEqual(await probeSetpriv(PROBE, makeProbeIo(spawnFn as never)), want);
+    assert.equal(spawns, statuses.length, "the fake spawn was the one used");
   }
 });
 

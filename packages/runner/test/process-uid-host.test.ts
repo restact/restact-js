@@ -385,6 +385,31 @@ test("6c.H01 the host's own gid refuses too, and a gid that differs from the uid
   assert.deepEqual(rs, [{ code: "uid-range", values: { id: 1500, place: "the host's own gid" } }]);
 });
 
+test("6c.H01 a supplementary group of the host's status refuses, for a root host and a uid 1000 host", () => {
+  for (const s of [
+    { ...rootStatus(HOST_PID), groups: [0, 2001] },
+    nonRoot({ groups: [4, 2001] }),
+  ]) {
+    assert.deepEqual(
+      evaluateStatic(
+        host({ status: ok(s) }),
+        small(
+          { uidBase: 2000, slots: 3 },
+          // The tmpdir is the host's own, so the range alone refuses.
+          { tmpdir: ok([link("/srv/tmp", s.uid[0], 0o700), link("/srv"), link("/")]) },
+        ),
+      ),
+      [
+        {
+          code: "uid-range",
+          values: { id: 2001, place: "one of the host's supplementary groups" },
+        },
+      ],
+      "uid " + String(s.uid[0]),
+    );
+  }
+});
+
 // Under a root host nothing changes: the range starts at 1, so ids 0 never meet it.
 test("6c.H01 a root host with a range at 1 refuses nothing for its own ids", () => {
   assert.deepEqual(

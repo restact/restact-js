@@ -27,7 +27,7 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   PASS OPT/WEBHOOK-STANDARD http-verbs §Scheme rules [1070 ms]
   PASS OPT/WEBHOOK-METHOD http-verbs §Verifying a delivery [1060 ms]
   PASS OPT/HTTPV-DISCOVERY-VERB http-verbs §Discovery  [1024 ms]
-  PASS OPT/HTTPV-MCP-RESPONSE http-verbs §Other entries [1097 ms]
-  PASS OPT/HTTPV-MCP-BINARY http-verbs §Other entries [1165 ms]
+  FAIL OPT/HTTPV-MCP-RESPONSE http-verbs §Other entries — no result in {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool"}} [638 ms]
+  FAIL OPT/HTTPV-MCP-BINARY http-verbs §Other entries — no result in {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool"}} [629 ms]
 
-26 passed, 0 failed, 0 warned, 2 skipped
+24 passed, 2 failed, 0 warned, 2 skipped

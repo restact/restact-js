@@ -457,14 +457,15 @@ also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and
 `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
 without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
 capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `/usr/bin/setpriv`, an option it does
-not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields
-(`uid-range`, before the helper starts; the process scan stays behind it), one that `/etc/passwd`, `/etc/group` or a
-range in `/etc/subuid` or `/etc/subgid` names, or one that a process has, a zombie included; the last is looked for
-before each start too, and its refusal names the pids and says that the container, not the host process, must restart.
-The helper starts before the scan, and startup also refuses where any process but this pool's own helper has the spare
-uid, so of two pools on one range at least one is refused. The docs say that ranges are identical or disjoint and own no
-files, which is not detected, and give a `uidBase` per platform, one range per container on a kernel without user
-namespaces (section 5). A slot's id is used again once its child's end is known (section 8).
+not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields or one
+of its supplementary groups (`uid-range`, before the helper starts; the process scan stays behind it), one that
+`/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a process has, a zombie
+included; the last is looked for before each start too, and its refusal names the pids and says that the container, not
+the host process, must restart. The helper starts before the scan, and startup also refuses where any process but this
+pool's own helper has the spare uid, so of two pools on one range at least one is refused. The docs say that ranges are
+identical or disjoint and own no files, which is not detected, and give a `uidBase` per platform, one range per
+container on a kernel without user namespaces (section 5). A slot's id is used again once its child's end is known
+(section 8).
 
 Startup also refuses (`setpriv-writable`) where `/usr/bin/setpriv`, `/usr/bin`, `/usr` or `/` is a symbolic link, is
 owned by a uid other than root (an overflow uid included), or has a group or other write bit, and then does not run the
@@ -530,6 +531,13 @@ capabilities the container is given (`--cap-drop=all` and the four, measured):
 node server.js
 ```
 
+For that host `CapEff` shows what `setpriv` will hold, because the kernel rule that gives `setpriv` its set gave the host
+its own when it was started: a bounding set without `CAP_KILL`, and `SECBIT_NOROOT` with nothing ambient, each left both
+the host and its child without the same capabilities (measured in a user namespace on Linux 7.3.10; ruling, Nathan,
+2026-12-22, issue #693). Only a process that cuts its own bounding set after its exec differs. `setpriv` with a slot's
+options then exits 127 for a late cut of `CAP_SETGID`, `CAP_SETUID` or `CAP_SETPCAP`, and runs without `CAP_KILL`, which
+it does not use (measured the same way).
+
 A non-root start, the ambient form (measured without `--bounding-set`, as uid 1000 in the same container):
 
 ```text
@@ -545,9 +553,14 @@ reading), so the set is cut to the four.
 A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and
 `CapabilityBoundingSet=` of the same four is the same start by reading, not measured. Ambient capabilities pass to every
 program the host starts outside `setpriv` (by reading), as a root host's bounding set does. Two conditions hold for the
-non-root form. `uidBase`'s range, its last id the helper's, holds neither the host's uid nor its gid; with the host as
-uid 1000 and `uidBase` 998 startup refuses with `uid-range`, "the id 1000 of the uid preset's range is the host's own
-uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
+non-root form. `uidBase`'s range, its last id the helper's, holds neither the host's uid nor its gid nor one of its
+supplementary groups; with the host as uid 1000 and `uidBase` 998 startup refuses with `uid-range`, "the id 1000 of the
+uid preset's range is the host's own uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
+
+The form above starts the host with `--clear-groups`, so the range check can't see the groups the container was given (by
+reading, not measured). Its volumes may still belong to them, and a slot with such an id would reach those files. Choose
+a range that holds neither the pod's `fsGroup` nor any `--group-add` id: this is a case of a range that must own no
+files, which startup does not detect.
 
 Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace outside CI's
 root leg, a non-root host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the

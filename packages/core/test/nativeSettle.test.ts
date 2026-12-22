@@ -118,6 +118,7 @@ describe("a VerbError the handler constructed settles as an uploaded verb's own 
     ["quota", 422, "invalid-input", true],
     ["timeout", 422, "invalid-input", true],
     ["unavailable", 422, "invalid-input", true],
+    ["request-in-flight", 422, "invalid-input", true],
     ["Bad Code", 422, "invalid-input", true],
   ];
   for (const [code, status, want, named] of rows) {

@@ -276,14 +276,15 @@ describe("a call refused before its handler is called takes no place (maxConcurr
     await capCheck(r, m, "k:v", 1);
   });
 
-  it("an Idempotency-Key that the ledger answers in-flight is 409", async () => {
+  it("an Idempotency-Key that the ledger answers in-flight is 409 request-in-flight", async () => {
     const m = modal();
     const ledger = recordingLedger({ claim: () => ({ state: "in-flight" }) });
     const r = nrig([act("k:v", m.handler, { maxConcurrent: 1 })], {
       idempotency: { ledger: ledger.ledger },
     });
     const res = await post(r, "k:v", { body: "hang", headers: { "idempotency-key": "busy-1" } });
-    await verbProblem(res, 409, "conflict", ":v");
+    await verbProblem(res, 409, "request-in-flight", ":v");
+    assert.equal(res.headers.get("retry-after"), "1");
     assert.equal(ledger.claims.length, 1, "the ledger was asked: the interception fired");
     assert.equal(m.entered, 0);
     await capCheck(r, m, "k:v", 1);

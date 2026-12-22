@@ -289,7 +289,7 @@ export function idempotencySuite(a: Adapter) {
       assert.ok(fields(again).length > 0);
     });
 
-    it("a repeat while the first still runs is 409 conflict at once, and the first is unaffected", async () => {
+    it("a repeat while the first still runs is 409 request-in-flight at once, and the first is unaffected", async () => {
       const k = key();
       const open = r.hold();
       const before = r.st.runs;
@@ -297,7 +297,9 @@ export function idempotencySuite(a: Adapter) {
       await r.entered(before + 1);
       const dup = await call(r, "a:slow", { key: k });
       assert.equal(dup.status, 409, dup.text);
-      assert.equal(problem(dup).restact_code, "conflict");
+      assert.equal(problem(dup).restact_code, "request-in-flight");
+      assert.equal(dup.headers.get("retry-after"), "1");
+      assert.equal((JSON.parse(dup.text) as { title?: string }).title, "Request in flight");
       assert.equal(problem(dup).detail, "a request with this Idempotency-Key is still in flight");
       assert.equal(r.st.runs, before + 1, "the duplicate did not run");
       open();

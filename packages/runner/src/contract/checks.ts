@@ -20,10 +20,11 @@ const R4 = "§security, isolation between tenants";
 const LIMIT_MS = 500; // the deadline every timed call gets
 export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
 export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
-// Every await on the driver gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, validate and compile 16 s,
-// warm-up 36 s, make 30 s, close 5 s.
+// A wait on a call gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, the silence call 11 s, a signal check's
+// invoke 9 s (12.5 s during the run), validate and compile 16 s, warm-up 36 s. make gives up at 30 s, close at 5 s.
 export const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
 const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
+export const SILENCE_BACKSTOP_MS = SILENCE_DEADLINE_MS + BACKSTOP_SLACK_MS;
 const WARM_MS = 30_000; // generous: a warm-up call is not under test
 const WARM_BACKSTOP_MS = WARM_MS + BACKSTOP_SLACK_MS;
 const VALIDATE_LIMIT_MS = 10_000; // the driver's validate and compile limit
@@ -200,8 +201,8 @@ async function warmWasm(c: Ctx): Promise<Probe | Verdict> {
 }
 const isVerdict = (p: Probe | Verdict): p is Verdict => "ok" in p;
 
-const runCall = (c: Ctx, source: string, opts: ContractCall) =>
-  observe(() => c.driver.invoke(source, EMPTY, opts), INVOKE_BACKSTOP_MS);
+const runCall = (c: Ctx, source: string, opts: ContractCall, backstopMs = INVOKE_BACKSTOP_MS) =>
+  observe(() => c.driver.invoke(source, EMPTY, opts), backstopMs);
 
 const neverSettles = () => new Promise<Uint8Array>(() => {});
 
@@ -241,7 +242,12 @@ async function silentAfterSettle(
   const bad = await warm(c);
   if (bad) return bad;
   let count = 0;
-  const s = await runCall(c, source, { deadlineMs: SILENCE_DEADLINE_MS, ...wire(() => count++) });
+  const s = await runCall(
+    c,
+    source,
+    { deadlineMs: SILENCE_DEADLINE_MS, ...wire(() => count++) },
+    SILENCE_BACKSTOP_MS,
+  );
   const t = timedOut(s, SILENCE_DEADLINE_MS + GRACE_MS);
   if (!t.ok) return t;
   const atSettle = count;
@@ -426,12 +432,15 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
 // Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
-const SUBJECT_MS = 3_000; // the subject's own deadline: past abort + window, so an ignored abort shows
+const SUBJECT_MS = 3_000; // queue and cold: the subject's deadline, past abort + window, so an ignored abort shows
 const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
-// run: the parked import must be reached early enough that an ignored abort outlasts the window, else the call's own
-// deadline ends it inside the window and passes for an honoured abort.
-const REACH_MS = SUBJECT_MS - SIGNAL_MS - 500;
+// run: how long the parked import may take to be reached; a one-job executor's start counts against it.
+export const REACH_MS = 5_000;
+// run: the subject's deadline stays past the window of an abort made at REACH_MS, else the deadline ends an ignored
+// abort inside the window and it passes for an honoured one.
+export const RUN_SUBJECT_MS = REACH_MS + SIGNAL_MS + 500;
 const SUBJECT_BACKSTOP_MS = SUBJECT_MS + BACKSTOP_SLACK_MS;
+const RUN_BACKSTOP_MS = RUN_SUBJECT_MS + BACKSTOP_SLACK_MS;
 
 type SignalCall = "invoke" | "validate" | "compile" | "wasm-invoke";
 type SignalStage = "entry" | "queue" | "cold" | "run";
@@ -454,12 +463,16 @@ function abortVerdict(s: Seen<unknown>, abortedAt: number | undefined): Verdict 
 }
 
 /** The call under test; the wasm one needs the probe's artifact, built on a driver that is not held. */
-function subjectOf(driver: ContractDriver, call: SignalCall, probe?: Probe): Subject {
+function subjectOf(
+  driver: ContractDriver,
+  call: SignalCall,
+  deadlineMs: number,
+  probe?: Probe,
+): Subject {
   const w = driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
   switch (call) {
     case "invoke":
-      return (signal, imports) =>
-        driver.invoke(COMPOSE, EMPTY, { deadlineMs: SUBJECT_MS, signal, imports });
+      return (signal, imports) => driver.invoke(COMPOSE, EMPTY, { deadlineMs, signal, imports });
     case "validate":
       return (signal) => driver.validate(WARM, { signal });
     case "compile":
@@ -468,7 +481,7 @@ function subjectOf(driver: ContractDriver, call: SignalCall, probe?: Probe): Sub
       const p = probe as Probe;
       return (signal, imports) =>
         w.invoke(p.envelope.artifact, Uint8Array.of(5, 1, 118), {
-          deadlineMs: SUBJECT_MS,
+          deadlineMs,
           signal,
           imports,
           expectedSha256: p.envelope.artifactSha256,
@@ -504,7 +517,7 @@ async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
     },
   };
   const s = await observe(
-    () => subjectOf(c.driver, call, probe)(AbortSignal.abort(), imports),
+    () => subjectOf(c.driver, call, SUBJECT_MS, probe)(AbortSignal.abort(), imports),
     SUBJECT_BACKSTOP_MS,
   );
   // The signal was aborted before the call, so the abort is the call's own start.
@@ -524,7 +537,7 @@ async function signalQueue(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
       ctl.abort();
     }, ABORT_AFTER_MS);
     const s = await observe(
-      () => subjectOf(c.driver, call, probe)(ctl.signal),
+      () => subjectOf(c.driver, call, SUBJECT_MS, probe)(ctl.signal),
       SUBJECT_BACKSTOP_MS,
     );
     clearTimeout(timer);
@@ -558,7 +571,10 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
       abortedAt = performance.now();
       ctl.abort();
     }, ABORT_AFTER_MS);
-    const s = await observe(() => subjectOf(driver, call, probe)(ctl.signal), SUBJECT_BACKSTOP_MS);
+    const s = await observe(
+      () => subjectOf(driver, call, SUBJECT_MS, probe)(ctl.signal),
+      SUBJECT_BACKSTOP_MS,
+    );
     clearTimeout(timer);
     const v = abortVerdict(s, abortedAt);
     open();
@@ -592,8 +608,8 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
   };
   const ctl = new AbortController();
   const running = observe(
-    () => subjectOf(c.driver, call, probe)(ctl.signal, imports),
-    SUBJECT_BACKSTOP_MS,
+    () => subjectOf(c.driver, call, RUN_SUBJECT_MS, probe)(ctl.signal, imports),
+    RUN_BACKSTOP_MS,
   );
   const first = await Promise.race([
     inImport,

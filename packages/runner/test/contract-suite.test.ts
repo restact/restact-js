@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import * as checks from "../src/contract/checks.ts";
 import type {
   ContractCall as Call,
   ContractCheck as Check,
@@ -168,7 +169,7 @@ type Flaw =
   | "sig-run-ignored" // a running call ignores the abort
   | "sig-queue-early" // a call that would wait for a slot answers a minted timeout at once, before any abort
   | "sig-cold-early" // a call that would wait for the gate answers a minted timeout at once, before any abort
-  | "sig-run-late" // a running call ignores the abort and reaches its import 2.3 s in, so its own deadline ends it
+  | "sig-run-late" // a running call ignores the abort and reaches its import 5.7 s in, so its own deadline ends it
   | "sig-host-error" // an abort is answered host-error
   | "sig-unminted" // an abort is answered with a timeout the host did not mint
   | "compile-undefined-reject" // compile rejects when called with undefined options
@@ -186,6 +187,7 @@ type FakeOpts = {
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
   compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
+  reachMs?: number; // a compose guest reaches its import this long into the call: a slow executor start
 };
 type Rec = {
   made: number;
@@ -243,7 +245,7 @@ type Channel = {
   wake?: () => void;
 };
 const EXECUTORS = 9;
-const LATE_REACH_MS = 2_300; // past the 1,500 ms an import may take to be reached, inside the subject's 3,000 ms
+const LATE_REACH_MS = 5_700; // past the 5,000 ms an import may take to be reached, inside the run call's 6,500 ms
 
 function makeFake(o: FakeOpts = {}) {
   const rec: Rec = {
@@ -458,14 +460,16 @@ function makeFake(o: FakeOpts = {}) {
       }
     };
 
+    const reachMs = o.reachMs ?? (o.flaw === "sig-run-late" ? LATE_REACH_MS : 0);
+
     const guest = async (source: string, opts: Call): Promise<Outcome<Uint8Array>> => {
       let d = opts.deadlineMs;
       if (o.flaw === "sig-run-ignored") noteAbort(opts.signal);
       // The deadline runs from the call's start, so the wait before the import comes off it.
-      if (o.flaw === "sig-run-late" && COMPOSE.test(source) && !LOOP.test(source)) {
-        fire();
-        await later(LATE_REACH_MS);
-        d -= LATE_REACH_MS;
+      if (reachMs > 0 && COMPOSE.test(source) && !LOOP.test(source)) {
+        if (o.flaw) fire();
+        await later(reachMs);
+        d -= reachMs;
       }
       if (A_START.test(source) && LOOP.test(source)) {
         if (opts.onLog) {
@@ -727,10 +731,10 @@ function makeFake(o: FakeOpts = {}) {
                 return new Promise(() => {});
               }
               let timed = opts;
-              if (o.flaw === "sig-run-late") {
-                fire();
-                await later(LATE_REACH_MS);
-                timed = { ...opts, deadlineMs: opts.deadlineMs - LATE_REACH_MS };
+              if (reachMs > 0) {
+                if (o.flaw) fire();
+                await later(reachMs);
+                timed = { ...opts, deadlineMs: opts.deadlineMs - reachMs };
               }
               const { first } = await composeRace(timed);
               if (first !== "deadline") return hostErr("import failed");
@@ -1470,8 +1474,8 @@ describe("the long runs", { concurrency: true }, () => {
   });
 
   // ------------------------------------------------------------------------------------------- the signal checks
-  // Abort timings are real but small: each check is under about 3 s on a fake. The fakes honour signal at every
-  // stage unless a flaw says otherwise; slots: 2 is the default concurrency, so the queue checks have a queue.
+  // Abort timings are real: a check on a fake takes a few seconds, the longest about 6.5 s. The fakes honour signal at
+  // every stage unless a flaw says otherwise; slots: 2 is the default concurrency, so the queue checks have a queue.
   const kindOf = (id: string) =>
     id.includes("wasm-invoke")
       ? "wasm"
@@ -1729,8 +1733,9 @@ describe("the long runs", { concurrency: true }, () => {
         after: gatedIt,
       },
     ]),
-    // A call that ignores the abort and reaches its import 2.3 s in is ended by its own 3 s deadline 0.7 s after the
-    // abort: inside the window, but the import was reached later than the check allows.
+    // A call that ignores the abort and reaches its import 5.7 s in is ended by its own 6.5 s deadline 0.8 s after
+    // that: an abort fired on reaching the import would look honoured, but the import was reached later than the
+    // check allows.
     {
       id: "p1-signal-invoke-run",
       flaw: "sig-run-late",
@@ -1782,6 +1787,76 @@ describe("the long runs", { concurrency: true }, () => {
           "the check fails at its own backstop, not a hang: " + wall + " ms",
         );
         if (lagMs) assert.ok(r.ms >= 1_000, "ms is the measured time, over the window: " + r.ms);
+      });
+    }
+  });
+
+  // A one-job executor's start counts against the call's deadline, so the run checks allow 5 s to reach the import.
+  // The abort still has 1 s to end the call.
+  const RUN_REACH_MS = 5_000;
+  const RUN_CHECKS = ["p1-signal-invoke-run", "p1-signal-wasm-invoke-run"] as const;
+  const subjectDeadlines = (rec: Rec, id: string) =>
+    rec.calls
+      .filter((c) => c.kind === kindOf(id) && c.signalled && !LOOP.test(c.source ?? ""))
+      .map((c) => optsOf(c).deadlineMs);
+
+  describe("the run checks and an executor that is slow to start", { concurrency: true }, () => {
+    for (const id of RUN_CHECKS) {
+      test(id + " passes a driver that reaches the import 2.5 s in and honours the abort", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2, reachMs: 2_500 });
+        const r = await run(id, f.make);
+        assert.equal(r.status, "pass", r.message);
+        assert.ok(f.rec.imports >= 1, "the import was reached");
+        assert.ok(f.rec.aborts >= 1, "the fake answered the abort");
+        assert.ok(r.ms >= 2_500, "the fake delayed the call: " + r.ms);
+      });
+
+      // The guard: the longer reach window must not let an ignored abort pass.
+      test(id + " fails a driver that reaches the import 4.5 s in and ignores the abort", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2, reachMs: 4_500, flaw: "sig-run-ignored" });
+        const r = await run(id, f.make);
+        await assertFailLine(r, id);
+        assert.ok(f.rec.fired > 0, "the flawed branch of the fake never ran");
+        const obs = observed(r);
+        assert.doesNotMatch(obs, /reach/i, "the failure is about the time after the abort");
+        assert.match(obs, /"code":"timeout"/);
+        assert.ok(f.rec.imports >= 1, "the import was reached");
+        // The call ran to its deadline, more than the 1 s window after an abort at 4.5 s.
+        assert.ok(r.ms > 5_500, "ms is the call's time: " + r.ms);
+      });
+
+      test(id + " gives the call a deadline past the reach window and the abort window", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2 });
+        await run(id, f.make);
+        const seen = subjectDeadlines(f.rec, id);
+        assert.equal(seen.length, 1, "the fake saw the call under test");
+        assert.ok(
+          (seen[0] as number) >= RUN_REACH_MS + 1_000 + 500,
+          `the run call's deadline is ${seen[0]} ms; expected at least ${RUN_REACH_MS + 1_500}`,
+        );
+        const named = checks as Record<string, unknown>;
+        assert.equal(named.REACH_MS, RUN_REACH_MS);
+        assert.equal(named.RUN_SUBJECT_MS, RUN_REACH_MS + 1_500);
+      });
+    }
+
+    for (const id of [
+      "p1-signal-invoke-queue",
+      "p1-signal-invoke-cold",
+      "p1-signal-wasm-invoke-queue",
+      "p1-signal-wasm-invoke-cold",
+    ]) {
+      test(id + " still gives its call a 3,000 ms deadline", { timeout: 30_000 }, async () => {
+        const f = makeFake({ wasm: true, slots: 2 });
+        const r = await run(id, f.make, { makeGated: f.makeGated });
+        assert.equal(r.status, "pass", r.message);
+        assert.deepEqual(subjectDeadlines(f.rec, id), [3_000]);
       });
     }
   });

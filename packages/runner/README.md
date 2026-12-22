@@ -281,7 +281,8 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   hex characters) and `nested: true` a frame that must not wait on its caller's share: a frame below the root, or a
   build its call leads. The pool counts it against the caller's share (see
   below), workerd fills a slot by it, and the in-process runner checks it and otherwise ignores it. A malformed one
-  resolves `host-error` before anything runs. The pool never sends it to a worker.
+  resolves `host-error` before anything runs. Its fields are read as own properties: an inherited `token` makes it
+  malformed, and an inherited `tenant` or `nested` is ignored. The pool never sends it to a worker.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
@@ -314,6 +315,10 @@ the interface's function names (`identity.subject`, `object.get`, `event.publish
 catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
 invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
+On the pool, and on the workerd and external drivers, each interface object and each of its functions must be own data
+properties: an inherited function (a class's prototype method) or a getter is refused with `unsupported-feature`, like
+one you did not supply. To pass a class instance, wrap its methods in a plain object, such as
+`object: { get: (path) => store.get(path) }`. The in-process runner reads `imports` by plain property access.
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.

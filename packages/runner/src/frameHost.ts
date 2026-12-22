@@ -4,6 +4,7 @@
 // import, so both workerd fronts and the external front share it.
 import { aborted, failed, isRefusal, isU8, validateOverflow } from "./call.ts";
 import { type Breach, createDispatch, type Expect, type Reply, WORKER_FAILED } from "./dispatch.ts";
+import { isObj, own } from "./own.ts";
 import type { Outcome } from "./runner.ts";
 import type { LogEntry } from "./stubs.ts";
 import { decodeEnvelope } from "./wasmFrame.ts";
@@ -63,15 +64,6 @@ export type FrameHost = {
 
 const HOST: Reply = { k: "host" };
 const LOG_FAILED = "onLog failed in the host";
-
-export const isObj = (v: unknown): v is object =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-// An own data property's value only: an inherited or missing property, or an accessor, reads as undefined, and no
-// getter ever runs on an executor's or an embedder's object.
-export const own = (o: object, k: string): unknown => {
-  const d = Object.getOwnPropertyDescriptor(o, k);
-  return d && "value" in d ? d.value : undefined;
-};
 
 // The four fields dispatch rebuilt for a compile's envelope (its value type is the run's, so it is read back here).
 const fromFields = (v: unknown) => {

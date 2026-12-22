@@ -61,7 +61,13 @@ export const isId = (v: unknown): v is string => typeof v === "string" && PRINTA
 export function parseTree(v: unknown): Tree | undefined | null {
   if (v === undefined) return undefined;
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
-  const { token, tenant, nested } = v as Record<string, unknown>;
+  // Own properties only: an inherited token is no token, an inherited tenant or nested is absent. An own getter is
+  // the caller's own value and is read, once.
+  const read = (k: keyof Tree): unknown =>
+    Object.hasOwn(v, k) ? (v as Record<string, unknown>)[k] : undefined;
+  const token = read("token");
+  const tenant = read("tenant");
+  const nested = read("nested");
   if (!isId(token)) return null;
   if (nested !== undefined && typeof nested !== "boolean") return null;
   if (

@@ -1164,8 +1164,9 @@ decided.
 
 ## Amendment, 2026-12-22 (#619)
 
-Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1). Two things change in
-section 1 and in the pool; the text above is kept as decided.
+Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1) and, on the 45 s
+limit, the contract suite and the refill, on 2026-12-22. Section 1, the pool and the suite of section 2 change as below;
+the text above is kept as decided.
 
 - **An idle executor above `size` is kept for 30 s.** It was ended as soon as its frame finished, so each deep tree
   started its executors again. The timer starts when the executor is idle while more than `size` are up, stops when it
@@ -1179,9 +1180,15 @@ section 1 and in the pool; the text above is kept as decided.
   source was read. This holds for `createPool` and `createProcessPool`; the executor server's front and the workerd
   front keep their own limits.
 - **The whole call ends `timeout` at 45 s from submit,** the core's default request deadline, so a caller that passes no
-  signal is not left waiting on a load or a queue that never moves.
+  signal is not left waiting on a load or a queue that never moves. A host that raises `requestTimeoutMs` above 45 s
+  still has these calls end at 45 s.
+- **The contract suite takes the driver's queued limit.** `p1-validate-queued` and `p1-compile-queued` hold every
+  executor busy and require the waiting call to end `timeout` at the driver's limit, which was fixed at 10 s. The new
+  option `queuedLimitMs` states it, 10 s by default, so the external and workerd drivers are held to what they were. The
+  pools' own runs pass 45 s. Accepting a success as well was not taken: a driver with no limit would pass.
 - Not covered: a tree that ends at its deadline. Every executor it holds is busy and is ended, and the pool refills only
-  to `size`, so the next deep tree starts cold.
+  to `size`, so the next deep tree starts cold. Nathan ruled on 2026-12-22 to leave this: at a 25% CPU quota a cold
+  depth-8 tree takes longer than a 2 s wall with or without a refill, and a refill starts executors no call asked for.
 
 ## Slices
 

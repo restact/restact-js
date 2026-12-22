@@ -23,6 +23,7 @@ import {
   SUITE_CONCURRENCY,
   SUITE_MAX_PROCESSES,
   SUITE_POOL_SIZE,
+  SUITE_QUEUED_LIMIT_MS,
   startWith,
   until,
   wrapFactory,
@@ -40,7 +41,7 @@ const BWRAP_LIVE =
 // The four cold signal checks are the ones makeGated serves; the pool's own run passes all of the suite's checks, so the
 // expectation here is the id list the suite itself exports, each with the status createPool gets (pass).
 const POOL_CONFIG: Config = { ...NONE, size: SUITE_POOL_SIZE, maxProcesses: SUITE_MAX_PROCESSES };
-const SUITE_OPTS = { concurrency: SUITE_CONCURRENCY };
+const SUITE_OPTS = { concurrency: SUITE_CONCURRENCY, queuedLimitMs: SUITE_QUEUED_LIMIT_MS };
 
 test("7j.01 the suite on the process pool: every check passes, as on createPool", {
   skip: LINUX,

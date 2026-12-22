@@ -364,7 +364,8 @@ call over either ceiling resolves `unavailable` with the message "the pool is at
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. A `validate` or a wasm `compile` may run
 for 10 s, counted from the moment it is on a worker that is up, and the whole call, with the first load, the queue and
-the worker's start, ends `timeout` 45 s after it was made. A composition tree can start workers above `size`; an idle
+the worker's start, ends `timeout` 45 s after it was made. That equals the core's default `requestTimeoutMs`; a host that
+raises `requestTimeoutMs` above 45 s still has these calls end at 45 s. A composition tree can start workers above `size`; an idle
 one is kept for 30 s, so the next deep tree finds it, and then ended.
 
 Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. When only one worker is free or can be started, it goes to a later frame of a tree that already runs before any other call, in the same order among such frames, so a freed worker serves a waiting composition before a new call can fill the pool again. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
@@ -558,7 +559,8 @@ const makeGated = (gate: Promise<void>) =>
     },
   });
 
-const report = await runContract(() => createPool(opts), { makeGated });
+// createPool ends a validate or compile that waits for a worker at 45 s; the suite expects 10 s unless told.
+const report = await runContract(() => createPool(opts), { makeGated, queuedLimitMs: 45_000 });
 for (const line of report.lines) console.log(line);
 if (!report.ok) throw new Error("the driver does not keep the promises");
 ```
@@ -571,7 +573,7 @@ closed. One check alone runs as
 or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop.
 A wait on a call gives up at its limit plus 1 s plus 5 s: 6.5 s for a call with the 500 ms limit, 11 s for the call of
 the two silence checks (5 s limit), 9 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
-and `compile`, and 36 s for a warm-up call. The wait for `make` is 30 s and for `close` 5 s.
+and `compile` (`queuedLimitMs` plus 6 s in the two slow checks), and 36 s for a warm-up call. The wait for `make` is 30 s and for `close` 5 s.
 
 The promises of a `preempts: true` driver, each shown through what the host can see:
 
@@ -583,16 +585,18 @@ The promises of a `preempts: true` driver, each shown through what the host can 
 4. Ending one call ends no other.
 5. A slot is free once its executor's end is observed. The suite does not check this promise yet.
 
-`validate` and a wasm `compile` settle within the driver's 10 s limit too. Two slow checks fill the executors with busy
-loops and show that a queued `validate` or `compile` ends as a `timeout` at that limit; they take about 11 s each, and
-`slow: false` skips them. `concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
+`validate` and a wasm `compile` that find a free executor settle within 10 s too. Two slow checks fill the executors with
+busy loops and show that a queued `validate` or `compile` ends as a `timeout` at the driver's own limit.
+`queuedLimitMs` (an integer from 1000 to 300000, default 10000) is that limit, and each check takes about that long.
+Set it to 45000 for `createPool`, or `p1-validate-queued` and `p1-compile-queued` fail: its 10 s start once the call is
+on a worker, and only the 45 s limit runs while it waits. `slow: false` skips both checks. `concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
 set it to the number of calls the driver runs at once, a pool's `size`. The four signal checks of the `queue` stage
 depend on it the same way as the slow checks: they fill `concurrency` executors, so a lower value leaves a free one
 and the call is not queued. The check for promise 3 sends one call per
 executor after a timeout to see that none receives the late reply, so a lower value leaves some executors unchecked.
 The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
-both fail on a correct driver. A value outside 1 to 9 is a `RangeError` from `runContract` and a `fail` result from one
-check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
+both fail on a correct driver. A value outside 1 to 9, or a `queuedLimitMs` outside its range, is a `RangeError` from
+`runContract` and a `fail` result from one check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
 be true with promise 4 never shown; run at least 2 to show it.
 
 Each result has a `status`:
@@ -626,7 +630,7 @@ What an ignored abort looks like depends on the stage:
 - `entry`: the call runs. It answers something other than a `timeout`, or the `compose` import is called, and the check
   fails.
 - `queue`, `cold`: the subject's own deadline is 3 s, so `invoke` and the wasm `invoke` end after the 1 s window and the
-  check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s limit
+  check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own limit
   does, or never, and the check fails at its 9 s backstop at the latest.
 - `run`: the import must be reached within 5 s, which covers an executor's start. The subject's own deadline is 6.5 s,
   so an ignored abort outlasts the window. A call that reaches the import later fails, because its own deadline could

@@ -33,6 +33,8 @@ import { fixture } from "./wasm-contract.ts";
 // makeGated is the option slice 4 adds to ContractOptions; typed here so the file typechecks before it exists.
 type GatedMake = (gate: Promise<void>) => ContractDriver | Promise<ContractDriver>;
 type Opts = ContractOptions & { makeGated?: GatedMake };
+// A pool counts a validate's 10 s from the moment it is on a worker and ends the whole call at 45 s (ADR 0023).
+const POOL_QUEUED_LIMIT_MS = 45_000;
 
 const MiB = 1024 * 1024;
 const R1 = "§limits wall clock; §composition rule 3, termination at the tree deadline";
@@ -189,6 +191,7 @@ type FakeOpts = {
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
   compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
+  queuedLimitMs?: number; // a validate or compile still waiting for a slot ends timeout after this long. Unset: 10 s
   reachMs?: number; // a compose guest reaches its import this long into the call: a slow executor start
 };
 type Rec = {
@@ -597,7 +600,7 @@ function makeFake(o: FakeOpts = {}) {
             error: { code: "invalid-script", message: "syntax error", minted: true },
           };
         }
-        const began = await begin(vopts?.signal, 10_000);
+        const began = await begin(vopts?.signal, o.queuedLimitMs ?? 10_000);
         if ("done" in began) return began.done as unknown as Outcome<void>;
         try {
           await queuedAnswer();
@@ -688,7 +691,7 @@ function makeFake(o: FakeOpts = {}) {
           if (!copts || !(component instanceof Uint8Array) || component.byteLength === 0) {
             return hostErr("bad compile call");
           }
-          const began = await begin(copts.signal, 10_000);
+          const began = await begin(copts.signal, o.queuedLimitMs ?? 10_000);
           if ("done" in began) return began.done as never;
           try {
             await queuedAnswer();
@@ -815,6 +818,26 @@ describe("the exported shape", () => {
         RangeError,
         JSON.stringify(concurrency),
       );
+    }
+  });
+
+  test("a queuedLimitMs that is not an integer from 1000 to 300000 is a RangeError from runContract and a fail from run", async () => {
+    const { runContract } = await suite();
+    for (const queuedLimitMs of [
+      0,
+      999,
+      300_001,
+      1500.5,
+      Number.NaN,
+      "2000" as unknown as number,
+    ]) {
+      const f = makeFake({ preempts: false });
+      const what = String(queuedLimitMs);
+      await assert.rejects(runContract(f.make, { queuedLimitMs }), RangeError, what);
+      const r = await run("p1-validate-queued", f.make, { queuedLimitMs });
+      assert.equal(r.status, "fail", what);
+      assert.match(observed(r), /queuedLimitMs must be an integer from 1000 to 300000/);
+      assert.equal(f.rec.made, 0, "a bad option makes no driver");
     }
   });
 });
@@ -1127,6 +1150,32 @@ describe("what the suite asks of a driver", () => {
       }
       const subject = f.rec.calls.filter((c) => c.kind === (wasm ? "compile" : "validate")).at(-1);
       assert.equal(subject?.inFlight, 3, id + ": the subject call meets three busy executors");
+    }
+  });
+
+  // The fake ends a waiting call at 3 s. The suite holds it to the limit it is told, and keeps the queue full past it.
+  test("queuedLimitMs is the limit the queued checks hold a driver to", {
+    timeout: 60_000,
+  }, async () => {
+    for (const [id, wasm] of [
+      ["p1-validate-queued", false],
+      ["p1-compile-queued", true],
+    ] as const) {
+      const make = () => makeFake({ wasm, slots: 2, queuedLimitMs: 3_000 });
+      const good = make();
+      const ok = await run(id, good.make, { queuedLimitMs: 3_000 });
+      assert.equal(ok.status, "pass", ok.message);
+      assert.ok(ok.ms >= 2_900 && ok.ms < 4_000, id + ": the call waited out its limit, " + ok.ms);
+      const fillers = good.rec.calls.filter((c) => LOOP.test(c.source ?? ""));
+      assert.deepEqual(
+        fillers.map((c) => optsOf(c).deadlineMs),
+        [6_000, 6_000],
+        "limit + 3 s",
+      );
+
+      const late = await run(id, make().make, { queuedLimitMs: 1_000 });
+      await assertFailLine(late, id);
+      assert.match(observed(late), /"timeout"/, "ended, but past the limit it was held to");
     }
   });
 
@@ -2016,13 +2065,16 @@ describe("the long runs", { concurrency: true }, () => {
       }
     });
 
-    // About 63 s for the first fifteen (both slow checks wait out the 10 s validate limit) and an estimated 20 s for
-    // the signal checks. The file's total is set by this test, since the fakes' runs overlap it.
+    // About 130 s for the first fifteen (both slow checks wait out the pool's 45 s) and an estimated 20 s for the signal
+    // checks. The file's total is set by this test, since the fakes' runs overlap it.
     test("createPool passes all 29 checks, and the suite is ok", {
-      timeout: 220_000,
+      timeout: 290_000,
     }, async () => {
       const { runContract } = await suite();
-      const report = await runContract(pool, { makeGated: gatedPool });
+      const report = await runContract(pool, {
+        makeGated: gatedPool,
+        queuedLimitMs: POOL_QUEUED_LIMIT_MS,
+      });
       const detail = report.lines.join("\n");
       assert.deepEqual(
         report.results.map((r) => [r.id, r.status]),

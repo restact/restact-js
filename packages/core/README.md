@@ -129,7 +129,7 @@ target, or `null` if the runtime exposes only a Fetch request. See [dot segments
 
 `requestTimeoutMs` bounds one request. It is an integer number of milliseconds from 1 to 2147483647, and the default is
 45000. Any other value throws a `TypeError` at construction. No value turns the deadline off: a host that wants no
-practical bound sets the maximum.
+practical bound sets the maximum. The Node pool ends a build at 45 s whatever this is.
 
 The time counts from the call to `fetch`, before the Host check, and runs across the principal provider, the route
 lookup, the body read, the artifact build, the verb's run and the commit. A request that is not finished when the time

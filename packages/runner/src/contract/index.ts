@@ -1,6 +1,6 @@
 // The driver contract suite (ADR 0023 sections 1 and 2). A host runs it against its own driver:
 //
-//   const report = await runContract(() => createPool(), { makeGated });
+//   const report = await runContract(() => createPool(), { makeGated, queuedLimitMs: 45_000 });
 //   for (const line of report.lines) console.log(line);
 //   if (!report.ok) process.exit(1);
 //
@@ -9,7 +9,7 @@
 // Black-box and framework-free, so it imports nothing from node: and loads on any runtime that runs the driver. The
 // types below are structural and import nothing, which keeps this entry from pulling the runner into a host that only
 // wants the suite.
-import { concurrencyOf, contractChecks } from "./checks.ts";
+import { concurrencyOf, contractChecks, queuedLimitOf } from "./checks.ts";
 
 export { contractChecks };
 
@@ -75,8 +75,13 @@ export type MakeDriver = () => ContractDriver | Promise<ContractDriver>;
 export type ContractOptions = {
   /** How many calls the driver runs at once: an integer from 1 to 9. Default 2, the pools' size. */
   concurrency?: number;
-  /** Run the two checks that wait out the driver's 10 s validate limit. Default true. */
+  /** Run the two checks that wait out queuedLimitMs. Default true. */
   slow?: boolean;
+  /**
+   * How long the driver lets a validate or compile that waits for an executor go on before it ends as a timeout: an
+   * integer from 1000 to 300000. Default 10000. createPool's is 45000.
+   */
+  queuedLimitMs?: number;
   /**
    * Builds a driver whose every runner and build fetch awaits gate, so a call can be aborted on a cold load. The four
    * cold signal checks need it and are skipped without it. The suite opens the gate when the check ends.
@@ -110,6 +115,8 @@ export async function runContract(
 ): Promise<ContractReport> {
   const c = concurrencyOf(opts?.concurrency);
   if (typeof c === "string") throw new RangeError(c);
+  const q = queuedLimitOf(opts?.queuedLimitMs);
+  if (typeof q === "string") throw new RangeError(q);
   const results: CheckResult[] = [];
   for (const check of contractChecks) results.push(await check.run(make, opts));
   return {

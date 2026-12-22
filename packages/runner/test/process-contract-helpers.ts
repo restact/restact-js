@@ -182,6 +182,9 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
 // pool out from under it.
 export const SUITE_CONCURRENCY = 4;
 
+// A pool ends a validate or compile that never gets an executor 45 s after the call (ADR 0023).
+export const SUITE_QUEUED_LIMIT_MS = 45_000;
+
 // Each cold check sends one job while its gate is closed. A follow-up counted too would hide a check that held nothing.
 export const COLD_CHECKS = 4;
 export const SUITE_POOL_SIZE = SUITE_CONCURRENCY;

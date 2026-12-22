@@ -240,8 +240,8 @@ mount_id() {
 }
 
 # mount_scan <mount id>: sets m_found, m_ro (the mount is read-only) and m_rw (a writable mount of the same device is
-# listed), from mountinfo. The scan for m_rw reads this mount's own line too; a pass also needs m_ro, and a read-only
-# mount's line never sets m_rw.
+# listed), from two passes over mountinfo. m_found needs both to meet the mount's own line; a read cut short after that
+# line is not detected. A pass also needs m_ro, and a read-only mount's line never sets m_rw.
 mount_scan() {
   m_found=0
   m_ro=0
@@ -258,14 +258,16 @@ mount_scan() {
     fi
   done </proc/self/mountinfo; } 2>/dev/null
   [ "$m_found" = 1 ] || return 0
-  { while read -r _ _ ms_dev _ _ ms_opts _; do
+  m_found=0
+  { while read -r ms_id _ ms_dev _ _ ms_opts _; do
+    [ "$ms_id" = "$1" ] && m_found=1
     if [ "$ms_dev" = "$m_dev" ]; then
       case $ms_opts in
         rw | rw,*) m_rw=1 ;;
         *) ;;
       esac
     fi
-  done </proc/self/mountinfo; } 2>/dev/null || m_found=0
+  done </proc/self/mountinfo; } 2>/dev/null
 }
 
 ctl_read() {

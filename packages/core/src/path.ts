@@ -216,3 +216,11 @@ export function bestHead<T extends { pattern: string; name: string }>(
   }
   return best;
 }
+
+// A path URL parsing would rewrite: a `.` or `..` segment, or a `\`, which is no pchar but `/` to it for http(s).
+// No real authority holds `\` or is `.`, `..` or `%2e`, so an absolute-form target needs no stripping.
+export function pathRewritten(target: string): boolean {
+  // URL parsing also strips tab, CR and LF anywhere, so `.<TAB>.` is `..` to it.
+  const path = target.replace(/[\t\n\r]/g, "").split(/[?#]/, 1)[0] ?? "";
+  return path.includes("\\") || path.split("/").some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
+}

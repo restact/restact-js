@@ -3,7 +3,8 @@
 import { isFullAuthority } from "./binding.ts";
 import { parseObject } from "./json.ts";
 import { methodNotAllowed, readBytes, refuseAnon, sealValue, utf8 } from "./objects.ts";
-import { problem } from "./problem.ts";
+import { logSafe } from "./path.ts";
+import { badParam, problem } from "./problem.ts";
 import { SEAL, type Secrets } from "./secrets.ts";
 import type { Principal, VerbHeader } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
@@ -13,6 +14,8 @@ const invalid = (detail: string, headers: Record<string, string> = {}) =>
   problem(400, "invalid-input", headers, { detail });
 
 // Every step up to the body reads the request and the configuration alone, so none depends on anything stored.
+// A query parameter is refused last, by the write itself: a caller it would not admit gets the answer it would get
+// without the parameter (core draft, query parameters).
 export async function serveSeal(
   ctx: VerbsCtx,
   req: Request,
@@ -24,18 +27,14 @@ export async function serveSeal(
   const own: Record<string, string> =
     m === "GET" || m === "HEAD" ? { "cache-control": "private", vary: ctx.vary } : {};
   const path = `/${r.pattern}`;
-  if (!ctx.secrets?.isMount(path)) return problem(404, "not-found", own);
+  // The data plane never serves /modules, so nothing sealed there could be read or deleted.
+  if (!ctx.secrets?.isMount(path) || path === "/modules") return problem(404, "not-found", own);
   const allow = ctx.writable ? "POST, OPTIONS" : "OPTIONS";
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (m !== "POST" || !ctx.writable) {
     const res = methodNotAllowed(allow);
     for (const [k, v] of Object.entries(own)) res.headers.set(k, v);
     return res;
-  }
-  // An ignored `?ifVersion=` would turn a conditional write into an overwrite. The name only: a value may be a secret.
-  const [param] = new URL(req.url).searchParams.keys();
-  if (param !== undefined) {
-    return invalid(`seal takes no query parameter ${JSON.stringify(param.slice(0, 64))}`);
   }
   const h = req.headers;
   if (h.has("if-match") || h.has("if-none-match")) {
@@ -86,7 +85,13 @@ export async function serveSeal(
   if (Object.keys(obj).some((k) => k !== "value" && k !== "ifVersion")) {
     return invalid('the body takes only "value" and "ifVersion"');
   }
-  return sealValue(ctx, req, p, path, value, ifVersion);
+  // An ignored `?ifVersion=` would turn a conditional write into an overwrite. The name only: a value may be a secret.
+  const [param] = new URL(req.url).searchParams.keys();
+  const refusal =
+    param === undefined
+      ? undefined
+      : badParam(param, `seal takes no query parameter ${JSON.stringify(param.slice(0, 64))}`);
+  return sealValue(ctx, req, p, path, value, ifVersion, refusal);
 }
 
 // One discovery entry per mount pattern, to a caller who could call it: never the anonymous or a delegated one.
@@ -115,14 +120,18 @@ export function withoutStoredSeals(ctx: VerbsCtx, all: VerbHeader[]): VerbHeader
   const rest: VerbHeader[] = [];
   const held: string[] = [];
   for (const h of all) {
-    if (h.name === SEAL) held.push(JSON.stringify(`${h.pattern}:${SEAL}`));
+    if (h.name === SEAL) held.push(JSON.stringify(logSafe(`${h.pattern}:${SEAL}`)));
     else rest.push(h);
   }
   if (held.length > 0 && !warned.has(secrets)) {
     warned.add(secrets);
-    console.warn(
-      `restact: ${held.length} stored verbs named "seal" cannot be called while secrets is set; each owner can remove one with DELETE <route>/code: ${held.slice(0, 5).join(", ")}`,
-    );
+    try {
+      console.warn(
+        `restact: ${held.length} stored verbs named "seal" cannot be called while secrets is set; each owner can remove one with DELETE <route>/code: ${held.slice(0, 5).join(", ")}`,
+      );
+    } catch {
+      // A console that throws must not fail discovery.
+    }
   }
   return rest;
 }

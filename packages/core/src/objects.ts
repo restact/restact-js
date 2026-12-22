@@ -435,6 +435,8 @@ type PutBody =
       // A mount path's secret, which only `seal` sets: kept apart from the members, which are what the store holds.
       value?: string;
       ifVersion?: string;
+      // `seal`'s answer to a request it will not forward, given only once the write has passed every check.
+      refusal?: Response;
     };
 
 export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -789,6 +791,7 @@ async function put(
   if (over === FAIL) return unavailable(ctx.dl);
   if (over.length > 0) return quotaProblem(over);
   if (phantom) return notFound(ctx);
+  if (body.refusal) return body.refusal;
   const secrets = ctx.secrets as Secrets;
   const ref = { path, version: minted as string };
   // The backend first: a failure stores nothing and never falls back to the object store.
@@ -830,6 +833,7 @@ export const sealValue = (
   path: string,
   value: string,
   ifVersion?: string,
+  refusal?: Response,
 ): Promise<Response> =>
   retrying(() =>
     put(ctx, req, p, path, {
@@ -840,6 +844,7 @@ export const sealValue = (
       owners: [],
       value,
       ...(ifVersion === undefined ? {} : { ifVersion }),
+      ...(refusal ? { refusal } : {}),
     }),
   );
 

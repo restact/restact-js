@@ -63,7 +63,7 @@ import {
   routeKey,
 } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
-import { problem } from "./problem.ts";
+import { badParam as bad, problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
@@ -293,8 +293,6 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
     headers: { "content-type": "application/json", ...headers },
   });
 const forbidden = (ctx: ObjectsCtx) => problem(403, "forbidden", PRIVATE(ctx));
-const bad = (param: string, detail: string, status = 400, code = "invalid-input") =>
-  problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;

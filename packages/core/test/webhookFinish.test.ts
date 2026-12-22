@@ -188,3 +188,18 @@ describe("a commit that does not complete (Q4 (b))", () => {
     assert.deepEqual(await settled(r), { accepts: 1, releases: 0 });
   });
 });
+
+// ADR 0045: the sender of a delivery is anonymous, whom the PUT of the verb's code refuses.
+describe("a delivery whose verb throws", () => {
+  it("tells the sender nothing of the runtime's message", async () => {
+    const r = pipeRig();
+    await ready(r);
+    r.run(() => fail("script-error", "Error: SECRET-7f3a\n    at invoke (eval_script:3:10)\n"));
+    const res = await send(r);
+    assert.equal(res.status, 422);
+    assert.equal(r.runs.length, 1, "the verb ran (the intercept fired)");
+    const raw = await res.text();
+    assert.doesNotMatch(raw, /SECRET|7f3a|eval_script|restact_failure/);
+    assert.equal((JSON.parse(raw) as { detail?: string }).detail, "the verb's script failed");
+  });
+});

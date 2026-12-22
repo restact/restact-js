@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { putPolicy } from "./deploy.helpers.ts";
-import { BASE, DISCOVERY, outOk } from "./helpers.ts";
+import { BASE, DISCOVERY, outErr, outOk } from "./helpers.ts";
 import { put, putFn, putRaw } from "./invoke.helpers.ts";
 import { fRig, members, OWNER_WRITE, verbAt } from "./runsAsFrame.helpers.ts";
 import { HDR, scopeOf } from "./writeScope.helpers.ts";
@@ -756,4 +756,36 @@ describe("mcp tools: invoke_verb of an owner-run verb under a write scope (ADR 0
     assert.notEqual(out.isError, true, JSON.stringify(out));
     assert.equal(r.calls.length, 1);
   });
+});
+
+describe("mcp tools: invoke_verb of a failed verb carries the problem HTTP gives (ADR 0045)", () => {
+  for (const [who, admitted] of [
+    ["alice", true],
+    ["bob", false],
+  ] as const) {
+    it(`${who} ${admitted ? "gets" : "does not get"} restact_failure, in both the structured content and the text`, async () => {
+      const r = mk();
+      await put(r, "a:v");
+      const message = "Error: SECRET-7f3a\n    at invoke (eval_script:3:10)\n";
+      r.stub.handler = () => outErr("script-error", message);
+      const http = await r.call("POST", "/a:v", { as: who, body: {} });
+      assert.equal(http.status, 422);
+      const out = await tool(r, "invoke_verb", { route: "a:v" }, who);
+      // problemOf, inside sameProblem, has already compared the text item with the structured content
+      const body = await sameProblem(out, http);
+      assert.equal(r.stub.calls.length, 2, "both doors ran the verb");
+      assert.equal(body.detail, "the verb's script failed");
+      if (admitted) {
+        assert.deepEqual(body.restact_failure, {
+          message,
+          source: { name: "a:v" },
+          line: 3,
+          column: 10,
+        });
+      } else {
+        assert.equal(body.restact_failure, undefined);
+        assert.doesNotMatch(JSON.stringify(out), /SECRET|eval_script/);
+      }
+    });
+  }
 });

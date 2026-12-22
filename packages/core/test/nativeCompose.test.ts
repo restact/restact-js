@@ -22,6 +22,7 @@ import {
   withClause,
 } from "./native.helpers.ts";
 import { crig, sleep } from "./nativeCompose.helpers.ts";
+import { assertAdmitted, assertWithheld, SCRIPT_TEXT, thrown } from "./withheld.helpers.ts";
 
 const until = (cond: () => boolean, what: string) => untilBase(cond, what, 5000);
 const post = (r: CRig, route: string, o: { as?: string | null; body?: string } = {}) =>
@@ -682,4 +683,32 @@ describe("ctx.compose input whose byte view cannot be read (a rejection, never a
       assert.equal(ran, 0, "the child handler never ran");
     });
   }
+});
+
+describe("a native verb composes a script that throws (ADR 0045)", () => {
+  it("the handler sees the fixed text; passed up, only who may replace the script is told its message", async () => {
+    const seen: [unknown, unknown][] = [];
+    const r = crig([
+      act1(
+        "p:v",
+        async (c: Ctx) => {
+          try {
+            return await c.compose("up:v");
+          } catch (e) {
+            const x = e as { code?: string; message?: string };
+            seen.push([x.code, x.message]);
+            throw e;
+          }
+        },
+        [["up:v", "action"]],
+      ),
+    ]);
+    await upAct(r, "up:v", [["err", "script-error", thrown(), false]]);
+    await assertWithheld(await post(r, "p:v", { as: "bob" }));
+    await assertAdmitted(await post(r, "p:v"), "up:v");
+    assert.deepEqual(seen, [
+      ["script-error", SCRIPT_TEXT],
+      ["script-error", SCRIPT_TEXT],
+    ]);
+  });
 });

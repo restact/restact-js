@@ -6,8 +6,9 @@ import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
-import { rig } from "./deploy.helpers.ts";
+import { deploy, rig } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
+import { SCRIPT_TEXT, SECRET } from "./withheld.helpers.ts";
 
 type Pool = Awaited<ReturnType<typeof makePool>>;
 // The timing tests below set the request deadline well past the default, so a loaded machine cannot turn a chain into 504
@@ -357,3 +358,57 @@ for (const { title, delayMs } of pools) {
     }
   });
 }
+
+describe("a composed callee's thrown message on the Node pool (ADR 0045)", () => {
+  let pool: Pool;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  const THROWS = verb(`throw new Error('${SECRET}')`);
+  const bobsRoot = async (r: ReturnType<typeof pr>, route: string, body: string) => {
+    const res = await deploy(r, route, { as: "bob", src: verb(body), query: ROOT_WALL("c:v") });
+    assert.equal(res.status, 201, await res.clone().text());
+  };
+
+  it("the calling verb's code sees the fixed text and nothing of the message, even for the callee's owner", async () => {
+    const r = pr(pool);
+    await put(r, "c:v", { src: THROWS });
+    await bobsRoot(
+      r,
+      "p:v",
+      "try { compose('c:v', '') } catch (e) { return [String(e), e && e.message, JSON.stringify(e)].join('|') } return 'ran'",
+    );
+    const res = await post(r, "p:v", "alice");
+    const out = await res.text();
+    assert.equal(res.status, 200, out);
+    assert.ok(out.includes(SCRIPT_TEXT), out);
+    assert.ok(!out.includes(SECRET) && !out.includes("eval_script"), out);
+  });
+
+  it("uncaught, the callee's owner gets its message and position; the root's owner gets neither", async () => {
+    const r = pr(pool);
+    await put(r, "c:v", { src: THROWS });
+    await bobsRoot(r, "p:v", "return compose('c:v', '')");
+
+    const other = await post(r, "p:v", "bob");
+    const raw = await other.clone().text();
+    assert.ok(![SECRET, "eval_script", "restact_failure"].some((p) => raw.includes(p)), raw);
+    assert.equal((await verbProblem(other, 422, "script-error")).detail, SCRIPT_TEXT);
+
+    const b = await verbProblem(await post(r, "p:v", "alice"), 422, "script-error");
+    assert.equal(b.detail, SCRIPT_TEXT);
+    const f = b.restact_failure as {
+      message: string;
+      source: { name: string };
+      line: number;
+      column: number;
+    };
+    assert.ok(f, JSON.stringify(b));
+    assert.deepEqual(f.source, { name: "c:v" });
+    assert.ok(f.message.includes(SECRET), f.message);
+    assert.ok(f.line >= 1 && f.column >= 1, JSON.stringify(f));
+    assert.ok(f.message.includes(`eval_script:${f.line}:${f.column}`), f.message);
+  });
+});

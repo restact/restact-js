@@ -35,6 +35,8 @@ answers alike on both servers.
 - `PUT …:verb/code` replaces the program and nothing else. Adding a default there would change the declared type of an
   existing verb, and a component replaced by script source would gain a declaration no deployer made. A record it
   creates has no declarations to keep and is a script verb deployed without `produces`.
+- The same rule holds in the other direction. A component written by `PUT …:verb/code` over a script verb that
+  declared the default keeps `application/json`, and the owner redeploys to change the type.
 - A component's output is bytes in a format the server cannot know, and a native verb's author writes the declaration
   in code. The ruling is about script verbs.
 - There is no migration and no compatibility option, because nothing is deployed.

@@ -1,9 +1,7 @@
 // #691: a script verb deployed without `produces` declares application/json (restactd#2201, restactd PR #2216).
-// GUARDS (green before the implementation, must stay green): the tests named "guard: ...".
-// Every other test is red until the default is stored.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { composeStub } from "./compose.helpers.ts";
+import { composeStub, prog } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import {
   deploy,
@@ -121,16 +119,30 @@ describe("a script verb deployed without produces", () => {
     assert.equal(out.contentType, JSON_TYPE);
   });
 
-  it("guard: keeps the raw text in the MCP invoke_verb text item", async () => {
+  it("keeps the raw text in the MCP invoke_verb text item", async () => {
     for (const raw of ["woof", '{ "a" : 1 }']) {
       const r = rig({ mcp: true });
       await deployed(r);
       r.stub.handler = () => outOk(raw);
       const out = await mcpTool(r, "invoke_verb", { route: ROUTE });
       assert.equal(out.content[0]?.text, raw);
+      if (raw === "woof") assert.equal("structuredContent" in out, false, "not JSON");
     }
   });
+
+  it("parses JSON text into the MCP invoke_verb structuredContent", async () => {
+    const r = rig({ mcp: true });
+    await deployed(r);
+    r.stub.handler = () => outOk('{"a":1}');
+    const out = await mcpTool(r, "invoke_verb", { route: ROUTE });
+    assert.deepEqual(out.structuredContent, { a: 1 });
+  });
 });
+
+function mcpHttpRig() {
+  const runner = Object.assign(composeStub(), { httpFrames: true });
+  return Object.assign(rig({ runner, httpVerbs: {}, mcp: true }), { runner });
+}
 
 describe("an HTTP script verb deployed without produces", () => {
   const httpProduces = async (query: string) => {
@@ -179,24 +191,30 @@ describe("an HTTP script verb deployed without produces", () => {
     await assertProblem(await setting(OCTETS), 500, "invalid-verb-response");
   });
 
-  it("guard: may set application/octet-stream when http_produces lists it", async () => {
+  it("may set application/octet-stream when http_produces lists it", async () => {
     const res = await setting(OCTETS, `http_produces=${OCTETS}`);
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(res.headers.get("content-type"), OCTETS);
   });
 
   it("gives MCP invoke_verb _meta contentType application/json", async () => {
-    const runner = Object.assign(composeStub(), { httpFrames: true });
-    const r = Object.assign(rig({ runner, httpVerbs: {}, mcp: true }), { runner });
+    const r = mcpHttpRig();
     await hput(r, "a:v", [["out", "plain"]]);
     const out = await mcpTool(r, "invoke_verb", { route: "a:v" });
     assert.equal(out._meta?.["restact/http-response"]?.contentType, JSON_TYPE);
     assert.equal(out.content[1]?.text, "plain");
   });
+
+  it("parses JSON text into the MCP invoke_verb structuredContent.body", async () => {
+    const r = mcpHttpRig();
+    await hput(r, "a:v", [["out", '{"a":1}']]);
+    const out = await mcpTool(r, "invoke_verb", { route: "a:v" });
+    assert.deepEqual(out.structuredContent, { status: 200, body: { a: 1 } });
+  });
 });
 
 describe("produces on redeploy and PUT :verb/code", () => {
-  it("guard: an explicit produces wins, application/octet-stream included", async () => {
+  it("an explicit produces wins, application/octet-stream included", async () => {
     for (const type of ["text/plain", OCTETS]) {
       const r = rig();
       const body = await deployed(r, { query: `produces=${type}` });
@@ -222,7 +240,7 @@ describe("produces on redeploy and PUT :verb/code", () => {
     assert.equal((await call(r)).headers.get("content-type"), JSON_TYPE);
   });
 
-  it("guard: PUT code over a record keeps its explicit produces", async () => {
+  it("PUT code over a record keeps its explicit produces", async () => {
     const r = rig();
     await deployed(r, { query: "produces=text/plain" });
     const res = await putCode(r, VERB, { as: "alice", src: SRC2 });
@@ -231,7 +249,7 @@ describe("produces on redeploy and PUT :verb/code", () => {
     assert.equal((await call(r)).headers.get("content-type"), "text/plain");
   });
 
-  it("guard: PUT code over a record without produces adds none", async () => {
+  it("PUT code over a record without produces adds none", async () => {
     const r = rig();
     await putRaw(r, ROUTE, { declarations: { kind: "action" } });
     const res = await putCode(r, VERB, { as: "alice", src: SRC2 });
@@ -240,7 +258,7 @@ describe("produces on redeploy and PUT :verb/code", () => {
     assert.equal((await call(r)).headers.get("content-type"), OCTETS);
   });
 
-  it("guard: script source replacing a component gains no produces", async () => {
+  it("script source replacing a component gains no produces", async () => {
     const r = wasmRig();
     assert.equal((await deployWasm(r, ROUTE)).status, 201);
     const res = await putCode(r, VERB, { as: "alice", src: SRC });
@@ -248,10 +266,44 @@ describe("produces on redeploy and PUT :verb/code", () => {
     assert.equal((await stored(r))[0]?.lang, "text/javascript");
     assert.equal((await declarations(r))?.produces, undefined);
   });
+
+  it("PUT code with a component over a script verb keeps its application/json", async () => {
+    const r = wasmRig();
+    await deployed(r);
+    const res = await putWasm(r, VERB);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal((await stored(r))[0]?.lang, "application/wasm");
+    assert.equal((await declarations(r))?.produces, JSON_TYPE);
+    assert.equal((await call(r)).headers.get("content-type"), JSON_TYPE);
+  });
 });
 
 describe("what the script default does not reach", () => {
-  it("guard: a component deployed or created without produces stores none and answers octet-stream", async () => {
+  // Only a record another writer put in the store lacks `produces` on an HTTP script verb.
+  async function bareHttpRecord() {
+    const r = mcpHttpRig();
+    await putRaw(r, "a:v", {
+      declarations: {
+        kind: "action",
+        httpVerb: { requestHeaders: [], produces: [OCTETS], redirects: "none" },
+      },
+      src: prog(["out", "x"]),
+    });
+    return r;
+  }
+
+  it("a stored HTTP record without produces answers octet-stream over HTTP", async () => {
+    const res = await send(await bareHttpRecord(), "POST", "/a:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("content-type"), OCTETS);
+  });
+
+  it("a stored HTTP record without produces gives MCP _meta contentType octet-stream", async () => {
+    const out = await mcpTool(await bareHttpRecord(), "invoke_verb", { route: "a:v" });
+    assert.equal(out._meta?.["restact/http-response"]?.contentType, OCTETS);
+  });
+
+  it("a component deployed or created without produces stores none and answers octet-stream", async () => {
     for (const create of [(r: Rig) => deployWasm(r, ROUTE), (r: Rig) => putWasm(r, VERB)]) {
       const r = wasmRig();
       const res = await create(r);
@@ -261,7 +313,7 @@ describe("what the script default does not reach", () => {
     }
   });
 
-  it("guard: an HTTP component without produces leads httpVerb.produces with octet-stream", async () => {
+  it("an HTTP component without produces leads httpVerb.produces with octet-stream", async () => {
     const r = wasmRig();
     const res = await deployWasm(r, ROUTE, { query: "http=true" });
     assert.equal(res.status, 201, await res.clone().text());
@@ -270,7 +322,7 @@ describe("what the script default does not reach", () => {
     assert.equal(d?.produces, undefined);
   });
 
-  it("guard: a stored record without produces still answers octet-stream", async () => {
+  it("a stored record without produces still answers octet-stream", async () => {
     const r = rig();
     await putRaw(r, ROUTE, { declarations: { kind: "action" } });
     r.stub.handler = () => outOk("woof");

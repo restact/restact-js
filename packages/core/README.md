@@ -1157,7 +1157,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javasc
 The answer is `201`. `POST $BASE/act/demo:greet` with the body `{"name":"world"}` then answers `{"greeting":"hello, world"}`.
 
 ```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"action","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
+{"route":"demo:greet","verb":{"name":"greet","kind":"action","produces":"application/json","description":"Greets one name.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"The name to greet."}},"required":["name"]},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]},"capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user","imports":["rest-act:plugin/compose","rest-act:plugin/object"]}
 ```
 
 The verb's discovery entry (`GET $BASE/.well-known/restact`), its `meta`, the deploy answer and the MCP `list_verbs`
@@ -1169,6 +1169,7 @@ tool all carry the same members:
   "verb": {
     "name": "greet",
     "kind": "action",
+    "produces": "application/json",
     "description": "Greets one name.",
     "inputSchema": {
       "type": "object",
@@ -1752,10 +1753,10 @@ Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in d
 | `http_produces`   | comma-separated extra media types the verb may set, at most 16                         |
 | `redirects`       | `none` (default), `same-origin` or `listed-origins` (the host's `redirectOrigins`)     |
 
-`httpVerb.produces`, the types the verb may set, is the verb's `produces` followed by the `http_produces` types not
-already listed. A script verb deployed without `produces` leads it with `application/json`, so it may set
-`application/octet-stream` only when `http_produces` lists it. A component without `produces` leads with
-`application/octet-stream`.
+`httpVerb.produces` lists the types the verb may set. A deploy that sends `http=true` stores the verb's `produces`
+followed by the `http_produces` types not already listed. When such a deploy sends no `produces`, a script's list
+starts with `application/json`, so the verb may set `application/octet-stream` only when `http_produces` lists it, and
+a component's list starts with `application/octet-stream`.
 
 The last three without `http=true` are `400`. `http_produces`, and `produces` of an HTTP verb, may not name
 `application/problem+json`, `application/problem+xml` or `text/event-stream`. An HTTP verb's `calls` edges are recorded

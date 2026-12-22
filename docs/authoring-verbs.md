@@ -146,7 +146,10 @@ The response type is the verb's `produces` type. A script verb deployed without 
 `application/json` when it creates the verb.
 
 A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
-that returns bytes sets its own type. A [component](../packages/core/README.md#webassembly-components), a
+that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
+declared type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
+
+A [component](../packages/core/README.md#webassembly-components), a
 [native verb](../packages/core/README.md#native-verbs) and a stored record without `produces` answer
 `application/octet-stream`.
 

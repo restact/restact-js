@@ -1308,3 +1308,32 @@ for (const name of ["status", "message", "reference"] as const)
       await server.settled();
     }
   });
+
+test("own cleanup: a call that throws before it starts calls no inherited cleanup", async () => {
+  const mod = await loadCall();
+  let called = 0;
+  await pollutedAsync(
+    "cleanup",
+    () => {
+      called++;
+    },
+    () =>
+      mod.runCall(
+        { op: { k: "validate", source: "s" }, limitMs: LIMIT, http: false },
+        {
+          open: () => Promise.reject(undefined),
+          clock: new FakeClock(),
+          pinned: PINNED,
+          emit: () => {},
+          backoff: {
+            admit: () => {
+              throw new Error("admit");
+            },
+            failed: () => 1000,
+            connected: () => {},
+          },
+        },
+      ),
+  );
+  assert.equal(called, 0);
+});

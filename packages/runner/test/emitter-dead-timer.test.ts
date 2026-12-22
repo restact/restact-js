@@ -192,3 +192,12 @@ for (const name of ["onEvent", "setTimeout", "clearTimeout"] as const)
     }
     assert.equal(called, 0);
   });
+
+test("emitter: a window with nothing held takes no inherited held event", () => {
+  const d = deadTimer();
+  polluted("held", pending("start-failed", false, "evil"), () => {
+    d.em.emit(pending("start-failed", false, "a"));
+    d.em.close();
+  });
+  assert.deepEqual(ids(d.got), [["a", 0]]);
+});

@@ -245,7 +245,7 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   const pinned = pinnedOf(hello);
   const emitter = createEmitter({
     now: clock.now,
-    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+    onEvent: opts.onEvent,
   });
   const emit = (e: Parameters<typeof emitter.emit>[0]): void => emitter.emit(e);
   const backoff: ConnectBackoff = createConnectBackoff({ now: clock.now, emit });

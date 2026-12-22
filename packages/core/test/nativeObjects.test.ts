@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, VerbLogEntry } from "../src/index.ts";
 import { seed } from "./dataPlane.helpers.ts";
-import { outOk } from "./helpers.ts";
+import { assertProblem, outOk } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 import {
   act,
@@ -21,6 +21,7 @@ import {
   who,
 } from "./native.helpers.ts";
 import { readOnly } from "./object.helpers.ts";
+import { PREFIX_REFUSAL } from "./objectQuery.helpers.ts";
 import { OPEN } from "./setSubject.helpers.ts";
 
 const lag = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -471,6 +472,31 @@ describe("a context refusal the handler never awaits (ADR 0040 section 2)", () =
     await flush();
     await un.check();
   });
+});
+
+describe("ctx.objects.query: a malformed prefix (ADR 0031 section 3)", () => {
+  const DETAIL = PREFIX_REFUSAL;
+  for (const catches of [false, true]) {
+    it(`rejects invalid-input and the invocation answers 422${catches ? " though the handler caught it" : ""}`, async () => {
+      let got: unknown;
+      const r = await world([
+        act("a/b:q", async (c: Ctx) => {
+          const p = c.objects.query("zq-guessed-name", undefined, false, undefined, 5, undefined);
+          got = await settle(p);
+          if (!catches) await p;
+          return enc("done");
+        }),
+      ]);
+      r.spy.calls.length = 0;
+      const res = await post(r, "a/b:q");
+      assert.deepEqual(got, ["invalid-input", DETAIL]);
+      const text = await res.clone().text();
+      const body = await assertProblem(res, 422, "invalid-input");
+      assert.equal(body.detail, DETAIL);
+      assert.ok(!text.includes("zq-guessed-name"), text);
+      assert.ok(!r.spy.calls.includes("scan"), "no scan");
+    });
+  }
 });
 
 describe("ctx.objects.query: order values and the tiers (ADR 0040 section 2)", () => {

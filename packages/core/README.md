@@ -1456,13 +1456,19 @@ grants it, unless the verb was deployed with `object=deny`. See [ADR
 `query(prefix, orderBy, descending, predicate, limit, cursor)` reads one page of the objects under a path prefix, for
 the caller the verb runs as. It is supplied under the `full` and `read` tiers where the core advertises
 `verb-object-query` (the store has `scan`; [ADR 0031](../../docs/decisions/0031-verb-object-query.md)). A withheld
-`object` grant gives a page with no rows and no cursor and reads no store.
+`object` grant gives a page with no rows and no cursor whatever the arguments, and reads no store.
 
-- **Prefix.** Empty (every client-addressable object) or ending in `/`, with no `//`, no segment beginning with
-  `@`, and within `maxPathBytes`. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone
-  is the empty prefix, while `//ws/1/` is outside the grammar. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
-  code point by code point and case-sensitive. `query` has no error return, so a prefix or a cursor outside the grammar
-  answers a page with no rows and no cursor and reads nothing.
+- **Prefix.** Empty (every client-addressable object) or a string ending in `/` that an object path can begin with:
+  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate, and within
+  `maxPathBytes`. A segment may hold `{` or `}`, as a stored path may; `getAt` takes no path with a brace, so a verb
+  reads such a row from the page. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is
+  the empty prefix, while `//ws/1/` is malformed. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself,
+  compared code point by code point and case-sensitive.
+- **Malformed prefix.** Any other prefix ends the invocation `422`
+  (`invalid-input`, "the query prefix must be empty or end in /, and be a prefix an object path can begin with")
+  before any store read. Buffered writes are dropped and the answer holds whatever the verb does after, as for the bound
+  refusal below. The detail never holds the prefix. A cursor that does not decode, with a well-formed prefix, answers a
+  page with no rows and no cursor and reads nothing.
 - **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
   name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives (inherited values and
   defaults included, `shared` names with a set value included), sorted by name. The same gate serves `getAt` and
@@ -2292,7 +2298,9 @@ The core calls `handler(ctx)` once per invocation.
   call takes its turn. A refusal rejects with a `VerbError`. Where the core does
   not advertise composition, in process, the call rejects `501` `unsupported-feature`.
 - `objects`: the object import an uploaded verb gets, with every function returning a promise. Policy, property ACLs,
-  the write scope, the owner quota and function purity hold as they do for a script.
+  the write scope, the owner quota and function purity hold as they do for a script. A [`query`](#query) with a
+  malformed prefix, a value that is not a string included, rejects with `invalid-input`, and the invocation answers
+  `422` even if the handler catches it.
 - `log(line, level?)`: an entry on the tree's log sink.
 - `unavailable(retryAfterSeconds?)`: returns the error to throw when a backend the handler needs cannot serve. The value
   is an integer from 1 to 30, and 1 when absent. Any other value throws a `TypeError`.

@@ -8,6 +8,7 @@ import {
   drive,
   type Env,
   parseQuery,
+  QUERY_PREFIX_REFUSAL,
   QUERY_REFUSAL,
   queryPage,
   type Wire,
@@ -873,8 +874,9 @@ export function objectImport(
     }) as ObjectStore;
     return { ...ctx, store };
   };
-  // ADR 0031 sections 3 to 6. A failed scan or read is a page with no rows and the frame's 503; a call past the
-  // examined bound has no page to give, so it ends the frame like an acl refusal (ADR 0018 section 9).
+  // ADR 0031 sections 3 to 6. A failed scan or read is a page with no rows and the frame's 503. A refused prefix and a
+  // call past the examined bound have no page to give, so they end the frame like an acl refusal (ADR 0018 section 9).
+  // A withheld grant answers the empty page before any argument is judged.
   const query = (
     prefix: unknown,
     orderBy: unknown,
@@ -886,6 +888,7 @@ export function objectImport(
     const q = denied
       ? undefined
       : parseQuery([prefix, orderBy, descending, predicate, limit, cursor], ctx.maxPathBytes);
+    if (q === "bad-prefix") throw end("invalid-input", QUERY_PREFIX_REFUSAL);
     if (!q) return noPage();
     const st = { n: 0 };
     const rctx = ancestry(st);

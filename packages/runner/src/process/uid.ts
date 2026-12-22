@@ -159,15 +159,16 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
 // maps, be none of the host's own ids (a slot holding the host's uid could signal it, and the helper's kill(-1) for that
-// slot would reach it; one holding its gid gets its group's files), and be named by no account file and no subordinate
-// span. The loop runs slots + 1 times; 1024 bounds it.
+// slot would reach it; one holding its gid or a supplementary group gets that group's files, and /etc/group need not name
+// a group a container runtime added), and be named by no account file and no subordinate span. The loop runs slots + 1
+// times; 1024 bounds it.
 export const MAX_PROCESSES = 1024;
 
 export function judgeRange(
   range: { uidBase: number; slots: number },
   maps: IdMaps,
   files: IdFiles,
-  host: { uid: readonly number[]; gid: readonly number[] },
+  host: { uid: readonly number[]; gid: readonly number[]; groups: readonly number[] },
 ): readonly Refusal[] {
   const { uidBase, slots } = range;
   if (!Number.isSafeInteger(uidBase) || uidBase < 1 || !Number.isSafeInteger(slots) || slots < 0) {
@@ -190,15 +191,17 @@ export function judgeRange(
           ? "the host's own uid"
           : host.gid.includes(id)
             ? "the host's own gid"
-            : inSpans(files.passwd, id)
-              ? "/etc/passwd"
-              : inSpans(files.group, id)
-                ? "/etc/group"
-                : inSpans(files.subuid, id)
-                  ? "/etc/subuid"
-                  : inSpans(files.subgid, id)
-                    ? "/etc/subgid"
-                    : undefined;
+            : host.groups.includes(id)
+              ? "one of the host's supplementary groups"
+              : inSpans(files.passwd, id)
+                ? "/etc/passwd"
+                : inSpans(files.group, id)
+                  ? "/etc/group"
+                  : inSpans(files.subuid, id)
+                    ? "/etc/subuid"
+                    : inSpans(files.subgid, id)
+                      ? "/etc/subgid"
+                      : undefined;
     if (place !== undefined) out.push({ code: "uid-range", values: { id, place } });
   }
   return out;

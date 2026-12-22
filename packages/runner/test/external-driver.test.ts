@@ -647,6 +647,25 @@ for (const name of ["onLog", "imports", "correlationId"] as const)
     );
   });
 
+test("a driver built with no onEvent takes no inherited one", async () => {
+  const script: ServerScript = {};
+  const r = rig(script, { options: { onEvent: undefined } });
+  let called = 0;
+  await pollutedAsync(
+    "onEvent",
+    () => {
+      called++;
+    },
+    async () => {
+      const driver = await r.make();
+      script.upgrade = "reject";
+      const out = await driver.validate("src", ABSENT);
+      assert.equal(out.ok, false);
+    },
+  );
+  assert.equal(called, 0);
+});
+
 // ---- X3b.10 calls ----
 
 test("X3b.10 invoke sends the deadline, http, heapBytes and correlationId as given", async () => {

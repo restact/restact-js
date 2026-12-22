@@ -19,6 +19,7 @@ import {
   scriptedServer,
   wire2Hello,
 } from "./external-helpers.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { FakeClock, flush } from "./scheduler-helpers.ts";
 
 const LIMIT = 60_000;
@@ -1241,4 +1242,98 @@ test("X2c.53 a job that cannot be sent is a failed connect: unavailable, start-f
   assert.equal(e.classification, "hello");
   assert.ok(backoff.calls.includes("failed:7"), backoff.calls.join());
   assert.equal(server.jobs.length, 0);
+});
+
+// ---- absent fields of the handshake (#760) ----
+
+test("own handshake: an inherited aborted signal does not end it", async () => {
+  const mod = await loadCall();
+  const clock = new FakeClock();
+  const server = scriptedServer({}, clock);
+  live.push(server);
+  const r = await pollutedAsync("signal", AbortSignal.abort(), () =>
+    mod.openAndReadHello(server.upgrade, { deadlineAt: LIMIT, clock }),
+  );
+  assert.equal(r.k, "hello");
+  r.conn.close();
+  await server.settled();
+});
+
+// A rejection carries no status; an answer that is no object carries no message or reference.
+for (const [name, value, open] of [
+  ["status", 418, () => Promise.reject(undefined)],
+  ["message", "evil", () => Promise.resolve(undefined)],
+  ["reference", "evil", () => Promise.resolve(undefined)],
+] as const)
+  test(`own handshake: a failed connect reports no inherited ${name}`, async () => {
+    const mod = await loadCall();
+    const events: PendingEvent[] = [];
+    await pollutedAsync(name, value, () =>
+      mod.runCall(
+        { op: { k: "validate", source: "s" }, limitMs: LIMIT, http: false },
+        {
+          open,
+          clock: new FakeClock(),
+          pinned: PINNED,
+          emit: (e) => events.push(e),
+          backoff: {
+            admit: () => ({ k: "go", token: 1 }),
+            failed: () => 1000,
+            connected: () => {},
+          },
+        },
+      ),
+    );
+    assert.equal(events.length, 1);
+    assert.equal((events[0] as { untrustedHead?: string }).untrustedHead, undefined);
+  });
+
+for (const name of ["status", "message", "reference"] as const)
+  test(`own handshake: a connect with no hello reports no inherited ${name}`, async () => {
+    const mod = await loadCall();
+    for (const [onHello, wait] of [
+      [undefined, 5_000],
+      [(c: ServerConn) => c.close(), 0],
+    ] as const) {
+      const clock = new FakeClock();
+      const server = scriptedServer({ hello: "none", ...(onHello ? { onHello } : {}) }, clock);
+      live.push(server);
+      const r = await pollutedAsync(name, "evil", async () => {
+        const p = mod.openAndReadHello(server.upgrade, { deadlineAt: LIMIT, clock });
+        await flush();
+        if (wait) clock.advance(wait);
+        return p.then((x) => [x.k, x.classification, x[name]]);
+      });
+      assert.deepEqual(r, ["connect-failed", "hello", undefined]);
+      await server.settled();
+    }
+  });
+
+test("own cleanup: a call that throws before it starts calls no inherited cleanup", async () => {
+  const mod = await loadCall();
+  let called = 0;
+  await pollutedAsync(
+    "cleanup",
+    () => {
+      called++;
+    },
+    () =>
+      mod.runCall(
+        { op: { k: "validate", source: "s" }, limitMs: LIMIT, http: false },
+        {
+          open: () => Promise.reject(undefined),
+          clock: new FakeClock(),
+          pinned: PINNED,
+          emit: () => {},
+          backoff: {
+            admit: () => {
+              throw new Error("admit");
+            },
+            failed: () => 1000,
+            connected: () => {},
+          },
+        },
+      ),
+  );
+  assert.equal(called, 0);
 });

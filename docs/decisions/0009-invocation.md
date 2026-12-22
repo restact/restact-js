@@ -480,3 +480,18 @@ Response:
 - stub: `GET …:v/code` carries `nosniff` and the policy (l.2022-2023).
 - runner: a JavaScript echo action and word-count function answer through `core.fetch` on `createRunner` and on the
   pool.
+
+## Amendment, 2026-12-22: the process pool
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)), as ADR 0023's Amendments list has it.
+The process pool is built and not exported. On it, sections 4 and 5 read as on the pool, with these differences:
+
+- Wall clock: the pool preempts at the deadline by ending the child. A child serves one call, so a call can wait for a
+  child to start, and that wait counts against its `deadlineMs`.
+- Memory: a script's `mem_mb` is its heap, as above. Each child also has a data limit, `memoryLimitBytes`. A run whose
+  child ends with V8's out-of-memory line is `memory-limit` (`507`, minted), "the executor ran out of memory during the
+  call".
+- Output: a result that does not fit the channel's 64 MiB frame is `memory-limit` (`507`). The largest output is
+  67,108,850 bytes.
+- `unavailable` (`503`) also covers a child that failed to start, the uid preset's helper being down and every slot
+  lost. A child that dies in `validate`, out of memory included, is `host-error`, which section 4 answers `503` at deploy.

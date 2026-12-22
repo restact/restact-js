@@ -93,8 +93,9 @@ function decodeKey(t: string): Key | undefined {
   }
 }
 
-// A prefix is empty or ends in "/", with no empty segment and none beginning with "@" (ADR 0031 section 3). One
-// leading "/" is read as absent, so "/" alone is the empty prefix. The store's key form is "/" and then the prefix.
+// A prefix is empty or ends in "/", with no empty segment, none beginning with "@" and none holding ":" (ADR 0031
+// section 3); a segment may hold braces, as a stored path may. One leading "/" is read as absent, so "/" alone is the
+// empty prefix. The store's key form is "/" and then the prefix.
 export function prefixKey(given: unknown, maxPathBytes: number): string | undefined {
   if (typeof given !== "string") return undefined;
   const raw = given.startsWith("/") ? given.slice(1) : given;
@@ -103,7 +104,7 @@ export function prefixKey(given: unknown, maxPathBytes: number): string | undefi
   const ok = raw
     .slice(0, -1)
     .split("/")
-    .every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g));
+    .every((g) => g !== "" && g !== "." && g !== ".." && !/^@|:/.test(g));
   return ok ? `/${raw}` : undefined;
 }
 

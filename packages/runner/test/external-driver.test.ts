@@ -563,8 +563,6 @@ test("X3b.09 a tenant other than anon is replaced by the keyed name", async () =
 });
 
 // An inherited tree field must not reach the job frame. The keyed tree is a copy, so it is checked with an own tenant too.
-// Own and undefined, so that only what the driver builds from them is under test.
-const ABSENT = { tree: undefined, heapBytes: undefined, correlationId: undefined };
 const COMPONENT = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 const treeVerbs: [string, ServerScript, (d: any, tree: object) => Promise<any>][] = [
   ["invoke", {}, (d, tree) => call(d, { tree })],
@@ -596,6 +594,8 @@ for (const [name, value, tenant] of [
     });
   }
 
+// Own and undefined, so that only what the driver builds from them is under test.
+const ABSENT = { tree: undefined, heapBytes: undefined, correlationId: undefined };
 // The driver leaves an absent option off the call it builds, so the job must not take one from Object.prototype (#760).
 for (const [verb, script, run] of [
   ["invoke", {}, (d) => call(d, ABSENT)],
@@ -618,6 +618,34 @@ for (const [verb, script, run] of [
       if (verb !== "compile") assert.equal(out.ok, true, JSON.stringify(out));
       assert.equal(server.jobs[0]?.[name], undefined);
     });
+
+// A validate takes neither, so what the server sends for them must not reach an inherited one (#760).
+for (const name of ["onLog", "imports", "correlationId"] as const)
+  test(`own call: validate serves no inherited ${name}`, async () => {
+    let used = 0;
+    const inherited = {
+      onLog: () => used++,
+      imports: { identity: { subject: () => used++ } },
+      correlationId: "evil",
+    }[name];
+    const replies: string[] = [];
+    const { driver, events } = await built({
+      onJob: async (conn) => {
+        await conn.sendLog("line");
+        replies.push((await conn.call("identity", "subject", [])).k);
+        // A skipped id: the breach event names the call's own correlation id.
+        await conn.sendCall(9, "identity", "subject", []);
+      },
+    });
+    await pollutedAsync(name, inherited, () => driver.validate("src", ABSENT));
+    assert.deepEqual(replies, ["unsupported"]);
+    assert.equal(used, 0);
+    const breaches = events.filter((e) => e.kind === "protocol-breach");
+    assert.deepEqual(
+      breaches.map((e) => e.correlationId),
+      [null],
+    );
+  });
 
 // ---- X3b.10 calls ----
 

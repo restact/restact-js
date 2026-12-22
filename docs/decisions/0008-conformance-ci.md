@@ -606,6 +606,16 @@ it, and the core, which does not serve `/props` (#186), answers `404`, so the re
 source-languages leg never run. Its line in `pinned-run.txt` is the one the CI
 run of the change printed. The counts are unchanged: 136 PASS, 2 FAIL, 1 WARN and 74 SKIP. `CORE/VPROP-HEAD` passes.
 
+Amendment line, 2026-12-22 (#701): the pin is unchanged at `v0.1.0-rc.1`. The second pass is 24 PASS, 2 FAIL and 2
+SKIP; `HTTPV_PASSES` is 24 and `HTTPV_SKIPS` stays 2. `OPT/HTTPV-MCP-RESPONSE` and `OPT/HTTPV-MCP-BINARY` call the
+MCP tool `invoke_verb`, which the facet no longer has ([ADR 0047](0047-mcp-six-tools.md)), so both are listed with the
+cause `Unknown tool` against #761. Nathan Byrd ruled on 2026-12-22 that they are listed on the condition that a stale
+pin cannot stay unseen. Two things carry it. The weekly job `conformance-pin` in `slow.yml` fails when restactd has a
+version release, release candidates included, newer than the pinned one, or when the pinned release is gone. #261,
+before the first npm publish, requires the pin to move. Drafts and nightlies do not count: restactd's release workflow
+schedules nightlies weekly, and a job that is always red is not read. The pin is still bumped by hand and nothing bumps
+it automatically; the job reports a stale one.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

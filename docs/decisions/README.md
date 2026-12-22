@@ -61,4 +61,5 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0044. The API root is /act](0044-api-root.md) (accepted)
 - [0045. Runtime failure detail goes only to a caller who may replace the code](0045-failure-detail.md) (accepted)
 - [0046. A script verb without produces declares application/json](0046-script-produces-default.md) (accepted)
+- [0047. The MCP facet has six tools, split by kind](0047-mcp-six-tools.md) (accepted)
 - [0048. The CORS field lists and restactCors](0048-cors-lists.md) (accepted)

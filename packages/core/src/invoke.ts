@@ -1409,17 +1409,31 @@ export async function invokeRoute(
   };
 }
 
-// The MCP facet's entry: the inner invoke path with no HTTP request, so every frame sees the synthetic one, and no
-// method check. A refusal carries the verb as it does on `serveVerb`.
+// The MCP facet's entry: the inner invoke path with no HTTP request, so every frame sees the synthetic one. The kind
+// the tool calls stands where HTTP has the method. A refusal carries the verb as it does on `serveVerb`.
 export async function facetInvoke(
   ctx: VerbsCtx,
   route: Route,
+  kind: "function" | "action",
   input: Input,
   p: Principal,
   slot?: Slot,
 ): Promise<Response | Ran> {
   // The facet's call carries no request, so a verify-gated verb meets steps 1 to 4 and no more (ADR 0032 section 8).
-  const d = await runVerb(ctx, route, p, { input, hook: {}, ...(slot ? { slot } : {}) });
+  const d = await runVerb(ctx, route, p, {
+    input,
+    hook: {},
+    ...(slot ? { slot } : {}),
+    check(rec) {
+      // Read as HTTP's method check reads it, and decided at the same step: before authority.
+      const fn = rec.declarations?.kind === "function";
+      if (fn === (kind === "function")) return;
+      const detail = fn
+        ? "this verb is a function; call it with call_function"
+        : "this verb is an action; call it with call_action";
+      return problem(405, "method-not-allowed", {}, { detail });
+    },
+  });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
 

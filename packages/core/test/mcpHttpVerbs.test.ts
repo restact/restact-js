@@ -1,4 +1,4 @@
-// ADR 0017 section 6 for HTTP verbs: invoke_verb returns the verb's own response in the server-written shape of
+// ADR 0017 section 6 for HTTP verbs: call_function and call_action return the verb's own response in the server-written shape of
 // H§http-entries "The Model Context Protocol facet" (draft-byrd-restact-http-verbs-00.md l.695-718, l.393-403).
 // restactd's http_verb_result is the reference; where it differs the draft wins.
 import assert from "node:assert/strict";
@@ -35,6 +35,7 @@ async function invoke(
   r: HRig,
   route: string,
   headers: Record<string, string> = {},
+  name = "call_action",
 ): Promise<ToolResult> {
   const res = await r.core.fetch(
     new Request(`http://localhost${MCP}`, {
@@ -44,14 +45,14 @@ async function invoke(
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "invoke_verb", arguments: { route } },
+        params: { name, arguments: { route } },
       }),
     }),
     {},
     null,
   );
   const out = (await res.json()) as { result?: ToolResult; error?: unknown };
-  assert.equal(out.error, undefined, `invoke_verb answered ${JSON.stringify(out.error)}`);
+  assert.equal(out.error, undefined, `${name} answered ${JSON.stringify(out.error)}`);
   assert.ok(out.result, "a result");
   return out.result;
 }
@@ -60,7 +61,7 @@ const first = (o: ToolResult) => o.content[0]?.text ?? "";
 const metaOf = (o: ToolResult) =>
   o._meta?.["restact/http-response"] as Record<string, unknown> | undefined;
 
-describe("mcp invoke_verb of an HTTP verb: the synthetic request (H§http-request l.393-403)", () => {
+describe("mcp call_function and call_action of an HTTP verb: the synthetic request (H§http-request l.393-403)", () => {
   // Guard: must keep passing.
   it("sees no declared header, GET for a function and POST for an action", async () => {
     const r = mk();
@@ -70,7 +71,7 @@ describe("mcp invoke_verb of an HTTP verb: the synthetic request (H§http-reques
     ];
     await hput(r, "f:v", steps, "request_headers=x-test", "function");
     await hput(r, "a:v", steps, "request_headers=x-test");
-    await invoke(r, "f:v", { "x-test": "1" });
+    await invoke(r, "f:v", { "x-test": "1" }, "call_function");
     await invoke(r, "a:v", { "x-test": "1" });
     assert.deepEqual(
       r.runner.seen.map((s) => s.value),
@@ -79,7 +80,7 @@ describe("mcp invoke_verb of an HTTP verb: the synthetic request (H§http-reques
   });
 });
 
-describe("mcp invoke_verb of an HTTP verb: the result (H§http-entries l.695-718)", () => {
+describe("mcp call_action of an HTTP verb: the result (H§http-entries l.695-718)", () => {
   it("2xx: structuredContent is {status, body}, never the bare body; text and _meta follow l.711-718", async () => {
     const r = mk();
     const steps: Step[] = [
@@ -170,7 +171,7 @@ describe("mcp invoke_verb of an HTTP verb: the result (H§http-entries l.695-718
   });
 });
 
-describe("mcp invoke_verb of an HTTP verb: the produces type is the verb's type (H§http-content-type l.591)", () => {
+describe("mcp call_action of an HTTP verb: the produces type is the verb's type (H§http-content-type l.591)", () => {
   const bytes = new Uint8Array([0xff, 0xfe, 0x00, 0x80]);
   // A verb whose handler answers `bytes` and sets a type only when `set` is given.
   async function binary(decl: string, set?: string) {
@@ -216,7 +217,7 @@ describe("mcp invoke_verb of an HTTP verb: the produces type is the verb's type 
   });
 });
 
-describe("mcp invoke_verb of an HTTP verb: a stored produces that outputHeaders would replace", () => {
+describe("mcp call_action of an HTTP verb: a stored produces that outputHeaders would replace", () => {
   it("_meta contentType is the content-type the HTTP call answers, not the raw stored value", async () => {
     const r = mk();
     // A control character is illegal in a field value, so the HTTP path sends application/octet-stream instead.
@@ -236,4 +237,26 @@ describe("mcp invoke_verb of an HTTP verb: a stored produces that outputHeaders 
     const out = await invoke(r, "a:v");
     assert.equal(metaOf(out)?.contentType, actual);
   });
+});
+
+describe("mcp call tools and an HTTP verb of the other kind", () => {
+  for (const [kind, call, other, method] of [
+    ["action", "call_function", "call_action", "GET"],
+    ["function", "call_action", "call_function", "POST"],
+  ] as const) {
+    it(`${call} of an HTTP ${kind} is HTTP's 405, names ${other}, and runs nothing`, async () => {
+      const r = mk();
+      await hput(r, "a:v", [["out", "x"]], "", kind);
+      const http = await send(r, method, "/a:v");
+      assert.equal(http.status, 405);
+      const want = (await http.json()) as Record<string, unknown>;
+      const out = await invoke(r, "a:v", {}, call);
+      assert.equal(out.isError, true, JSON.stringify(out));
+      assert.equal(out.structuredContent?.status, 405);
+      assert.equal(out.structuredContent?.restact_code, want.restact_code);
+      assert.equal(out.structuredContent?.restact_verb, want.restact_verb);
+      assert.match(String(out.structuredContent?.detail), new RegExp(other));
+      assert.equal(r.runner.seen.length, 0, "the verb did not run");
+    });
+  }
 });

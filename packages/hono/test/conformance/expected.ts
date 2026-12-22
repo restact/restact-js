@@ -80,11 +80,13 @@ export const REQUIRED_FEATURES: string[] = [
 // core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
 
-// No expected reds: every check of the second pass passes.
-export const HTTPV_EXPECTED: Expected[] = [];
+// The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have. #761 moves the pin.
+export const HTTPV_EXPECTED: Expected[] = ["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
+  (id) => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
+);
 
-// PASS lines of the second pass: the `OPT/HTTPV-` checks.
-export const HTTPV_PASSES = 26;
+// PASS lines of the second pass.
+export const HTTPV_PASSES = 24;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`, and
 // OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the core does not serve (restact-js#186).

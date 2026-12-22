@@ -165,7 +165,7 @@ for (const [label, ex] of MAJORS) {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: "invoke_verb", arguments: { route: "a:v" } },
+            params: { name: "call_action", arguments: { route: "a:v" } },
           }),
         });
         const out = (await res.json()) as {

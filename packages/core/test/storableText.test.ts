@@ -241,7 +241,8 @@ describe("the MCP facet tools", () => {
   };
   const cases: [string, unknown][] = [
     ["get_object", { path: `/a${NUL}b` }],
-    ["invoke_verb", { route: `a${NUL}b:v` }],
+    ["call_function", { route: `a${NUL}b:v` }],
+    ["call_action", { route: `a${NUL}b:v` }],
   ];
   for (const [name, args] of cases) {
     it(`${name} with U+0000 is an isError 400 invalid-input and reaches no store`, async () => {

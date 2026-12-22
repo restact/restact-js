@@ -50,6 +50,27 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
+    it("call_function of an action is a 405 tool error, as GET of it is", async () => {
+      const { srv, call } = await up();
+      try {
+        const http = await fetch(`${srv.origin}${BASE}/act/a:echo`, {
+          headers: { authorization: "Bearer t" },
+        });
+        assert.equal(http.status, 405);
+        await http.arrayBuffer();
+        const res = await call("call_function", { route: "a:echo" });
+        const out = (await res.json()) as {
+          result?: { isError?: boolean; structuredContent?: { status?: number } };
+          error?: unknown;
+        };
+        assert.equal(out.error, undefined, JSON.stringify(out.error));
+        assert.equal(out.result?.isError, true);
+        assert.equal(out.result?.structuredContent?.status, 405);
+      } finally {
+        await srv.close();
+      }
+    });
+
     it("GET /mcp is 405", async () => {
       const { srv } = await up();
       try {
@@ -62,17 +83,17 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    it("a 2 MiB invoke_verb input passes and a 5 MiB one is 413", async () => {
+    it("a 2 MiB call_action input passes and a 5 MiB one is 413", async () => {
       const { srv, call } = await up();
       try {
-        const ok = await call("invoke_verb", {
+        const ok = await call("call_action", {
           route: "a:echo",
           input: { pad: "x".repeat(2 * MiB) },
         });
         assert.equal(ok.status, 200);
         const body = (await ok.json()) as { result?: { isError?: boolean } };
         assert.notEqual(body.result?.isError, true);
-        const big = await call("invoke_verb", {
+        const big = await call("call_action", {
           route: "a:echo",
           input: { pad: "x".repeat(5 * MiB) },
         });

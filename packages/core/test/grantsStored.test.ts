@@ -362,7 +362,7 @@ const ENTRIES: [string, Entry][] = [
     },
   ],
   [
-    "MCP invoke_verb",
+    "MCP call_action",
     async (r, route, as) => {
       const res = await r.core.fetch(
         new Request("http://localhost" + BASE + "/mcp", {
@@ -372,7 +372,7 @@ const ENTRIES: [string, Entry][] = [
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: "invoke_verb", arguments: { route } },
+            params: { name: "call_action", arguments: { route } },
           }),
         }),
         {},
@@ -883,7 +883,7 @@ describe("a stored declarations row that is a class instance runs on every entry
         (await r.core.invoke(route, enc.encode("x"), { principal: who("alice") })).ok,
     ],
     [
-      "MCP invoke_verb",
+      "MCP call_action",
       async (r, route) => {
         const res = await r.core.fetch(
           new Request("http://localhost" + BASE + "/mcp", {
@@ -893,7 +893,7 @@ describe("a stored declarations row that is a class instance runs on every entry
               jsonrpc: "2.0",
               id: 1,
               method: "tools/call",
-              params: { name: "invoke_verb", arguments: { route } },
+              params: { name: "call_action", arguments: { route } },
             }),
           }),
           {},

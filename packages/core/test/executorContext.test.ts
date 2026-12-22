@@ -272,6 +272,53 @@ describe("Core.executorContext", () => {
     assert.equal(lookup(r.core, goodId(w.compileIds[1]))?.owner, "alice");
   });
 
+  // The retry decides on fresh reads: the first attempt names the stored owner, and the one that finds the record gone
+  // creates it, so the deployer is the owner.
+  it("a deploy retry that finds the record gone names the deployer the owner", async () => {
+    const validated: unknown[] = [];
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      validate(_src: string, o?: unknown) {
+        validated.push(o);
+        return Promise.resolve({ ok: true as const });
+      },
+    });
+    const holder: { core?: unknown } = {};
+    const atWrite: { named: string | null | undefined; written: unknown }[] = [];
+    let armed = false;
+    const r = rig({
+      runner,
+      objectBinding: "implicit",
+      verbs: (v) => ({
+        ...v,
+        async put(rec, version, o) {
+          if (!armed) return v.put?.(rec, version, o) ?? false;
+          const named = lookup(holder.core, goodId(idOf(validated[1])))?.owner;
+          atWrite.push({ named, written: rec.owner });
+          // The record goes between the attempt's read and its write, so the write loses and the deploy retries.
+          if (atWrite.length === 1) await v.delete?.(rec.pattern, rec.name, version as string);
+          return v.put?.(rec, version, o) ?? false;
+        },
+      }),
+    });
+    holder.core = r.core;
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal((await putPolicy(r, VERB, { write: ["sub:bob"] })).status, 200);
+    armed = true;
+    const res = await deploy(r, ROUTE, { as: "bob", src: "export default () => 'meow'" });
+    assert.equal(res.status, 201, "the retry creates the record");
+    assert.equal(validated.length, 2, "the retry does not validate again");
+    assert.deepEqual(
+      atWrite,
+      [
+        { named: "alice", written: "alice" },
+        { named: "bob", written: "bob" },
+      ],
+      "each attempt names the owner its write keeps",
+    );
+    assert.equal(lookup(r.core, goodId(idOf(validated[1])))?.owner, "bob");
+  });
+
   it("covers a wasm frame's invoke id", async () => {
     const w = fakeWasm();
     const r = wasmRig({ wasm: w });

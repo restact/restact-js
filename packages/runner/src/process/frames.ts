@@ -107,13 +107,14 @@ const HOST_FRAME_CAPS: LimitCaps = { maxFrameBytes: MAX_FRAME_BYTES };
 // A limit may only lower its default (ADR 0023: no internal seam weakens the proof): a value that is not a safe
 // integer, is negative or is above its cap is a caller's bug and throws, before any frame is read. Zero is allowed, it
 // only refuses more. The result is a frozen copy of the defined fields: callers read limits from it, once, so a later
-// change to their own object changes nothing.
+// change to their own object changes nothing. It has no prototype, and only own fields are read into it, so a limit
+// that is absent stays absent.
 export function checkLimits(l: Limits | undefined, caps: LimitCaps): Limits {
-  const out: Limits = {};
+  const out: Limits = Object.create(null);
   for (const field of ["maxFrameBytes", "maxItems"] as const) {
-    const v = l?.[field];
+    const v = l !== undefined && Object.hasOwn(l, field) ? l[field] : undefined;
     if (v === undefined) continue;
-    const cap = caps[field];
+    const cap = Object.hasOwn(caps, field) ? caps[field] : undefined;
     if (!Number.isSafeInteger(v) || v < 0 || (cap !== undefined && v > cap))
       throw new RangeError(
         `${field} must be an integer from 0${cap === undefined ? "" : ` to ${cap}`}, got ${String(v)}`,
@@ -122,6 +123,8 @@ export function checkLimits(l: Limits | undefined, caps: LimitCaps): Limits {
   }
   return Object.freeze(out);
 }
+const NO_LIMITS = checkLimits(undefined, {});
+
 export type { RawFrame };
 
 export type FromChildFrame =
@@ -223,7 +226,12 @@ const tagged = <F extends readonly FieldType[]>(
 ): Part[] => [[U8, form.tag], ...partsOf(form.fields, values)];
 
 // One frame from its parts. The cap is checked on the sizes, before any byte is allocated.
-export function build(type: number, id: number, parts: readonly Part[], l: Limits = {}): Encoded {
+export function build(
+  type: number,
+  id: number,
+  parts: readonly Part[],
+  l: Limits = NO_LIMITS,
+): Encoded {
   // Sizing reads the caller's value, and a getter or a revoked proxy in it throws, so it is inside the try.
   try {
     if (fieldSize(U32, id) === undefined) return { ok: false, why: "type" };
@@ -293,7 +301,8 @@ export function encodeCall(
 
 export function encodeLog(e: LogLine, l?: Limits): Encoded {
   l = checkLimits(l, FRAME_CAPS);
-  return build(FROM_CHILD.log, 0, partsOf(LAYOUTS.log, [e.stream, e.level, e.line]), l);
+  const level = Object.hasOwn(e, "level") ? e.level : undefined;
+  return build(FROM_CHILD.log, 0, partsOf(LAYOUTS.log, [e.stream, level, e.line]), l);
 }
 
 export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Encoded {

@@ -81,7 +81,9 @@ const fromFields = (v: unknown) => {
   };
 };
 
-export function createFrameHost(o: FrameHostOptions): FrameHost {
+export function createFrameHost(given: FrameHostOptions): FrameHost {
+  // Callers leave absent options off. With no prototype, the reads below find nothing on Object.prototype.
+  const o: FrameHostOptions = Object.assign(Object.create(null), given);
   const d = createDispatch();
   d.begin(o.expect);
   let settled = false;

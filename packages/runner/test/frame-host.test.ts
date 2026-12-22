@@ -10,6 +10,7 @@ import { WORKER_FAILED } from "../src/dispatch.ts";
 import { createFrameHost, type FrameHostOptions, type HostBreachEvent } from "../src/frameHost.ts";
 import { sha256Hex } from "../src/workerd/digest.ts";
 import { LEVELS, proxied } from "./guard-proxy.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { FakeClock } from "./scheduler-helpers.ts";
 
 const LIMIT = 60_000;
@@ -481,3 +482,48 @@ test("X2a.11 onCompose still reports false when the frame settled while the impo
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(order, ["open", "close"]);
 });
+
+// Callers leave an absent option off, so none may come from Object.prototype (#760).
+for (const name of [
+  "validate",
+  "imports",
+  "onLog",
+  "correlationId",
+  "onSettle",
+  "onCompose",
+] as const)
+  test(`own options: a frame host given no ${name} takes no inherited one`, async () => {
+    let used = 0;
+    const inherited = {
+      validate: true,
+      imports: { compose: { invoke: () => used++ } },
+      onLog: () => used++,
+      correlationId: "evil",
+      onSettle: () => used++,
+      onCompose: () => used++,
+    }[name];
+    const events: HostBreachEvent[] = [];
+    await pollutedAsync(name, inherited, async () => {
+      const mkHost = () =>
+        createFrameHost({
+          kind: "js",
+          expect: "bytes",
+          deadlineAt: LIMIT,
+          now: () => 0,
+          emit: (e) => events.push(e),
+          ...(name === "imports" ? {} : { imports: { compose: { invoke: () => bytes(1) } } }),
+        });
+      const host = mkHost();
+      host.log({ stream: "log", line: "x" });
+      const reply = await host.call(1, "compose", "invoke", ["v", bytes(2)]);
+      assert.equal(reply.k, name === "imports" ? "unsupported" : "ok");
+      host.finishWith(await host.deriveDone({ ok: true, value: bytes(7) }));
+      assert.deepEqual(await host.outcome, { ok: true, value: bytes(7) });
+      mkHost().breach("malformed");
+    });
+    assert.equal(used, 0);
+    assert.deepEqual(
+      events.map((e) => e.correlationId),
+      [null],
+    );
+  });

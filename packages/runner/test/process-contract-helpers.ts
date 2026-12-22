@@ -1,0 +1,162 @@
+// Shared by process-contract.test.ts and process-contract-uid.test.ts (ADR 0024 slice 7, task 10): the process pool under
+// the contract suite. Nothing here is production code; each wrapper only delays or damages what the real executor does, so
+// a pass comes from the real factory and real children.
+import { createProcessFactory } from "../src/node/process/executor.ts";
+import { type PoolDeps, type ProcessPool, startPool } from "../src/node/process/pool.ts";
+import { type Spawned, spawnChild } from "../src/node/process/spawn.ts";
+import type { ContainmentProof } from "../src/process/proof.ts";
+import type { Executor, ExecutorFactory, WorkerJob } from "../src/scheduler.ts";
+
+export const MIN_MEMORY = 939_524_096; // 896 MiB, the smallest memoryLimitBytes
+export type FactoryInput = Parameters<typeof createProcessFactory>[0];
+export type Fault =
+  | { kind: "exit-in-run" }
+  | { kind: "exit-in-import" }
+  | { kind: "fail-starts"; count: number }
+  | { kind: "late-end"; ms: number }
+  | { kind: "breach" };
+
+// The proof a B2 run hands the pool: the real growing proof is the live tests' business.
+export const cannedProof = (): ContainmentProof => ({
+  dataLimitBytes: 1_073_741_824,
+  control: { reachedBytes: 1 },
+  growers: [{ reachedBytes: 1 }, { reachedBytes: 1 }],
+  ended: { count: 3, slowestMs: 5 },
+  host: { pid: process.pid, pidNamespace: "pid:[4026531836]", oomGroup: false },
+  reach: "skipped",
+});
+
+// What the wrappers did, so a test can assert that its intercept fired.
+export type Rec = {
+  spawned: Spawned[];
+  starts: number;
+  gatedSends: number; // jobs held back until the gate opened
+  fired: number; // times the fault was made
+};
+export const newRec = (): Rec => ({ spawned: [], starts: 0, gatedSends: 0, fired: 0 });
+
+// A frame of an unknown type, as a child that breaks the protocol would write: length 5, type 0x7f, id 0.
+const BREACH_FRAME = new Uint8Array([5, 0, 0, 0, 0x7f, 0, 0, 0, 0]);
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+type Opts = { gate?: Promise<void>; fault?: Fault };
+
+// Wraps the real factory. gate: an executor's ready and its job wait for the gate, so a call is held on a child that is
+// up but has not been given its job (the cold stage). fault: the real child is damaged as ADR 0023 section 2 names.
+export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFactory {
+  return (input) => {
+    const fault = o.fault;
+    let cur: Spawned | undefined;
+    const feeds = new WeakMap<Spawned, (chunk: Uint8Array) => void>();
+    const spawn = (spec: Parameters<NonNullable<FactoryInput["spawn"]>>[0]): Spawned => {
+      const s = spawnChild(spec);
+      rec.spawned.push(s);
+      const seen: Spawned = {
+        ...s,
+        onStdout(fn) {
+          feeds.set(s, fn);
+          s.onStdout(fn);
+        },
+      };
+      cur = s;
+      return seen;
+    };
+    const real = createProcessFactory(fault === undefined ? input : { ...input, spawn });
+    let sends = 0;
+    let importSeen = false;
+    let lateEndDone = false;
+    return {
+      ...(real.blocked === undefined ? {} : { blocked: () => real.blocked?.() }),
+      start(slot: number): Executor {
+        cur = undefined;
+        rec.starts += 1;
+        const startNo = rec.starts;
+        const e = real.start(slot);
+        const sp = cur as Spawned | undefined;
+        if (fault?.kind === "fail-starts" && startNo <= fault.count && sp !== undefined) {
+          rec.fired += 1;
+          sp.killGroup(); // the child exits before it says hello: a failed start
+        }
+        let victim = false;
+        let ended = false;
+        const afterMessage = (m: unknown): void => {
+          const t = (m as { t?: string } | null)?.t;
+          if (t !== "bridge" || sp === undefined) return;
+          if (fault?.kind === "exit-in-import" && !importSeen) {
+            importSeen = true;
+            rec.fired += 1;
+            sp.killGroup();
+          } else if (fault?.kind === "exit-in-run" && victim) {
+            victim = false;
+            rec.fired += 1;
+            sp.killGroup();
+          } else if (fault?.kind === "breach" && !importSeen) {
+            importSeen = true;
+            rec.fired += 1;
+            const feed = feeds.get(sp);
+            if (feed !== undefined) feed(BREACH_FRAME);
+          }
+        };
+        let tapped = false;
+        const wrapped: Executor = {
+          ready: o.gate === undefined ? e.ready : e.ready.then(() => o.gate),
+          send(job: WorkerJob): void {
+            sends += 1;
+            if (fault?.kind === "exit-in-run" && sends === 2) victim = true;
+            if (o.gate === undefined) {
+              e.send(job);
+              return;
+            }
+            rec.gatedSends += 1;
+            void o.gate.then(() => {
+              if (ended) return;
+              try {
+                e.send(job);
+              } catch {
+                // The job was refused by the real executor; the scheduler's own end path settles the call.
+              }
+            });
+          },
+          onMessage(cb) {
+            e.onMessage(cb);
+            // The tap comes after the scheduler's callback, so the scheduler sees the import before the child is killed.
+            if (!tapped) {
+              tapped = true;
+              e.onMessage(afterMessage);
+            }
+          },
+          reply: (id, r) => e.reply(id, r),
+          end(): void {
+            ended = true;
+            e.end();
+          },
+          ended:
+            fault?.kind === "late-end"
+              ? e.ended.then(async () => {
+                  if (lateEndDone) return;
+                  lateEndDone = true;
+                  rec.fired += 1;
+                  await sleep(fault.ms);
+                })
+              : e.ended,
+          onExit: (cb) => e.onExit(cb),
+          reusable: e.reusable,
+          ...(e.lost === undefined ? {} : { lost: e.lost }),
+        };
+        return wrapped;
+      },
+    };
+  };
+}
+
+export type Config = Record<string, unknown>;
+export const NONE: Config = { uncontained: true, memoryLimitBytes: MIN_MEMORY };
+
+export const startWith = (options: Config, deps: PoolDeps): Promise<ProcessPool> =>
+  startPool(options, { extraReachTargets: [] }, deps, "plain");
+
+// A B2 pool: real children, the proof canned.
+export const cannedDeps = (rec: Rec, o: Opts = {}): PoolDeps => ({
+  prove: async () => cannedProof(),
+  createProcessFactory: wrapFactory(rec, o),
+});

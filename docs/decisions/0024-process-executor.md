@@ -733,6 +733,12 @@ A replacement start in the pool, which runs the test, took about 1.1 s at p50: a
 of 1054.03 ms (Evidence, task 12). That the reach test causes the difference is inferred, not measured
 ([#608](https://github.com/restact/restact-js/issues/608)).
 
+Amended 2026-12-22 (issue #608): the reach test did cause it, and most of its cost is gone. Median spawn to ready of a
+`js` child under bubblewrap (20 starts each, Node 22.23.4, load 5 to 6): 164.09 ms with the test skipped, 1140.44 ms
+with the script as it was, 222.67 ms with the script that scans a mount once per run of paths on it and walks its lists
+in one pass. The build was `890816ba` with only `limit.sh` changed, and `/bin/sh` was bash; dash is not timed. An earlier
+round ran while the load fell from 17 to 6, so its legs do not compare; its order was the same.
+
 ## Threat model
 
 - With `uncontained: true`, an engine escape owns a process of the host's uid, and no more with an operator's argv
@@ -1043,6 +1049,9 @@ Amended 2026-12-22 (issue #247), from slice 7's measurements:
 - A replacement bubblewrap child's start overlaps the call that causes it: the call's wall was 40.98 ms at p50 and
   72.82 ms at p95, and the wait after it until the spares were ready was 1054.03 ms at p50 and 1463.28 ms at p95. Slice
   9 sizes from these.
+  Amended 2026-12-22 (issue #608): these are from before the reach test's change (section 10, amendment), so slice 9
+  measures the pool again before it sizes. One start fell from 1140.44 to 222.67 ms; the pool's wait is not measured
+  since.
 - The 120 to 215 ms a composed call above is from before these starts. Under bubblewrap a replacement start in the pool
   took about 1.1 s at p50, with the reach test, which task 11's children skipped and task 12's did not. That the test
   causes the difference is inferred, not measured ([#608](https://github.com/restact/restact-js/issues/608)). A depth-8

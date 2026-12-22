@@ -2426,8 +2426,8 @@ Content-Type: application/problem+json
  "detail":"the verb runner failed during the call; the verb may have written, so check state before retrying"}
 ```
 
-`Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that gives `retryAfterMs`
-on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
+Among these answers `Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that
+gives `retryAfterMs` on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
 A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
 an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity
 check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no

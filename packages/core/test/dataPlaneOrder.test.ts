@@ -302,6 +302,7 @@ describe("compare-and-swap races", () => {
     });
     await seed(r.inner, PATH);
     const res = await r.call("PUT", PATH, { as: "alice", body: { n: "mine" } });
+    assert.equal(res.headers.get("retry-after"), null, "a write conflict gives no retry time");
     await assertProblem(res, 409, "conflict");
     assert.equal(log.length, 3);
     assert.deepEqual((await inner.getObject(PATH))?.members, { n: "other" });

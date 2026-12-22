@@ -1,6 +1,6 @@
 // ADR 0038 section 6, native verbs: below a switch a native verb is exempt from the lent-authority writer check
 // (codeBy, codeFullAuthority) because its handler is frozen host code; an upload at its key is a stored record and is
-// still checked. Composition is advertised on the Node pool only, so these cells run where runsAsLentCompose runs.
+// still checked. The cells run on a stub that reports what a composing driver does, as the runsAsLentCompose cells do.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, fn } from "./native.helpers.ts";

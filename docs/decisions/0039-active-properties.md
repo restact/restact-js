@@ -105,8 +105,8 @@ With the option on:
   status rule applies at every entry, explicit or dispatched: no `3xx`, `201` only from `create`, `204` only from
   `create`, `update`, `set` and `delete`. Any other status is `500` `invalid-verb-response` through ADR 0011's status
   filter.
-- Amended 2026-12-05, for #532: a `PUT …/code` that would create `get` or `list` is `400` `invalid-input` naming `kind`, since a code write can only
-  create an action (O l.1015-1018).
+- Amended 2026-12-22, for #785: a `PUT …/code` creates an accessor only over an inherited one and keeps its kind, so it
+  can't store one of the wrong kind. Where none is inherited it is `404` (restact/restact#344).
 - `runs_as` (ADR 0038), `exec`, `verify` and every other parameter apply to an accessor as to any verb.
 
 With the option off, a deployment at an accessor name keeps today's answer.

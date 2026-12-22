@@ -231,8 +231,9 @@ describe("produces on redeploy and PUT :verb/code", () => {
     assert.equal((await call(r)).headers.get("content-type"), JSON_TYPE);
   });
 
-  it("PUT code that creates a verb declares application/json", async () => {
+  it("PUT code that overrides a verb keeps the inherited application/json", async () => {
     const r = rig();
+    await putRaw(r, "animals:noise", { declarations: { kind: "action", produces: JSON_TYPE } });
     const res = await putCode(r, VERB, { as: "alice", src: SRC });
     assert.equal(res.status, 201, await res.clone().text());
     assert.equal(member((await res.json()) as Record<string, unknown>, "produces"), JSON_TYPE);
@@ -306,6 +307,7 @@ describe("what the script default does not reach", () => {
   it("a component deployed or created without produces stores none and answers octet-stream", async () => {
     for (const create of [(r: Rig) => deployWasm(r, ROUTE), (r: Rig) => putWasm(r, VERB)]) {
       const r = wasmRig();
+      await putRaw(r, "animals:noise");
       const res = await create(r);
       assert.equal(res.status, 201, await res.clone().text());
       assert.equal((await declarations(r))?.produces, undefined);

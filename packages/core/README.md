@@ -1339,7 +1339,9 @@ and H19 are rules of restactd's
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
    store read), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
-   `POST` with `http=true` is accepted.
+   `POST` with `http=true` is accepted, and so is one that keeps a [verify-gated](#webhook-verification) verb's
+   declaration. With `webhooks` configured, a `POST` that sends neither `http` nor `verify` is judged after the store
+   read and the authority decision, as the `PUT` is.
 3. On a host that grants only the read tier of `object`, a function of it outside `path`, `get` and `get-at` is `403`
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
@@ -2191,7 +2193,7 @@ A deployment that sets `verify` is checked in this order, and nothing is written
    does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
-[rebuilt](#http-verbs)) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
+[rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
 next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept

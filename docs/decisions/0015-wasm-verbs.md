@@ -14,6 +14,11 @@ Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload a
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
 
+Amended 2026-12-22, for #783: section 3 steps 4.2 and 5. On a host with `webhooks`, a `POST /act/modules` that sends
+neither `http` nor `verify` may keep a stored `http` declaration (ADR 0032 section 4), so its `400` for a `request` or
+`response` import is decided as a `PUT …:verb/code`'s is: against the record, after the authority decision. Every other
+`POST` is still refused before the store read.
+
 Amended 2026-11-30 by ADR 0028: section 3 steps 4.1 and 4.3, ruling I and the Alternatives treat `identity` and
 `set-subject` as implemented while the `identity` option is configured.
 

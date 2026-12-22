@@ -6,10 +6,14 @@
 // Bounds, by construction:
 //  - At most 1 child alive at once (the plan allows 2): every test starts its children one after another and ends each
 //    before the next. A child is the shell, then Node; the runner it builds is about 100 MiB under the shell's RLIMIT_DATA
-//    (1 GiB, the default memoryLimitBytes) and --max-old-space-size=128. No test grows memory beyond a 12 MiB verb string.
+//    (1 GiB, the default memoryLimitBytes) and --max-old-space-size=128. No test grows memory beyond a 12 MiB verb string,
+//    except 7d.22 (B3): its component holds up to 65 MiB, under the 96 MiB the default limit's clamp allows,
+//    and the runner up to about four times that.
 //  - Verbs return at once, except 7d.18's loop, which ends by itself. A call has a 20 s deadline; a test has a 60 s
 //    timeout.
 //  - Files only in a mkdtemp directory under the OS temp directory (7d.07's package copy), removed in after().
+//  - 7d.22 is skipped unless RESTACT_PROOF_LIVE=1; CI sets it. On a development machine, from packages/runner:
+//    RESTACT_PROOF_LIVE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemoryMax=2G -p MemorySwapMax=0 -p RuntimeMaxSec=120 timeout -k 10 90 node --test --test-name-pattern='^7d\.22 ' test/process-child-job.test.ts
 //  - 7d.L01 starts the real bubblewrap and is skipped unless RESTACT_BWRAP=1; it starts 1 sandbox at a time.
 //
 // Each test speaks the host side of the job protocol, so a child that runs no job, runs two, or answers a frame it must
@@ -33,8 +37,13 @@ import type { HostFacts } from "../src/node/process/host.ts";
 import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
 import { createHostChannel, type HostChannel, type NotStarted } from "../src/process/channel.ts";
-import { type ChildMessage, encodeResult, type WireJob } from "../src/process/frames.ts";
-import { checkProcessOptions } from "../src/process/options.ts";
+import {
+  type ChildMessage,
+  encodeResult,
+  OVER_CAP_TEXT,
+  type WireJob,
+} from "../src/process/frames.ts";
+import { checkProcessOptions, wasmClamp } from "../src/process/options.ts";
 import { childArgv, type Precompile, parseChildArgs } from "../src/process/shell.ts";
 import { ensureGen, GEN, importClosure, PKG } from "./helpers.ts";
 import { makePool } from "./pool-helpers.ts";
@@ -223,20 +232,25 @@ const compileJob = (component: Uint8Array): WireJob => ({
     recompile: false,
   },
 });
-const wasmRunJob = (artifact: Uint8Array, sha: string): WireJob => ({
+const wasmRunJob = (
+  artifact: Uint8Array,
+  sha: string,
+  input = new Uint8Array(),
+  memoryBytes = WASM_MEM,
+): WireJob => ({
   kind: "run",
   source: "",
-  input: new Uint8Array(),
+  input,
   http: false,
   log: false,
   ms: CALL_MS,
   wasm: {
     op: "run",
     cap: WASM_CAP,
-    memoryCeiling: WASM_MEM,
+    memoryCeiling: memoryBytes,
     bytes: artifact,
     recompile: false,
-    call: { expectedSha256: sha, fuel: FUEL, memoryBytes: WASM_MEM },
+    call: { expectedSha256: sha, fuel: FUEL, memoryBytes },
   },
 });
 
@@ -838,3 +852,47 @@ test(
     }
   },
 );
+
+// ---- 7d.22: a call argument over the frame cap ---------------------------------------------------------------------------
+
+const B3 =
+  LINUX ||
+  (process.env.RESTACT_PROOF_LIVE === "1"
+    ? false
+    : "set RESTACT_PROOF_LIVE=1 (B3: run it alone, by the scope line above)");
+
+// Only a component can hold an argument this long: a script's heap is 24 MiB, and compose inputs and log lines are cut.
+// Passing the memory cap is memory-limit too, so the message is compared, and 63 MiB runs under the same cap.
+test("7d.22 B3, 1 child at a time: a component's call argument over 64 MiB ends the run memory-limit and is never sent", {
+  skip: B3,
+  timeout: 60_000,
+}, async () => {
+  const memory = wasmClamp(DATA);
+  assert.ok(memory >= 80 * MiB, "the clamp leaves room for the argument: " + String(memory));
+  const compile = await oneJob(compileJob(fixture("byte-writer")));
+  const c = plain(compile.done.outcome) as { ok: boolean; value: Env };
+  assert.equal(c.ok, true, "the compile job is ok: " + JSON.stringify(c));
+  const write = (mib: number) =>
+    oneJob(wasmRunJob(c.value.artifact, c.value.artifactSha256, bytes(mib), memory), () => ({
+      k: "ok",
+      v: undefined,
+    }));
+
+  const fits = await write(63);
+  const [call] = fits.s.calls;
+  assert.equal(fits.s.calls.length, 1);
+  assert.ok(call);
+  assert.equal(call.iface + "." + call.fn, "object.setBytes");
+  assert.equal((call.args[1] as Uint8Array).length, 63 * MiB);
+  assert.deepEqual(plain(fits.done.outcome), plain({ ok: true, value: bytes(63) }));
+
+  const over = await write(65);
+  assert.equal(over.s.calls.length, 0, "no call reached the host");
+  const o = plain(over.done.outcome) as {
+    ok: boolean;
+    error?: { code: string; message: string };
+  };
+  assert.equal(o.ok, false);
+  assert.equal(o.error?.code, "memory-limit", JSON.stringify(o));
+  assert.equal(o.error?.message, OVER_CAP_TEXT);
+});

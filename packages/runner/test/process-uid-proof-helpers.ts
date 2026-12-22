@@ -427,6 +427,12 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       if (d.startTime !== undefined) return d.startTime(pid);
       return pid === FAKE_NODE_PID ? 1n : undefined;
     },
+    // The canary's main thread runs, with the start time of its entry.
+    readStat: (pid: number): string => {
+      if (pid !== FAKE_NODE_PID) throw gone(pid);
+      const p = String(pid);
+      return p + " (node) S 1 " + p + " " + p + " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n";
+    },
   };
   stub = stubSpawn({
     log,

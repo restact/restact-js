@@ -613,6 +613,35 @@ test("7h.06 tree and maxRunningPerKey reach the scheduler: a tenant's second tre
   });
 });
 
+test("7h.06b with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", async () => {
+  const r = rig();
+  r.t.fake = fakeFactory({ endMode: "manual" }); // a killed executor's end never comes: the slot is lost
+  const options = { ...NONE, size: 1, maxProcesses: 1, maxQueuedBytes: 16 * MIB };
+  await withPool(options, r, async (p) => {
+    const a = p.invoke("a", new Uint8Array(0), { deadlineMs: 100 });
+    await flush();
+    assert.equal(r.t.fake.execs[0]?.sent.length, 1, "the first job never started");
+    const big = new Uint8Array(8 * MIB - 2);
+    const q1 = watch(p.invoke("q", big, { deadlineMs: 60_000 }));
+    const q2 = watch(p.invoke("q", big, { deadlineMs: 60_000 }));
+    const full = await p.invoke("b", new Uint8Array(0), { deadlineMs: 1000 });
+    assert.equal(!full.ok && full.error.message, "the pool is at capacity");
+    assert.equal(code(await a), "timeout");
+    const until = performance.now() + 20_000;
+    while (p.executors.lost !== 1) {
+      assert.ok(performance.now() < until, "the slot was never lost: the test proved nothing");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.deepEqual([q1.done, q2.done], [false, false], "a queued call ended: its bytes are free");
+    const b = await p.invoke("b", new Uint8Array(0), { deadlineMs: 1000 });
+    assert.equal(
+      !b.ok && b.error.message,
+      "operator: every executor slot is lost; restart the host process",
+    );
+    assert.equal(!b.ok && "retryAfterMs" in b.error, false);
+  });
+});
+
 test("7h.06 maxQueue and maxProcesses reach the scheduler: a full queue is unavailable", async () => {
   const r = rig();
   await withPool({ ...NONE, size: 1, maxProcesses: 1, maxQueue: 1 }, r, async (p) => {

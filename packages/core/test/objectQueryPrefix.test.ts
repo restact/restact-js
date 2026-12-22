@@ -18,6 +18,7 @@ import {
   POOL,
   PREFIX_REFUSAL,
   PUB,
+  paths,
   refusedPrefix,
   seed,
   storeCalls,
@@ -33,16 +34,37 @@ describe("the refusal of a malformed prefix (ADR 0031 section 3)", () => {
       const r = await mk(h);
       for (const prefix of [MARK, `ws//${MARK}/`, `${MARK}:x/`, `ws/../${MARK}/`]) {
         for (const catches of [false, true]) {
+          let seen: string | undefined;
           const res = await answer(r, "bob", async (o) => {
             if (!catches) return ask(o, { prefix });
-            const e = await refusal(() => ask(o, { prefix }));
-            assert.ok(!e.message.includes(MARK), "the verb's error holds no prefix");
+            seen = (await refusal(() => ask(o, { prefix }))).message;
             return "ok";
           });
           const text = await refusedPrefix(res);
           assert.ok(!text.includes(MARK), text);
+          // asserted out here: inside the verb the 422 would hide a failure
+          if (catches) assert.equal(seen, PREFIX_REFUSAL);
         }
       }
+    });
+
+    // Anyone who may create in a collection picks its row names, so a braced one must not end a shared verb.
+    it(`${h.name}: a verb that queries under every row answers 200 when a row's path holds braces`, async () => {
+      const r = await mk(h);
+      for (const p of ["posts/a", "posts/a/c", "posts/{x}", "posts/{x}/c"])
+        await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+      const under = await as<Record<string, string[]>>(r, "bob", async (o) => {
+        const res: Record<string, string[]> = {};
+        for (const row of (await ask(o, { prefix: "posts/" })).objects)
+          res[row.path] = paths(await ask(o, { prefix: `${row.path}/` }));
+        return res;
+      });
+      assert.deepEqual(under, {
+        "posts/a": ["posts/a/c"],
+        "posts/a/c": [],
+        "posts/{x}": ["posts/{x}/c"],
+        "posts/{x}/c": [],
+      });
     });
 
     it(`${h.name}: the prefix is judged before the cursor, order-by and predicate`, async () => {

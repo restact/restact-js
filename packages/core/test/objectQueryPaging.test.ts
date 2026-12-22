@@ -84,8 +84,6 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     "ws/../",
     "a:b/",
     "ws/a:b/",
-    "ws/{x}/",
-    "ws/x}/",
     5 as unknown as string,
     {} as unknown as string,
   ];
@@ -113,6 +111,26 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
           calls.includes("scan"),
           `${JSON.stringify(prefix)} was scanned: ${calls.join(",")}`,
         );
+      }
+    });
+
+    // An object path can begin with a braced segment, so it is a prefix like any other.
+    it(`${h.name}: a prefix with a brace in a segment finds the objects under it`, async () => {
+      const r = await mk(h, { maxPathBytes: MAX });
+      for (const p of ["ws/{x}/a", "ws/x}/a", "ws/x/a"])
+        await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+      for (const [prefix, want] of [
+        ["ws/{x}/", ["ws/{x}/a"]],
+        ["ws/x}/", ["ws/x}/a"]],
+        ["ws/", ["ws/x/a", "ws/x}/a", "ws/{x}/a"]],
+      ] as const) {
+        let page: Page | undefined;
+        const calls = await storeCalls(r, async (o) => {
+          page = await ask(o, { prefix });
+          return "ok";
+        });
+        assert.deepEqual(page && paths(page), want, prefix);
+        assert.ok(calls.includes("scan"), `${prefix} was scanned: ${calls.join(",")}`);
       }
     });
 

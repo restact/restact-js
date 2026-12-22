@@ -1,13 +1,12 @@
 // ADR 0048 through Hono (shared suite: packages/core/test/corsHttp.suite.ts).
 import assert from "node:assert/strict";
-import { connect } from "node:net";
 import { after, describe, it } from "node:test";
 import { Hono } from "hono";
 import { createCore, memoryStore } from "../../core/src/index.ts";
 import { corsSuite } from "../../core/test/corsHttp.suite.ts";
 // A namespace import, so that a missing restactCors fails the tests that mount it and not the whole file.
 import * as adapter from "../src/index.ts";
-import { BASE, listen, raw } from "./harness.ts";
+import { BASE, firstHead, listen, raw } from "./harness.ts";
 
 corsSuite({
   name: "hono",
@@ -27,30 +26,6 @@ corsSuite({
 });
 
 const OK = "https://app.example";
-
-// The head of the first response, read without waiting for the server to close the connection.
-function firstHead(port: number, lines: string[], tail: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let got = "";
-    const sock = connect(port, "127.0.0.1", () =>
-      sock.write(`${lines.join("\r\n")}\r\n\r\n${tail}`),
-    );
-    sock.setEncoding("latin1");
-    sock.on("data", (s: string) => {
-      got += s;
-      const end = got.indexOf("\r\n\r\n");
-      if (end >= 0) {
-        sock.destroy();
-        resolve(got.slice(0, end));
-      }
-    });
-    sock.on("error", () => {});
-    sock.on("close", () =>
-      reject(new Error(`closed before a response head: ${JSON.stringify(got)}`)),
-    );
-    sock.setTimeout(5000, () => sock.destroy());
-  });
-}
 
 // @hono/node-server destroys the socket of an unfinished body shortly after the answer, as in unreadBody.test.ts.
 describe("a preflight answered by restactCors and its request body", async () => {

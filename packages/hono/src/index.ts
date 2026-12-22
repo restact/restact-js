@@ -15,7 +15,8 @@ export function restact(core: Core<Context>): (c: Context) => Promise<Response> 
       typeof raw === "string" && URL.parse(raw, own)?.pathname === URL.parse(own)?.pathname
         ? raw
         : null;
-    return closeUnread(c, await core.fetch(c.req.raw, c, target));
+    const res = await core.fetch(c.req.raw, c, target);
+    return closeUnread(c, res);
   };
 }
 

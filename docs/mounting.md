@@ -289,8 +289,9 @@ Pass `handle` to `Deno.serve` or as `fetch` to `Bun.serve`.
 `restactCors` takes no options. To allow a further request field, or to send credentials, write your own handler
 from `core.cors` as above and use it in place of `restactCors`. In Express, `preflight` still takes a Fetch
 `Request`, so build one from `req`, with its method, its headers and a URL made of the socket's scheme,
-`req.headers.host` and `req.originalUrl`; do not take the host from `req.host` or an `X-Forwarded-*` field. Write
-the answer to `res`, and set the other fields on `res` before `next()`. For example, a browser MCP client sends
+`req.headers.host` and `req.originalUrl`; do not take the host from `req.host` or an `X-Forwarded-*` field. Build
+it only for `OPTIONS`, and call `next()` if `new Request` throws, as it does on a malformed `Host`. Write the answer
+to `res`, and set the other fields on `res` before `next()`. For example, a browser MCP client sends
 `MCP-Protocol-Version`, which is not in the lists. Add it to the preflight answer:
 
 ```ts

@@ -1133,7 +1133,8 @@ const refusedImport = (name: string) =>
 
 // VALIDATE, then the core's own import check (H8), so a component is recorded only on the core's own say. The
 // record's hash and pin come from the envelope and the driver alone.
-// `declared` is whether the write declares `http`; a PUT of code cannot know, so H16's 400 is left to its callback.
+// `declared` is whether the write declares `http`. It is unknown where the write may keep a stored declaration (a PUT of
+// code, a replacement that states neither `http` nor `verify`), so H16's 400 is left to its callback.
 async function validated(
   ctx: VerbsCtx,
   code: Uint8Array,
@@ -1191,7 +1192,8 @@ async function validated(
     if (!name.endsWith("/types")) imports.add(name);
     if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
-  // H16 without the token, and a POST's 400, need no store read; a PUT's 400 waits for the record (ADR 0015 step 4.2).
+  // H16 without the token, and a POST's 400, need no store read, unless the write may keep a declaration: then
+  // the 400 waits for the record (ADR 0015 step 4.2).
   if (http !== undefined && !ctx.features.includes("verb-http-handler")) {
     return problem(
       403,
@@ -1504,7 +1506,8 @@ async function modules(
   let built: Component | undefined;
   if (wasm) {
     if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code, http !== undefined, frame);
+    const mayKeep = ctx.webhooks !== undefined && hook.mode === "absent" && !q.has("http");
+    const v = await validated(ctx, code, mayKeep ? undefined : http !== undefined, frame);
     if (v instanceof Response) return v;
     built = v;
     decl.imports = v.imports;
@@ -1533,6 +1536,8 @@ async function modules(
     // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
     const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
     const graph: { verb: string; kind: string }[] = [];
+    // The declaration the write stores, stated or kept: an HTTP verb calls functions alone.
+    const functionsOnly = kind === "function" || decl.httpVerb !== undefined;
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const head = bestHead(heads, t.pattern, t.name);
       // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0043).
@@ -1542,7 +1547,7 @@ async function modules(
       if (typeof read === "number") return unread(read, ctx);
       const callee = read?.kind;
       // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
-      if ((kind === "function" || http) && callee !== undefined && callee !== "function") {
+      if (functionsOnly && callee !== undefined && callee !== "function") {
         return bad(
           "calls",
           "calls names an action, which a function cannot call",
@@ -1552,7 +1557,7 @@ async function modules(
       }
       graph.push({
         verb,
-        kind: kind === "function" || http || callee === "function" ? "function" : "action",
+        kind: functionsOnly || callee === "function" ? "function" : "action",
       });
     }
     decl.callGraph = graph;
@@ -1636,6 +1641,7 @@ async function modules(
       keptNames = gate.kept;
       if (gate.httpVerb === undefined) delete decl.httpVerb;
     }
+    if (built?.http !== undefined && decl.httpVerb === undefined) return httpUndeclared(built.http);
     // The born policy admits the anonymous principal, so the opt-in would lend the owner's authority to anyone.
     if (decl.runsAs === "owner") {
       const rules = parseVerbStored(policy);

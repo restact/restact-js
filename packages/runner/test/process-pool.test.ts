@@ -613,6 +613,35 @@ test("7h.06 tree and maxRunningPerKey reach the scheduler: a tenant's second tre
   });
 });
 
+test("7h.06b with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", async () => {
+  const r = rig();
+  r.t.fake = fakeFactory({ endMode: "manual" }); // a killed executor's end never comes: the slot is lost
+  const options = { ...NONE, size: 1, maxProcesses: 1, maxQueuedBytes: 16 * MIB };
+  await withPool(options, r, async (p) => {
+    const a = p.invoke("a", new Uint8Array(0), { deadlineMs: 100 });
+    await flush();
+    assert.equal(r.t.fake.execs[0]?.sent.length, 1, "the first job never started");
+    const big = new Uint8Array(8 * MIB - 2);
+    const q1 = watch(p.invoke("q", big, { deadlineMs: 60_000 }));
+    const q2 = watch(p.invoke("q", big, { deadlineMs: 60_000 }));
+    const full = await p.invoke("b", new Uint8Array(0), { deadlineMs: 1000 });
+    assert.equal(!full.ok && full.error.message, "the pool is at capacity");
+    assert.equal(code(await a), "timeout");
+    const until = performance.now() + 20_000;
+    while (p.executors.lost !== 1) {
+      assert.ok(performance.now() < until, "the slot was never lost: the test proved nothing");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.deepEqual([q1.done, q2.done], [false, false], "a queued call ended: its bytes are free");
+    const b = await p.invoke("b", new Uint8Array(0), { deadlineMs: 1000 });
+    assert.equal(
+      !b.ok && b.error.message,
+      "operator: every executor slot is lost; restart the host process",
+    );
+    assert.equal(!b.ok && "retryAfterMs" in b.error, false);
+  });
+});
+
 test("7h.06 maxQueue and maxProcesses reach the scheduler: a full queue is unavailable", async () => {
   const r = rig();
   await withPool({ ...NONE, size: 1, maxProcesses: 1, maxQueue: 1 }, r, async (p) => {
@@ -1718,25 +1747,37 @@ const startTimeOf = (pid: number): string => {
     return "gone";
   }
 };
-// The member of `pre` whose tree burns the most CPU between two reads, with every candidate's figures for a failure message.
-const burnerOf = async (
+// The member of `pre` whose tree burned the most CPU until the call settled, with every candidate's figures for a failure
+// message. The highest reading counts, since the child may be gone by the last one.
+const burnerDuring = async (
   pre: readonly number[],
-  firstMs: number,
-  secondMs: number,
-): Promise<{ pid: number | undefined; ticks: number; report: string }> => {
-  await new Promise((r) => setTimeout(r, firstMs));
+  call: Promise<unknown>,
+): Promise<{
+  pid: number | undefined;
+  ticks: number;
+  start: string;
+  settledAt: number;
+  report: string;
+}> => {
   const first = treeTicks();
-  await new Promise((r) => setTimeout(r, secondMs));
-  const second = treeTicks();
-  const rows = pre.map((pid) => ({
-    pid,
-    ticks: (second.get(pid) ?? 0) - (first.get(pid) ?? 0),
-    start: startTimeOf(pid),
-  }));
+  const rows = pre.map((pid) => ({ pid, ticks: 0, start: startTimeOf(pid) }));
+  let settledAt = 0;
+  const done = call.finally(() => {
+    settledAt = performance.now();
+  });
+  while (settledAt === 0) {
+    // Far apart: a scan of /proc blocks the thread that holds the pool's deadline timer.
+    await Promise.race([done, new Promise((r) => setTimeout(r, 200))]);
+    const now = treeTicks();
+    for (const r of rows)
+      r.ticks = Math.max(r.ticks, (now.get(r.pid) ?? 0) - (first.get(r.pid) ?? 0));
+  }
   rows.sort((a, b) => b.ticks - a.ticks);
   return {
     pid: rows[0]?.pid,
     ticks: rows[0]?.ticks ?? 0,
+    start: rows[0]?.start ?? "?",
+    settledAt,
     report: rows.map((r) => "pid " + r.pid + " +" + r.ticks + " ticks start " + r.start).join("; "),
   };
 };
@@ -1772,20 +1813,20 @@ async function liveCalls(p: Pool): Promise<void> {
   const pre = childrenOfThisProcess();
   const t0 = performance.now();
   const looping = p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 2_000 });
-  const burner = await burnerOf(pre, 500, 300);
+  const burner = await burnerDuring(pre, looping);
+  const tookMs = burner.settledAt - t0;
   assert.ok(
     burner.pid !== undefined && burner.ticks >= 10,
     "no child of this process burns CPU while the loop runs: " + burner.report,
   );
   const loop = await looping;
   assert.equal(code(loop), "timeout");
-  assert.ok(performance.now() - t0 < 3_000, "the looping verb ended within 3,000 ms");
+  assert.ok(tookMs < 3_000, "the looping verb ended within 3,000 ms: " + tookMs);
   const end = Date.now() + 1_000;
   // A pid is alive only while its start time is the one read before the loop: a reused pid is another process.
-  const startBefore = startTimeOf(burner.pid as number);
   const aliveNow = () =>
     childrenOfThisProcess().includes(burner.pid as number) &&
-    startTimeOf(burner.pid as number) === startBefore;
+    startTimeOf(burner.pid as number) === burner.start;
   let alive = true;
   do {
     alive = aliveNow();
@@ -1800,7 +1841,7 @@ async function liveCalls(p: Pool): Promise<void> {
       " is still alive 1,000 ms after its timeout (start time " +
       startTimeOf(burner.pid as number) +
       ", read before the loop " +
-      startBefore +
+      burner.start +
       "): " +
       burner.report,
   );

@@ -297,9 +297,11 @@ const helloValue = (h: ExecutorHello, name: string): string => {
   return String(v);
 };
 
-export async function runCall(spec: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> {
+export async function runCall(given: CallSpec, ctx: CallContext): Promise<Outcome<unknown>> {
   const ref: { cleanup?: () => void } = {};
   try {
+    // The driver leaves absent fields off. With no prototype, the reads below find nothing on Object.prototype.
+    const spec: CallSpec = Object.assign(Object.create(null), given);
     return await run(spec, ctx, ref);
   } catch {
     ref.cleanup?.();

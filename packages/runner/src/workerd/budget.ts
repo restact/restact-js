@@ -2,6 +2,7 @@
 // sent; time is pre-paid from the BUDGET object in leases and spent from a local balance. Nothing here is flushed on a
 // timer: a Workers isolate can be evicted without notice, so every count is made at a frame's start or end, and what an
 // evicted isolate holds is lost as counted but unspent, which errs closed. No node: or cloudflare: import.
+import { isObj, own } from "../own.ts";
 
 const LEASE_TIMEOUT_MS = 5000;
 const BACKOFF_FIRST_MS = 1000;
@@ -73,15 +74,11 @@ type Answer =
   | { kind: "wire" }
   | { kind: "bad" };
 
-// The object is another isolate's code: read own data properties only.
-function own(o: unknown, k: string): unknown {
-  if (typeof o !== "object" || o === null) return undefined;
-  const d = Object.getOwnPropertyDescriptor(o, k);
-  return d !== undefined && "value" in d ? d.value : undefined;
-}
 const int = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x);
 
+// The object is another isolate's code: read own data properties only.
 function parse(a: unknown, needMs: number, wantMs: number): Answer {
+  if (!isObj(a)) return { kind: "bad" };
   const status = own(a, "status");
   const day = own(a, "day");
   const endsAt = own(a, "endsAt");

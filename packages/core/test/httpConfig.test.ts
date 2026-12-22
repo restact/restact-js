@@ -476,8 +476,8 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     assert.deepEqual(member(meta, "httpVerb"), want);
     assert.deepEqual(
       (await stored(r))[0]?.declarations.httpVerb,
-      want,
-      "the record stores the same",
+      { ...want, httpProduces: ["image/png", "text/plain"] },
+      "the record stores the same, and http_produces as sent",
     );
   });
   it("deduplicates produces on the essence without case", async () => {

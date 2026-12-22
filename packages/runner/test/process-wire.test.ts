@@ -15,6 +15,7 @@ import {
   writer,
 } from "../src/process/wire.ts";
 import { WIT_TYPES } from "../src/wit.ts";
+import { polluted } from "./pollute.ts";
 import {
   arrayBufferGrowth,
   bytesh,
@@ -360,4 +361,69 @@ test("5.23 the host writer reads null and undefined as an absent option, and a t
   const base = { connector: "c", messages: [] };
   const left = toHex(enc(rec, base));
   assert.equal(toHex(enc(rec, { ...base, system: undefined, model: null })), left);
+});
+
+// ---- optional record fields and Object.prototype (#760) ----
+
+const WITH_OPTION: FieldType = {
+  k: "record",
+  fields: [
+    { name: "must", type: STRING, optional: false },
+    { name: "may", type: STRING, optional: true },
+  ],
+};
+
+test("5.77 the size pass takes an optional field that only Object.prototype has as absent", () => {
+  const clean = fieldSize(WITH_OPTION, { must: "m" });
+  assert.equal(clean, 4 + 1 + 1);
+  assert.equal(
+    polluted("may", "evil", () => fieldSize(WITH_OPTION, { must: "m" })),
+    clean,
+  );
+});
+
+test("5.78 the write pass takes an optional field that only Object.prototype has as absent", () => {
+  const w = writer(64);
+  polluted("may", "evil", () => writeField(w, WITH_OPTION, { must: "m" }));
+  assert.equal(toHex(w.bytes.slice(0, w.pos)), toHex(hex(strh("m") + "00")));
+});
+
+// Object.prototype is passed over only for a field nothing nearer holds. What a host's import may answer today, a class
+// instance or a getter, is written the same with the name polluted as without.
+test("5.79 an optional field from the object, its class or a getter is written while Object.prototype has the name", () => {
+  class Answer {
+    must = "m";
+    get may() {
+      return "own";
+    }
+  }
+  const nullProto = Object.assign(Object.create(null), { must: "m", may: "own" });
+  const want = toHex(hex(strh("m") + "01" + strh("own")));
+  for (const [what, v] of [
+    ["a data property", { must: "m", may: "own" }],
+    [
+      "an own getter",
+      {
+        must: "m",
+        get may() {
+          return "own";
+        },
+      },
+    ],
+    ["a class getter", new Answer()],
+    ["an object with no prototype", nullProto],
+  ] as const) {
+    assert.equal(toHex(enc(WITH_OPTION, v)), want, what);
+    assert.equal(
+      toHex(polluted("may", "evil", () => enc(WITH_OPTION, v))),
+      want,
+      what + ", polluted",
+    );
+  }
+  // An own undefined is the caller's absent, not a gap for the prototype to fill.
+  const unset = { must: "m", may: undefined };
+  assert.equal(
+    toHex(polluted("may", "evil", () => enc(WITH_OPTION, unset))),
+    toHex(hex(strh("m") + "00")),
+  );
 });

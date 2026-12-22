@@ -325,7 +325,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     );
     if (!reservation) {
       startLoads(wasm?.build);
-      return Promise.resolve(unavailable("the pool is at capacity", "queue-full"));
+      return Promise.resolve(sched.reserveRefusal());
     }
     // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
     // not `wasm`, so they do not keep the caller's view of the component alive.

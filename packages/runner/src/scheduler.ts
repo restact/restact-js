@@ -161,6 +161,8 @@ export type Scheduler = {
   // that finds a queue or no executor), so it also takes a place in maxQueue. Undefined: over a ceiling, nothing was taken.
   // The job is in transit until submit (or release) takes it over.
   reserve(bytes: number, waits: boolean, tree?: Tree): Reservation | undefined;
+  // The answer to a call reserve() did not take: the operator's when every slot is lost, else capacity.
+  reserveRefusal(): Outcome<never>;
   // True when a job submitted now would wait: it opens a tree for a tenant at its share, or no executor is free or
   // startable once the calls in transit (reserved, not yet submitted) have each taken one. The pool takes a queue
   // place for such a job before it copies anything.
@@ -1131,6 +1133,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     };
   };
 
+  // Every slot lost comes before both ceilings: no room in the queue would serve the call, and a retry cannot either.
+  const reserveRefusal = (): Outcome<never> =>
+    lostCount() === maxWorkers
+      ? unavailable(ALL_LOST_MESSAGE, "operator")
+      : unavailable("the pool is at capacity", "queue-full");
+
   const submit = (spec: SchedulerJob): Promise<Outcome<Uint8Array>> => {
     // Nothing below may close over `spec`: its input and component would then live as long as the job's timers.
     const { signal, deadlineMs: ms } = spec;
@@ -1157,7 +1165,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (lostCount() === maxWorkers) return refuse(unavailable(ALL_LOST_MESSAGE, "operator"));
     // A job that took no reservation on the way in takes its bytes now, before it is queued.
     const reservation = held ?? reserve(spec.bytes ?? 0, false);
-    if (!reservation) return Promise.resolve(unavailable("the pool is at capacity", "queue-full"));
+    if (!reservation) return Promise.resolve(reserveRefusal());
     // The tenant's record is held by the queue before the reservation lets go of it, so its order survives.
     const tenant = tenantOf(spec.tree && keyOf(spec.tree));
     tenant.queued++;
@@ -1264,6 +1272,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   return {
     submit,
     reserve,
+    reserveRefusal,
     wouldWait,
     emit: (e: PendingEvent) => emitter.emit(e),
     warm() {

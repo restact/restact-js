@@ -138,7 +138,7 @@ the time runs out while the request body is still being read, the answer is `408
 path reads its body before its first write, so a `408` tells the caller that the request wrote nothing and a retry is
 safe.
 The default is the 30 s `wall_ms` ceiling, the 10 s a build may run on the pool and 5 s for authentication, lookup, the body
-and the commit, so a verb at the ceiling keeps its whole wall after a cold build.
+and the commit, so a verb at the ceiling keeps its whole wall after a build that did not wait for a worker.
 [ADR 0022](../../docs/decisions/0022-request-deadline.md) gives the reasoning.
 
 The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`. It hands the

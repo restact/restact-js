@@ -127,7 +127,8 @@ export type ProveIo = Readonly<{
   // that does not parse. The scans, the canary's identity and the waits for a process to leave read through them.
   status(pid: number): Status | undefined;
   startTime(pid: number): bigint | undefined;
-  // The text of /proc/<pid>/stat, for the state letter of a holder that step 5's kill left.
+  // The text of /proc/<pid>/stat: the state letter of a holder that step 5's kill left, and the last read of a slot's
+  // canary in step 4.
   readStat(pid: number): string;
 }>;
 

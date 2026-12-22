@@ -20,6 +20,9 @@ off too, for a record another writer stored at an accessor name.
 
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
+Amended 2026-12-22, for #749: section 3's stored shape gains `httpProduces`, the `http_produces` list as sent, which a
+redeploy that keeps the declaration reads (Nathan Byrd's ruling of 2026-12-22).
+
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
@@ -160,10 +163,12 @@ is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (
   is not advertised, so no `*:` edge exists to refuse.
 
 These are `400`s and sit with the other `400`s of a deploy, before its `415` and `501` (ADR 0009, ADR 0010). The record
-stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the declared names sorted, then the effective
+stores `declarations.httpVerb = { requestHeaders, produces, redirects, httpProduces }`: the declared names sorted, then the effective
 `produces` type (the declared one, or `application/octet-stream`) followed by the `http_produces` types not already
 listed, then the grant (for a script verb's default, see
-[ADR 0046](0046-script-produces-default.md)). A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
+[ADR 0046](0046-script-produces-default.md)). `httpProduces` is the `http_produces` list as sent, present only when the
+parameter was sent. Discovery and `meta` never show it; a redeploy that keeps the declaration reads it
+([ADR 0032](0032-webhook-verification.md) section 4). A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
 The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect

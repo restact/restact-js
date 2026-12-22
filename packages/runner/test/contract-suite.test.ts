@@ -1397,6 +1397,48 @@ describe("the long runs", { concurrency: true }, () => {
       assert.equal(closed, 1, "close was attempted once");
     });
 
+    test("a driver whose validate getter throws is a fail and is still closed", async () => {
+      let closed = 0;
+      const driver = {
+        preempts: true,
+        asyncImports: true,
+        invoke: async () => okOut("1"),
+        get validate(): never {
+          throw new Error("validate boom");
+        },
+        close: async () => void closed++,
+      };
+      const r = await run("p1-invoke-never-rejects", () => driver as unknown as ContractDriver);
+      assert.equal(r.status, "fail", r.message);
+      assert.match(r.message, /validate boom/);
+      assert.equal(closed, 1, "close was attempted once");
+    });
+
+    // The suite reads close again to close the driver, so the getter that throws every time leaves nothing to call.
+    for (const [name, throws, attempts] of [
+      ["every time", Number.POSITIVE_INFINITY, 0],
+      ["once", 1, 1],
+    ] as const) {
+      test(`a driver whose close getter throws ${name} is a fail, with close attempted at most once`, async () => {
+        let reads = 0;
+        let closed = 0;
+        const driver = {
+          preempts: true,
+          asyncImports: true,
+          invoke: async () => okOut("1"),
+          validate: async () => ({ ok: true as const, value: undefined }),
+          get close() {
+            if (reads++ < throws) throw new Error("close boom");
+            return async () => void closed++;
+          },
+        };
+        const r = await run("p1-invoke-never-rejects", () => driver as unknown as ContractDriver);
+        assert.equal(r.status, "fail", r.message);
+        assert.match(r.message, /close boom/);
+        assert.equal(closed, attempts);
+      });
+    }
+
     test("a make or a driver call that rejects with a prototype-less object is a fail, not a hang or an unhandled rejection", {
       timeout: 20_000,
     }, async () => {

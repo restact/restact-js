@@ -16,6 +16,10 @@ import {
   VERB,
 } from "./deploy.helpers.ts";
 import { BASE, keepStrict } from "./helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
+import { fn } from "./native.helpers.ts";
+import { crig } from "./nativeCompose.helpers.ts";
+import { objectRig, readOnly } from "./object.helpers.ts";
 import { deployWasm, envelope, fakeWasm, putWasm, wasmRig } from "./wasm.helpers.ts";
 
 const COMPOSE = "rest-act:plugin/compose";
@@ -36,11 +40,10 @@ const deployed = async (res: Response, status = 201) => {
   return json(res);
 };
 
-// Expected members, and that grants says the same as the interfaces and the deploy answer beside it.
-async function assertGrants(r: Rig, answer: Body, want: string[], path = "/r:v") {
+// Expected members, and that grants says the same as the interfaces and, where the verb was deployed, its answer.
+async function assertGrants(r: Rig, answer: Body | undefined, want: string[], path = "/r:v") {
   const meta = await metaOf(r, path);
   assert.deepEqual(meta.grants, want, "meta.grants");
-  assert.deepEqual(answer.grants, want, "the deploy answer's grants");
   const ifaces = (meta.verb as { capabilities: { interfaces: string[] } }).capabilities.interfaces;
   assert.deepEqual(
     [
@@ -50,6 +53,8 @@ async function assertGrants(r: Rig, answer: Body, want: string[], path = "/r:v")
     want,
     "grants agrees with verb.capabilities.interfaces",
   );
+  if (!answer) return;
+  assert.deepEqual(answer.grants, want, "the deploy answer's grants");
   assert.deepEqual(
     (answer.imports as string[]).map((i) => (i === COMPOSE ? "compose" : "object")),
     want,
@@ -102,6 +107,37 @@ describe("meta lists the verb's grants", () => {
     next = neither();
     await assertGrants(r, await deployed(await putWasm(r, "/r:v"), 200), []);
   });
+
+  it('a native verb, which no deploy wrote: ["compose", "object"]', async () => {
+    const r = crig([fn("r:v", () => new Uint8Array(), { owner: "alice" })]);
+    await assertGrants(r, undefined, ["compose", "object"]);
+  });
+
+  const readTier: [string, string, string[]][] = [
+    ["a default deploy", "", ["compose", "object"]],
+    ["object=deny", "object=deny", ["compose"]],
+  ];
+  for (const [name, query, want] of readTier) {
+    it(`a read-only object store, ${name}: ${JSON.stringify(want)}`, async () => {
+      const r = objectRig({ objects: readOnly });
+      await assertGrants(r, await deployed(await dep(r, query)), want);
+    });
+  }
+
+  // A record written around the deploy: grants follows the interfaces, however the stored deny record reads.
+  const malformed: [string, unknown, string[]][] = [
+    ["a string", "x", []],
+    ["an array", [], []],
+    ['{ object: "allow" }', { object: "allow" }, ["compose"]],
+    ['{ object: "deny" }', { object: "deny" }, ["compose"]],
+  ];
+  for (const [name, grants, want] of malformed) {
+    it(`a stored grants that is ${name}: ${JSON.stringify(want)}`, async () => {
+      const r = composeRig();
+      await putRaw(r, ROUTE, { declarations: { kind: "action", grants } });
+      await assertGrants(r, undefined, want);
+    });
+  }
 });
 
 describe("grants is a member of meta alone", () => {

@@ -126,6 +126,8 @@ export type VerbsCtx = ObjectsCtx & {
   executors: Executors;
   verbs: VerbStore;
   verbsWritable: boolean;
+  // `mayReplaceCode` below, carried here because this module imports invoke.ts.
+  mayReplaceCode: typeof mayReplaceCode;
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
   // What this host can grant any verb (ADR 0025); the tokens above and every verb's bindings read it.
@@ -583,6 +585,65 @@ function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Resp
   return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
 }
 
+// The authority checks of `PUT …:verb/code`, shared by its handler and the failure-detail gate (ADR 0045 section 4).
+// These depend on the route and the credential alone, so the handler answers them before the media type and the body.
+function codeRouteRefusal(
+  ctx: VerbsCtx,
+  p: Principal,
+  r: { pattern: string; name: string },
+): Response | null {
+  return (
+    refuseRootScope(ctx, p, r.pattern) ??
+    refuseUnanchorable(ctx, r.pattern) ??
+    refuseNativeWrite(ctx, r.pattern, r.name)
+  );
+}
+
+// And these read the stored record, `cur`. It writes nothing.
+async function codeWriteDecision(
+  ctx: VerbsCtx,
+  p: Principal,
+  r: { pattern: string; name: string },
+  cur: Head | undefined,
+) {
+  const bound = await bindingDecision(ctx, p, r.pattern);
+  if (!bound.ok) return bound.response;
+  if (cur) {
+    const rules = parseVerbStored(cur.policy);
+    if (!rules) return unavailable(ctx.dl);
+    if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
+    const notOwner = runsAsReplacement(cur, p, false, ctx);
+    if (notOwner) return notOwner;
+    const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx, true);
+    if (delegatedCode) return delegatedCode;
+  }
+  // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
+  const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
+  let keptOnPut: string[] | undefined;
+  if (cv === "unreadable") return unavailable(ctx.dl);
+  const held = cur && (!ctx.webhooks || cv === "malformed") ? verifyHeld(cur, ctx) : undefined;
+  if (held) return held;
+  const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
+  if (raHeld) return raHeld;
+  if (cur && typeof cv === "object") {
+    // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
+    // the reference is checked again.
+    if (p.sub !== cur.owner) return forbidden(ctx);
+    const broken = keptRecordInvariants(cur);
+    if (broken) return broken;
+    const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
+    if (checked instanceof Response) return checked;
+    keptOnPut = ["http", "verify", "verify_secret"];
+  }
+  return { bound, cv, keptOnPut };
+}
+
+// Whether this server would accept `PUT …:verb/code` for the definition `cur` from `p`, as far as authority goes.
+export async function mayReplaceCode(ctx: VerbsCtx, p: Principal, cur: Head): Promise<boolean> {
+  if (!ctx.verbsWritable || refuseAnon(ctx, p) || codeRouteRefusal(ctx, p, cur)) return false;
+  return !((await codeWriteDecision(ctx, p, cur, cur)) instanceof Response);
+}
+
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
 // Script source is syntax-checked by `checkSource` once the other refusals are decided; a component is validated by
@@ -874,7 +935,7 @@ function webhookParams(
 }
 
 // Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
-function keptRecordInvariants(cur: VerbRecord): Response | undefined {
+function keptRecordInvariants(cur: Head): Response | undefined {
   if (cur.pattern.split("/").includes("{id}")) {
     return bad("verb", "a webhook verb needs a concrete route, with no pattern segment");
   }
@@ -1651,11 +1712,8 @@ async function verbPath(
     });
   }
   if (prop === "code") {
-    // Both depend on the route and the credential alone, so they come before the media type and the body.
-    const early =
-      refuseRootScope(ctx, p, r.pattern) ??
-      refuseUnanchorable(ctx, r.pattern) ??
-      refuseNativeWrite(ctx, r.pattern, r.name);
+    // Refused before the media type and the body are looked at.
+    const early = codeRouteRefusal(ctx, p, r);
     if (early) return early;
     const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
@@ -1686,35 +1744,9 @@ async function verbPath(
     }
     return register(ctx, r.pattern, r.name, async (cur) => {
       own(ctx, frame, cur, p);
-      const bound = await bindingDecision(ctx, p, r.pattern);
-      if (!bound.ok) return bound.response;
-      if (cur) {
-        const rules = parseVerbStored(cur.policy);
-        if (!rules) return unavailable(ctx.dl);
-        if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
-        const notOwner = runsAsReplacement(cur, p, false, ctx);
-        if (notOwner) return notOwner;
-        const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx, true);
-        if (delegatedCode) return delegatedCode;
-      }
-      // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
-      const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
-      let keptOnPut: string[] | undefined;
-      if (cv === "unreadable") return unavailable(ctx.dl);
-      const held = cur && (!ctx.webhooks || cv === "malformed") ? verifyHeld(cur, ctx) : undefined;
-      if (held) return held;
-      const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
-      if (raHeld) return raHeld;
-      if (cur && typeof cv === "object") {
-        // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
-        // the reference is checked again.
-        if (p.sub !== cur.owner) return forbidden(ctx);
-        const broken = keptRecordInvariants(cur);
-        if (broken) return broken;
-        const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
-        if (checked instanceof Response) return checked;
-        keptOnPut = ["http", "verify", "verify_secret"];
-      }
+      const decided = await codeWriteDecision(ctx, p, r, cur);
+      if (decided instanceof Response) return decided;
+      const { bound, cv, keptOnPut } = decided;
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
       // A malformed record declares no HTTP verb, so a repair over it is refused the same 400.

@@ -12,6 +12,7 @@ import { BASE } from "./helpers.ts";
 import { act } from "./native.helpers.ts";
 import { run } from "./object.helpers.ts";
 import { as, type FRig, fRig, OPEN, player, seed, trace, verbAt } from "./runsAsFrame.helpers.ts";
+import { assertAdmitted, assertWithheld, thrown } from "./withheld.helpers.ts";
 
 // restactd's text, copied byte for byte (restactd ADR-0197); the constant in texts.ts must equal it.
 const REACH =
@@ -37,6 +38,9 @@ function world(over: Record<string, unknown> = {}, o: Parameters<typeof fRig>[1]
   const play = player();
   r.use(async (obj, c) => {
     ran.push(c.source);
+    if (c.source === "throws") {
+      return { fail: { code: "script-error", message: thrown(), minted: false } };
+    }
     const m = /^(catch|leak):(.*)$/.exec(c.source);
     if (!m) return play(obj, c);
     const compose = (c.opts.imports as { compose?: Compose } | undefined)?.compose;
@@ -589,5 +593,36 @@ describe("L12: callOwners is shown nowhere", () => {
 describe("L15: the constant", () => {
   it("LENT_REACH is restactd's sentence byte for byte", () => {
     assert.equal((texts as Record<string, unknown>).LENT_REACH, REACH);
+  });
+});
+
+describe("the message of a verb that failed below a switch further down the tree (ADR 0045)", () => {
+  // bob calls alice's caller-run root, which calls her owner-run a/m:v, which calls carol's throwing a/g:v.
+  async function failing() {
+    const r = world();
+    await anchor(r, "/a", "alice");
+    await anchor(r, "/a/g", "carol");
+    await dep(r, "a/g:v", "throws", "carol");
+    await dep(r, "a/m:v", "leak:a/g:v", "alice", q(SWITCH, calls("a/g:v")));
+    await dep(r, "a/root:v", "leak:a/m:v", "alice", calls("a/m:v"));
+    const grant = await putPolicy(
+      r,
+      "/a/g:v",
+      { execute: ["public"], write: ["owner", "sub:alice", "sub:bob"] },
+      "carol",
+    );
+    assert.equal(grant.status, 200, await grant.clone().text());
+    return r;
+  }
+  const post = (r: W, route: string, by: string) =>
+    r.call("POST", `/${route}`, { as: by, body: "x" });
+
+  it("is told to the failed verb's owner, and never to the lender or a write grantee", async () => {
+    const r = await failing();
+    await assertWithheld(await post(r, "a/root:v", "alice"));
+    await assertWithheld(await post(r, "a/root:v", "bob"));
+    await assertAdmitted(await post(r, "a/root:v", "carol"), "a/g:v");
+    // Called directly it runs on nobody's lent authority, so the grantee is told.
+    await assertAdmitted(await post(r, "a/g:v", "bob"), "a/g:v");
   });
 });

@@ -65,7 +65,9 @@ curl -sS "$BASE/act/shelf:played" -H "Authorization: Bearer $TOKEN" \
 
 Read the shelf again with `curl -sS "$BASE/act/shelf"`. You’ll see `lastPlayed` alongside
 `games`. Try sending a title that isn’t on the shelf. You’ll get `422 script-error` and
-the previous choice will still be there.
+the previous choice will still be there. You own this verb, so the response has your
+“Pick a game on the shelf” in `restact_failure.message`. A caller who may run a verb
+but not replace its code sees only a [fixed `detail`](authoring-verbs.md#errors).
 
 ## Change the rule
 
@@ -219,5 +221,5 @@ Add `-i` to curl to see the status. Look for `restact_code` and `detail` in the 
 | `405`                                       | Call a function with GET and an action with POST.                                                                                                                                               |
 | `409 object-binding`                        | Create the object first. A caller who can’t read the object sees the same error.                                                                                                                |
 | `415` on upload                             | Send `Content-Type: text/javascript` for source and `application/json` for object data.                                                                                                         |
-| `422`                                       | Check `detail`. The server catches syntax errors at deployment and reports runtime exceptions when you call the verb.                                                                           |
+| `422`                                       | Check `detail`. A syntax error is reported at deployment. A runtime exception shows its message in `restact_failure` to callers who may replace the verb.                                       |
 | `createCore` says the runner cannot preempt | Use [a pool](../packages/runner/README.md#node-worker-pool) for user uploads. Only opt into [trusted verbs](../packages/core/README.md#trusted-verbs) if you control all the code in the store. |

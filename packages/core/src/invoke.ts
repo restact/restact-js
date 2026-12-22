@@ -12,6 +12,7 @@ import {
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { type Failure, failureMember } from "./failure.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
 import { acceptClaim, claimKey, commitClaim, type Held, releaseClaim } from "./idempotency.ts";
@@ -261,6 +262,7 @@ function composeImport(
     message: string,
     errors?: { detail: string }[],
     retryAfter?: number,
+    failure?: Failure,
   ) => {
     record.set(JSON.stringify([code, message]), {
       status,
@@ -268,6 +270,7 @@ function composeImport(
       detail: message,
       ...(errors === undefined ? {} : { errors }),
       ...(retryAfter === undefined ? {} : { retryAfter }),
+      ...(failure === undefined ? {} : { failure }),
     });
     return { code, message };
   };
@@ -388,8 +391,16 @@ function composeImport(
                 : [],
             )
           : undefined;
-      // The child's own hint travels beside its answer, never in what it returned (ADR 0040 section 6).
-      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code, dims, hints.get(d));
+      // The child's own hint travels beside its answer, never in what it returned (ADR 0040 section 6), and its
+      // runtime message stays with the host (ADR 0045): the calling verb gets the code and the fixed text.
+      throw refuse(
+        d.status,
+        b.restact_code,
+        b.detail ?? b.restact_code,
+        dims,
+        hints.get(d),
+        failures.get(d),
+      );
     },
   };
 }
@@ -403,6 +414,16 @@ const INCOMPLETE = "the verb could not complete";
 // A child's answer to its parent is a problem built from status, code, detail and errors alone; a native handler's
 // retry hint crosses beside it, set by the core and read by the parent's compose import (ADR 0040 section 6).
 const hints = new WeakMap<Response, number>();
+// The failed verb behind an answer (ADR 0045 section 3), beside it as the hint is.
+const failures = new WeakMap<Response, Failure>();
+
+// ADR 0045 section 4: the one place `restact_failure` is written, against the request's principal.
+async function disclose(ctx: VerbsCtx, p: Principal, d: Response, f: Failure): Promise<Response> {
+  const member = await failureMember(ctx, p, f);
+  if (!member) return d;
+  const body = (await d.json()) as object;
+  return new Response(JSON.stringify({ ...body, restact_failure: member }), d);
+}
 
 async function withKind(d: Response, called: boolean): Promise<Response> {
   if (d.status !== 503 && d.status !== 504) return d;
@@ -449,7 +470,11 @@ async function runVerb(
     // Before the caller sees the outcome, so the sink has the marker when invoke or the response resolves.
     budget?.finish({ route: logSafe(routeKey(route)), depth: 0 });
   }
-  return st.done || !(d instanceof Response) ? d : withKind(d, st.called);
+  if (!(d instanceof Response)) return d;
+  const failure = failures.get(d);
+  // A failure is a 422 or a 500, which `withKind` leaves as it is.
+  if (failure) return disclose(ctx, p, d, failure);
+  return st.done ? d : withKind(d, st.called);
 }
 
 // One budget per invocation tree (ADR 0007); the first entry that does not fit closes it. Only "log" and "stderr"
@@ -974,7 +999,7 @@ async function frameBody(
         o,
         p,
         st,
-        settle({ code: "host-error", message: "", minted: true }),
+        settle({ code: "host-error", message: "", minted: true }, false),
         {},
         at.writes.n,
       );
@@ -1256,9 +1281,11 @@ async function frameBody(
     (shaped
       ? settle(
           { code: e.code as string, message: e.message as string, minted: e.minted === true },
+          !wasm,
           ctx.webhooks !== undefined,
         )
-      : settle({ code: "host-error", message: "", minted: true }));
+      : settle({ code: "host-error", message: "", minted: true }, false));
+  if (s.raised !== undefined) s.failure = failureOf(rec, s.raised, place.lent);
   // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
   return settledAnswer(
     ctx,
@@ -1269,6 +1296,17 @@ async function frameBody(
     shaped && e.minted === true && !recorded ? e : undefined,
     at.writes.n,
   );
+}
+
+// The failed verb's header fields, or nothing where one cannot be read: no member is then sent.
+function failureOf(rec: VerbRecord, message: string, lent: boolean): Failure | undefined {
+  try {
+    const { pattern, name, owner, policy, declarations } = rec;
+    const verb = { pattern, name, owner, declarations, ...(policy ? { policy } : {}) };
+    return { message, lent, verb };
+  } catch {
+    return undefined;
+  }
 }
 
 // What a root or a child answers for a settled failure (ADR 0009 section 5, ADR 0023 section 5), shared by a driver's
@@ -1300,6 +1338,7 @@ function settledAnswer(
     { detail: s.detail, ...(s.errors === undefined ? {} : { errors: s.errors }) },
   );
   if (s.retryAfter !== undefined) hints.set(answer, s.retryAfter);
+  if (s.failure) failures.set(answer, s.failure);
   return answer;
 }
 
@@ -1356,12 +1395,17 @@ export async function invokeRoute(
       ...(d.http ? { status: d.http.status } : {}),
     };
   }
-  const b = (await d.json()) as { restact_code: string; detail?: string };
+  const b = (await d.json()) as {
+    restact_code: string;
+    detail?: string;
+    restact_failure?: Extract<InvokeResult, { ok: false }>["failure"];
+  };
   return {
     ok: false,
     status: d.status,
     code: b.restact_code,
     ...(b.detail === undefined ? {} : { detail: b.detail }),
+    ...(b.restact_failure === undefined ? {} : { failure: b.restact_failure }),
   };
 }
 

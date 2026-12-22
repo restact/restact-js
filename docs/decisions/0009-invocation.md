@@ -24,6 +24,9 @@ at the driver call. A path that resolves to a native verb calls the host's handl
 an uploaded verb, a native verb's `maxConcurrent` `503` is checked just before the call, and the answer after it follows
 the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
 
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5's `trap`, `script-error` and runner-minted
+`invalid-verb-response` rows answer a fixed `detail`, and the runtime's message goes in `restact_failure` to a caller who may replace the failed verb's code.
+
 ## Context
 
 The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007
@@ -261,7 +264,7 @@ never tagged.
 ### 8. The success response
 
 - `200`, with the output bytes as the body and `Content-Type` the verb's `produces`, else `application/octet-stream`,
-  as restactd. A script verb deployed without `produces` declares a type ([ADR 0045](0045-script-produces-default.md)).
+  as restactd. A script verb deployed without `produces` declares a type ([ADR 0046](0046-script-produces-default.md)).
 - A deploy refuses `400` naming `produces` a value that is not exactly one media type (already in T3) or not a legal
   header value: a quoted parameter with a control character passes the media-type pattern today.
 - Every response whose body is a verb's output carries `X-Content-Type-Options: nosniff` (l.1998) and the

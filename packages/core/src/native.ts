@@ -648,7 +648,7 @@ export function startNative(a: NativeStart): NativeStarted {
         }
         return { kind: "settled", s: answers.get(r.e) ?? failed };
       }
-      return { kind: "settled", s: settle({ ...own, minted: false }, a.webhooks) };
+      return { kind: "settled", s: settle({ ...own, minted: false }, false, a.webhooks) };
     } catch {
       return { kind: "settled", s: failed };
     }

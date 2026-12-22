@@ -15,6 +15,11 @@ async function answer(outcome: ReturnType<typeof outErr>, path = "/a:v") {
   return res;
 }
 
+const FIXED: Record<string, string> = {
+  "script-error": "the verb's script failed",
+  trap: "the verb's code faulted while it ran",
+};
+
 describe("a runner outcome settles to its row of the table", () => {
   const SECRET = "secret-internal-text";
   const rows: [string, boolean, number, string][] = [
@@ -37,8 +42,13 @@ describe("a runner outcome settles to its row of the table", () => {
       const res = await answer(outErr(code, SECRET, minted));
       const body = await verbProblem(res, status, want);
       const echoed = JSON.stringify(body).includes(SECRET);
-      // the verb's own message is its to say; a host-minted failure has a fixed detail (l.1163-1165, ADR-0150 D1)
-      if (["script-error", "invalid-input", "trap"].includes(code)) assert.ok(echoed, code);
+      // a verb's own message is its to say; a host-minted failure has a fixed detail (l.1163-1165, ADR-0150 D1)
+      if (code === "invalid-input") assert.ok(echoed, code);
+      // ADR 0045: the runtime's text is not in detail; alice deployed the verb, so it travels in restact_failure
+      if (Object.hasOwn(FIXED, code)) {
+        assert.equal(body.detail, FIXED[code]);
+        assert.equal((body.restact_failure as { message?: string })?.message, SECRET);
+      }
       if (status === 500 && want === "internal") assert.ok(!echoed, `${code} must not echo`);
       if (["timeout", "unavailable"].includes(code))
         assert.ok(!echoed, `${code} has a fixed detail`);
@@ -50,12 +60,12 @@ describe("a runner outcome settles to its row of the table", () => {
     assert.equal(res.headers.get("set-cookie"), null);
   });
 
-  it("a verb's message reaches only the problem's detail, a JSON string, never a header", async () => {
+  it("a verb's message reaches only a JSON string of the problem body, never a header", async () => {
     const msg = 'boom\r\nSet-Cookie: a=1; "quoted"';
     const res = await answer(outErr("script-error", msg));
     assert.equal(res.headers.get("set-cookie"), null);
-    const body = (await res.json()) as { detail: string };
-    assert.ok(body.detail.includes("Set-Cookie"), "the text is data inside the detail");
+    const body = (await res.json()) as { restact_failure?: { message?: string } };
+    assert.equal(body.restact_failure?.message, msg, "the text is data inside the member");
   });
 });
 

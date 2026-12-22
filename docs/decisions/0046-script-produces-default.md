@@ -1,4 +1,4 @@
-# 0045. A script verb without produces declares application/json
+# 0046. A script verb without produces declares application/json
 
 [Decision records](README.md) · [Deploy parameters](../../packages/core/README.md#deploy-parameters)
 

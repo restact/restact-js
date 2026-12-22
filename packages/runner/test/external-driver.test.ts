@@ -563,6 +563,8 @@ test("X3b.09 a tenant other than anon is replaced by the keyed name", async () =
 });
 
 // An inherited tree field must not reach the job frame. The keyed tree is a copy, so it is checked with an own tenant too.
+// Own and undefined, so that only what the driver builds from them is under test.
+const ABSENT = { tree: undefined, heapBytes: undefined, correlationId: undefined };
 const COMPONENT = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 const treeVerbs: [string, ServerScript, (d: any, tree: object) => Promise<any>][] = [
   ["invoke", {}, (d, tree) => call(d, { tree })],
@@ -593,6 +595,29 @@ for (const [name, value, tenant] of [
       assert.deepEqual(sent, { token: "t", ...(named === undefined ? {} : { tenant: named }) });
     });
   }
+
+// The driver leaves an absent option off the call it builds, so the job must not take one from Object.prototype (#760).
+for (const [verb, script, run] of [
+  ["invoke", {}, (d) => call(d, ABSENT)],
+  ["validate", {}, (d) => d.validate("src", ABSENT)],
+  [
+    "compile",
+    { onJob: (conn) => conn.close() },
+    (d) => d.wasmVerbs.compile(COMPONENT, { recompile: false, ...ABSENT }),
+  ],
+] as [string, ServerScript, (d: any) => Promise<any>][])
+  for (const [name, value] of [
+    ["tree", { token: "evil", tenant: "anon" }],
+    ["heapBytes", 4_194_304],
+    ["correlationId", "evil"],
+  ] as const)
+    test(`own call: ${verb} with no ${name} sends no inherited one`, async () => {
+      const { driver, server } = await built({ ...script });
+      const out = await pollutedAsync(name, value, () => run(driver));
+      assert.equal(server.jobs.length, 1, "no job was sent: " + JSON.stringify(out));
+      if (verb !== "compile") assert.equal(out.ok, true, JSON.stringify(out));
+      assert.equal(server.jobs[0]?.[name], undefined);
+    });
 
 // ---- X3b.10 calls ----
 

@@ -442,3 +442,29 @@ for (const [verb, call] of [
     assert.deepEqual(clean.slots, ["anon:L2:d0"]);
     assert.deepEqual(await run(true), clean);
   });
+
+test("own validate: an inherited validate does not drop an invoke's output", async () => {
+  const { raw } = await mk();
+  const o = await pollutedAsync("validate", true, () =>
+    raw.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never),
+  );
+  assert.deepEqual(o, { ok: true, value: Uint8Array.of(7) });
+});
+
+// A compile's child may send neither, so validate alone shows it.
+test("own log and imports: validate serves no inherited onLog or imports", async () => {
+  let logs = 0;
+  let calls = 0;
+  const { raw } = await mk({
+    run: async (r) => {
+      await r.bridge.log({ stream: "stderr", line: "m" });
+      await r.bridge.call("compose", "invoke", ["v", IN]);
+      return okRun();
+    },
+  });
+  const validate = () => raw.validate(SRC, { tree: { token: "v" } });
+  const served = { compose: { invoke: async () => (calls++, new Uint8Array(1)) } };
+  await pollutedAsync("onLog", () => void logs++, validate);
+  await pollutedAsync("imports", served, validate);
+  assert.deepEqual([logs, calls], [0, 0]);
+});

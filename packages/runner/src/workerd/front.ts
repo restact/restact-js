@@ -253,18 +253,18 @@ type Root = {
   orphans: number;
 };
 
+// Nothing here is optional: every start sets each field itself, so none is read from Object.prototype.
 type Req = {
   kind: FrameKind;
-  validate?: boolean;
+  validate: boolean;
   frame: Uint8Array;
   deadlineAt: number;
   /** Child time to reserve before the frame is sent, in ms. */
   needMs: number;
-  imports?: BridgeOptions["imports"];
-  onLog?: (e: LogEntry) => unknown;
-  signal?: AbortSignal;
-  correlationId?: string;
-  // Both are required, so that every start sets its own and none is read from Object.prototype.
+  imports: BridgeOptions["imports"];
+  onLog: ((e: LogEntry) => unknown) | undefined;
+  signal: AbortSignal | undefined;
+  correlationId: string | undefined;
   tree: Tree | undefined;
   /** A validate or a compile with a tree: admitted on this tenant's d-marked slots, never joined to a tree. */
   deploy: { tenant: string } | undefined;
@@ -801,6 +801,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       }
       return start({
         kind: "js",
+        validate: false,
         frame,
         deadlineAt: performance.now() + deadlineMs,
         needMs: need,
@@ -854,6 +855,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         frame,
         deadlineAt: performance.now() + VALIDATE_MS,
         needMs: VALIDATE_NEED,
+        imports: undefined,
+        onLog: undefined,
         signal,
         correlationId,
         runOpts: { maxTicks, log: false },
@@ -913,6 +916,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "wr",
+          validate: false,
           frame,
           deadlineAt: performance.now() + deadlineMs,
           needMs: need,
@@ -947,11 +951,14 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "cc",
+          validate: false,
           tree: undefined,
           deploy: deployOf(tree),
           frame,
           deadlineAt: performance.now() + VALIDATE_MS,
           needMs: VALIDATE_NEED,
+          imports: undefined,
+          onLog: undefined,
           signal,
           correlationId,
           runOpts: { recompile: recompile === true },

@@ -826,15 +826,11 @@ export function idempotencySuite(a: Adapter) {
       // Only the verb reads /mark, as its first statement, so the read shows a worker is running the script. The
       // deadline passes then.
       let marked = () => {};
-      for (const name of ["getObject", "getAccess"] as const) {
-        const read = r.objects[name] as ((...x: unknown[]) => unknown) | undefined;
-        if (!read) continue;
-        const spy = (...x: unknown[]) => {
-          if (x[0] === "/mark") marked();
-          return read.apply(r.objects, x);
-        };
-        mock.method(r.objects, name, spy as never);
-      }
+      const read = r.objects.getObject.bind(r.objects);
+      mock.method(r.objects, "getObject", (...x: Parameters<typeof read>) => {
+        if (x[0] === "/mark") marked();
+        return read(...x);
+      });
       const spin = async (k: string) => {
         const running = new Promise<void>((resolve, reject) => {
           const t = setTimeout(() => reject(new Error("the verb never read /mark")), 30_000);
@@ -1078,7 +1074,7 @@ export function idempotencySuite(a: Adapter) {
       const rec = recordingLedger();
       const r = await rig(a, "runner", {
         ledger: rec.ledger,
-        requestTimeoutMs: DEADLINE_MS,
+        requestTimeoutMs: 60_000,
         idem: { retentionMs: 3_600_000, maxResultBytes: 4096 },
       });
       try {
@@ -1094,7 +1090,7 @@ export function idempotencySuite(a: Adapter) {
         assert.equal(c.owner, "alice");
         assert.ok(c.now >= before - 1000 && c.now <= after + 1000, "now is the core's wall clock");
         assert.equal(c.retainUntil, c.now + 3_600_000);
-        assert.equal(c.leaseUntil, c.now + DEADLINE_MS + MAX_WALL_MS + 60_000);
+        assert.equal(c.leaseUntil, c.now + 60_000 + MAX_WALL_MS + 60_000);
         assert.equal(c.reserveBytes, 4096);
         assert.match(c.scope, /^[0-9a-f]{64}$/);
         assert.ok(!c.scope.includes("alice") && !c.scope.includes(k));

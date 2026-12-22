@@ -13,6 +13,7 @@ import {
   type PluginImports,
   RunnerIntegrityError,
   type RunnerSource,
+  readSource,
 } from "./load.ts";
 import {
   type AsyncCallOptions,
@@ -155,9 +156,12 @@ export const lazyModules = (
 ) => {
   let modules: Promise<Mods> | undefined;
   return {
-    present: () =>
-      !(source && "modules" in source) ||
-      Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
+    present: () => {
+      const read = source && readSource(source);
+      if (!read || !("modules" in read)) return true;
+      const given = read.modules as Mods;
+      return Object.keys(map).some((n) => Object.hasOwn(given, n));
+    },
     get(): Promise<Mods> {
       if (modules) return modules;
       const p = compileModules(source, map, { digest });

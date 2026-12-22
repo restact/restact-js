@@ -39,7 +39,8 @@ const WASM = ["deadlineMs", "imports", "onLog", "http", "signal", "tree"].concat
 const VALIDATE = ["signal", "tree"];
 
 type Any = any;
-type Built = { d: Any; id: string[]; close(): Promise<void> | void };
+// `sent`: the frames a fake executor was given, whose answers are not a runner's; absent, the outcome is a runner's own.
+type Built = { d: Any; id: string[]; sent?: () => number; close(): Promise<void> | void };
 const drivers: [string, () => Promise<Built>][] = [
   [
     "the in-process runner",
@@ -65,13 +66,19 @@ const drivers: [string, () => Promise<Built>][] = [
   [
     "the workerd front",
     async () => {
+      const { ns, sessions } = fakeNamespace();
       const d = (await loadFront())({
-        executor: fakeNamespace().ns,
+        executor: ns,
         RpcTarget: FakeRpcTarget,
         uncontained: true,
         budget: false,
       });
-      return { d, id: ["correlationId"], close: () => d.close() };
+      return {
+        d,
+        id: ["correlationId"],
+        sent: () => sessions.flatMap((s) => s.runs).length,
+        close: () => d.close(),
+      };
     },
   ],
 ];
@@ -112,7 +119,14 @@ for (const [name, build] of drivers) {
   test(`${name}: a class instance with getters works, and each option is read once`, {
     timeout: 90_000,
   }, async () => {
-    const { d, id, close } = await build();
+    const { d, id, sent, close } = await build();
+    let calls = 0;
+    // Refused early, a call would not reach a second read of an option.
+    const ran = (r: Any) => {
+      calls++;
+      if (sent) assert.equal(sent(), calls, JSON.stringify(r));
+      else assert.equal(r.ok, true, JSON.stringify(r));
+    };
     try {
       const own = Object.fromEntries(id.map((k) => [k, "c-1"]));
       const js = instanceOf({
@@ -126,30 +140,34 @@ for (const [name, build] of drivers) {
         ...own,
       });
       const r = await d.invoke(SRC, bytes("a"), js.options);
-      assert.equal(r.ok, true, JSON.stringify(r));
+      ran(r);
       assert.deepEqual(js.reads, js.once, "invoke");
 
       const v = instanceOf({ signal, tree: TREE, ...own });
-      await d.validate(SRC, v.options);
+      const vr = await d.validate(SRC, v.options);
+      ran(vr);
       assert.deepEqual(v.reads, v.once, "validate");
 
       const c = instanceOf({ signal, tree: TREE, recompile: false, ...own });
-      await d.wasmVerbs.compile(component, c.options);
+      const cr = await d.wasmVerbs.compile(component, c.options);
+      ran(cr);
+      const artifact = sent ? component : cr.value.artifact;
       assert.deepEqual(c.reads, c.once, "compile");
 
       const w = instanceOf({
         deadlineMs: D,
-        imports: {},
+        imports: { identity: { subject: () => "a" } },
         onLog: noop,
         http: false,
         signal,
         tree: TREE,
-        expectedSha256: createHash("sha256").update(component).digest("hex"),
+        expectedSha256: createHash("sha256").update(artifact).digest("hex"),
         fuel: 1e9,
         memoryBytes: 2 ** 24,
         ...own,
       });
-      await d.wasmVerbs.invoke(component, bytes("a"), w.options);
+      const wr = await d.wasmVerbs.invoke(artifact, bytes("a"), w.options);
+      ran(wr);
       assert.deepEqual(w.reads, w.once, "wasm invoke");
     } finally {
       await close();
@@ -246,6 +264,23 @@ test("createRunner takes a class instance with getters and reads each option onc
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.equal(lines.length, 1);
   assert.deepEqual(o.reads, o.once);
+});
+
+test("a wasm source's members come from the source or its class, never from Object.prototype", async () => {
+  const call = async (source: unknown) => {
+    const r = createRunner({ wasm: source as never });
+    const js = await r.invoke(SRC, bytes("a"), { deadlineMs: D });
+    const cc = await r.wasmVerbs.compile(component, { recompile: false });
+    await r.close();
+    return [js.ok, cc.ok];
+  };
+  assert.deepEqual(await pollutedAsync("modules", {}, () => call(wasm)), [true, true]);
+  class Source {
+    async bytes(n: string) {
+      return wasm.bytes(n);
+    }
+  }
+  assert.deepEqual(await call(new Source()), [true, true]);
 });
 
 const FRONT = ["executor", "RpcTarget", "externallyContained", "uncontained", "budget"].concat(

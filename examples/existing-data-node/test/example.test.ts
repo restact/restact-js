@@ -258,7 +258,7 @@ describe("an uploaded verb that composes loans:mine", () => {
     });
   const titles = (r: Reply) => {
     assert.equal(r.status, 200, r.text);
-    // The script returns text, so the reply is not served as JSON; parse it.
+    // Parse the raw text, so this holds whatever type the reply is served as.
     return JSON.parse(r.text) as string[];
   };
 

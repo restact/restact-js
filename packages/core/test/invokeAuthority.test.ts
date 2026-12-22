@@ -167,7 +167,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
     assert.ok(act.ok);
     if (act.ok) {
       assert.equal(text(act.output), "got 2");
-      assert.equal(act.contentType, "application/octet-stream");
+      assert.equal(act.contentType, "application/json");
     }
   });
 

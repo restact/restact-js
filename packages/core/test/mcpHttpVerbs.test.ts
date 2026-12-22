@@ -146,7 +146,7 @@ describe("mcp invoke_verb of an HTTP verb: the result (H§http-entries l.695-718
 
   it("non-UTF-8 body: base64 in a second content item, body absent from structuredContent (l.706-709)", async () => {
     const r = mk();
-    await hput(r, "a:v", [["out", "x"]]);
+    await hput(r, "a:v", [["out", "x"]], "produces=application/octet-stream");
     const bytes = new Uint8Array([0xff, 0xfe, 0x00, 0x80]);
     let reached = false;
     r.runner.handler = async (c) => {
@@ -200,11 +200,11 @@ describe("mcp invoke_verb of an HTTP verb: the produces type is the verb's type 
     assert.equal((out.content[1] as { mimeType?: string }).mimeType, "image/png");
   });
 
-  it("no produces: _meta contentType is application/octet-stream", async () => {
+  it("no produces: _meta contentType is application/json", async () => {
     const r = mk();
     await hput(r, "a:v", [["out", "plain"]]);
     const out = await invoke(r, "a:v");
-    assert.equal(metaOf(out)?.contentType, "application/octet-stream");
+    assert.equal(metaOf(out)?.contentType, "application/json");
   });
 
   it("a resource mimeType keeps the media type's parameters (l.708)", async () => {

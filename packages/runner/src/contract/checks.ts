@@ -17,7 +17,7 @@ import { probeBytes } from "./probe.ts";
 const R1 = "§limits wall clock; §composition rule 3, termination at the tree deadline";
 const R4 = "§security, isolation between tenants";
 
-const LIMIT_MS = 500; // the deadline every timed call gets
+const LIMIT_MS = 500; // the deadline of a timed call; the silence and signal checks set longer ones
 export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
 export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
 // A wait on a call gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, the silence call 11 s, a signal check's
@@ -432,7 +432,7 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
 // Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
-const SUBJECT_MS = 3_000; // queue and cold: the subject's deadline, past abort + window, so an ignored abort shows
+const SUBJECT_MS = 3_000; // entry, queue and cold: the subject's deadline, past abort + window, so an ignored abort shows
 const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
 // run: how long the parked import may take to be reached; a one-job executor's start counts against it.
 export const REACH_MS = 5_000;
@@ -595,8 +595,12 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
 
 async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
   let reached = () => {};
+  let reachedAt = 0;
   const inImport = new Promise<"in">((resolve) => {
-    reached = () => resolve("in");
+    reached = () => {
+      reachedAt ||= performance.now();
+      resolve("in");
+    };
   });
   const imports = {
     compose: {
@@ -607,16 +611,22 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
     },
   };
   const ctl = new AbortController();
+  const startedAt = performance.now();
   const running = observe(
     () => subjectOf(c.driver, call, RUN_SUBJECT_MS, probe)(ctl.signal, imports),
     RUN_BACKSTOP_MS,
   );
+  // Cleared below, so a finished check does not hold the process.
+  let reachTimer: ReturnType<typeof setTimeout> | undefined;
   const first = await Promise.race([
     inImport,
     running.then(() => "ended" as const),
-    sleep(REACH_MS).then(() => "late" as const),
-  ]);
-  if (first !== "in") {
+    new Promise<"late">((resolve) => {
+      reachTimer = setTimeout(() => resolve("late"), REACH_MS);
+    }),
+  ]).finally(() => clearTimeout(reachTimer));
+  // A stalled host can deliver the import ahead of the overdue timer, so the clock decides too.
+  if (first !== "in" || reachedAt - startedAt > REACH_MS) {
     ctl.abort();
     const s = await running;
     return fail(

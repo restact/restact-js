@@ -3,7 +3,9 @@
 // read. Every query is bob's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { refusal } from "./object.helpers.ts";
 import {
+  answer,
   as,
   ask,
   bulk,
@@ -17,8 +19,10 @@ import {
   ORDER_PATHS,
   OWN,
   type Page,
+  PREFIX_REFUSAL,
   PUB,
   paths,
+  refusedPrefix,
   seed,
   seedOrder,
   storeCalls,
@@ -74,6 +78,16 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     `ws/${cut(0xdc00)}${cut(0xd800)}/`,
     `${"a".repeat(MAX)}/`, // 33 bytes
     `${"é".repeat(16)}/`, // 17 characters but 33 bytes
+    "./",
+    "../",
+    "ws/./",
+    "ws/../",
+    "a:b/",
+    "ws/a:b/",
+    "ws/{x}/",
+    "ws/x}/",
+    5 as unknown as string,
+    {} as unknown as string,
   ];
 
   for (const h of HOSTS) {
@@ -102,19 +116,32 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
       }
     });
 
-    it(`${h.name}: every malformed prefix is a page with no rows and no cursor, and reads no store`, async () => {
+    it(`${h.name}: every malformed prefix fails the invocation with invalid-input, caught or not, and reads no store`, async () => {
       const r = await mk(h, { maxPathBytes: MAX });
       await seed(r.inner, "/ws/1/a", { owner: "alice", policy: PUB, members: { n: 1 } });
       const good = await as<Page>(r, "bob", (o) => ask(o, { prefix: "ws/1/" }));
       assert.deepEqual(paths(good), ["ws/1/a"], "premise: the well-formed prefix finds the object");
+      r.use(() => "idle");
+      r.spy.calls.length = 0;
+      await answer(r, "bob", () => "idle");
+      const idle = [...r.spy.calls];
       for (const prefix of MALFORMED) {
-        let page: Page | undefined;
-        const calls = await storeCalls(r, async (o) => {
-          page = await ask(o, { prefix });
-          return "ok";
-        });
-        assert.deepEqual(page, EMPTY, JSON.stringify(prefix));
-        assert.deepEqual(calls, [], `${JSON.stringify(prefix)} read the store`);
+        for (const catches of [false, true]) {
+          const why = `${JSON.stringify(prefix)}${catches ? ", caught" : ""}`;
+          let seen: { code: string; message: string } | undefined;
+          r.spy.calls.length = 0;
+          const res = await answer(r, "bob", async (o) => {
+            if (!catches) return ask(o, { prefix });
+            seen = await refusal(() => ask(o, { prefix }));
+            return "the verb's own answer";
+          });
+          assert.equal(res.status, 422, why);
+          await refusedPrefix(res);
+          if (catches) {
+            assert.deepEqual(seen, { code: "invalid-input", message: PREFIX_REFUSAL }, why);
+          }
+          assert.deepEqual(r.spy.calls, idle, `${why} read the store`);
+        }
       }
     });
   }

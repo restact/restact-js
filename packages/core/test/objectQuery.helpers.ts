@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { IN_PROCESS } from "./compose.helpers.ts";
 import { jcs } from "./dataPlane.helpers.ts";
+import { assertProblem } from "./helpers.ts";
 import { put, putFn } from "./invoke.helpers.ts";
 import {
   type Fn,
@@ -36,6 +37,8 @@ export type Args = {
 export const PUB = { read: ["public"] };
 export const OWN = { read: ["owner"] };
 export const REFUSAL = "the query examines more objects than this server orders in one call";
+export const PREFIX_REFUSAL =
+  "the query prefix must be empty or end in /, and be a prefix an object path can begin with";
 export const EMPTY: Page = { objects: [], cursor: null };
 
 // The property-value get-at gives for a stored value: a string as text, anything else as its RFC 8785 json.
@@ -132,6 +135,16 @@ export async function answer(r: ORig, who: string | null, fn: Fn, route = ":v", 
   const res = await run(r, route, who, method);
   assert.equal(r.imports().length, before + 1, "the verb ran (the intercept fired)");
   return res.res;
+}
+
+// The 422 a malformed prefix ends the invocation with, whatever the verb does after (ADR 0031 section 3). Returns the
+// whole body's text, so a test can look for the prefix in it.
+export async function refusedPrefix(res: Response, verb = ":v") {
+  const text = await res.clone().text();
+  const body = await assertProblem(res, 422, "invalid-input");
+  assert.equal(body.detail, PREFIX_REFUSAL);
+  assert.equal(body.restact_verb, verb);
+  return text;
 }
 
 export type Seed = Partial<Omit<Stored, "version">>;

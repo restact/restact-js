@@ -3,7 +3,7 @@ import { contentTypeOf, facetInvoke, handOver, outputHeaders, tagged, verbTag } 
 import { parseJson } from "./json.ts";
 import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
 import { notFound, readBytes, serveObject } from "./objects.ts";
-import { grammarRefusal, pathRewritten, splitObjectPath } from "./path.ts";
+import { grammarRefusal, splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
 import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -128,8 +128,8 @@ async function callTool(
   if (!schemaOk(tool.inputSchema, args)) return refused(problem(400, "invalid-input"), version);
   if (name === "get_operation") {
     const op = args.name as string;
-    // A dot segment or a `\` is the 400 HTTP gives the same target.
-    if (!/^operations\/[^/]+$/.test(op) || pathRewritten(op)) {
+    // One segment of any characters: the name is raw, never percent-decoded or read as a URL (ADR 0017 M6).
+    if (!/^operations\/[^/]+$/.test(op)) {
       return refused(problem(400, "invalid-input"), version);
     }
     // As `GET <base>/operations/<id>` answers: no operation is ever started here, so no caller owns one (ADR 0047).

@@ -19,7 +19,7 @@ import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { checkNativeVerbs } from "./native.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, grammarRefusal, parseObjectPath, pathRewritten, storable } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
@@ -771,8 +771,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = {
-          // The facet reads the field itself: only a tools/call of call_function or call_action takes it, and it sets the scope on a
-          // copy of this context, so the verbs here run unscoped until then.
+          // The facet reads the field itself: only a tools/call of call_function or call_action takes it, and it sets
+          // the scope on a copy of this context, so the verbs here run unscoped until then.
           verbs: contexts(undefined).vctx,
           scopeField: request.headers.get(WRITE_SCOPE_HEADER),
           applied,
@@ -850,6 +850,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       return problem(404, "not-found");
     }
   }
+}
+
+// A path URL parsing would rewrite: a `.` or `..` segment, or a `\`, which is no pchar but `/` to it for http(s).
+// No real authority holds `\` or is `.`, `..` or `%2e`, so an absolute-form target needs no stripping.
+function pathRewritten(target: string): boolean {
+  // URL parsing also strips tab, CR and LF anywhere, so `.<TAB>.` is `..` to it.
+  const path = target.replace(/[\t\n\r]/g, "").split(/[?#]/, 1)[0] ?? "";
+  return path.includes("\\") || path.split("/").some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
 }
 
 async function authenticate<H>(

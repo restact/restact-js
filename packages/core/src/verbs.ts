@@ -219,6 +219,8 @@ const ABSENT_FLAGS = ["event", "llm", "webhook"] as const;
 // compose call can run a child, and object where not even a read binds. A read-tier host implements object.
 const unimplemented = (host: HostGrants, k: (typeof GRANT_FLAGS | typeof ABSENT_FLAGS)[number]) =>
   k === "compose" ? host.compose !== "full" : k === "object" ? host.object === "none" : true;
+// What a script verb deployed without `produces` declares. A component declares nothing.
+const SCRIPT_PRODUCES = "application/json";
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 
@@ -1282,10 +1284,11 @@ async function modules(
   if (exec !== null && exec !== "public" && exec !== "owner") {
     return bad("exec", "parameter exec must be public or owner");
   }
-  const produces = q.get("produces");
-  if (produces !== null && !(MEDIA_TYPE.test(produces) && legalHeader(produces))) {
+  const written = q.get("produces");
+  if (written !== null && !(MEDIA_TYPE.test(written) && legalHeader(written))) {
     return bad("produces", "parameter produces must be a media type");
   }
+  const produces = written ?? (wasm ? null : SCRIPT_PRODUCES);
   if (produces) decl.produces = produces;
   // Before any store read: the value, then who may lend (ADR 0038 section 2). An act-carrying credential holds less than
   // its subject's authority, and the opt-in would lend all of it.
@@ -1777,7 +1780,10 @@ async function verbPath(
         rec = {
           pattern: r.pattern,
           name: r.name,
-          declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
+          declarations: {
+            kind: "action",
+            ...(built ? { imports: built.imports } : { produces: SCRIPT_PRODUCES }),
+          },
           owner: p.sub,
           ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
           ...fullAuthorityMark(p),

@@ -34,6 +34,7 @@ import {
   type Level,
   levelFor,
   parseTree,
+  readOptions,
   type SlotCounts,
   slotName,
   startSlot,
@@ -286,7 +287,21 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     wasmMaxMemoryBytes,
     onEvent,
     tenantKey,
-  } = o;
+    slots: slotsIn,
+  } = readOptions(
+    o,
+    "executor",
+    "RpcTarget",
+    "externallyContained",
+    "uncontained",
+    "budget",
+    "freshIsolatePerCall",
+    "maxTicks",
+    "wasmMaxMemoryBytes",
+    "onEvent",
+    "tenantKey",
+    "slots",
+  );
   for (const [name, v] of [
     ["externallyContained", externallyContained],
     ["uncontained", uncontained],
@@ -320,7 +335,11 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       throw new TypeError(
         "createWorkerdDriver: budget must be false or { childSecondsPerDay, namespace }",
       );
-    const { childSecondsPerDay, namespace } = budget;
+    const { childSecondsPerDay, namespace } = readOptions(
+      budget,
+      "childSecondsPerDay",
+      "namespace",
+    );
     if (
       typeof childSecondsPerDay !== "number" ||
       !Number.isInteger(childSecondsPerDay) ||
@@ -342,7 +361,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     budgetNs = namespace;
     figureMs = childSecondsPerDay * 1000;
   }
-  const slots: SlotCounts = checkSlots(o.slots);
+  const slots: SlotCounts = checkSlots(slotsIn);
   checkMaxTicks(maxTicks);
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("createWorkerdDriver: onEvent must be a function");
@@ -793,8 +812,26 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     return run(async () => {
       if (closed) return gone_();
       if (!isObj(opts)) return bad("invoke needs an options object");
-      const { deadlineMs, onLog, signal, imports, heapBytes, correlationId, http } = opts;
-      const treeIn = opts.tree;
+      const {
+        deadlineMs,
+        onLog,
+        signal,
+        imports,
+        heapBytes,
+        correlationId,
+        http,
+        tree: treeIn,
+      } = readOptions(
+        opts,
+        "deadlineMs",
+        "onLog",
+        "signal",
+        "imports",
+        "heapBytes",
+        "correlationId",
+        "http",
+        "tree",
+      );
       const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
       if (badOpts) return badOpts;
       const tree = parseTree(treeIn);
@@ -845,9 +882,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         signal,
         correlationId,
         tree: treeIn,
-      } = isObj(opts)
-        ? opts
-        : ({} as { signal?: undefined; correlationId?: undefined; tree?: undefined });
+      } = readOptions(
+        isObj(opts) ? opts : ({} as NonNullable<typeof opts>),
+        "signal",
+        "correlationId",
+        "tree",
+      );
       const tree = parseTree(treeIn);
       if (tree === null) return bad("tree must be { token, tenant?, nested? }");
       const early = common(signal, correlationId);
@@ -896,8 +936,20 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           expectedSha256,
           fuel,
           memoryBytes,
-        } = opts;
-        const treeIn = opts.tree;
+          tree: treeIn,
+        } = readOptions(
+          opts,
+          "deadlineMs",
+          "onLog",
+          "signal",
+          "imports",
+          "correlationId",
+          "http",
+          "expectedSha256",
+          "fuel",
+          "memoryBytes",
+          "tree",
+        );
         const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
         if (badOpts) return badOpts;
         const tree = parseTree(treeIn);
@@ -948,7 +1000,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return run(async () => {
         if (closed) return gone_();
         if (!isObj(opts)) return bad("compile needs an options object");
-        const { signal, correlationId, recompile, tree: treeIn } = opts;
+        const {
+          signal,
+          correlationId,
+          recompile,
+          tree: treeIn,
+        } = readOptions(opts, "signal", "correlationId", "recompile", "tree");
         const tree = parseTree(treeIn);
         if (tree === null) return bad("tree must be { token, tenant?, nested? }");
         const early = common(signal, correlationId);

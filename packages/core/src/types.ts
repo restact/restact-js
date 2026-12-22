@@ -485,7 +485,7 @@ export type CoreOptions<H = unknown> = {
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];
-  // Origins whose unsafe cross-origin requests are allowed; empty by default.
+  // Origins whose unsafe cross-origin requests are allowed, and the only ones `Core.cors` names; empty by default.
   origins?: readonly string[];
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
@@ -555,7 +555,19 @@ export type CoreOptions<H = unknown> = {
   // `verbs` and `verbBytes` need `VerbStore.usage`.
   ownerQuota?: { objects?: number; objectBytes?: number; verbs?: number; verbBytes?: number };
 };
+// What an application needs to allow cross-origin calls (ADR 0048). `fetch` sends none of it.
+export interface CoreCors {
+  readonly origins: readonly string[]; // the `origins` option
+  readonly allowMethods: readonly string[];
+  // The CORS Header Fields registry rows that bind the advertised features.
+  readonly allowHeaders: readonly string[];
+  readonly exposeHeaders: readonly string[];
+  // The 204 for a preflight from a listed origin under an accepted Host; null for any other request, which goes on to
+  // `fetch`.
+  readonly preflight: (request: Request) => Response | null;
+}
 export interface Core<H = unknown> {
+  readonly cors: CoreCors;
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a
   // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments and any `\`.
   fetch(request: Request, host: H, target: string | null): Promise<Response>;

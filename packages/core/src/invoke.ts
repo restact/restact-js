@@ -36,6 +36,7 @@ import {
 import { ACCESSOR_KIND, bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { SEAL } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
   clientAnswer,
@@ -166,6 +167,8 @@ export async function resolveHead(
   pattern: string,
   name: string,
 ): Promise<VerbHeader | undefined | Response> {
+  // Reserved by a secrets mount, so no stored or native verb of the name is run or read by any route to it.
+  if (ctx.secrets && name === SEAL) return undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.

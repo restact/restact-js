@@ -25,7 +25,8 @@ import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
-import { checkSecrets } from "./secrets.ts";
+import { sealEntries } from "./seal.ts";
+import { checkSecrets, SEAL } from "./secrets.ts";
 import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
@@ -437,6 +438,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  // A silent shadow would drop a verb the embedder wrote.
+  if (secrets && native && native.named(SEAL).length > 0) {
+    throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
+  }
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
@@ -838,6 +843,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
+          verbs.push(...sealEntries(vctx, auth));
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });

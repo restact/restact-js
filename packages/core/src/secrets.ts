@@ -29,8 +29,16 @@ export function mintVersion(): string {
     .replace(/=+$/, "");
 }
 
+// The verb a mount provides. While a mount is configured the name is the server's at every path.
+export const SEAL = "seal";
+export const RESERVED_DETAIL = 'the verb name "seal" is reserved on a server with a secrets mount';
+export const PUT_VALUE_DETAIL =
+  'a PUT does not write "value" here; POST it to the seal verb at this path';
+
 export type Secrets = {
   backend: SecretsBackend;
+  // The configured patterns, as discovery advertises them.
+  mounts: readonly string[];
   // `path` has a leading slash, as an object path does.
   isMount(path: string): boolean;
 };
@@ -68,6 +76,7 @@ export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
   }
   return {
     backend: b as SecretsBackend,
+    mounts: patterns.map((p) => p.join("/")),
     isMount(path) {
       const segs = path.replace(/^\//, "").split("/");
       return patterns.some(

@@ -65,6 +65,8 @@ import {
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
+import { serveSeal, withoutStoredSeals } from "./seal.ts";
+import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
   DELEGATED_CODE,
@@ -567,7 +569,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     return unavailable(ctx.dl);
   }
   // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
-  return all.flatMap((h) => {
+  return withoutStoredSeals(ctx, all).flatMap((h) => {
     try {
       if (!listedTo(h, p, ctx.features)) return [];
     } catch {
@@ -592,6 +594,8 @@ function refuseNativeKey(ctx: ObjectsCtx, pattern: string, name: string): Respon
   return ctx.native?.has(pattern, name) ? nativeRefusal(ctx, NATIVE_KEY) : null;
 }
 function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Response | null {
+  // The server's own name under a secrets mount, refused here with the other routes no deploy may take.
+  if (ctx.secrets && name === SEAL) return nativeRefusal(ctx, RESERVED_DETAIL);
   if (!ctx.native) return null;
   if (ctx.native.has(pattern, name)) return nativeRefusal(ctx, NATIVE_KEY);
   return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
@@ -767,6 +771,10 @@ function register(
     }
     const d = await decide(cur);
     if (d instanceof Response) return d;
+    // The backstop for a write path that skipped refuseNativeWrite; an owner may still remove a stored one.
+    if (d.write !== "delete" && ctx.secrets && name === SEAL) {
+      return nativeRefusal(ctx, RESERVED_DETAIL);
+    }
     if (d.write !== "delete") {
       // Only a create or a code growth is charged, to the record's stored owner; a policy write keeps the code.
       const w = d.write as Rec;
@@ -1289,6 +1297,11 @@ async function modules(
   if (anon) return anon;
 
   const q = new URL(req.url).searchParams;
+  // A reserved name is refused whatever the other parameters say, so before they are judged.
+  const reserved = ctx.secrets && parseRoute(q.get("verb") ?? "", ctx.maxPathBytes, ctx.accessors);
+  if (reserved && !("tooLong" in reserved) && reserved.name === SEAL) {
+    return nativeRefusal(ctx, RESERVED_DETAIL);
+  }
   const seen = new Set<string>();
   for (const k of q.keys()) {
     const known =
@@ -1710,7 +1723,9 @@ async function verbPath(
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
-  if (!prop) return serveInvoke(ctx, req, p, r);
+  if (!prop) {
+    return ctx.secrets && r.name === SEAL ? serveSeal(ctx, req, p, r) : serveInvoke(ctx, req, p, r);
+  }
   const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
   const allow = allowed.join(", ");
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });

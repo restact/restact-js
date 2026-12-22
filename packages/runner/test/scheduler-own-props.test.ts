@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { aborted } from "../src/call.ts";
 import { own } from "../src/own.ts";
+import { LEVELS, proxied } from "./guard-proxy.ts";
 import { bytes } from "./invoke-helpers.ts";
 import { polluted } from "./pollute.ts";
 import {
@@ -125,6 +126,46 @@ test("own imports: a class instance's arrow field is served", async () => {
   r.e.done();
   await finish(r.t, r.clock);
 });
+
+for (const level of LEVELS) {
+  test(`guarding Proxy as ${level}: the function its get trap returns is the one called`, async () => {
+    const p = proxied(level, "object", "get");
+    const r = await oneRequest(p.guarding());
+    assert.deepEqual(r.reply, { k: "ok", v: "v" });
+    assert.deepEqual(p.trail, p.guarded);
+    assert.equal(p.seen.self, p.seen.object, "this is not the interface object looked up");
+    r.e.done();
+    await finish(r.t, r.clock);
+  });
+
+  test(`trap-only Proxy as ${level}: unsupported, and its function never runs`, async () => {
+    const p = proxied(level, "object", "get");
+    const r = await oneRequest(p.trapOnly());
+    assert.deepEqual(r.reply, { k: "unsupported" });
+    assert.ok(!p.trail.includes("raw"), "the trap's function ran");
+    await claimUnsupported(r.e, "object.get");
+    assert.equal(r.w.value?.ok === false && r.w.value.error.minted, true);
+    await finish(r.t, r.clock);
+  });
+
+  test(`guarding Proxy as ${level}: a trap that hands out nothing is unsupported`, async () => {
+    const p = proxied(level, "object", "get");
+    const r = await oneRequest(p.denying());
+    assert.deepEqual(r.reply, { k: "unsupported" });
+    assert.deepEqual(p.trail, p.read, "the raw function ran past the guard");
+    r.e.done();
+    await finish(r.t, r.clock);
+  });
+
+  test(`guarding Proxy as ${level}: a get trap that throws is a host failure`, async () => {
+    const p = proxied(level, "object", "get");
+    const r = await oneRequest(p.throwing());
+    assert.deepEqual(r.reply, { k: "host" });
+    assert.deepEqual(p.trail, p.read, "the raw function ran past the guard");
+    r.e.done();
+    await finish(r.t, r.clock);
+  });
+}
 
 // An unsupported compose opens no import, so a nested frame's outcome is not held for one.
 test("own imports: an inherited compose is unsupported and holds no nested outcome", async () => {

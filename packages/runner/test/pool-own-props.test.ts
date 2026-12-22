@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { createPool } from "../src/node/index.ts";
 import { parseTree } from "../src/tree.ts";
 import type { Outcome } from "./contract.ts";
+import { LEVELS, proxied } from "./guard-proxy.ts";
 import { ensureGen } from "./helpers.ts";
 import { bytes } from "./invoke-helpers.ts";
 import { polluted } from "./pollute.ts";
@@ -38,6 +39,39 @@ test("own imports: a pool answers an inherited import unsupported-feature and ne
     await p.close();
   }
 });
+
+for (const level of LEVELS)
+  test(`guarding Proxy as ${level}: a pool holds an untrusted verb to the guard`, {
+    timeout: 90_000,
+  }, async () => {
+    const pool = make({ size: 1 });
+    try {
+      const run = async (shape: "guarding" | "trapOnly" | "denying" | "throwing") => {
+        const p = proxied(level, "event", "publish");
+        const o = await call(pool, PUBLISH, { imports: p[shape]() });
+        return { p, o, code: o.ok ? "ok" : o.error.code };
+      };
+
+      const guarded = await run("guarding");
+      assert.equal(guarded.code, "ok", JSON.stringify(guarded.o));
+      assert.deepEqual(guarded.p.trail, guarded.p.guarded);
+      assert.equal(guarded.p.seen.self, guarded.p.seen.object);
+
+      const only = await run("trapOnly");
+      assert.equal(only.code, "unsupported-feature");
+      assert.ok(!only.p.trail.includes("raw"), "the trap's function ran");
+
+      const denied = await run("denying");
+      assert.equal(denied.code, "unsupported-feature");
+      assert.deepEqual(denied.p.trail, denied.p.read, "the raw function ran past the guard");
+
+      const threw = await run("throwing");
+      assert.equal(threw.code, "host-error", JSON.stringify(threw.o));
+      assert.deepEqual(threw.p.trail, threw.p.read, "the raw function ran past the guard");
+    } finally {
+      await pool.close();
+    }
+  });
 
 // ---- R3: parseTree ----------------------------------------------------------------------------------------------------
 

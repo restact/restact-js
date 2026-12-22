@@ -28,6 +28,34 @@ Check `/` for the home page and `/restact/.well-known/restact` for discovery. Re
 the handler before middleware that reads the body. If you use `secureHeaders`, check the
 [mount rule](#mount-rule) below.
 
+## Cross-origin calls
+
+`restactCors(core)` sends the CORS fields for the origins in the core's `origins`. Register it before the handler,
+on the same path:
+
+```ts
+app.use("/restact/*", restactCors(core));
+app.all("/restact/*", restact(core));
+```
+
+It answers preflights itself and sets the fields on other responses after `next()`. See
+[Allow calls from another origin](../../docs/mounting.md#allow-calls-from-another-origin) before you use it.
+
+Where the core is built on the first request, as in the [Workers example](#cloudflare-workers), keep the core
+rather than the handler, and build it from whichever line runs first:
+
+```ts
+import type { Core } from "@restact/core";
+import type { Context } from "hono";
+
+let core: Core<Context> | undefined;
+// options(env) stands for the object passed to createCore in the Workers example.
+const build = (env: Env["Bindings"]) => (core ??= createCore(options(env)));
+
+app.use("/restact/*", (c, next) => restactCors(build(c.env))(c, next));
+app.all("/restact/*", (c) => restact(build(c.env))(c));
+```
+
 ## Cloudflare Workers
 
 This example uses the in-process runner for **operator-written verbs only**. The
@@ -139,9 +167,9 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
   (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
-- When the core answers an HTTP/1.1 request before its body has fully arrived, such as a `413` for an oversized upload,
-  the adapter adds `Connection: close`, and Node closes the connection once the answer is written. Otherwise
-  `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
+- When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
+  arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
+  connection once the answer is written. Otherwise `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
   (RFC 9112 §9.6). A client still uploading must read the early answer, as curl, `fetch` and most HTTP clients do; one
   that only writes, such as Python's `http.client`, sees a broken pipe. HTTP/2 answers carry no `Connection` field.
 

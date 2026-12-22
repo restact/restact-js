@@ -378,6 +378,76 @@ test(
   },
 );
 
+// The descriptors of this process that are sockets: a child's pipes and its status stream are socket pairs.
+function ownSockets(): Set<string> {
+  const out = new Set<string>();
+  for (const fd of readdirSync("/proc/self/fd")) {
+    try {
+      const link = readlinkSync("/proc/self/fd/" + fd);
+      if (link.startsWith("socket:")) out.add(link);
+    } catch {
+      // Closed since the listing.
+    }
+  }
+  return out;
+}
+
+test("7f.26 a lost slot holds none of its child's streams, the status stream included, while the child still runs", {
+  ...UNGATED,
+  timeout: 30_000,
+}, async () => {
+  const { launcherFor } = await loadLaunchers();
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const real = launcherFor(checkProcessOptions({}), FAKE_HOST, LAYOUT);
+  // A real child that never says hello and holds its descriptors.
+  const launcher: Launcher = { ...real, prefix: ["/bin/sh", "-c", "exec sleep 25"] };
+  assert.ok(launcher.preset);
+  const spec: SpawnSpec = {
+    launcher,
+    host: FAKE_HOST,
+    mode: "test",
+    dataBytes: CANARY_DATA,
+    taskLimit: 32,
+    extraDescriptor: false,
+  };
+  const { spawnChild } = await loadSpawn();
+  const before = ownSockets();
+  let child: ReturnType<typeof spawnChild> | undefined;
+  const factory = createProcessFactory({
+    spec: () => spec,
+    pin: FAKE_HOST.pin,
+    integrity: FAKE_HOST.integrity,
+    preset: {},
+    precompile: "none",
+    memoryCeiling: 64 * 1024 * 1024,
+    emit: () => undefined,
+    // A group SIGKILL that is sent and ends nothing, as for a child in uninterruptible sleep.
+    spawn: (s) => {
+      child = spawnChild(s);
+      return { ...child, killGroup: () => true };
+    },
+  });
+  try {
+    const exec = factory.start(0);
+    const held = [...ownSockets()].filter((s) => !before.has(s));
+    assert.equal(held.length, 4, "stdin, stdout, stderr and the status stream: " + show(held));
+    exec.end();
+    await exec.lost;
+    // A destroyed stream closes its descriptor on a later turn.
+    let open = held;
+    for (let n = 0; n < 200 && open.length > 0; n++) {
+      await sleep(10);
+      const now = ownSockets();
+      open = held.filter((s) => now.has(s));
+    }
+    assert.equal(child?.reaped(), false, "the child is still running");
+    assert.deepEqual(open, [], "descriptors still held for the lost child");
+  } finally {
+    child?.killGroup();
+    await Promise.race([child?.exited, sleep(2_000)]);
+  }
+});
+
 // ---- 6b.C02: classifyStart with a status ---------------------------------------------------------------------------
 
 const SHELL: ShellInput = {

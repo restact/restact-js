@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseTree } from "../src/workerd/slots.ts";
+import { pollutedAsync } from "./pollute.ts";
 import {
   type AdmitArg,
   BUSY,
@@ -35,12 +36,18 @@ const stubCalls = (fake: Fake) =>
 
 test("parseTree takes a token alone, anon, 16, 32 and 64 hex, and a boolean nested; absent nested stays absent", () => {
   const hex = (n: number) => "ab12".repeat(16).slice(0, n);
-  assert.deepEqual(parseTree({ token: "t" }), { token: "t" });
-  assert.deepEqual(parseTree({ token: "t", tenant: "anon" }), { token: "t", tenant: "anon" });
+  assert.deepEqual({ ...parseTree({ token: "t" }) }, { token: "t" });
+  assert.deepEqual(
+    { ...parseTree({ token: "t", tenant: "anon" }) },
+    { token: "t", tenant: "anon" },
+  );
   for (const n of [16, 32, 64])
-    assert.deepEqual(parseTree({ token: "t", tenant: hex(n) }), { token: "t", tenant: hex(n) });
-  assert.deepEqual(parseTree({ token: "t", nested: true }), { token: "t", nested: true });
-  assert.deepEqual(parseTree({ token: "t", nested: false }), { token: "t", nested: false });
+    assert.deepEqual(
+      { ...parseTree({ token: "t", tenant: hex(n) }) },
+      { token: "t", tenant: hex(n) },
+    );
+  assert.deepEqual({ ...parseTree({ token: "t", nested: true }) }, { token: "t", nested: true });
+  assert.deepEqual({ ...parseTree({ token: "t", nested: false }) }, { token: "t", nested: false });
   assert.equal(Object.hasOwn(parseTree({ token: "t" }) as object, "nested"), false);
   assert.equal(parseTree(undefined), undefined);
 });
@@ -353,3 +360,40 @@ test("with every anonymous invoke slot held, a no-tree validate queues while an 
   queued.resolve(GRANT);
   assert.equal((await bare).ok, true);
 });
+
+// ---- an inherited tree field (#736) ----
+
+// One slot per bucket, so the names a call asks for are exact.
+async function deployAndInvoke(pollute?: [string, unknown]) {
+  const { raw, fake } = await mk({}, { slots: { identified: 1, anonymous: 1 } });
+  const asked = async (f: () => Promise<{ ok: boolean; error?: { code: string } }>) => {
+    const from = fake.ops("tryAdmit").length;
+    const o = await (pollute ? pollutedAsync(...pollute, f) : f());
+    return {
+      slots: fake
+        .ops("tryAdmit")
+        .slice(from)
+        .map((a) => a.slot),
+      code: o.ok ? "ok" : o.error?.code,
+    };
+  };
+  return {
+    invoke: await asked(() => raw.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never)),
+    validate: await asked(() => raw.validate(SRC, { tree: { token: "v" } })),
+    compile: await asked(() =>
+      raw.wasmVerbs.compile(new Uint8Array(8), { recompile: false, tree: { token: "c" } }),
+    ),
+  };
+}
+
+for (const [name, value] of [
+  ["tenant", "a1".repeat(8)],
+  ["nested", true],
+] as const)
+  test(`own tree: an inherited ${name} changes no slot and no outcome on invoke, validate and compile`, async () => {
+    const clean = await deployAndInvoke();
+    assert.deepEqual(clean.invoke, { slots: ["anon:L2:0"], code: "ok" });
+    assert.deepEqual(clean.validate.slots, ["anon:L2:d0"]);
+    assert.deepEqual(clean.compile.slots, ["anon:L2:d0"]);
+    assert.deepEqual(await deployAndInvoke([name, value]), clean);
+  });

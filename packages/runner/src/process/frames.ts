@@ -185,8 +185,42 @@ const ENVELOPE = record(
   ["artifact", BYTES],
 );
 const START_ERRORS: FieldType = { k: "enum", cases: ["integrity", "setup"] };
+const LOG_LEVEL_FIELD: FieldType = { k: "enum", cases: LOG_LEVELS };
+const LOG_STREAM_FIELD: FieldType = { k: "enum", cases: LOG_STREAMS };
+
+// The layouts of the four frames the external wire reuses (ADR 0042 section 2). The encoders write from them, and that
+// wire's golden digest covers them, so a layout changed here fails it. A call's arguments and an ok result's value
+// follow the listed fields and take their types from the WIT tables, which the digest covers beside this. A `tag` is
+// the leading u8 that tells the forms of one frame apart.
+export const LAYOUTS = {
+  call: [STR, STR],
+  log: [LOG_STREAM_FIELD, { k: "option", of: LOG_LEVEL_FIELD }, STR],
+  done: {
+    none: { tag: 0, fields: [] },
+    bytes: { tag: 1, fields: [BYTES] },
+    envelope: { tag: 2, fields: [ENVELOPE] },
+    error: { tag: 3, fields: [STR, STR, BOOL] },
+  },
+  result: {
+    ok: { tag: 0, fields: [] },
+    refuse: { tag: 1, fields: [STR, STR] },
+    unsupported: { tag: 2, fields: [] },
+    host: { tag: 3, fields: [] },
+  },
+} as const satisfies Record<
+  string,
+  readonly FieldType[] | Record<string, { tag: number; fields: readonly FieldType[] }>
+>;
 
 type Part = readonly [FieldType, unknown];
+// A mapped tuple, so a layout that gains or loses a field does not compile against an encoder that did not follow.
+type ValuesOf<F extends readonly FieldType[]> = { readonly [I in keyof F]: unknown };
+const partsOf = <F extends readonly FieldType[]>(fields: F, values: ValuesOf<F>): Part[] =>
+  fields.map((t, i): Part => [t, values[i]]);
+const tagged = <F extends readonly FieldType[]>(
+  form: { readonly tag: number; readonly fields: F },
+  values: ValuesOf<F>,
+): Part[] => [[U8, form.tag], ...partsOf(form.fields, values)];
 
 // One frame from its parts. The cap is checked on the sizes, before any byte is allocated.
 export function build(type: number, id: number, parts: readonly Part[], l: Limits = {}): Encoded {
@@ -250,31 +284,16 @@ export function encodeCall(
     fn
   ] as readonly string[];
   if (!Array.isArray(args) || args.length > types.length) return { ok: false, why: "type" };
-  const parts: Part[] = [
-    [STR, iface],
-    [STR, fn],
-  ];
+  const parts = partsOf(LAYOUTS.call, [iface, fn]);
   // A trailing optional the caller left off is an absent option.
   for (let i = 0; i < types.length; i++)
     parts.push([WIT_TYPES[types[i] as string] as FieldType, args[i]]);
   return build(FROM_CHILD.call, id, parts, l);
 }
 
-const LOG_LEVEL_FIELD: FieldType = { k: "enum", cases: LOG_LEVELS };
-const LOG_STREAM_FIELD: FieldType = { k: "enum", cases: LOG_STREAMS };
-
 export function encodeLog(e: LogLine, l?: Limits): Encoded {
   l = checkLimits(l, FRAME_CAPS);
-  return build(
-    FROM_CHILD.log,
-    0,
-    [
-      [LOG_STREAM_FIELD, e.stream],
-      [{ k: "option", of: LOG_LEVEL_FIELD }, e.level],
-      [STR, e.line],
-    ],
-    l,
-  );
+  return build(FROM_CHILD.log, 0, partsOf(LAYOUTS.log, [e.stream, e.level, e.line]), l);
 }
 
 export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Encoded {
@@ -282,40 +301,13 @@ export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Enc
   if (typeof o !== "object" || o === null) return { ok: false, why: "type" };
   if (o.ok) {
     const v = o.value;
-    if (expect === "none") return build(FROM_CHILD.done, 0, [[U8, 0]], l);
-    if (expect === "bytes")
-      return build(
-        FROM_CHILD.done,
-        0,
-        [
-          [U8, 1],
-          [BYTES, v],
-        ],
-        l,
-      );
-    return build(
-      FROM_CHILD.done,
-      0,
-      [
-        [U8, 2],
-        [ENVELOPE, v],
-      ],
-      l,
-    );
+    const { none, bytes, envelope } = LAYOUTS.done;
+    if (expect === "none") return build(FROM_CHILD.done, 0, tagged(none, []), l);
+    return build(FROM_CHILD.done, 0, tagged(expect === "bytes" ? bytes : envelope, [v]), l);
   }
   const e = o.error;
   if (typeof e !== "object" || e === null) return { ok: false, why: "type" };
-  return build(
-    FROM_CHILD.done,
-    0,
-    [
-      [U8, 3],
-      [STR, e.code],
-      [STR, e.message],
-      [BOOL, e.minted],
-    ],
-    l,
-  );
+  return build(FROM_CHILD.done, 0, tagged(LAYOUTS.done.error, [e.code, e.message, e.minted]), l);
 }
 
 const FDS: FieldType = { k: "list", of: U32 };
@@ -409,7 +401,7 @@ export function encodeResult(
   // An id that is not a u32 is written as 0, so the host frame itself always fits.
   const wire = fieldSize(U32, id) === undefined ? 0 : id;
   const host = (why: "type" | "over-cap") => ({
-    bytes: fixed(FROM_HOST.result, wire, [[U8, 3]]),
+    bytes: fixed(FROM_HOST.result, wire, tagged(LAYOUTS.result.host, [])),
     fellBack: why,
   });
   if (wire !== id) return host("type");
@@ -440,27 +432,18 @@ function encodeResultParts(
         return host("type");
       const text = (WIT_RESULT_TYPES[iface] as { [f: string]: string })[fn] as string;
       // A void function's value is ignored, as jco ignores it.
-      parts =
-        text === "void"
-          ? [[U8, 0]]
-          : [
-              [U8, 0],
-              [WIT_TYPES[text] as FieldType, r.v],
-            ];
+      parts = tagged(LAYOUTS.result.ok, []);
+      if (text !== "void") parts.push([WIT_TYPES[text] as FieldType, r.v]);
       break;
     }
     case "refuse":
-      parts = [
-        [U8, 1],
-        [STR, r.code],
-        [STR, r.message],
-      ];
+      parts = tagged(LAYOUTS.result.refuse, [r.code, r.message]);
       break;
     case "unsupported":
-      parts = [[U8, 2]];
+      parts = tagged(LAYOUTS.result.unsupported, []);
       break;
     default:
-      parts = [[U8, 3]];
+      parts = tagged(LAYOUTS.result.host, []);
   }
   const e = build(FROM_HOST.result, id, parts, l);
   return e.ok

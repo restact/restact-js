@@ -32,15 +32,19 @@ async function tool(r: Rig, name: string, args: unknown, as: string | null = "al
 }
 
 let written = 0;
+let echoed = 0;
 const world = () =>
   rig({
     mcp: true,
     nativeVerbs: [
-      fn("d/n:echo", (c: { input: Uint8Array }) => enc(`echo:${text(c.input)}`), {
-        owner: "alice",
-        policy: { execute: "public" },
-        produces: "text/plain",
-      }),
+      fn(
+        "d/n:echo",
+        (c: { input: Uint8Array }) => {
+          echoed++;
+          return enc(`echo:${text(c.input)}`);
+        },
+        { owner: "alice", policy: { execute: "public" }, produces: "text/plain" },
+      ),
       fn("d/n:mine", () => enc("mine"), { owner: "alice", policy: { execute: "owner" } }),
       act(
         "d/n:write",
@@ -76,6 +80,7 @@ describe("the MCP facet over native verbs", () => {
   it("call_function runs a function, and its output is the HTTP answer's", async () => {
     const r = world();
     const input = { a: 1 };
+    echoed = 0;
     const http = await r.call(
       "GET",
       `/d/n:echo?input=${encodeURIComponent(JSON.stringify(input))}`,
@@ -86,6 +91,7 @@ describe("the MCP facet over native verbs", () => {
     const out = await tool(r, "call_function", { route: "d/n:echo", input });
     assert.notEqual(out.isError, true, JSON.stringify(out));
     assert.equal(out.content[0]?.text, want);
+    assert.equal(echoed, 2, "each door ran it once, so the counter sees a run");
   });
 
   it("a refusal is the HTTP problem as a tool error, tagged with restact_verb as HTTP's is", async () => {
@@ -119,6 +125,7 @@ describe("the MCP facet over native verbs", () => {
       it(`${call} of a native verb of the other kind is HTTP's 405 for ${who ?? "anonymous"}, and runs nothing`, async () => {
         const r = world();
         written = 0;
+        echoed = 0;
         const http = await r.call(method, `/${route}`, { as: who });
         assert.equal(http.status, 405, await http.clone().text());
         const want = (await http.json()) as Record<string, unknown>;
@@ -130,6 +137,7 @@ describe("the MCP facet over native verbs", () => {
         assert.equal(body.restact_verb, want.restact_verb);
         assert.match(String(body.detail), new RegExp(other));
         assert.equal(written, 0);
+        assert.equal(echoed, 0);
       });
     }
   }

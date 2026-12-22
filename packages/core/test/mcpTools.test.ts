@@ -915,6 +915,21 @@ describe("mcp tools: get_operation", () => {
     });
   }
 
+  // A name is raw, so each of these is one id segment. No URL carries `..`, and the 404 body is the same for every
+  // id, so the HTTP answer compared with is that of a plain one.
+  for (const name of ["operations/..", "operations/%2e", "operations/a\nb"]) {
+    it(`name ${JSON.stringify(name)} is the 404 of any operation`, async () => {
+      const r = mk();
+      const http = await r.core.fetch(
+        new Request(`http://localhost${BASE}/operations/abc`, { headers: { "x-as": "alice" } }),
+        {},
+        null,
+      );
+      assert.equal(http.status, 404);
+      await sameProblem(await tool(r, "get_operation", { name }), http);
+    });
+  }
+
   for (const who of ["alice", null]) {
     it(`a well-formed name is the body GET <base>/operations/<id> gives ${who ?? "anonymous"}`, async () => {
       const r = mk();
@@ -947,5 +962,33 @@ describe("mcp tools: no wait loop", () => {
     assert.deepEqual(out.structuredContent, { done: true });
     assert.deepEqual(out.content, [{ type: "text", text: '{"done":true}' }]);
     assert.equal(r.stub.calls.length, 1, "the verb ran to its end");
+  });
+});
+
+describe("mcp tools: call_function is read-only", () => {
+  it("a function's property writes and action call are refused as over GET, and nothing changes", async () => {
+    const r = fRig({ mcp: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OWNER_WRITE, members: { n: "0" } });
+    // alice owns the object, so only the verb's kind stands between her call and each write.
+    await verbAt(r, "a/b:act", [["set", "n", "action"]]);
+    await verbAt(
+      r,
+      "a/b:f",
+      [
+        ["set", "n", "x"],
+        ["setSubject", "who"],
+        ["call", "a/b:act"],
+      ],
+      { decl: { kind: "function" } },
+    );
+    const http = await r.call("GET", "/a/b:f", { as: "alice" });
+    assert.equal(http.status, 200, await http.clone().text());
+    const want = await http.text();
+    assert.deepEqual(JSON.parse(want).codes, Array(3).fill("forbidden-side-effect"));
+    const out = await tool(r, "call_function", { route: "a/b:f" });
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    assert.equal(out.content[0]?.text, want);
+    assert.equal(r.calls.length, 2, "the function ran once by each door, the action never");
+    assert.deepEqual(await members(r), { n: "0" });
   });
 });

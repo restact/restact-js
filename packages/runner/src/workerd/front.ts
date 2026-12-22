@@ -264,9 +264,10 @@ type Req = {
   onLog?: (e: LogEntry) => unknown;
   signal?: AbortSignal;
   correlationId?: string;
-  tree?: Tree;
+  // Both are required, so that every start sets its own and none is read from Object.prototype.
+  tree: Tree | undefined;
   /** A validate or a compile with a tree: admitted on this tenant's d-marked slots, never joined to a tree. */
-  deploy?: { tenant: string };
+  deploy: { tenant: string } | undefined;
   runOpts: Obj;
 };
 
@@ -808,6 +809,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         signal,
         correlationId,
         tree,
+        deploy: undefined,
         runOpts: { maxTicks, heapBytes, log: onLog !== undefined },
       });
     });
@@ -847,6 +849,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return start({
         kind: "js",
         validate: true,
+        tree: undefined,
         deploy: deployOf(tree),
         frame,
         deadlineAt: performance.now() + VALIDATE_MS,
@@ -918,6 +921,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           signal,
           correlationId,
           tree,
+          deploy: undefined,
           runOpts: { log: onLog !== undefined },
         });
       }) as Promise<Outcome<Uint8Array>>;
@@ -943,6 +947,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "cc",
+          tree: undefined,
           deploy: deployOf(tree),
           frame,
           deadlineAt: performance.now() + VALIDATE_MS,

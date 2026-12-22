@@ -9,8 +9,8 @@
 //    (1 GiB, the default memoryLimitBytes) and --max-old-space-size=128. No test grows memory beyond a 12 MiB verb string,
 //    except 7d.22 (B3): its component holds up to 65 MiB, under the 96 MiB the default limit's clamp allows,
 //    and the runner up to about four times that.
-//  - Verbs return at once, except 7d.18's tick-capped loop, which a 2 s deadline bounds. A call has a 20 s deadline; a
-//    test has a 60 s timeout.
+//  - Verbs return at once, except 7d.18's loop, which ends by itself. A call has a 20 s deadline; a test has a 60 s
+//    timeout.
 //  - Files only in a mkdtemp directory under the OS temp directory (7d.07's package copy), removed in after().
 //  - 7d.22 is skipped unless RESTACT_PROOF_LIVE=1; CI sets it. On a development machine, from packages/runner:
 //    RESTACT_PROOF_LIVE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemoryMax=2G -p MemorySwapMax=0 -p RuntimeMaxSec=120 timeout -k 10 90 node --test --test-name-pattern='^7d\.22 ' test/process-child-job.test.ts
@@ -754,21 +754,19 @@ test(
     const loop =
       "function invoke(input) { let x = 0; for (let i = 0; i < 1000000; i++) { x += i; } return input; }";
     for (const precompile of ["none", "js"] as const) {
-      // The warm runner has no tick cap, so a job that sets one must not run on it.
-      const capped = await oneJob(
-        runJob(loop, new Uint8Array(), { maxTicks: 100, ms: 2_000 }),
-        undefined,
-        {
-          precompile,
-        },
-      );
-      const o = plain(capped.done.outcome) as { ok: boolean; error?: { code: string } };
-      assert.equal(o.error?.code, "cpu-budget", precompile);
-      // The same verb with no cap finishes, so the cap above is what ended the first.
-      const free = await oneJob(runJob(loop, new Uint8Array(), { ms: 2_000 }), undefined, {
+      // The loop is finite, so it keeps the usual call deadline: a cold runner's build counts against it. The warm runner
+      // has no tick cap, so a job that sets one must not run on it.
+      const capped = await oneJob(runJob(loop, new Uint8Array(), { maxTicks: 100 }), undefined, {
         precompile,
       });
-      assert.equal((plain(free.done.outcome) as { ok: boolean }).ok, true, precompile);
+      const o = plain(capped.done.outcome) as { ok: boolean; error?: { code: string } };
+      assert.equal(o.error?.code, "cpu-budget", precompile + ": " + JSON.stringify(o));
+      // The same verb with no cap finishes, so the cap above is what ended the first.
+      const free = await oneJob(runJob(loop), undefined, {
+        precompile,
+      });
+      const f = plain(free.done.outcome) as { ok: boolean };
+      assert.equal(f.ok, true, precompile + " with no cap: " + JSON.stringify(f));
     }
   },
 );

@@ -4,6 +4,7 @@
 // import, so both workerd fronts and the external front share it.
 import { aborted, failed, isRefusal, isU8, validateOverflow } from "./call.ts";
 import { type Breach, createDispatch, type Expect, type Reply, WORKER_FAILED } from "./dispatch.ts";
+import { isObj, member } from "./own.ts";
 import type { Outcome } from "./runner.ts";
 import type { LogEntry } from "./stubs.ts";
 import { decodeEnvelope } from "./wasmFrame.ts";
@@ -63,15 +64,6 @@ export type FrameHost = {
 
 const HOST: Reply = { k: "host" };
 const LOG_FAILED = "onLog failed in the host";
-
-export const isObj = (v: unknown): v is object =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-// An own data property's value only: an inherited or missing property, or an accessor, reads as undefined, and no
-// getter ever runs on an executor's or an embedder's object.
-export const own = (o: object, k: string): unknown => {
-  const d = Object.getOwnPropertyDescriptor(o, k);
-  return d && "value" in d ? d.value : undefined;
-};
 
 // The four fields dispatch rebuilt for a compile's envelope (its value type is the run's, so it is read back here).
 const fromFields = (v: unknown) => {
@@ -151,8 +143,8 @@ export function createFrameHost(o: FrameHostOptions): FrameHost {
     }
     if (logFailed) return HOST;
     try {
-      const target = o.imports && own(o.imports, iface);
-      const f = isObj(target) ? own(target, fn) : undefined;
+      const target = o.imports && member(o.imports, iface);
+      const f = isObj(target) ? member(target, fn) : undefined;
       if (typeof f !== "function") return { k: "unsupported" };
       served = true;
       // compose gets the tree's time left; dispatch.ts allows the child no extra argument.

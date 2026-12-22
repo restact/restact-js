@@ -228,7 +228,8 @@ status_of() {
   done </proc/self/status; } 2>/dev/null
 }
 
-# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing.
+# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing. Where /dev/null cannot be
+# opened the group's 2>/dev/null fails before the read, so mnt is empty and the caller refuses.
 mount_id() {
   mnt=
   { while read -r mi_k mi_v; do
@@ -240,7 +241,8 @@ mount_id() {
 }
 
 # mount_scan <mount id>: sets m_found, m_ro (the mount is read-only) and m_rw (a writable mount of the same device is
-# listed, this one aside), from mountinfo.
+# listed), from mountinfo. The scan for m_rw reads this mount's own line too; a pass also needs m_ro, and a read-only
+# mount's line never sets m_rw.
 mount_scan() {
   m_found=0
   m_ro=0

@@ -159,21 +159,8 @@ describe("names and paths (section 4)", () => {
     assert.equal(m.n, 1);
   });
 
-  it("setAt paths that are empty, dotted, @-prefixed, or hold : { or } are forbidden with no store call", async () => {
-    const bad = [
-      "",
-      "/",
-      "a//b",
-      "a/./b",
-      "a/../b",
-      "@x",
-      "a/@x",
-      "a:b",
-      "a/{id}",
-      "a/}",
-      "a/b/",
-      "//x/z",
-    ];
+  it("setAt paths that are empty, dotted, @-prefixed, or hold : are forbidden with no store call", async () => {
+    const bad = ["", "/", "a//b", "a/./b", "a/../b", "@x", "a/@x", "a:b", "a/b/", "//x/z"];
     const r = objectRig();
     r.use(async (o) => Promise.all(bad.map((p) => refusal(() => o.setAt?.(p, "v", text("x"))))));
     await put(r, "z:v");

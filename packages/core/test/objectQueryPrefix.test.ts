@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy } from "./deploy.helpers.ts";
 import { put } from "./invoke.helpers.ts";
-import { IN_PROCESS, objectRig, refusal } from "./object.helpers.ts";
+import { IN_PROCESS, NONE, objectRig, refusal } from "./object.helpers.ts";
 import {
   answer,
   as,
@@ -22,6 +22,7 @@ import {
   refusedPrefix,
   seed,
   storeCalls,
+  text,
 } from "./objectQuery.helpers.ts";
 
 const MARK = "zq-guessed-name";
@@ -65,6 +66,49 @@ describe("the refusal of a malformed prefix (ADR 0031 section 3)", () => {
         "posts/{x}": ["posts/{x}/c"],
         "posts/{x}/c": [],
       });
+    });
+
+    // The same for a path at the limit: its owner must not end another principal's verb.
+    it(`${h.name}: a verb that queries under every row answers 200 when a row's path is at maxPathBytes`, async () => {
+      const r = await mk(h, { maxPathBytes: 32 });
+      const longest = `posts/${"a".repeat(26)}`;
+      for (const p of ["posts/a", "posts/a/c", longest])
+        await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+      const under = await as<Record<string, string[]>>(r, "bob", async (o) => {
+        const res: Record<string, string[]> = {};
+        for (const row of (await ask(o, { prefix: "posts/" })).objects)
+          res[row.path] = paths(await ask(o, { prefix: `${row.path}/` }));
+        return res;
+      });
+      assert.deepEqual(under, { "posts/a": ["posts/a/c"], "posts/a/c": [], [longest]: [] });
+    });
+
+    it(`${h.name}: getAt and shapeAt read every row the page holds, one with braces too`, async () => {
+      const r = await mk(h);
+      for (const p of ["posts/a", "posts/{x}", "posts/x}", "{y}/b"])
+        await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: { at: p } });
+      const read = await as<unknown[]>(r, "bob", async (o) => {
+        const rows = (await ask(o)).objects;
+        return Promise.all(rows.map(async (x) => [x.path, await o.getAt?.(x.path, "at")]));
+      });
+      assert.deepEqual(
+        read,
+        ["posts/a", "posts/x}", "posts/{x}", "{y}/b"].map((p) => [p, text(p)]),
+      );
+      if (h.tier !== "full") return;
+      const shape = await as<{ properties: string[] }>(r, "bob", (o) => o.shapeAt?.("posts/{x}"));
+      assert.deepEqual(shape.properties, ["at"]);
+    });
+
+    it(`${h.name}: getAt of a braced path the caller may not read is none`, async () => {
+      const r = await mk(h);
+      await seed(r.inner, "/posts/{x}", {
+        owner: "alice",
+        policy: { read: ["owner"] },
+        members: { n: 1 },
+      });
+      assert.equal(await as(r, "bob", (o) => o.getAt?.("posts/{x}", "n")), NONE);
+      assert.deepEqual(await as(r, "alice", (o) => o.getAt?.("posts/{x}", "n")), json("1"));
     });
 
     it(`${h.name}: the prefix is judged before the cursor, order-by and predicate`, async () => {
@@ -117,6 +161,24 @@ describe("the refusal of a malformed prefix (ADR 0031 section 3)", () => {
 
   // Only a full host writes.
   for (const h of FULL) {
+    it(`${h.name}: setAt, setAtIf and removeAt act on a braced row under the object's own policy`, async () => {
+      const r = await mk(h);
+      await seed(r.inner, "/posts/{x}", { owner: "alice", policy: PUB, members: { n: 1, m: 2 } });
+      await seed(r.inner, "/posts/x", { owner: "alice", policy: PUB, members: { n: 1 } });
+      const denied = await as<{ code: string }>(r, "bob", (o) =>
+        refusal(() => o.setAt?.("posts/{x}", "n", json("9"))),
+      );
+      assert.equal(denied.code, "forbidden");
+      await as(r, "alice", async (o) => {
+        await o.setAt?.("posts/{x}", "n", json("5"));
+        await o.setAtIf?.("posts/{x}", "n", json("6"), json("5"));
+        await o.removeAt?.("posts/{x}", "m");
+        return "ok";
+      });
+      assert.deepEqual((await r.inner.getObject("/posts/{x}"))?.members, { n: 6 });
+      assert.deepEqual((await r.inner.getObject("/posts/x"))?.members, { n: 1 }, "not a pattern");
+    });
+
     it(`${h.name}: the bound object's buffered writes are dropped, and the host answers the next call`, async () => {
       const r = await mk(h);
       await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1 } });

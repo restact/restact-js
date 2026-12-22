@@ -1,6 +1,7 @@
 // ADR 0031 section 6: a read that fails while a row is built (a stored policy that does not parse, an ancestor read under
-// an inherit declaration, a shared record, a pending key's ancestor) is a page with no rows and the frame's 503, 504 past
-// the deadline, as get-at on the same object, whatever the verb does after. On a stub runner and on the shipped one.
+// an inherit declaration, a shared record) is a page with no rows and the frame's 503, 504 past
+// the deadline, as get-at on the same object, whatever the verb does after. A buffered write makes no row, so it costs
+// no read. On a stub runner and on the shipped one.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
@@ -41,16 +42,10 @@ type Sc = {
   setup(s: ObjectStore): Promise<void>;
   // The record whose read fails once the verb arms the store; none when the stored policy itself is the fault.
   fail?: string;
-  // Routes deployed beforehand, and the route the verb runs on.
-  deploy?: string[];
-  route?: string;
   who: string;
   prefix: string;
-  // A step before the query: a pending write.
-  pre?: (o: Obj) => unknown;
   // The get-at that fails the same way, so the failure is shown to be real.
   probe: [string, string];
-  full?: boolean;
   // A readable object's name the control query must return.
   rows?: string[];
 };
@@ -93,26 +88,6 @@ const POLICY: Sc = {
   prefix: "rf/",
   probe: ["rf/a", "n"],
 };
-// /x/new is stored nowhere: the frame's buffered write alone makes it a candidate, and its inherited colour reads /x.
-// /x/old is unreadable to alice, so it reads no ancestor and the pending key is the read that fails.
-const PENDING: Sc = {
-  name: "a pending key's ancestor read",
-  decls: [{ pattern: "x", name: "color", inherit: true }],
-  async setup(s) {
-    await seed(s, "/x", { owner: "alice", policy: PUB, members: { color: "red" } });
-    await seed(s, "/x/old", { owner: "carol", policy: OWN, members: { n: 1 } });
-  },
-  fail: "/x",
-  deploy: ["x/{id}:w"],
-  route: "x/new:w",
-  who: "alice",
-  prefix: "x/",
-  pre: (o) => o.set?.("n", json("1")),
-  probe: ["x/new", "color"],
-  full: true,
-  rows: ["x/new"],
-};
-
 type How = "throws" | "rejects";
 const lost = (key: string, flag: { down: boolean }, how: How) => (i: ObjectStore) =>
   ({
@@ -132,7 +107,6 @@ async function build(h: Host, sc: Sc, flag: { down: boolean }, how: How): Promis
     ...(sc.fail ? { objects: lost(sc.fail, flag, how) } : {}),
   });
   await sc.setup(r.inner);
-  for (const d of sc.deploy ?? []) await put(r, d);
   return r;
 }
 
@@ -145,8 +119,6 @@ describe("a failed read while a row is built (ADR 0031 section 6)", () => {
     [ANCESTOR, "rejects", POOL],
     [SHARED, "throws", HOSTS],
     [SHARED, "rejects", POOL],
-    [PENDING, "throws", FULL],
-    [PENDING, "rejects", POOL.filter((h) => h.tier === "full")],
   ];
   for (const [sc, how, hosts] of CASES) {
     for (const h of hosts) {
@@ -155,9 +127,7 @@ describe("a failed read while a row is built (ADR 0031 section 6)", () => {
         it(`${h.name}: ${sc.name} that ${how} is an empty page and a 503 ${by}, whatever the verb returns`, async () => {
           const flag = { down: false };
           const r = await build(h, sc, flag, how);
-          const route = sc.route ?? ":v";
           const verbOf = (arm: boolean, probe: boolean) => async (o: Obj) => {
-            await sc.pre?.(o);
             flag.down = arm;
             const out: { page?: Page; threw?: unknown } = {};
             try {
@@ -176,12 +146,12 @@ describe("a failed read while a row is built (ADR 0031 section 6)", () => {
           let seen: { page?: Page; threw?: unknown } = {};
 
           // the failure is real: get-at on the same object ends the frame the same way
-          const g = await answer(r, sc.who, verbOf(true, true), route);
+          const g = await answer(r, sc.who, verbOf(true, true));
           await assertProblem(g, 503, "unavailable");
 
           // the control: unarmed, the same query gives rows, so the failure is the only difference
           if (sc.rows) {
-            const c = await answer(r, sc.who, verbOf(false, false), route);
+            const c = await answer(r, sc.who, verbOf(false, false));
             assert.equal(c.status, 200, await c.clone().text());
             assert.ok((seen.page?.objects.length ?? 0) > 0, "the unarmed query gives rows");
             for (const p of sc.rows)
@@ -191,7 +161,7 @@ describe("a failed read while a row is built (ADR 0031 section 6)", () => {
               );
           }
 
-          const res = await answer(r, sc.who, verbOf(true, false), route);
+          const res = await answer(r, sc.who, verbOf(true, false));
           assert.equal(seen.threw, undefined, "the query did not throw into the verb");
           assert.deepEqual(seen.page, EMPTY, "the verb got no rows and no cursor");
           await assertProblem(res, 503, "unavailable");
@@ -202,8 +172,8 @@ describe("a failed read while a row is built (ADR 0031 section 6)", () => {
 });
 
 describe("a row read held past the request deadline (ADR 0022)", () => {
-  for (const sc of [ANCESTOR, SHARED, PENDING]) {
-    for (const h of POOL.filter((x) => !sc.full || x.tier === "full")) {
+  for (const sc of [ANCESTOR, SHARED]) {
+    for (const h of POOL) {
       it(`${h.name}: ${sc.name} held past the deadline is 504 with the fixed detail, and the verb got no rows`, async (t) => {
         const c = clock(t);
         const slow = slowStore(t);
@@ -213,11 +183,9 @@ describe("a row read held past the request deadline (ADR 0022)", () => {
           requestTimeoutMs: MS,
         } as never);
         await sc.setup(r.inner);
-        for (const d of sc.deploy ?? []) await put(r, d);
         let mark = -1;
         let seen: { page?: Page; threw?: unknown } | undefined;
         r.use(async (o) => {
-          await sc.pre?.(o);
           slow.hold("objects.getObject");
           mark = slow.calls.length;
           const out: { page?: Page; threw?: unknown } = {};
@@ -229,7 +197,7 @@ describe("a row read held past the request deadline (ADR 0022)", () => {
           seen = out;
           return "done";
         });
-        const p = r.call("POST", `/${sc.route ?? ":v"}`, { as: sc.who, body: "x" });
+        const p = r.call("POST", "/:v", { as: sc.who, body: "x" });
         await until(
           () => mark >= 0 && slow.calls.slice(mark).some((x) => x.method === "getObject"),
           "the row's read",
@@ -239,6 +207,43 @@ describe("a row read held past the request deadline (ADR 0022)", () => {
         assert.equal(body.detail, DETAIL);
         assert.equal(seen?.threw, undefined, "the query did not throw into the verb");
         assert.deepEqual(seen?.page, EMPTY);
+      });
+    }
+  }
+});
+
+// /x/new is stored nowhere. Its inherited colour would read /x, and nothing else under the prefix does: /x/old is
+// unreadable to alice. So a query that succeeds while /x is down never looked at the buffered path.
+describe("a buffered write to an unstored path costs a query no read (ADR 0031 section 4)", () => {
+  const CASES: [How, Host[]][] = [
+    ["throws", FULL],
+    ["rejects", POOL.filter((h) => h.tier === "full")],
+  ];
+  for (const [how, hosts] of CASES) {
+    for (const h of hosts) {
+      it(`${h.name}: the query answers an empty page though its ancestor read ${how}`, async () => {
+        const flag = { down: false };
+        const r = await mk(h, {
+          dataProperties: [{ pattern: "x", name: "color", inherit: true }],
+          objects: lost("/x", flag, how),
+        });
+        await seed(r.inner, "/x", { owner: "alice", policy: PUB, members: { color: "red" } });
+        await seed(r.inner, "/x/old", { owner: "carol", policy: OWN, members: { n: 1 } });
+        await put(r, "x/{id}:w");
+        let seen: Page | undefined;
+        const verbOf = (probe: boolean) => async (o: Obj) => {
+          await o.set?.("n", json("1"));
+          flag.down = true;
+          if (probe) await o.getAt?.("x/new", "color");
+          else seen = await ask(o, { prefix: "x/" });
+          return "fine";
+        };
+        // premise: the read is down, and get-at of the buffered path does make it
+        await assertProblem(await answer(r, "alice", verbOf(true), "x/new:w"), 503, "unavailable");
+        flag.down = false;
+        const res = await answer(r, "alice", verbOf(false), "x/new:w");
+        assert.deepEqual(seen, EMPTY);
+        assert.notEqual(res.status, 503, await res.clone().text());
       });
     }
   }

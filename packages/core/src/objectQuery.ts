@@ -3,8 +3,8 @@ import { FAIL, isThenable } from "./objects.ts";
 import { overBytes, storable } from "./path.ts";
 import type { Json, MaybePromise, Stored } from "./types.ts";
 
-// The verb object query's order, selection and paging (ADR 0031 sections 3 to 6). Pure over its `Env`: the gate, the
-// store and the frame's pending writes arrive as functions, so a `sync` store gives a synchronous answer.
+// The verb object query's order, selection and paging (ADR 0031 sections 3 to 6). Pure over its `Env`: the gate and the
+// store arrive as functions, so a `sync` store gives a synchronous answer. It reads committed state only.
 
 export const QUERY_REFUSAL = "the query examines more objects than this server orders in one call";
 // Fixed text: the prefix is verb input, so no part of it is echoed.
@@ -16,7 +16,7 @@ const SCAN_PAGE = 256;
 const PAGE_BYTES = 4 * 1024 * 1024;
 
 // Code-point order, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units.
-export function byCodePoint(a: string, b: string): number {
+function byCodePoint(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) {
     let x = a.charCodeAt(i);
@@ -165,8 +165,6 @@ export type Outcome = { kind: "page"; page: Page } | { kind: "fail" } | { kind: 
 type ScanPage = { items: { path: string; object: Stored }[]; more: boolean };
 
 export type Env = {
-  // Keys the frame has pending writes for, under the prefix, in code-point order.
-  pending: string[];
   // Records examined so far, candidates and ancestors; the row gate adds to it.
   st: { n: number };
   limit: number;
@@ -179,15 +177,12 @@ export type Env = {
     limit: number,
     descending: boolean,
   ): MaybePromise<ScanPage | typeof FAIL>;
-  // What the caller may read of the object at a key, by the gate get-at uses; none for no row.
-  row(
-    key: string,
-    o: Stored | undefined,
-  ): MaybePromise<Map<string, Json> | undefined | typeof FAIL>;
+  // What the caller may read of the stored object at a key, under the authority decision get-at makes; none for no row.
+  row(key: string, o: Stored): MaybePromise<Map<string, Json> | undefined | typeof FAIL>;
   wire(v: Json): Wire;
 };
 
-type Cand = { key: string; o: Stored | undefined; scanned: boolean };
+type Cand = { key: string; o: Stored };
 type G<T> = Generator<unknown, T, unknown>;
 
 function checked(
@@ -213,18 +208,13 @@ function checked(
   return true;
 }
 
-// The scan's candidates in key order (descending when `down`), merged with the frame's pending keys. A page holds at
-// most 256 records, and one past the bound is asked for alone, so the call never reads further than it must. `start`
-// is exclusive in either direction.
+// The scan's candidates in key order (descending when `down`). A page holds at most 256 records, and one past the
+// bound is asked for alone, so the call never reads further than it must. `start` is exclusive in either direction.
 function source(env: Env, prefix: string, start: string | undefined, down: boolean) {
   let items: ScanPage["items"] = [];
   let idx = 0;
   let more = true;
   let prev = start;
-  const sign = down ? -1 : 1;
-  const pend = env.pending.filter((k) => start === undefined || sign * byCodePoint(k, start) > 0);
-  if (down) pend.reverse();
-  let pi = 0;
   function* fill(): G<boolean> {
     const n = env.st.n;
     const want = n >= env.limit ? 1 : Math.min(SCAN_PAGE, env.limit - n);
@@ -237,23 +227,14 @@ function source(env: Env, prefix: string, start: string | undefined, down: boole
     return true;
   }
   return {
-    // Nothing remains: the scan reported its end and no pending key is left.
-    ended: () => idx >= items.length && !more && pi >= pend.length,
+    // Nothing remains: every item is taken and the scan reported its end.
+    ended: () => idx >= items.length && !more,
     *next(): G<Cand | undefined | typeof FAIL> {
       if (idx >= items.length && more && !(yield* fill())) return FAIL;
       const item = items[idx];
-      const pk = pend[pi];
-      if (pk !== undefined && (item === undefined || sign * byCodePoint(pk, item.path) <= 0)) {
-        pi++;
-        if (item !== undefined && pk === item.path) {
-          idx++;
-          return { key: item.path, o: item.object, scanned: true };
-        }
-        return { key: pk, o: undefined, scanned: false };
-      }
       if (item === undefined) return undefined;
       idx++;
-      return { key: item.path, o: item.object, scanned: true };
+      return { key: item.path, o: item.object };
     },
   };
 }
@@ -326,15 +307,13 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
       const c = yield* src.next();
       if (c === FAIL) return { kind: "fail" };
       if (c === undefined) break;
-      if (c.scanned) {
-        if (env.st.n >= env.limit) {
-          // Past the bound: a short page at the last row's position, or nothing to advance to.
-          if (!last) return { kind: "bound" };
-          cut = true;
-          break;
-        }
-        env.st.n++;
+      if (env.st.n >= env.limit) {
+        // Past the bound: a short page at the last row's position, or nothing to advance to.
+        if (!last) return { kind: "bound" };
+        cut = true;
+        break;
       }
+      env.st.n++;
       if (RESERVED.test(c.key) || !afterCursor(pathKey(c.key.slice(1)), c.key.slice(1))) continue;
       const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAIL;
       if (props === FAIL) return { kind: "fail" };
@@ -374,10 +353,8 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
     const c = yield* src.next();
     if (c === FAIL) return { kind: "fail" };
     if (c === undefined) break;
-    if (c.scanned) {
-      if (env.st.n >= env.limit) return { kind: "bound" };
-      env.st.n++;
-    }
+    if (env.st.n >= env.limit) return { kind: "bound" };
+    env.st.n++;
     if (RESERVED.test(c.key)) continue;
     const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAIL;
     if (props === FAIL) return { kind: "fail" };

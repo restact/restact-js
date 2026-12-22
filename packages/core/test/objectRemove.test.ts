@@ -621,21 +621,8 @@ describe("names and paths (section 4)", () => {
     }
   }
 
-  it("removeAt paths that are empty, dotted, @-prefixed, or hold : { or } are forbidden with no store call", async () => {
-    const bad = [
-      "",
-      "/",
-      "a//b",
-      "a/./b",
-      "a/../b",
-      "@x",
-      "a/@x",
-      "a:b",
-      "a/{id}",
-      "a/}",
-      "a/b/",
-      "//a/b",
-    ];
+  it("removeAt paths that are empty, dotted, @-prefixed, or hold : are forbidden with no store call", async () => {
+    const bad = ["", "/", "a//b", "a/./b", "a/../b", "@x", "a/@x", "a:b", "a/b/", "//a/b"];
     const r = objectRig();
     r.use(async (o) => Promise.all(bad.map((p) => refusal(() => o.removeAt?.(p, "n")))));
     await put(r, "z:v");

@@ -340,7 +340,7 @@ dependency is added.
 - Paging has no snapshot. Under path order no object that stays put is skipped or repeated; under property order an
   object whose ordered value changes between pages may be skipped or repeated.
 - An empty object, or one whose values are all hidden from the caller, is never a row.
-- `memoryStore`'s `scan` passes over every key per call, as its `children` does.
+- `memoryStore`'s `scan` reads and sorts every key below the prefix per call, whatever the limit.
 - store-sql on Postgres may gain an index on `(ns, path COLLATE "C")`.
 - A script under `full` that calls `getBytes` gets none where it ended `501`.
 - ADR 0013 section 1 and ADR 0025 sections 2 and 3 are amended (slice 5).

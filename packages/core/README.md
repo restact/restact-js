@@ -982,7 +982,7 @@ missing one and the opt-out `objectBinding: "implicit"`:
 
 `memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
 guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment
-ancestor. The store-sql costs are in its [README](../store-sql/README.md#object-binding).
+ancestor. The index behind this takes up to a few KiB for each object, which `usage` does not count. The store-sql costs are in its [README](../store-sql/README.md#object-binding).
 
 A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
 busy anchor can make a deploy `409` `conflict` after three attempts. Entity tags do not change.

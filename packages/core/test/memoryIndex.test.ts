@@ -77,6 +77,65 @@ describe("memoryStore: a read below a path does not grow with the rest of the st
   });
 });
 
+// Runs `f` and returns how many Map entries it wrote, and by how many entries all Maps grew.
+function mapWrites(f: () => void): { sets: number; grew: number } {
+  const out = { sets: 0, grew: 0 };
+  const { set, delete: del } = Map.prototype;
+  Map.prototype.set = function (k, v) {
+    out.sets++;
+    if (!this.has(k)) out.grew++;
+    return set.call(this, k, v);
+  };
+  Map.prototype.delete = function (k) {
+    const had = del.call(this, k);
+    if (had) out.grew--;
+    return had;
+  };
+  try {
+    f();
+  } finally {
+    Map.prototype.set = set;
+    Map.prototype.delete = del;
+  }
+  return out;
+}
+
+describe("memoryStore: what the index may cost a write", () => {
+  it("a path of hundreds of segments is indexed under eight ancestors, no more", () => {
+    const s = store();
+    const cost = (segments: number) =>
+      mapWrites(() => void s.putObject("/s".repeat(segments), OBJ("alice"), null)).sets;
+    const nine = cost(9);
+    assert.ok(nine >= 8, "eight new ancestors were indexed: " + nine);
+    const t = store();
+    const deep = mapWrites(() => void t.putObject("/s".repeat(400), OBJ("alice"), null)).sets;
+    assert.equal(deep, nine);
+  });
+
+  it("the eighth ancestor is indexed: its siblings are not read", () => {
+    const cost = (siblings: number) => {
+      const s = store();
+      for (let i = 0; i < siblings; i++) s.putObject(`/a/b/c/d/e/f/g/x${i}/1`, OBJ("bob"), null);
+      s.putObject("/a/b/c/d/e/f/g/h/1", OBJ("alice"), null);
+      return steps(() => s.foreignBelow("/a/b/c/d/e/f/g/h", "alice", 10));
+    };
+    assert.equal(cost(500), cost(1));
+  });
+
+  it("creating and deleting an object leaves no entry behind", () => {
+    const s = store();
+    const { sets, grew } = mapWrites(() => {
+      for (let i = 0; i < 5; i++) {
+        const path = `/u${i}/b/c/d/e/f/g/h/i`;
+        const v = s.putObject(path, OBJ("alice"), null);
+        assert.equal(s.deleteObject(path, v as string), true);
+      }
+    });
+    assert.ok(sets >= 40);
+    assert.equal(grew, 0);
+  });
+});
+
 describe("memoryStore: the index answers as a pass over every key does", () => {
   it("over random puts, deletes and reads", () => {
     let seed = 7;

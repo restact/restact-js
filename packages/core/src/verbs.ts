@@ -260,6 +260,18 @@ function rawParam(url: string, name: string): string | undefined {
 }
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
+const serverOnly = (produces: string | null) =>
+  produces && SERVER_TYPES.includes(essence(produces))
+    ? bad("produces", "parameter produces is a type only the server sends")
+    : undefined;
+// The list an HTTP verb declares: `lead`, then each of `more` whose essence is not listed yet.
+function typeList(lead: string | null, more: readonly string[]): string[] {
+  const types = [lead || "application/octet-stream"];
+  for (const t of more) {
+    if (!types.some((x) => essence(x) === essence(t))) types.push(t);
+  }
+  return types;
+}
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
@@ -845,27 +857,22 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
     }
     names.add(n.toLowerCase());
   }
-  if (produces && SERVER_TYPES.includes(essence(produces))) {
-    return bad("produces", "parameter produces is a type only the server sends");
+  const refused = serverOnly(produces);
+  if (refused) return refused;
+  const extra = q.get("http_produces")?.split(",") ?? [];
+  if (extra.length > MAX_HTTP_LIST) {
+    return bad("http_produces", `parameter http_produces is over ${MAX_HTTP_LIST} types`);
   }
-  const types = [produces || "application/octet-stream"];
-  const extra = q.get("http_produces");
-  if (extra !== null) {
-    const list = extra.split(",");
-    if (list.length > MAX_HTTP_LIST)
-      return bad("http_produces", `parameter http_produces is over ${MAX_HTTP_LIST} types`);
-    for (const t of list) {
-      if (!(MEDIA_TYPE.test(t) && legalHeader(t)) || SERVER_TYPES.includes(essence(t))) {
-        return bad("http_produces", "parameter http_produces must be media types a verb may send");
-      }
-      if (!types.some((x) => essence(x) === essence(t))) types.push(t);
+  for (const t of extra) {
+    if (!(MEDIA_TYPE.test(t) && legalHeader(t)) || SERVER_TYPES.includes(essence(t))) {
+      return bad("http_produces", "parameter http_produces must be media types a verb may send");
     }
   }
   const redirects = q.get("redirects") ?? "none";
   if (!(GRANTS as readonly string[]).includes(redirects)) {
     return bad("redirects", "parameter redirects must be none, same-origin or listed-origins");
   }
-  return { requestHeaders: [...names].sort(), produces: types, redirects };
+  return { requestHeaders: [...names].sort(), produces: typeList(produces, extra), redirects };
 }
 
 // The record a code replacement writes: a verify it keeps is accepted by the subject who kept it (ADR 0032 section 4).
@@ -982,7 +989,7 @@ async function gateOf(
   route: { pattern: string; name: string },
   hook: HookParams,
   cv: ReturnType<typeof storedVerify>,
-  a: { kind: string; http: HttpDecl | Response; httpParam: boolean },
+  a: { kind: string; http: HttpDecl | Response; httpParam: boolean; produces: string | null },
   cur: VerbRecord | undefined,
   policy: ObjectPolicy | undefined,
 ): Promise<
@@ -1016,6 +1023,14 @@ async function gateOf(
         "verb",
         "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
       );
+    }
+    if (!a.httpParam) {
+      const refused = serverOnly(a.produces);
+      if (refused) return refused;
+      // The first stored entry is the `produces` type this deployment replaces.
+      const rest = Array.isArray(base?.produces) ? base.produces.slice(1) : [];
+      const more = rest.filter((t): t is string => typeof t === "string");
+      base = { ...base, produces: typeList(a.produces, more) };
     }
   } else {
     return { httpVerb: http, listed: 0 };
@@ -1599,7 +1614,7 @@ async function modules(
         route,
         hook,
         cv,
-        { kind, http, httpParam: q.has("http") },
+        { kind, http, httpParam: q.has("http"), produces },
         cur,
         policy,
       );

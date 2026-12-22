@@ -2826,8 +2826,8 @@ them as untrusted input ([Verb schemas](#verb-schemas), [ADR 0017](../../docs/de
 bytes are always the text item. Non-JSON UTF-8 is a text item; other bytes are an `image`, `audio` or embedded
 resource item, base64 encoded.
 
-An HTTP verb called through `call_function` or `call_action` sees a synthetic request with no header fields and no query. Its result is
-`{ status, location?, body? }` as structured content, never the bare body, with
+An HTTP verb called through `call_function` or `call_action` sees a synthetic request with no header fields and no
+query. Its result is `{ status, location?, body? }` as structured content, never the bare body, with
 `_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
 error.
 

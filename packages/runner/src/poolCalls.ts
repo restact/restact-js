@@ -8,7 +8,8 @@ import type { LogEntry } from "./stubs.ts";
 import { badTree, parseTree, type Tree } from "./tree.ts";
 import { checkRun, checkValidate } from "./wasmFrame.ts";
 
-export const VALIDATE_MS = 10_000;
+export const VALIDATE_MS = 10_000; // the run of a validate or a compile, from the moment it is on an executor that is up
+export const VALIDATE_CEILING_MS = 45_000; // the same call from submit: the cold load, the queue, a start and the run
 export const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 const utf8 = new TextEncoder();
 const CORRELATION = /^[\x21-\x7e]{1,128}$/;

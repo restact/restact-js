@@ -12,6 +12,7 @@ import {
   checkValidateCall,
   checkWasmInvokeCall,
   MAX_TIMER_MS,
+  VALIDATE_CEILING_MS,
   VALIDATE_MS,
 } from "../poolCalls.ts";
 import { aborted, checkMaxTicks, failed, type Outcome, type Runner } from "../runner.ts";
@@ -283,6 +284,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       signal,
       correlationId,
       tree,
+      runMs,
     }: {
       onLog?: (e: LogEntry) => void;
       http?: boolean;
@@ -296,6 +298,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       signal?: AbortSignal;
       correlationId?: string;
       tree?: Tree; // already parsed
+      runMs?: number; // the job's own limit, see SchedulerJob
     } = {},
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(unavailable("the pool is closed", "closed"));
@@ -382,6 +385,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         correlationId,
         tree,
         deadlineMs: Math.max(0, deadlineAt - performance.now()),
+        runMs,
         signal,
         onLog,
         http,
@@ -413,17 +417,25 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const { signal, correlationId, recompile, tree } = checked.v;
         if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
         // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-        const pending = submit<Envelope>("validate", "", undefined, undefined, compileMs, {
-          http: false,
-          wasm: {
-            build: compiler,
-            job: { op: "compile", cap: wasmVerbs.maxComponentBytes, recompile },
-            bytes: component,
+        const pending = submit<Envelope>(
+          "validate",
+          "",
+          undefined,
+          undefined,
+          VALIDATE_CEILING_MS,
+          {
+            runMs: compileMs,
+            http: false,
+            wasm: {
+              build: compiler,
+              job: { op: "compile", cap: wasmVerbs.maxComponentBytes, recompile },
+              bytes: component,
+            },
+            signal,
+            correlationId,
+            tree,
           },
-          signal,
-          correlationId,
-          tree,
-        });
+        );
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
         return await pending;
@@ -489,7 +501,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
       if (checked.fail) return checked.fail;
       const { signal, correlationId, tree } = checked.v;
       try {
-        const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, {
+        const r = await submit("validate", source, undefined, undefined, VALIDATE_CEILING_MS, {
+          runMs: VALIDATE_MS,
           signal,
           correlationId,
           tree,

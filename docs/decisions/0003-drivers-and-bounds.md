@@ -228,7 +228,8 @@ code. `onLog` runs on the main thread from a posted message, routed to the sink 
 call's own `onLog`, else the pool's); a job with neither posts nothing. A throwing sink fails that call closed with
 `host-error`, as in `createRunner`: later imports are refused, its later lines are dropped, and the call ends
 `host-error` (a late one, `timeout`), and other calls are unaffected. Any other host failure ends the call in the
-worker at once (`HostAbort`), so nothing after it is logged. `validate` on the pool has a fixed 10 s limit. A deadline
+worker at once (`HostAbort`), so nothing after it is logged. `validate` on the pool has a fixed 10 s limit
+(what it counts: Amendment, 2026-12-22). A deadline
 over about 24.8 days ends at the timer clamp.
 Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about
 12 to 14 MiB of RSS. An internal, untyped `createPool` option, `__crashFirstWorker`, makes its first worker exit on
@@ -411,3 +412,11 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
 
 restact-js#261 re-pins again at the first durable release and repeats the
 evidence and the measurements.
+
+## Amendment, 2026-12-22 (#619)
+
+Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15: executors above `size` that a
+deep tree started stay up idle and are reaped on a timer, and the compile limit starts when the job is on a ready
+executor. ADR 0023, Amendment, 2026-12-22, has the mechanism, the reap time and its memory cost. For the thread pool, at
+the default `maxWorkers` of 9 and a `size` of 2, at most 7 workers of 12 to 14 MiB are kept, 84 to 98 MiB. The peak
+is unchanged.

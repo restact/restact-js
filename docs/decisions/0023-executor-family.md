@@ -1141,6 +1141,27 @@ Bun" no longer applies either.
   slower than the machine measured and cold starts under load are #619. Unwarmed, `OPT/COMP-05` took 812 ms on Deno and
   780 ms on Bun of its 2 s wall.
 
+## Amendment, 2026-12-22 (#619)
+
+Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1). Two things change in
+section 1 and in the pool; the text above is kept as decided.
+
+- **An idle executor above `size` is kept for 30 s.** It was ended as soon as its frame finished, so each deep tree
+  started its executors again. The timer starts when the executor is idle while more than `size` are up, stops when it
+  takes a job, and when it fires the executor is ended if more than `size` are still up. The peak stays `maxWorkers`.
+  A one-job executor is not affected.
+- **30 s, a constant.** It covers back-to-back requests and a client's retries, and it is short because of what it
+  holds on Deno and Bun: at the default `maxWorkers` of 9 and a `size` of 2, at most 7 processes of 140 to 380 MB,
+  about 1.0 to 2.7 GB. On Node it is 7 workers of 12 to 14 MiB, 84 to 98 MiB.
+- **The 10 s of a `validate` or a `compile` count from the moment the job is on an executor that is up.** Section 1
+  charged the cold load, the queue and the start to it, so a deploy on a loaded host could end `timeout` before its
+  source was read. This holds for `createPool` and `createProcessPool`; the executor server's front and the workerd
+  front keep their own limits.
+- **The whole call ends `timeout` at 45 s from submit,** the core's default request deadline, so a caller that passes no
+  signal is not left waiting on a load or a queue that never moves.
+- Not covered: a tree that ends at its deadline. Every executor it holds is busy and is ended, and the pool refills only
+  to `size`, so the next deep tree starts cold.
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no

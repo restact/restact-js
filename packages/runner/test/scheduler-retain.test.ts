@@ -24,6 +24,7 @@ const nextId = (e: object) => {
 
 const DEPTH = 8;
 const SIZE = 2;
+const REAP_MS = 30_000; // the idle grace, in the runner README
 
 // One depth-n compose chain: frame i imports compose, whose handler submits frame i+1 to the same scheduler under the
 // same tree. Each frame is driven on the executor that holds it; the leaf finishes, then the frames unwind.
@@ -121,8 +122,9 @@ test("scheduler retention: the surplus is idle and counted live right after the 
     "an executor was ended when the tree ended",
   );
 
-  // Retention is bounded. ASSUMED: the idle grace is under ten minutes; the option name and default are the implementer's.
-  await clock.advance(10 * 60_000);
+  await clock.advance(REAP_MS - 1);
+  assert.equal(t.counts().live, DEPTH, "the surplus was reaped early");
+  await clock.advance(1);
   assert.deepEqual(
     t.counts(),
     { live: SIZE, spare: SIZE, lost: 0, backingOff: 0 },
@@ -141,4 +143,47 @@ test("scheduler retention: the surplus is idle and counted live right after the 
   assert.equal(f.attempts, before, "a depth-2 chain after the reap started an executor");
   f.check();
   await finish(t, clock);
+});
+
+test("scheduler retention: a slot that takes a job starts its idle grace again", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: SIZE, maxWorkers: DEPTH, factory: f, clock });
+  assert.ok((await chain(t.s, f, "r1", DEPTH)).ok);
+  await clock.advance(REAP_MS - 1);
+  assert.ok((await chain(t.s, f, "r2", DEPTH)).ok);
+  await clock.advance(REAP_MS - 1);
+  assert.deepEqual(t.counts(), { live: DEPTH, spare: DEPTH, lost: 0, backingOff: 0 });
+  await clock.advance(1);
+  assert.deepEqual(t.counts(), { live: SIZE, spare: SIZE, lost: 0, backingOff: 0 });
+  f.check();
+  await finish(t, clock);
+});
+
+test("scheduler retention: a busy slot is not reaped, and at size no slot is", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: SIZE, maxWorkers: DEPTH, factory: f, clock });
+  assert.ok((await chain(t.s, f, "r1", DEPTH)).ok);
+  const long = t.submit({ source: "long", deadlineMs: 10 * REAP_MS });
+  await flush();
+  await clock.advance(2 * REAP_MS);
+  assert.deepEqual(t.counts(), { live: SIZE, spare: SIZE - 1, lost: 0, backingOff: 0 });
+  assert.equal(long.done, false, "the running call was ended");
+  f.busy()?.done();
+  await clock.advance(10 * REAP_MS);
+  assert.equal(long.value?.ok, true);
+  assert.deepEqual(t.counts(), { live: SIZE, spare: SIZE, lost: 0, backingOff: 0 });
+  await finish(t, clock);
+});
+
+test("scheduler retention: close() with idle surplus ends every slot and leaves no timer", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: SIZE, maxWorkers: DEPTH, factory: f, clock });
+  assert.ok((await chain(t.s, f, "r1", DEPTH)).ok);
+  assert.ok(clock.pending > 0, "no idle timer was armed: the test proved nothing");
+  await t.close();
+  assert.equal(clock.pending, 0);
+  assert.ok(f.execs.every((e) => e.endCalls === 1));
 });

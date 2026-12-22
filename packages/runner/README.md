@@ -151,7 +151,7 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 ```ts
 const runner = createRunner();
 const out = await runner.wasmVerbs.compile(component, { recompile: false }); // { recompile, signal? }
-// The pool ends a compile at its 10 s validate limit; the in-process driver cannot interrupt one, and the compile
+// The pool ends a compile that runs for 10 s; the in-process driver cannot interrupt one, and the compile
 // holds the thread until it ends. On the pool a caller may stop waiting on its own timer, and the abandoned compile
 // holds its worker until it finishes or reaches the limit.
 if (out.ok) {
@@ -362,7 +362,10 @@ it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at
 succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
 call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
-start on the first call. `validate` on the pool is limited to 10 s.
+start on the first call. A `validate` or a wasm `compile` may run
+for 10 s, counted from the moment it is on a worker that is up, and the whole call, with the first load, the queue and
+the worker's start, ends `timeout` 45 s after it was made. A composition tree can start workers above `size`; an idle
+one is kept for 30 s, so the next deep tree finds it, and then ended.
 
 Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. When only one worker is free or can be started, it goes to a later frame of a tree that already runs before any other call, in the same order among such frames, so a freed worker serves a waiting composition before a new call can fill the pool again. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
 
@@ -752,7 +755,8 @@ What differs from the thread pool:
 
 - **`maxWorkers` defaults to 9**, as on Node. A slot is a whole process, about 54
   to 70 MB idle and 140 to 380 MB once it has served calls (measured on Deno 2.9 and Bun 1.4), and a process starts only
-  for a call that needs one, so that memory is paid under real concurrency. A composition tree holds one slot for each
+  for a call that needs one, so that memory is paid under real concurrency. An idle process above `size` is ended after 30 s: at the
+  defaults at most 7 are kept that long, about 1.0 to 2.7 GB (7 x 140 to 380 MB). A composition tree holds one slot for each
   frame that is running or waiting on a child, so the deepest tree the core allows, 8 frames, holds 8 slots: about 1.1 to
   3.0 GB once they have served calls (8 x 140 to 380 MB). Concurrent trees each hold their own. Lower `maxWorkers` on a
   small host, but a tree of more than `maxWorkers` frames is refused (see [The pool and its
@@ -1001,7 +1005,9 @@ What refuses a wrong setup:
   its resolved value, and a rejection ends the call as the same throw would, by the errors table (an ordinary `Error` is `script-error`). See [authoring verbs](../../docs/authoring-verbs.md#the-entry-point).
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
-  Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
+  Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead.
+  Workers above `size` that a deep tree started stay up for 30 s of idleness: at most 7 at the defaults, about 84 to
+  98 MiB. A composition tree holds at
   most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
   spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
 - On the pool, a `deadlineMs` over about 24.8 days ends at the timer clamp.

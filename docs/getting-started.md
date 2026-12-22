@@ -66,8 +66,8 @@ curl -sS "$BASE/act/shelf:played" -H "Authorization: Bearer $TOKEN" \
 Read the shelf again with `curl -sS "$BASE/act/shelf"`. You’ll see `lastPlayed` alongside
 `games`. Try sending a title that isn’t on the shelf. You’ll get `422 script-error` and
 the previous choice will still be there. You own this verb, so the response has your
-“Pick a game on the shelf” in `restact_failure.message`. Other callers would see only a
-[fixed `detail`](authoring-verbs.md#errors).
+“Pick a game on the shelf” in `restact_failure.message`. A caller who may run a verb
+but not replace its code sees only a [fixed `detail`](authoring-verbs.md#errors).
 
 ## Change the rule
 

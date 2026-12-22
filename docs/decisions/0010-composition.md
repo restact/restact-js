@@ -39,7 +39,7 @@ compose import passes the owner the calling verb's record pinned for the admitti
 belongs to neither the lender nor that owner is refused `unavailable` before it runs.
 
 Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5 hands a parent a child's code and the
-fixed text for a `trap` or `script-error`, and only the root adds `restact_failure`.
+fixed text for a `trap`, a `script-error` or the runner's `invalid-verb-response`, and only the root adds `restact_failure`.
 
 ## Context
 

@@ -3,7 +3,7 @@
 [Decision records](README.md) · [Invoking verbs](../../packages/core/README.md#verbs-resolution-and-invocation)
 
 Status: Accepted, 2026-12-22, for [#704](https://github.com/restact/restact-js/issues/704). It amends ADR 0009 section 5,
-ADR 0010 section 5 and ADR 0017 section 6 (listed under Consequences).
+ADR 0010 section 5, ADR 0011 section 1 and ADR 0017 section 6 (listed under Consequences).
 
 References: [restact/restact#309](https://github.com/restact/restact/issues/309) (the ruling, 2026-12-17),
 [restact/restact#342](https://github.com/restact/restact/pull/342) and
@@ -162,8 +162,8 @@ message at 4,096 bytes, which can remove the stack and with it the position.
 - Breaking for a client that reads an uncaught error's text in `detail`. It moves to `restact_failure.message`, for callers
   who may replace the code.
 - On a host whose verb store is read-only no caller may replace code, so no caller gets the member.
-- ADR 0009 section 5 (the `trap` and `script-error` rows), ADR 0010 section 5 and ADR 0017 section 6 carry an amendment
-  line naming this record.
+- ADR 0009 section 5 (the `trap`, `script-error` and `invalid-verb-response` rows), ADR 0010 section 5, ADR 0011
+  section 1 (the minted `invalid-verb-response` row) and ADR 0017 section 6 carry an amendment line naming this record.
 - Docs: the core README (invocation, `core.invoke`, composition, MCP), the authoring guide's errors section, the
   getting-started guide and the CHANGELOG.
 - A runner that reports a structured position, and that refuses a script's own `script-error` tag as it refuses

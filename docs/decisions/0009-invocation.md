@@ -24,8 +24,8 @@ at the driver call. A path that resolves to a native verb calls the host's handl
 an uploaded verb, a native verb's `maxConcurrent` `503` is checked just before the call, and the answer after it follows
 the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
 
-Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5's `trap` and `script-error` rows answer a
-fixed `detail`, and the runtime's message goes in `restact_failure` to a caller who may replace the failed verb's code.
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5's `trap`, `script-error` and runner-minted
+`invalid-verb-response` rows answer a fixed `detail`, and the runtime's message goes in `restact_failure` to a caller who may replace the failed verb's code.
 
 ## Context
 

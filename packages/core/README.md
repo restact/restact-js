@@ -1608,7 +1608,7 @@ The parent receives the child's output, or a refusal `{ code, message }` settled
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
-restact/restact#147). A child's script or trap failure gives the parent its code and the fixed text, never the runtime's
+restact/restact#147). A child's script or trap failure, or a `handle` return whose shape is wrong (`invalid-verb-response`), gives the parent its code and the fixed text, never the runtime's
 message or position. If the parent passes the refusal up, the answer carries `restact_failure` for the child, to a
 caller who may replace the child's code ([When a verb fails](#when-a-verb-fails-while-it-runs)). Where two children of
 one frame fail with the same code, the member describes the later one. Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
@@ -2403,7 +2403,7 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 
 A verb that throws an error without a code of its own, or whose async entry point never settles, is `422`
 `script-error` with the detail "the verb's script failed". A component that traps is `500` `trap` with the detail "the
-verb's code faulted while it ran". An HTTP `handle` that returns a malformed response is `500` `invalid-verb-response`
+verb's code faulted while it ran". An HTTP `handle` whose return value has the wrong shape, such as a non-object or an unexpected key, is `500` `invalid-verb-response`
 with the detail "the verb returned a response the server cannot send". Every caller reads the same `detail`. A caller who may replace the failed verb's code
 also gets the runtime's message in `restact_failure`:
 

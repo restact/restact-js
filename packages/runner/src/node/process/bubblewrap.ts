@@ -308,10 +308,12 @@ export async function probeRun(
 
 type Found = Readonly<{ pid: number; startTime: bigint }>;
 
-// readStat reads /proc/<pid>/stat and kill signals the init; each defaults to the host's own.
+// readStat reads /proc/<pid>/stat and kill signals the init; each defaults to the host's own. now is the clock fallbackAtMs
+// is given on (default: the wall clock); the waits run on real timers and never read it.
 export type EndIo = Readonly<{
   readStat?: (pid: number) => string;
   kill?: (pid: number, signal: "SIGKILL") => void;
+  now?: () => number;
 }>;
 
 /**
@@ -362,7 +364,7 @@ export async function endBubblewrap(
   // Anything not seen by END_WAIT_MS gets the group kill now; the grace below only waits longer for the exit's report.
   const late =
     exitedByDeadline === undefined || goneAtMs === undefined || initGoneAtMs === undefined;
-  const fallbackAtMs = Date.now();
+  const fallbackAtMs = (io.now ?? Date.now)();
   const fallback = late ? c.spawned.killGroup() : false;
   const exitedAtMs = exitedByDeadline ?? (await withinOrUndefined(exitSeen, END_EXIT_GRACE_MS));
   const refusal = judgeEnd({

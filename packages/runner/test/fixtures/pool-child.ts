@@ -442,20 +442,24 @@ if (scenario === "tooLarge") {
   console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code }));
   await pool.close();
 } else if (scenario === "getter" || scenario === "proxy" || scenario === "proxyTarget") {
-  // Embedder objects whose property access throws: a host-error, never a crash of this process.
+  // Embedder objects that would throw when read, never a crash of this process. Imports are read by property
+  // descriptor, so a getter never runs and a Proxy throws from its getOwnPropertyDescriptor trap.
+  let getterRan = false;
   const boom = () => {
     throw new Error("embedder bug");
   };
+  const trap = () => new Proxy({}, { getOwnPropertyDescriptor: boom });
   const imports =
     scenario === "getter"
       ? {
           get object(): Record<string, unknown> {
+            getterRan = true;
             return boom();
           },
         }
       : scenario === "proxy"
-        ? (new Proxy({}, { get: boom, has: boom, ownKeys: boom }) as never)
-        : { object: new Proxy({}, { get: boom, has: boom, ownKeys: boom }) };
+        ? (trap() as never)
+        : { object: trap() };
   const o = await pool.invoke(verb("obj.get('k'); return 'x'"), bytes(""), {
     deadlineMs: 20_000,
     imports,
@@ -466,6 +470,7 @@ if (scenario === "tooLarge") {
       code: o.ok ? "ok" : o.error.code,
       minted: !o.ok && o.error.minted,
       nextOk: next.ok,
+      getterRan,
     }),
   );
   await pool.close();

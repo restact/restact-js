@@ -15,6 +15,7 @@ export type RunningChild = Readonly<{
   helloPid: number;
   found: { pid: number; startTime: bigint };
 }>;
+// fallbackAt is on the executor's clock: an executor given a clock of its own needs its now in RunIo.
 export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?: number }>;
 export type PresetRuntime = Readonly<{
   beforeStart?(slot: number): Refusal | undefined;
@@ -86,7 +87,7 @@ export function bwrapRuntime(io: RunIo = {}): PresetRuntime {
         return {
           counted: false,
           why: "no checked init",
-          ...(sent ? { fallbackAt: Date.now() } : {}),
+          ...(sent ? { fallbackAt: (io.now ?? Date.now)() } : {}),
         };
       }
       const r = await endBubblewrap(c, { node: c.found, init }, io);

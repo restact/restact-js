@@ -376,7 +376,8 @@ Resolution:
 - stub: an unresolved route is `404` `not-found`; a throwing `list` or `get` is `503`.
 - stub: `GET /a/b:v/code`, `/meta` and `/policy` with `v` on `a` answer the ancestor's, with `Content-Location`
   naming `<base>/act/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
-- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790).
+- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790); with no `v` inherited it is `404`
+  (#785).
 
 Methods and input:
 

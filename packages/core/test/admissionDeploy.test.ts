@@ -6,7 +6,7 @@ import { adm, MiB, until } from "./admission.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy, putCode, putPolicy, ROUTE } from "./deploy.helpers.ts";
 import { assertProblem, stubRunner } from "./helpers.ts";
-import { verbProblem } from "./invoke.helpers.ts";
+import { putRaw, verbProblem } from "./invoke.helpers.ts";
 import { COMPONENT, deployWasm, envelope, fakeWasm, steerStore, wasmRig } from "./wasm.helpers.ts";
 
 describe("a JavaScript deploy holds the deployer's slot while it validates", () => {
@@ -69,6 +69,7 @@ describe("PUT .../code is admitted like a deploy (R7)", () => {
       },
     });
     const r = rig({ runner, admission: adm({ calls: 1 }) });
+    await putRaw(r, "animals:noise"); // what the code writes override
     t.after(() => open());
     // A write that should have been refused would wait here for a release that comes after its own assertion.
     setTimeout(open, 3000).unref();

@@ -15,6 +15,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
 import { COMPONENT, COMPONENT2, deployWasm, envelope, putWasm, wasmRig } from "./wasm.helpers.ts";
 
 // An explicit write list replaces the default, so the owner is named to keep writing.
@@ -115,10 +116,13 @@ describe("declBy after a code-only PUT that changes derived declarations", () =>
     assert.equal(await owned(r, "alice"), false);
   });
 
-  it("a creating PUT code is unchanged: both writers name the creator", async () => {
+  it("a creating PUT code: both writers name the creator", async () => {
     const r = wasmRig();
+    await putRaw(r, "animals:noise", { owner: "bob" });
     ok(await putWasm(r, VERB, { as: "alice", src: COMPONENT }));
-    assert.deepEqual(await writers(r), { codeBy: "alice", declBy: "alice" });
+    const made = await r.innerVerbs.get("animals/dogs/fido", "noise");
+    assert.equal(made?.codeBy, "alice");
+    assert.equal(made?.declBy, "alice");
   });
 
   it("a grantee's script over a component with a limit clears declBy; the owner's component PUT back stays false", async () => {

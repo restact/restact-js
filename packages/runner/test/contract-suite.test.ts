@@ -189,6 +189,8 @@ type FakeOpts = {
   asyncImports?: boolean;
   close?: "hang" | "reject";
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
+  aMs?: number; // p4's guest A ends after this many ms instead of at its deadline
+  aSilent?: boolean; // p4's guest A reaches its deadline before its start line: a slow executor start
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
   compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
   queuedLimitMs?: number; // a validate or compile still waiting for a slot ends timeout after this long. Unset: 10 s
@@ -238,6 +240,7 @@ const text = (v: unknown) =>
 const LOOP = /for\s*\(\s*;\s*;\s*\)/;
 const COMPOSE = /compose\s*\(/;
 const A_START = /console\.log\(\s*['"]a['"]\s*\)/; // p4's guest A logs one line before it loops
+const B_START = /console\.log\(\s*['"]b['"]\s*\)/; // guest B's start line, sent at concurrency 1 only
 const SHA = "ab".repeat(32);
 const ARTIFACT = Uint8Array.of(1, 2, 3, 4);
 
@@ -301,6 +304,7 @@ function makeFake(o: FakeOpts = {}) {
     let inFlight = 0;
     let tail: Promise<unknown> = Promise.resolve(); // serial fake: the call that holds the one executor
     const running = new Set<(x: Outcome<Uint8Array>) => void>();
+    const waiting = new Set<() => void>(); // serial fake: ends a call that is still queued
     const channels: Channel[] = Array.from({ length: EXECUTORS }, () => ({
       busy: false,
       owner: 0,
@@ -477,16 +481,26 @@ function makeFake(o: FakeOpts = {}) {
         d -= reachMs;
       }
       if (A_START.test(source) && LOOP.test(source)) {
-        if (opts.onLog) {
+        if (opts.onLog && !o.aSilent) {
           rec.aLogged++;
           opts.onLog({ stream: "log", level: "info", line: '"a"', truncated: false });
         }
-        await later(d);
+        await later(o.aMs ?? d);
         if (o.flaw === "end-other") {
           fire();
           for (const other of running) other(timeout());
+          for (const end of waiting) end();
         }
         return timeout();
+      }
+      if (/return\s*['"]b['"]/.test(source)) {
+        if (B_START.test(source)) {
+          opts.onLog?.({ stream: "log", level: "info", line: '"b"', truncated: false });
+        }
+        return new Promise((res) => {
+          running.add(res);
+          void later(o.bMs ?? 1_500).then(() => res(okOut("b")));
+        });
       }
       if (/console\.log\(/.test(source)) {
         const stop = every(
@@ -568,12 +582,6 @@ function makeFake(o: FakeOpts = {}) {
         await later(d, sg(opts));
         return sg(opts)?.aborted ? aborted() : timeout();
       }
-      if (/return\s*['"]b['"]/.test(source)) {
-        return new Promise((res) => {
-          running.add(res);
-          void later(o.bMs ?? 1_500).then(() => res(okOut("b")));
-        });
-      }
       await later(o.warmMs ?? 0);
       return okOut("1");
     };
@@ -637,6 +645,7 @@ function makeFake(o: FakeOpts = {}) {
             const gate = await Promise.race([
               prev.then(() => "turn" as const),
               later(opts.deadlineMs).then(() => "deadline" as const),
+              new Promise<"deadline">((res) => waiting.add(() => res("deadline"))),
             ]);
             if (gate === "deadline") {
               rec.queuedOut++;
@@ -1125,6 +1134,75 @@ describe("what the suite asks of a driver", () => {
     assert.equal(f.rec.aLogged, 1, "A ran and logged, after B had settled");
     assert.match(r.message, /A did not start beside B/);
     assert.doesNotMatch(r.message, /B ran beside A/);
+  });
+
+  describe("p4-end-one-not-other at concurrency 1", () => {
+    const p4 = (o: FakeOpts) => {
+      const f = makeFake(o);
+      return { f, r: run("p4-end-one-not-other", f.make, { concurrency: 1 }) };
+    };
+
+    test("A runs first and B waits behind it: A ends at its limit and B still answers", async () => {
+      const { f, r } = p4({ serial: true });
+      const got = await r;
+      assert.equal(got.status, "pass", got.message);
+      assert.match(got.message, /B started after A ended/);
+      const calls = f.rec.calls.filter((c) => c.kind === "invoke");
+      assert.equal(calls.length, 3, "one warm call, A and B");
+      const [, a, b] = calls;
+      assert.ok(A_START.test(a?.source as string) && LOOP.test(a?.source as string));
+      assert.equal(optsOf(a).deadlineMs, 500);
+      assert.match(b?.source as string, /return\s*['"]b['"]/);
+      assert.equal(optsOf(b).deadlineMs, 30_000);
+      assert.equal(b?.inFlight, 1, "B was sent while A was unsettled");
+      assert.equal(f.rec.queuedOut, 0, "B outlived its wait");
+    });
+
+    test("a driver that ends the queued call with A fails, and the line shows B", async () => {
+      const { f, r } = p4({ serial: true, flaw: "end-other" });
+      const got = await r;
+      await assertFailLine(got, "p4-end-one-not-other");
+      assert.match(got.message, /"B":\{"ok":false,"error":\{"code":"timeout"/);
+      assert.equal(f.rec.fired, 1);
+    });
+
+    test("a driver that runs the two at once passes, and the message says so", async () => {
+      const got = await p4({}).r;
+      assert.equal(got.status, "pass", got.message);
+      assert.match(got.message, /B ran beside A/);
+    });
+
+    test("a driver that ends A past the bound fails, and the line shows A", async () => {
+      const got = await p4({ serial: true, aMs: 2_500 }).r;
+      await assertFailLine(got, "p4-end-one-not-other");
+      assert.match(got.message, /"A":\{"ok":false,"error":\{"code":"timeout"/);
+    });
+
+    test("it says so when A ended before B was sent", async () => {
+      const got = await p4({ serial: true, aMs: 0 }).r;
+      assert.equal(got.status, "pass", got.message);
+      assert.match(got.message, /A ended before B was sent/);
+    });
+
+    test("it says A did not start when A's limit passed before its start line", async () => {
+      const got = await p4({ serial: true, aSilent: true }).r;
+      assert.equal(got.status, "pass", got.message);
+      assert.match(got.message, /A did not start/);
+      assert.doesNotMatch(got.message, /B started|beside/);
+    });
+
+    test("a real pool of one passes", { timeout: 60_000 }, async () => {
+      ensureGen();
+      const got = await run(
+        "p4-end-one-not-other",
+        () => createPool({ size: 1 }) as unknown as ContractDriver,
+        {
+          concurrency: 1,
+        },
+      );
+      assert.equal(got.status, "pass", got.message);
+      assert.match(got.message, /B started after A ended/);
+    });
   });
 
   test("the queued checks warm first, then fill every executor with a loop that outlasts the limit, then ask", async () => {

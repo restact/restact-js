@@ -41,6 +41,13 @@ export const ENTRIES: [
   ],
 ];
 
+// A code PUT creates only over an inherited verb, so its creating cases start from one at the root. The records added.
+export async function inherited(kind: string, r: Rig, route: string): Promise<number> {
+  if (kind !== "PUT code") return 0;
+  await putRaw(r, `:${route.slice(route.lastIndexOf(":") + 1)}`);
+  return 1;
+}
+
 export async function verbState(r: Rig): Promise<string> {
   const all = await stored(r);
   return JSON.stringify(

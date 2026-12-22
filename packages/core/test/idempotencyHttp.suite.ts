@@ -108,6 +108,7 @@ const SRC = {
   trap: 'function invoke(i) { try { request.method(); } catch (e) { return "caught"; } return "ran"; }',
   heap: "function invoke(i) { var a = []; for (var k = 0; k < 8; k++) a.push(new Uint8Array(1 << 20)); return String(a.length); }",
   loop: "function invoke(i) { while (true) {} }",
+  markedLoop: `function invoke(i) { try { obj.getAt("/mark", "n"); } catch (e) {} while (true) {} }`,
   big: 'function invoke(i) { return "x".repeat(200) + Math.random(); }',
   outer:
     "function invoke(i) { compose('a:inner', ''); compose('a:inner', ''); return compose('a:inner', ''); }",
@@ -128,8 +129,13 @@ function handDeadline() {
     ms?: number,
     ...a: unknown[]
   ) => {
-    if (ms === DEADLINE_MS) latest = fn;
-    return real(fn, ms, ...a);
+    const t = real(fn, ms, ...a);
+    if (ms === DEADLINE_MS) {
+      latest = fn;
+      // A request the core never answers must not keep the process alive for ten minutes.
+      (t as unknown as { unref(): void }).unref();
+    }
+    return t;
   }) as typeof setTimeout);
   return {
     expire: () => {
@@ -192,6 +198,7 @@ async function rig(
   return {
     ...c,
     core,
+    objects: m.objects,
     srv,
     send,
     deploy,
@@ -816,19 +823,33 @@ export function idempotencySuite(a: Adapter) {
       const rec = recordingLedger();
       const deadline = handDeadline();
       const r = await rig(a, "pool", { ledger: rec.ledger, requestTimeoutMs: DEADLINE_MS });
-      // The deadline passes once the runner has been called.
+      // Only the verb reads /mark, as its first statement, so the read shows a worker is running the script. The
+      // deadline passes then.
+      let marked = () => {};
+      for (const name of ["getObject", "getAccess"] as const) {
+        const read = r.objects[name] as ((...x: unknown[]) => unknown) | undefined;
+        if (!read) continue;
+        const spy = (...x: unknown[]) => {
+          if (x[0] === "/mark") marked();
+          return read.apply(r.objects, x);
+        };
+        mock.method(r.objects, name, spy as never);
+      }
       const spin = async (k: string) => {
-        const entered = r.entered(r.st.runs + 1);
+        const running = new Promise<void>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error("the verb never read /mark")), 30_000);
+          marked = () => {
+            clearTimeout(t);
+            resolve();
+          };
+        });
         const res = call(r, "a:spin", { key: k });
-        await entered;
+        await running;
         deadline.expire();
         return res;
       };
       try {
-        await r.deploy("a:rand", PATIENT, SRC.rand);
-        await r.deploy("a:spin", `${Q}&wall_ms=20000`, SRC.loop);
-        // Warm the pool so the deadline is spent in the verb and not in a worker's start.
-        assert.equal((await call(r, "a:rand")).status, 200);
+        await r.deploy("a:spin", PATIENT, SRC.markedLoop);
         const k = key();
         const runs = r.st.runs;
         const first = await spin(k);
@@ -1057,7 +1078,7 @@ export function idempotencySuite(a: Adapter) {
       const rec = recordingLedger();
       const r = await rig(a, "runner", {
         ledger: rec.ledger,
-        requestTimeoutMs: 7000,
+        requestTimeoutMs: DEADLINE_MS,
         idem: { retentionMs: 3_600_000, maxResultBytes: 4096 },
       });
       try {
@@ -1073,7 +1094,7 @@ export function idempotencySuite(a: Adapter) {
         assert.equal(c.owner, "alice");
         assert.ok(c.now >= before - 1000 && c.now <= after + 1000, "now is the core's wall clock");
         assert.equal(c.retainUntil, c.now + 3_600_000);
-        assert.equal(c.leaseUntil, c.now + 7000 + MAX_WALL_MS + 60_000);
+        assert.equal(c.leaseUntil, c.now + DEADLINE_MS + MAX_WALL_MS + 60_000);
         assert.equal(c.reserveBytes, 4096);
         assert.match(c.scope, /^[0-9a-f]{64}$/);
         assert.ok(!c.scope.includes("alice") && !c.scope.includes(k));

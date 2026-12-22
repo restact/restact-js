@@ -193,7 +193,9 @@ deployment last set or kept `verify` (H l.855-860). Discovery and `meta` show `v
 reference (H l.775-777). A replacement that omits `verify` keeps the scheme and the reference, and keeps `http` unless
 it states `http` itself. A kept `http` declaration keeps its request headers and redirect grant; its `produces` list
 is the replacement's effective `produces` followed by the stored `httpProduces`, and a `produces` that
-only the server sends is `400` ([HTTP verbs](../../packages/core/README.md#http-verbs)).
+only the server sends is `400` ([HTTP verbs](../../packages/core/README.md#http-verbs)). Entries of a stored
+`httpProduces` that are not strings or name a server-only type are left out, and a record without the member has no
+extra types: they are never read out of the stored `produces` list.
 The replacement re-checks items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored
 record, so it follows VALIDATE. Its response names what it kept, and only that, in a member `kept` that holds parameter
 names, never the reference: `["http", "verify", "verify_secret"]`, or `["verify", "verify_secret"]` when the replacement

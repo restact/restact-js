@@ -835,9 +835,9 @@ wasm run and the compile use the identity fixture.
   with a 12 MiB input at 64, 96 and 128 MiB, 784 (768 failed once with a Zone out-of-memory; nothing lower was tried),
   656 (640 failed) and 656 (640 failed) MiB; the JS run 624 (608 failed); the compile 816 (800 failed). Under
   bubblewrap on Node 24, JS 624 and compile 816. Node 22.23.4: every wasm and JS part passed at the 144 MiB floor of the
-  search, which is not a minimum, and the compile needed 304 (288 failed). Sampled at a 2688 MiB limit with 512 MiB of
-  guest memory, peak `VmData` was 1655 MiB on Node 22 and 2204 MiB on Node 24. A wasm run passed when the call ended ok;
-  the memory the guest reached was not checked.
+  search, which is not a minimum, and the compile needed 304 (288 failed). Sampled at a 2688 MiB limit with a 512 MiB
+  guest memory ceiling, peak `VmData` was 1655 MiB on Node 22 and 2204 MiB on Node 24. A wasm run passed when the call
+  ended ok; the memory the guest reached was not checked.
 - The 2 MiB compile: the component is 2,049,746 bytes, 3,744 functions, SHA-256
   `c927b1304ea6afb893837451b0787cb52e4feade00f5cd9ff6394c0dcbb7b9b5`. 20 of 20 compiles passed at 896 MiB and 20 of 20
   at 1024 MiB, on Node 22 without a sandbox (peak `VmData` 302.7 MiB), on Node 24 without one (median peak about 820

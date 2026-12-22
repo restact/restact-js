@@ -1149,7 +1149,8 @@ decided.
 
 - A process executor's loss follows ADR 0024 section 8, not the 1 s from the kill above. Under a preset a slot is lost
   at most 2 s after its end is asked, the ruled bound: the preset's end, the group `SIGKILL` after 1 s, then 1 s. It is
-  1 s when the group `SIGKILL` goes out at once (the uid helper is down, or a bubblewrap child's init was never checked)
+  1 s when the group `SIGKILL` goes out at once (the uid helper is down, a bubblewrap child's init was never checked,
+  or the child was not identified yet)
   or the child has already exited. The thread pool and the Deno and Bun child slots keep 1 s. An executor that judges
   its own loss and settles neither its end nor its loss in 10 s is marked lost by the scheduler.
 - The event kinds `end-rerun`, `helper-died`, `helper-restarted` and `reach-failed` are added, and `ExecutorEvent` gains

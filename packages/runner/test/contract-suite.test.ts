@@ -1998,6 +1998,56 @@ describe("the long runs", { concurrency: true }, () => {
 // Outside "the long runs": one test here blocks the event loop, which would stretch the abort windows of checks running
 // beside it.
 describe("the run checks and the clock", () => {
+  // The host stalls straight after the import is called, before the check can act on it: the import is inside the window
+  // and the abort is past it. The call's deadline is then 800 ms from the abort, so an ignored abort looks honoured.
+  test("p1-signal-invoke-run fails a driver that ignores the abort when the host stalls between the import and the abort", {
+    timeout: 30_000,
+  }, async () => {
+    const IMPORT_AT_MS = 4_900;
+    const STALL_TO_MS = 5_700;
+    const seen = { reachedAt: 0, stalledTo: 0, abortedAt: 0 };
+    const make = (): ContractDriver => ({
+      preempts: true,
+      asyncImports: true,
+      validate: async () => ({ ok: true, value: undefined }),
+      invoke(source, _input, opts) {
+        if (!COMPOSE.test(source)) return Promise.resolve(okOut("1"));
+        const t0 = performance.now();
+        // The abort is ignored: only the call's deadline, set at its start, ends it.
+        opts.signal?.addEventListener(
+          "abort",
+          () => {
+            seen.abortedAt = performance.now() - t0;
+          },
+          { once: true },
+        );
+        const out = new Promise<Outcome<Uint8Array>>((resolve) => {
+          setTimeout(() => resolve(timeout()), opts.deadlineMs);
+        });
+        setTimeout(() => {
+          seen.reachedAt = performance.now() - t0;
+          void opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: 1 });
+          while (performance.now() - t0 < STALL_TO_MS) {}
+          seen.stalledTo = performance.now() - t0;
+        }, IMPORT_AT_MS);
+        return out;
+      },
+      close: async () => {},
+    });
+    const r = await run("p1-signal-invoke-run", make);
+    assert.ok(
+      seen.reachedAt > 0 && seen.reachedAt < checks.REACH_MS,
+      "the import was reached inside the window: " + seen.reachedAt,
+    );
+    assert.ok(seen.stalledTo >= STALL_TO_MS, "the host stalled after the import");
+    assert.ok(
+      seen.abortedAt > checks.REACH_MS,
+      "the abort came past the window: " + seen.abortedAt,
+    );
+    await assertFailLine(r, "p1-signal-invoke-run");
+    assert.match(observed(r), /reach/i);
+  });
+
   // A stalled host fires the reach window's timer late, so the import can be seen before it. The window is a time, not
   // the order of two callbacks: an import past it is "not reached", whichever the check hears of first.
   test("p1-signal-invoke-run fails a driver whose import is reached past the window while the host is stalled", {

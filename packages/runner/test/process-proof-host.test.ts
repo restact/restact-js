@@ -2,11 +2,12 @@
 // in the shapes judgeState's hostLimits and judgeHostState take. Each test starts at most one short process and kills
 // it in a finally. The process says it is ready before it is read: a process that is still starting holds a library as
 // descriptor 3 while its loader runs. These tests kill the mutations of the proof's host read: the read dropped from the state step (the
-// R27 row), the start-time re-read replaced by "present" (the "gone" test), any error on fd/3 counted as closed (the
+// R27 row), the start-time re-read replaced by "present" (the "gone" test), the state left out of that re-read (the main
+// thread test), any error on fd/3 counted as closed (the
 // pid 1 test), and a limits table that is not the host's own read of that process (the limits test).
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { describe, test } from "node:test";
 import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import { LINUX, show } from "./process-proof-helpers.ts";
@@ -19,15 +20,22 @@ const startTimeOf = (pid: number): bigint => {
   return st.startTime;
 };
 
-// Bounds: class B1, at most 1 process alive at once (one `/bin/sh` that prints a line and then blocks reading its
-// stdin; 1 spawn per test, 4 tests at most), timeout 10 s per test, 5 s for the ready line. The finally SIGKILLs it and
+// Bounds: class B1, at most 1 process alive at once (one `/bin/sh`, or one python3, that prints a line and then blocks
+// reading its stdin; 1 spawn per test, 5 tests at most), timeout 10 s per test, 5 s for the ready line. The finally SIGKILLs it and
 // waits at most 1 s for its exit.
-async function withIdleChild(extra: "pipe"[], body: (pid: number) => Promise<void>): Promise<void> {
-  assert.ok(SH !== undefined, "/bin/sh is there");
+async function withIdleChild(
+  extra: "pipe"[],
+  body: (pid: number) => Promise<void>,
+  run: { file: string; args: string[]; env: NodeJS.ProcessEnv } = {
+    file: SH ?? "",
+    args: ["-c", "echo ready; read line"],
+    env: {},
+  },
+): Promise<void> {
   let child: ChildProcess | undefined;
   try {
-    child = spawn(SH, ["-c", "echo ready; read line"], {
-      env: {},
+    child = spawn(run.file, run.args, {
+      env: run.env,
       stdio: ["pipe", "pipe", "ignore", ...extra],
     });
     const c = child;
@@ -53,6 +61,15 @@ async function withIdleChild(extra: "pipe"[], body: (pid: number) => Promise<voi
     }
   }
 }
+
+// exit(2) ends the calling thread alone; libc's exit() would end the process.
+const EXIT_THREAD = ({ x64: 60, arm64: 93 } as Partial<Record<string, number>>)[process.arch];
+const MAIN_EXITS = [
+  "import ctypes, sys, threading",
+  "threading.Thread(target=sys.stdin.read, daemon=True).start()",
+  "print('ready', flush=True)",
+  "ctypes.CDLL(None).syscall(int(sys.argv[1]), 0)",
+].join("\n");
 
 const opts = {
   skip: LINUX || (SH === undefined ? "no /bin/sh" : false),
@@ -119,6 +136,28 @@ describe("readHostState, the host's own reads of the found process", () => {
       const h = readHostState({ pid, startTime: startTimeOf(pid) });
       assert.equal(h.fd3, "open", show(h));
     });
+  });
+
+  test("a process whose main thread exited is gone: another thread still holds descriptor 3", {
+    skip: LINUX || (EXIT_THREAD === undefined ? "no exit(2) number for " + process.arch : false),
+    timeout: 10_000,
+  }, async () => {
+    await withIdleChild(
+      ["pipe"],
+      async (pid) => {
+        const { readHostState } = await loadProof();
+        const base = "/proc/" + String(pid);
+        // The ready line comes before the exit; the test's own timeout bounds the wait.
+        while (parseStat(readFileSync(base + "/stat", "utf8"))?.state !== "Z")
+          await new Promise((r) => setTimeout(r, 5));
+        const tid = readdirSync(base + "/task").find((t) => t !== String(pid));
+        assert.ok(tid !== undefined, "no thread outlived the main one");
+        assert.match(readlinkSync(base + "/task/" + tid + "/fd/3"), /^(pipe|socket):/);
+        const h = readHostState({ pid, startTime: startTimeOf(pid) });
+        assert.equal(h.fd3, "gone", show(h));
+      },
+      { file: "python3", args: ["-c", MAIN_EXITS, String(EXIT_THREAD)], env: process.env },
+    );
   });
 });
 

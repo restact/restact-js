@@ -254,11 +254,22 @@ function readHostLimits(pid: number): ProcLimits | "unreadable" {
   }
 }
 
+// One read of stat, so the start time and the state are of the same process.
+function stillRuns(f: { pid: number; startTime: bigint }): boolean {
+  try {
+    const st = parseStat(readStatFile(f.pid));
+    return st?.startTime === f.startTime && !/^[ZXx]$/.test(st.state);
+  } catch {
+    return false;
+  }
+}
+
 // The host's own reads of a found process: limits, descriptor 3 and the environment. Only ENOENT on descriptor 3 with
 // the process still present means closed; every other error is a denial and refuses. An environ that cannot be read
 // refuses too, ENOENT included: while the process is present, a file that cannot be read is no evidence of an empty
-// environment. The reads hold for the process that was found only while its start time is unchanged, so that is read
-// last.
+// environment. The reads hold for the process that was found only while its start time is unchanged and its main thread
+// has not exited, so both are read last. A process whose main thread exited keeps its pid and start time while other
+// threads live on with its descriptors and environment, and those two files then read as closed and empty.
 export function readHostState(f: { pid: number; startTime: bigint }): HostState {
   const p = "/proc/" + String(f.pid);
   const limits = readHostLimits(f.pid);
@@ -280,7 +291,7 @@ export function readHostState(f: { pid: number; startTime: bigint }): HostState 
   } catch (e) {
     environ = { denied: errnoOf(e) ?? "EIO" };
   }
-  const present = readEntry(f.pid)?.startTime === f.startTime;
+  const present = stillRuns(f);
   return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
 }
 

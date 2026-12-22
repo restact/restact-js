@@ -126,7 +126,7 @@ The contract the suite in `packages/core/src/contract/objectStore.ts` checks:
 Implementations:
 
 - `memoryStore` filters its keys by prefix and sorts them with a code-point comparator, not the default sort. Each
-  call costs a pass over every key; #304 tracks a prefix index.
+  call reads and sorts the keys below the prefix, found through the index of ADR 0027 (#304).
 - store-sql runs one range query per call: `ns = ? AND path >= prefix AND path < upper AND path > after ORDER BY path
   LIMIT ?`. Since `prefix` ends in `/` (U+002F), `upper` is `prefix` with its last character replaced by `0`
   (U+0030), which bounds the range exactly under byte order. SQLite and D1 compare TEXT with `BINARY`, which is UTF-8
@@ -340,7 +340,7 @@ dependency is added.
 - Paging has no snapshot. Under path order no object that stays put is skipped or repeated; under property order an
   object whose ordered value changes between pages may be skipped or repeated.
 - An empty object, or one whose values are all hidden from the caller, is never a row.
-- `memoryStore`'s `scan` passes over every key per call, as its `children` does.
+- `memoryStore`'s `scan` reads and sorts every key below the prefix per call, whatever the limit.
 - store-sql on Postgres may gain an index on `(ns, path COLLATE "C")`.
 - A script under `full` that calls `getBytes` gets none where it ended `501`.
 - ADR 0013 section 1 and ADR 0025 sections 2 and 3 are amended (slice 5).

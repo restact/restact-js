@@ -8,8 +8,8 @@ with a bound on the objects one call examines and a fixed refusal past it).
 Amended 2026-12-01, for #395: sections 2 and 6. A store may declare `scanDescending` and walk a scan downward, so a
 descending path order streams like an ascending one. Accepted, approved by Christopher Byrd, 2026-12-01.
 Amended 2026-12-09, for #573: section 5. `0`, or no limit, gives the largest page, as `wit/object.wit` says.
-Amended 2026-12-22, for #697: sections 4 and 6, the test list of slice 4 and the alternatives. Rows are read from
-committed state; see the amendment at the end of section 4.
+Amended 2026-12-22, for #697: sections 4 and 6, the threat model, the test list of slice 4 and the alternatives. Rows
+are read from committed state; see the amendment at the end of section 4.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -159,12 +159,13 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 
 ### 4. Rows and the gate
 
-- A candidate is an object the scan returns. A key with a
-  segment beginning with `@` is dropped without a gate check; it still counts as examined (section 6).
+- A candidate is an object the scan returns. A key with a segment beginning with `@` is dropped without a gate check; it
+  still counts as examined (section 6).
 - A candidate gives a row when its `read` policy admits the runs-as-caller principal and `get-at` would return a value
-  for at least one name. The row's `properties` are the names `shape-at` would list, each with the value `get-at`
-  returns for the stored object, inherited values and declared defaults included (ADR 0018 section 6), names with no
-  value dropped, sorted by name. `query` takes the authority decision and the representation `get-at` uses.
+  for the stored object for at least one name. The row's `properties` are the names `shape-at` would list, each with the
+  value `get-at` returns for the stored object, inherited values and declared defaults included (ADR 0018 section 6),
+  names with no value dropped, sorted by name. `query` takes the authority decision and the representation `get-at`
+  uses.
 - An object whose read policy admits the caller and that has no readable value gives no row. `get-at` cannot tell such
   an object from an absent one, so a row would be an existence answer `get-at` does not give; the listing has the same
   rule (O l.174-181).
@@ -255,10 +256,9 @@ The attacker is the author of a verb that other principals invoke, a writer of o
 (including a shared store this core did not write), or a caller who sends any request with its credential.
 
 - What a verb learns. Rows carry what `get-at` gives the runs-as-caller principal for the stored object, by the same
-  authority decision.
-  The predicate and the order read readable values alone, with an unreadable property placed as absent, so neither is
-  an oracle. An object with no readable value gives no row. The cursor names only positions of rows the verb could
-  see, so it never carries an unreadable path.
+  authority decision. The predicate and the order read readable values alone, with an unreadable property placed as
+  absent, so neither is an oracle. An object with no readable value gives no row. The cursor names only positions of
+  rows the verb could see, so it never carries an unreadable path.
 - A forged cursor moves the start of the order and nothing else. A malformed prefix or cursor reads nothing.
 - Timing and the refusal. A call's time, and whether it refuses, show roughly how many objects, readable or not, sit
   under a whole-segment prefix: property order refuses past 10,000 under the prefix, and path order refuses on a run
@@ -274,8 +274,8 @@ The attacker is the author of a verb that other principals invoke, a writer of o
   or the authority the verb runs as (O l.776-779).
 - getBytes and getBytesAt answer none for every argument and read nothing, so they disclose nothing.
 
-`query` only reads, through the authority decision `get-at` already applies. No attacker gains more than the read authority of the
-principal the frame runs as.
+`query` only reads, through the authority decision `get-at` already applies. No attacker gains more than the read
+authority of the principal the frame runs as.
 
 ## Runtimes
 

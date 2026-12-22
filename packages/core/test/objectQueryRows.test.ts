@@ -1,6 +1,6 @@
 // ADR 0031 section 4: the rows query gives, the gate each passes, reserved keys, the withheld grant, a function verb,
-// and what a row shows while the frame has writes it has not committed. A stub runner over a real core, on the pool and in process, under full and
-// read (the shipped runner's guest surface for query is not exercised here).
+// and what a row shows while the frame has writes it has not committed. A stub runner over a real core, on the pool and
+// in process, under full and read (the shipped runner's guest surface for query is not exercised here).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IN_PROCESS } from "./compose.helpers.ts";

@@ -13,7 +13,7 @@ const SCAN_PAGE = 256;
 const PAGE_BYTES = 4 * 1024 * 1024;
 
 // Code-point order, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units.
-export function byCodePoint(a: string, b: string): number {
+function byCodePoint(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) {
     let x = a.charCodeAt(i);
@@ -172,7 +172,7 @@ export type Env = {
     limit: number,
     descending: boolean,
   ): MaybePromise<ScanPage | typeof FAIL>;
-  // What the caller may read of the object at a key, by the gate get-at uses; none for no row.
+  // What the caller may read of the stored object at a key, under the authority decision get-at makes; none for no row.
   row(key: string, o: Stored): MaybePromise<Map<string, Json> | undefined | typeof FAIL>;
   wire(v: Json): Wire;
 };

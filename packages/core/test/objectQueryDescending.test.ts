@@ -237,7 +237,7 @@ describe("held writes stay out of a paged walk (#395)", () => {
       );
       assert.deepEqual(out.up, keys(stored));
       assert.deepEqual(out.down, keys(reversed(stored)));
-      assert.ok(out.pages >= 2, "the walk paged, with boundaries beside held keys");
+      assert.equal(out.pages, 2, "the walk paged, with boundaries beside held keys");
     });
 
     it(`${h.name}: a held overwrite of a stored key leaves its stored value in the row, across cursors`, async () => {
@@ -268,7 +268,10 @@ describe("held writes stay out of a paged walk (#395)", () => {
         },
       );
       const rows = out.pages.flatMap((p) => p.objects);
-      assert.deepEqual(paths(rows), keys(reversed(stored)));
+      assert.deepEqual(
+        out.pages.map((p) => paths(p.objects)),
+        [keys(["07", "05"]), keys(["03", "01"])],
+      );
       for (const row of rows) assert.deepEqual(row.properties, [["n", json("1")]], row.path);
       assert.equal(out.pages.at(-1)?.cursor, null, "nothing remains");
     });

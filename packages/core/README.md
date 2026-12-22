@@ -1455,15 +1455,15 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
   is the empty prefix, while `//ws/1/` is outside the grammar. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
   code point by code point and case-sensitive. `query` has no error return, so a prefix or a cursor outside the grammar
   answers a page with no rows and no cursor and reads nothing.
-- **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
-  name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives (inherited values and
-  defaults included, `shared` names with a set value included), sorted by name. The authority decision is the one
-  `getAt` makes.
-  A row is built from committed state. The invocation's own buffered writes (to the bound object, an HTTP verb's held
-  writes and buffered `shared` writes) do not show in a row or move its place in the order, and a path that only the
-  buffer holds is not a row: a page built partly from in-flight rows has no coherent order or cursor. `get` and
-  `getAt` see those writes. A write that commits at the call (`setAt` to another path in a verb that is not an HTTP
-  verb, and every `setAtIf`) is committed state and shows. A key with a segment beginning with `@` is never a row.
+- **Rows.** An object is a row when its `read` policy admits the caller and the stored object gives `getAt` a value for
+  at least one name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives for the
+  stored object (inherited values and defaults included, `shared` names with a set value included), sorted by name. The
+  authority decision is the one `getAt` makes. A row is built from committed state. The invocation's own buffered writes
+  (to the bound object, an HTTP verb's held writes and buffered `shared` writes) do not show in a row or move its place
+  in the order, and a path that only the buffer holds is not a row: a page built partly from in-flight rows has no
+  coherent order or cursor. `get` and `getAt` see those writes. A write that commits at the call (`setAt` to another
+  path in a verb that is not an HTTP verb, and every `setAtIf`) is committed state and shows. A key with a segment
+  beginning with `@` is never a row.
 - **Order.** With no `orderBy` the path orders. With a name, the row's readable value of that name does: strings (an
   absent, unreadable, `$`/`@` or JSON null value counts as `""`) first by code point, then numbers numerically, `false` before
   `true`, arrays, then objects (the last two compare equal), and the path breaks every tie by code point.
@@ -1851,8 +1851,10 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   that the caller may read, and is none otherwise.
 - A frame buffers its `shared` writes and commits them when the verb returns, each at the version the frame first saw.
   If another invocation moved a record meanwhile, the frame ends `409` `conflict` and the output is dropped, so of two
-  concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a
-  record, so writers of different names on it can conflict. Records that committed before the conflict stay written.
+  concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a record,
+  so writers of different names on it can conflict. A frame reads each shared record once, so a later `get`, `shape` or
+  `query` in it does not see another invocation's commit to that record, a composed child's included. Records that
+  committed before the conflict stay written.
 - Discovery advertises `data-properties`, `put-null-removes` and `property-inheritance` with the writable data plane.
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option

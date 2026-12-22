@@ -83,9 +83,7 @@ function expectHostError(label: string, res: Awaited<ReturnType<typeof allFour>>
 test("pool tree: a malformed tree is host-error on invoke, validate, compile and wasm invoke", {
   timeout: 600_000, // a worker that never answers fails here by name
 }, async () => {
-  const p = (await makePool({ size: 1, __validateMs: NO_DEADLINE })) as unknown as Pool & {
-    wasmVerbs: Wasm;
-  };
+  const p = (await makePool({ size: 1 })) as unknown as Pool & { wasmVerbs: Wasm };
   try {
     for (const [label, tree] of BAD_TREES) expectHostError(label, await allFour(p, tree));
   } finally {
@@ -96,9 +94,7 @@ test("pool tree: a malformed tree is host-error on invoke, validate, compile and
 test("pool tree: a well-formed tree is accepted on all four calls (anon, hex, nested)", {
   timeout: 600_000, // a worker that never answers fails here by name
 }, async () => {
-  const p = (await makePool({ size: 1, __validateMs: NO_DEADLINE })) as unknown as Pool & {
-    wasmVerbs: Wasm;
-  };
+  const p = (await makePool({ size: 1 })) as unknown as Pool & { wasmVerbs: Wasm };
   try {
     for (const [label, tree] of GOOD_TREES) {
       for (const [call, o] of Object.entries(await allFour(p, tree)))
@@ -215,9 +211,7 @@ test("pool tree: with two spinning calls of one tenant at size 2, another tenant
 // share waits, while another tenant's call of the same kind runs on the free place. With no tree passed the second root
 // would take that place and finish. The calls are judged by the order they end in, which no machine speed changes.
 test("pool tree: validate, compile and wasm invoke pass the tree, so a tenant's second root waits and another tenant's runs", async () => {
-  const p = (await makePool({ size: 2, __validateMs: NO_DEADLINE })) as unknown as Pool & {
-    wasmVerbs: Wasm;
-  };
+  const p = (await makePool({ size: 2 })) as unknown as Pool & { wasmVerbs: Wasm };
   const ac = new AbortController();
   const seconds: AbortController[] = [];
   try {

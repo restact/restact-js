@@ -6,9 +6,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseTree } from "../src/workerd/slots.ts";
+import { pollutedAsync } from "./pollute.ts";
 import {
   type AdmitArg,
   BUSY,
+  type Driver,
   deferred,
   errOf,
   type Fake,
@@ -35,12 +37,18 @@ const stubCalls = (fake: Fake) =>
 
 test("parseTree takes a token alone, anon, 16, 32 and 64 hex, and a boolean nested; absent nested stays absent", () => {
   const hex = (n: number) => "ab12".repeat(16).slice(0, n);
-  assert.deepEqual(parseTree({ token: "t" }), { token: "t" });
-  assert.deepEqual(parseTree({ token: "t", tenant: "anon" }), { token: "t", tenant: "anon" });
+  assert.deepEqual({ ...parseTree({ token: "t" }) }, { token: "t" });
+  assert.deepEqual(
+    { ...parseTree({ token: "t", tenant: "anon" }) },
+    { token: "t", tenant: "anon" },
+  );
   for (const n of [16, 32, 64])
-    assert.deepEqual(parseTree({ token: "t", tenant: hex(n) }), { token: "t", tenant: hex(n) });
-  assert.deepEqual(parseTree({ token: "t", nested: true }), { token: "t", nested: true });
-  assert.deepEqual(parseTree({ token: "t", nested: false }), { token: "t", nested: false });
+    assert.deepEqual(
+      { ...parseTree({ token: "t", tenant: hex(n) }) },
+      { token: "t", tenant: hex(n) },
+    );
+  assert.deepEqual({ ...parseTree({ token: "t", nested: true }) }, { token: "t", nested: true });
+  assert.deepEqual({ ...parseTree({ token: "t", nested: false }) }, { token: "t", nested: false });
   assert.equal(Object.hasOwn(parseTree({ token: "t" }) as object, "nested"), false);
   assert.equal(parseTree(undefined), undefined);
 });
@@ -352,4 +360,111 @@ test("with every anonymous invoke slot held, a no-tree validate queues while an 
   assert.match(fake.ops("admit")[0]?.slot ?? "", /^anon:L\d:\d+$/);
   queued.resolve(GRANT);
   assert.equal((await bare).ok, true);
+});
+
+// ---- an inherited tree field (#736) ----
+
+// One slot per bucket, so the names a call asks for are exact.
+async function deployAndInvoke(pollute?: [string, unknown]) {
+  const { raw, fake } = await mk({}, { slots: { identified: 1, anonymous: 1 } });
+  const asked = async (f: () => Promise<{ ok: boolean; error?: { code: string } }>) => {
+    const from = fake.ops("tryAdmit").length;
+    const o = await (pollute ? pollutedAsync(...pollute, f) : f());
+    return {
+      slots: fake
+        .ops("tryAdmit")
+        .slice(from)
+        .map((a) => a.slot),
+      code: o.ok ? "ok" : o.error?.code,
+    };
+  };
+  return {
+    invoke: await asked(() => raw.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never)),
+    validate: await asked(() => raw.validate(SRC, { tree: { token: "v" } })),
+    compile: await asked(() =>
+      raw.wasmVerbs.compile(new Uint8Array(8), { recompile: false, tree: { token: "c" } }),
+    ),
+  };
+}
+
+for (const [name, value] of [
+  ["tenant", "a1".repeat(8)],
+  ["nested", true],
+] as const)
+  test(`own tree: an inherited ${name} changes no slot and no outcome on invoke, validate and compile`, async () => {
+    const clean = await deployAndInvoke();
+    assert.deepEqual(clean.invoke, { slots: ["anon:L2:0"], code: "ok" });
+    assert.deepEqual(clean.validate.slots, ["anon:L2:d0"]);
+    assert.deepEqual(clean.compile.slots, ["anon:L2:d0"]);
+    assert.deepEqual(await deployAndInvoke([name, value]), clean);
+  });
+
+// ---- a call's own absent tree or deploy (#760) ----
+
+for (const [verb, call] of [
+  ["invoke", (d: Driver) => d.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never)],
+  [
+    "wasmVerbs.invoke",
+    (d: Driver) =>
+      d.wasmVerbs.invoke(new Uint8Array(8), IN, wasmCall({ tree: { token: "w" } } as never)),
+  ],
+] as const)
+  test(`own deploy: an inherited deploy does not move ${verb} to another tenant's slots`, async () => {
+    const { raw, fake } = await mk({}, { slots: { identified: 1, anonymous: 1 } });
+    const o = await pollutedAsync("deploy", { tenant: "a1".repeat(8) }, () => call(raw));
+    assert.equal(o.ok, true, JSON.stringify(o));
+    assert.deepEqual(
+      fake.ops("tryAdmit").map((a) => a.slot),
+      ["anon:L2:0"],
+    );
+  });
+
+// A nested tree with no live root is refused before anything is sent, so an inherited one shows as an outcome.
+for (const [verb, call] of [
+  ["validate", (d: Driver) => d.validate(SRC, { tree: { token: "v" } })],
+  [
+    "wasmVerbs.compile",
+    (d: Driver) =>
+      d.wasmVerbs.compile(new Uint8Array(8), { recompile: false, tree: { token: "c" } }),
+  ],
+] as const)
+  test(`own tree: an inherited tree does not join ${verb} to a tree`, async () => {
+    const run = async (pollute: boolean) => {
+      const { raw, fake } = await mk({}, { slots: { identified: 1, anonymous: 1 } });
+      const evil = { token: "evil", tenant: "a1".repeat(8), nested: true };
+      const o = await (pollute ? pollutedAsync("tree", evil, () => call(raw)) : call(raw));
+      return {
+        slots: fake.ops("tryAdmit").map((a) => a.slot),
+        code: o.ok ? "ok" : o.error.code,
+      };
+    };
+    const clean = await run(false);
+    assert.deepEqual(clean.slots, ["anon:L2:d0"]);
+    assert.deepEqual(await run(true), clean);
+  });
+
+test("own validate: an inherited validate does not drop an invoke's output", async () => {
+  const { raw } = await mk();
+  const o = await pollutedAsync("validate", true, () =>
+    raw.invoke(SRC, IN, opts({ tree: { token: "i" } }) as never),
+  );
+  assert.deepEqual(o, { ok: true, value: Uint8Array.of(7) });
+});
+
+// A compile's child may send neither, so validate alone shows it.
+test("own log and imports: validate serves no inherited onLog or imports", async () => {
+  let logs = 0;
+  let calls = 0;
+  const { raw } = await mk({
+    run: async (r) => {
+      await r.bridge.log({ stream: "stderr", line: "m" });
+      await r.bridge.call("compose", "invoke", ["v", IN]);
+      return okRun();
+    },
+  });
+  const validate = () => raw.validate(SRC, { tree: { token: "v" } });
+  const served = { compose: { invoke: async () => (calls++, new Uint8Array(1)) } };
+  await pollutedAsync("onLog", () => void logs++, validate);
+  await pollutedAsync("imports", served, validate);
+  assert.deepEqual([logs, calls], [0, 0]);
 });

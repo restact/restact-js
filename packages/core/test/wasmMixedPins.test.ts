@@ -510,7 +510,7 @@ describe("artifactOf", () => {
       version: "1",
       artifactHashes: [{ pin: A, sha256: hashOf(1) }],
     } as VerbRecord;
-    const out = await artifactOf(ctx, rec, performance.now() - 1);
+    const out = await artifactOf(ctx, rec, performance.now() - 1, true);
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
     assert.equal(compiled, 0);
@@ -639,7 +639,7 @@ describe("artifactOf: the deadline covers the artifact read", () => {
   it("an artifact read that outlasts until starts no build and answers 503", async () => {
     const f = fake();
     f.h.get = () => settle(150);
-    const out = await artifactOf(f.ctx, listedB(), performance.now() + 50);
+    const out = await artifactOf(f.ctx, listedB(), performance.now() + 50, true);
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
     assert.equal(f.s.compiles, 0);
@@ -657,7 +657,7 @@ describe("artifactOf: the deadline covers the artifact read", () => {
     };
     f.h.compile = never;
     const t = performance.now();
-    const out = await artifactOf(f.ctx, listedB(), t + 300);
+    const out = await artifactOf(f.ctx, listedB(), t + 300, true);
     const end = performance.now();
     assert.ok(out instanceof Response);
     assert.equal(out.status, 503);
@@ -683,6 +683,7 @@ describe("artifactOf: the flight's lifecycle", () => {
       f.ctx,
       recordOf([{ pin: A, sha256: hashOf(1) }]),
       performance.now() + 1000,
+      true,
     );
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
@@ -694,7 +695,12 @@ describe("artifactOf: the flight's lifecycle", () => {
       { pin: A, sha256: hashOf(1) },
       { pin: B, sha256: hashOf(2) },
     ]);
-    const again = await artifactOf(f.ctx, f.s.written[0] as VerbRecord, performance.now() + 30_000);
+    const again = await artifactOf(
+      f.ctx,
+      f.s.written[0] as VerbRecord,
+      performance.now() + 30_000,
+      true,
+    );
     assert.ok(!(again instanceof Response));
     assert.equal(f.s.compiles, 1, "the second call read the artifact");
   });
@@ -707,14 +713,14 @@ describe("artifactOf: the flight's lifecycle", () => {
     const fired = t.mock.method(performance, "now", () => real() + skew);
     t.mock.timers.enable({ apis: ["Date"] });
     // Room for the code hash, so the first flight starts before its caller leaves (#272).
-    const first = await artifactOf(f.ctx, listedB(), performance.now() + 1000);
+    const first = await artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     assert.ok(first instanceof Response);
     assert.equal(f.s.compiles, 1, "the first flight had started");
     assert.ok(fired.mock.callCount() > 0, "the clock this test moves is the one artifactOf reads");
     skew = 30_000;
     t.mock.timers.tick(30_000);
     f.h.put = () => undefined;
-    const second = await artifactOf(f.ctx, listedB(), performance.now() + 1000);
+    const second = await artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     assert.ok(!(second instanceof Response), "a new build served it");
     assert.equal(f.s.compiles, 2);
   });
@@ -729,14 +735,14 @@ describe("artifactOf: the flight's lifecycle", () => {
       await (n++ === 0 ? g1.p : g2.p);
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
-    const c1 = artifactOf(f.ctx, listedB());
+    const c1 = artifactOf(f.ctx, listedB(), undefined, true);
     await until(() => f.s.compiles === 1, "the first build");
     f.ctx.wasm.builds.clear(); // what a waiter that hit the 30 s bound does
-    const c2 = artifactOf(f.ctx, listedB());
+    const c2 = artifactOf(f.ctx, listedB(), undefined, true);
     await until(() => f.s.compiles === 2, "the second build");
     g1.open();
     await c1;
-    const c3 = artifactOf(f.ctx, listedB());
+    const c3 = artifactOf(f.ctx, listedB(), undefined, true);
     await flush();
     assert.equal(f.s.compiles, 2, "the third call joined the second flight");
     g2.open();
@@ -749,7 +755,7 @@ describe("artifactOf: the flight's lifecycle", () => {
     const f = fake();
     f.h.put = () => g.p;
     let done = false;
-    const call = artifactOf(f.ctx, recordOf()).then((r) => {
+    const call = artifactOf(f.ctx, recordOf(), undefined, true).then((r) => {
       done = true;
       return r;
     });
@@ -766,9 +772,9 @@ describe("artifactOf: the flight's lifecycle", () => {
     const f = fake();
     f.h.put = never;
     // Both deadlines leave room for the code hash, so the leader starts the build and the follower joins it (#272).
-    const lead = artifactOf(f.ctx, listedB(), performance.now() + 1000);
+    const lead = artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     await until(() => f.s.compiles === 1, "the build");
-    const out = await artifactOf(f.ctx, listedB(), performance.now() + 1000);
+    const out = await artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     assert.ok(!(out instanceof Response));
     assert.equal(out.sha, hashOf(2));
     assert.equal(f.s.compiles, 1);
@@ -787,9 +793,9 @@ describe("artifactOf: the flight's lifecycle", () => {
       return new Promise(() => {});
     };
     // Both deadlines leave room for the code hash, so the leader starts the build and the follower joins it (#272).
-    const lead = artifactOf(f.ctx, recordOf(), performance.now() + 1000);
+    const lead = artifactOf(f.ctx, recordOf(), performance.now() + 1000, true);
     await until(() => f.s.compiles === 1, "the build");
-    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 1000);
+    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 1000, true);
     assert.equal(writes, 2, "the follower joined the flight and began its own record write");
     assert.ok(follow instanceof Response, "the follower stopped at its own until");
     assert.equal(follow.status, 503);
@@ -800,7 +806,7 @@ describe("artifactOf: the flight's lifecycle", () => {
   it("the wait's timer is cleared once the build answers", async () => {
     const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
     const before = timers();
-    const out = await artifactOf(fake().ctx, recordOf());
+    const out = await artifactOf(fake().ctx, recordOf(), undefined, true);
     assert.ok(!(out instanceof Response));
     assert.equal(timers(), before);
   });
@@ -810,7 +816,7 @@ describe("artifactOf: the flight's lifecycle", () => {
     (f.ctx.wasm.driver as { compile: unknown }).compile = () => {
       throw new Error("sync");
     };
-    const out = await artifactOf(f.ctx, recordOf());
+    const out = await artifactOf(f.ctx, recordOf(), undefined, true);
     assert.ok(out instanceof Response);
     await assertProblem(out, 500, "internal");
     assert.equal(f.ctx.wasm.builds.size, 0);

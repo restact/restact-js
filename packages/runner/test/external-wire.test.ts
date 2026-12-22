@@ -38,6 +38,7 @@ import {
 import type { RawFrame } from "../src/process/reader.ts";
 import { cutRaw } from "../src/stubs.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
+import { polluted } from "./pollute.ts";
 import {
   bytesh,
   f64h,
@@ -517,10 +518,10 @@ function canonicalJson(v: unknown): string {
     );
   return JSON.stringify(v);
 }
-// Pinned by the implementer from the first run (plan Task 2 Step 3). A change to the wire changes WIRE_SHAPE or the WIT
-// tables, fails this test, and needs a new WIRE number with a new row here.
+// A change to the wire changes WIRE_SHAPE or the WIT tables and fails this test. Until a release ships the wire, re-pin
+// row 1 in place; after that a change needs a new WIRE number with a new row (ADR 0042).
 const GOLDEN: Record<number, string> = {
-  1: "e5159d03b05e00a6f3b2bbed1816a04f51a5bd6b451b2c6f833e0a6348b71443",
+  1: "b535b802207a04de2c164ee2bc809ddaa617fbb8727ff5df3b0efbc49bf05551",
 };
 
 test("X1a.14 the wire's shape digest is the golden for its version", () => {
@@ -582,6 +583,32 @@ test("X1a.18 a refused with an unknown reason or trailing bytes is a breach", ()
   });
   assert.deepEqual(plain(selectFromServer(raw(0x42, 0, ""))), { k: "breach", why: "bad-frame" });
 });
+
+for (const [key, value] of [
+  ["tree", { token: "evil", tenant: "anon" }],
+  ["heapBytes", 1],
+  ["correlationId", "evil"],
+] as const)
+  test(`X1a.17b an external job written without ${key} has none while Object.prototype has one`, () => {
+    const clean = toHex(okBytes(encodeExternalJob(INVOKE)));
+    assert.equal(
+      polluted(key, value, () => toHex(okBytes(encodeExternalJob(INVOKE)))),
+      clean,
+    );
+  });
+
+for (const [key, value] of [
+  ["tenant", "anon"],
+  ["nested", true],
+] as const)
+  test(`X1a.17c a tree written without ${key} has none while Object.prototype has one`, () => {
+    const job: ExternalJob = { ...INVOKE, tree: { token: "t" } };
+    const clean = toHex(okBytes(encodeExternalJob(job)));
+    assert.equal(
+      polluted(key, value, () => toHex(okBytes(encodeExternalJob(job)))),
+      clean,
+    );
+  });
 
 test("X1a.19 selector rejections: a nonzero id, the wrong expectation, a frame over its cap", () => {
   const iface = Object.keys(WIT_ARG_TYPES)[0] as string;

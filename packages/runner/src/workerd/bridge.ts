@@ -5,7 +5,8 @@
 // module loads off cloudflare:workers.
 import { failed } from "../call.ts";
 import { type Breach, type Reply, WORKER_FAILED } from "../dispatch.ts";
-import { createFrameHost, type FrameKind, type HostBreachEvent, isObj, own } from "../frameHost.ts";
+import { createFrameHost, type FrameKind, type HostBreachEvent } from "../frameHost.ts";
+import { isObj, own } from "../own.ts";
 import type { Outcome } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { createPollK } from "./pollk.ts";

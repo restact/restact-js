@@ -1,6 +1,7 @@
 // ADR 0038 section 6: below a switch a composed verb runs only code its own owner wrote, and the record must carry
-// codeFullAuthority: true (full authority wrote it). Composition is advertised on the Node pool only, so these cells
-// run where the runsAsCompose cells run.
+// codeFullAuthority: true (full authority wrote it). The cells run on a stub that reports what a composing driver does,
+// as the runsAsCompose cells do; the shipped one is the pool, on Node, Deno and Bun
+// (ADR 0010, amendment of 2026-12-15).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy, putPolicy } from "./deploy.helpers.ts";

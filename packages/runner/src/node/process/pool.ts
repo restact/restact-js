@@ -277,10 +277,7 @@ function buildPool(
       sched.wouldWait(x.tree),
       x.tree,
     );
-    if (!reservation)
-      return Promise.resolve(
-        settle(unavailable("the pool is at capacity", "queue-full")) as Outcome<T>,
-      );
+    if (!reservation) return Promise.resolve(settle(sched.reserveRefusal()) as Outcome<T>);
     let copy: Uint8Array | undefined;
     let wasmCopy: Uint8Array | undefined;
     try {

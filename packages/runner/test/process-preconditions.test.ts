@@ -1610,6 +1610,49 @@ test("6a.R12 procfs and cgroupfs files of this process are regular files that re
   }
 });
 
+test("6a.R12 readBounded closes the descriptor it opened on every path, returned or thrown", {
+  skip: process.platform === "linux" ? false : "needs /proc/self/fd",
+}, () => {
+  const rb = readBounded();
+  const dir = join(TMP, "adir3");
+  mkdirSync(dir);
+  const open = () => fs.readdirSync("/proc/self/fd").length;
+  // One descriptor left per call would be 50; the bound of half leaves room for any the process opens or closes for itself.
+  const CALLS = 50;
+  const paths: [string, string, string | undefined][] = [
+    ["a regular file", tmpFile(Buffer.from("text")), undefined],
+    ["a file over the bound", tmpFile(Buffer.alloc(MAX_FILE_BYTES + 1, 0x61)), "EFBIG"],
+    ["a file that is not UTF-8", tmpFile(Buffer.from([0x61, 0xff, 0x62])), "EILSEQ"],
+    ["a directory", dir, "ENOTREGULAR"],
+    ["an absent path", join(TMP, "absent"), "ENOENT"],
+  ];
+  // Control: the count sees descriptors left open, against the same bound.
+  const before = open();
+  const held: number[] = [];
+  try {
+    for (let i = 0; i < CALLS; i++) held.push(fs.openSync(dir, "r"));
+    assert.ok(open() - before >= CALLS / 2, "the count sees open descriptors");
+  } finally {
+    for (const fd of held) fs.closeSync(fd);
+  }
+  for (const [name, path, code] of paths) {
+    const start = open();
+    for (let i = 0; i < CALLS; i++) {
+      let got: unknown;
+      try {
+        rb(path);
+      } catch (e) {
+        got = errCode(e);
+      }
+      assert.equal(got, code, name);
+    }
+    assert.ok(
+      open() - start < CALLS / 2,
+      name + ": " + String(open() - start) + " descriptors left",
+    );
+  }
+});
+
 // ---- each refusal carries its reason ------------------------------------------------------------------------------
 
 test("6a.R13 each way a file can fail gives its own reason", () => {

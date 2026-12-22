@@ -60,7 +60,8 @@ for (const d of drivers) {
         422,
         "script-error",
       );
-      assert.match(String(body.detail), /boom/);
+      assert.equal(body.detail, "the verb's script failed");
+      assert.match(String((body.restact_failure as { message?: string })?.message), /boom/);
     });
 
     it("a verb forging unauthorized is 422 invalid-input with no WWW-Authenticate (l.1704-1719)", async () => {

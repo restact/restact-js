@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import {
   act,
   type CRig,
+  calls,
   chain,
   composeRig,
   flakyVerbs,
@@ -13,13 +14,22 @@ import {
   post,
   prog,
   put,
+  type Step,
   verbProblem,
 } from "./compose.helpers.ts";
 import { aliceOperator } from "./dataPlane.helpers.ts";
 import { clock, DETAIL } from "./deadline.helpers.ts";
-import { deploy } from "./deploy.helpers.ts";
+import { deploy, putCode } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { MAX_INPUT, putRaw, text, who } from "./invoke.helpers.ts";
+import {
+  assertAdmitted,
+  assertWithheld,
+  SCRIPT_TEXT,
+  SECRET,
+  TRAP_TEXT,
+  thrown,
+} from "./withheld.helpers.ts";
 
 const body = async (res: Response) => ({ status: res.status, text: await res.text() });
 const ok200 = async (res: Response, want: string) =>
@@ -668,5 +678,74 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
     assert.equal(out.ok && text(out.output), "ok");
     assert.deepEqual(mine, ["root@p:v/0", "child@c:v/1"]);
     assert.deepEqual(core, []);
+  });
+});
+
+describe("a composed callee's runtime message (ADR 0045)", () => {
+  const RAN = ["err", "script-error", thrown(), false] as const;
+  // bob's root over alice's callee: the caller of a tree and the owner of the failed verb differ.
+  const bobsRoot = async (r: CRig, route: string, steps: Step[], edges: string[]) => {
+    const res = await deploy(r, route, {
+      as: "bob",
+      src: prog(...steps),
+      query: calls(...edges),
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+  };
+
+  it("the calling verb that catches it is handed the code and the fixed text only, and its own answer carries nothing", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog([...RAN]) });
+    await put(r, "d:v", { src: prog(["err", "trap", `Trap ${SECRET}`, true]) });
+    await act(
+      r,
+      "p:v",
+      [
+        ["call", "c:v", { mode: "catch" }],
+        ["call", "d:v", { mode: "catch" }],
+        ["out", "fine"],
+      ],
+      ["c:v", "d:v"],
+    );
+    // alice owns all three: admission decides what she is told, never what a verb's code is handed.
+    await ok200(await post(r, "p:v"), "fine");
+    assert.deepEqual(
+      r.stub.caught.map((c) => ({ code: c.code, message: c.message })),
+      [
+        { code: "script-error", message: SCRIPT_TEXT },
+        { code: "trap", message: TRAP_TEXT },
+      ],
+    );
+  });
+
+  it("the callee's owner is told it through another's root verb; the root's owner, who may not replace the callee, is not", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog([...RAN]) });
+    await bobsRoot(r, "p:v", [["call", "c:v"]], ["c:v"]);
+    await assertWithheld(await post(r, "p:v", "bob"));
+    await assertAdmitted(await post(r, "p:v", "alice"), "c:v");
+    // The premise, by the write route itself.
+    const code = (as: string) => putCode(r, "/c:v", { as, src: prog(["out", "x"]) });
+    assert.equal((await code("bob")).status, 403);
+    assert.ok((await code("alice")).ok);
+  });
+
+  it("a parent that throws the first of two same-coded refusals reports the second, and only to who may replace that one", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog(["err", "script-error", thrown("FIRST-1c"), false]) });
+    const res = await deploy(r, "d:v", { as: "bob", src: prog([...RAN]) });
+    assert.equal(res.status, 201);
+    await act(
+      r,
+      "p:v",
+      [
+        ["call", "c:v", { mode: "catch" }],
+        ["call", "d:v", { mode: "catch" }],
+        ["err", "script-error", SCRIPT_TEXT, true],
+      ],
+      ["c:v", "d:v"],
+    );
+    await assertWithheld(await post(r, "p:v", "alice"));
+    await assertAdmitted(await post(r, "p:v", "bob"), "d:v");
   });
 });

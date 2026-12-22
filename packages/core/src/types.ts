@@ -325,7 +325,14 @@ export type NativeContext = {
 };
 export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
-  | { ok: false; status: number; code: string; detail?: string };
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      detail?: string;
+      // The runtime's message, only for a principal who may replace the failed verb's code (ADR 0045).
+      failure?: { message: string; source?: { name: string }; line?: number; column?: number };
+    };
 
 // What a driver reports for a failed call. `retryAfterMs` is the driver's own remaining backoff on a refusal it minted;
 // the core reads it only from a minted `unavailable`.

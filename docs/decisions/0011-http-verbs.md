@@ -30,6 +30,10 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a verified 
 owner runs as that owner's attenuated principal, not the anonymous one (ADR 0038 section 8). The authority bullet holds
 for a verb that runs as its caller.
 
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 1's minted `invalid-verb-response` row
+answers a fixed `detail` for a `handle` return whose shape is wrong, and the runner's message goes in `restact_failure`
+to a caller who may replace the failed verb's code.
+
 ## Context
 
 The HTTP Verbs extension lets a verb deployed with `http=true` read the request header fields it declared and set its

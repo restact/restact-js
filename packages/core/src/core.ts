@@ -28,7 +28,7 @@ import { checkSecrets } from "./secrets.ts";
 import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
-import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import { mayReplaceCode, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 import { SCHEMES } from "./webhook.ts";
 import { createDeliveryVerifier } from "./webhookDelivery.ts";
 import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
@@ -612,6 +612,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     executors,
     verbs: opts.verbs,
     verbsWritable,
+    mayReplaceCode,
     accessors,
     features,
     grants,

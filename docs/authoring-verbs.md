@@ -122,11 +122,11 @@ A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 - An async entry point that throws, or one that returns a rejected promise, fails the call as the same throw would:
   the rejection maps by the [Errors](#errors) table. An `Error` carrying `conflict` answers `409`, one carrying
   `not-found` answers `404`, one carrying a code only the server may raise answers `422` `invalid-input`, and an
-  ordinary `Error` answers `422` `script-error` with the message.
+  ordinary `Error` answers `422` `script-error`.
 - A rejection nobody handles fails the call even when `invoke` returns a value. A rejection handled before the queue
   empties does not.
-- An entry promise that never settles answers `422` `script-error` with "the entry point returned a promise that never
-  settled".
+- An entry promise that never settles answers `422` `script-error`, with the message "the entry point returned a
+  promise that never settled" for those who [may read it](#errors).
 - After a synchronous throw no queued job runs.
 - A rejection leaves the object unchanged, writes made before an `await` included.
 - A loop after an `await`, such as `await null; for (;;) {}`, ends `504` `timeout` like any loop.
@@ -326,6 +326,8 @@ function handle(input) {
 ```
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
+`detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is
+in `restact_failure` for a caller who may replace the verb's code.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules. An HTTP verb's writes commit
 only when its status is below 400.
@@ -358,19 +360,38 @@ An uncaught exception in an entry point fails the call, and so does a rejected p
 
 | Thrown                                                                             | Answer                                                     |
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with the message in `detail`         |
+| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with a fixed `detail`                |
 | A host error the script did not catch, or rethrew unchanged                        | The host's code and status, such as `409` `property-final` |
 | An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`        | That code, with `403`, `404`, `409` or `422`               |
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
 
 A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
-follows the table above, so an ordinary `Error` is `422` `script-error` with the message in `detail` and a host code keeps
-its status. An entry promise that never settles is `422` `script-error` with
-"the entry point returned a promise that never settled".
+follows the table above, so an ordinary `Error` is `422` `script-error` and a host code keeps its status. An entry
+promise that never settles is `422` `script-error` too.
 
-The message of a thrown error reaches the caller in `detail`, QuickJS source location included. Keep secrets out of
-error messages.
+For `script-error`, `detail` is "the verb's script failed" whatever was thrown. The thrown message and its line and
+column are in `restact_failure`, which only a caller who may replace the verb's code receives. See
+[when a verb fails while it runs](../packages/core/README.md#when-a-verb-fails-while-it-runs).
+
+To tell every caller why, throw an error with a code of your own. This action refuses an unknown title with `422`
+`no-such-game` and the detail "Pick a game on the shelf":
+
+```js
+function refusal(code, message) {
+  return new Error(`\u0001restact-host-error\u0001${code}\u0001${message}`);
+}
+
+function invoke(title) {
+  if (!obj.get("games").some((g) => g.title === title)) {
+    throw refusal("no-such-game", "Pick a game on the shelf");
+  }
+  obj.set("lastPlayed", title);
+  return { lastPlayed: title };
+}
+```
+
+That text is sent to whoever called the verb, so put nothing in it that the caller may not read.
 
 ### Telling host errors apart
 
@@ -399,12 +420,8 @@ function invoke(input) {
 }
 ```
 
-Rethrowing the error you caught keeps its code and status. To raise a code of your own, throw an `Error` whose
-message has the same form:
-
-```js
-throw new Error("\u0001restact-host-error\u0001conflict\u0001that name is taken");
-```
+Rethrowing the error you caught keeps its code and status. A code of your own uses the same message form, as
+`refusal` does above.
 
 The codes a server attests, such as `unauthorized`, `quota`, `timeout` and `cpu-budget`, cannot be raised this
 way: the call is answered `422` `invalid-input` instead. The one exception is rethrowing, unchanged, an error an

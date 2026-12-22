@@ -1625,7 +1625,10 @@ The parent receives the child's output, or a refusal `{ code, message }` settled
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
-restact/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
+restact/restact#147). A child's script or trap failure, or a `handle` return whose shape is wrong (`invalid-verb-response`), gives the parent its code and the fixed text, never the runtime's
+message or position. If the parent passes the refusal up, the answer carries `restact_failure` for the child, to a
+caller who may replace the child's code ([When a verb fails](#when-a-verb-fails-while-it-runs)). Where two children of
+one frame fail with the same code, the member describes the later one. Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
 receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. When only one worker is free, a queued child of a tree already running takes it before a new call. When no executor can free, because each holds a parent waiting on a queued child, the pool refuses one such child `unavailable` at once, and its parent may catch it ([the pool and its queue](../runner/README.md#the-pool-and-its-queue)). Size the pool's `size` and `maxWorkers` as [Admission](#admission) says.
 
 Every frame of a tree counts as one call against its root caller's `calls` limit, so a `calls` below 8 caps the depth
@@ -2430,6 +2433,44 @@ outcome is settled by the table in ADR 0009: a code only the server attests is n
 problem the core builds on a verb path carries `restact_verb`: `:v` on the bare path, `:v/code`, `:v/meta` or
 `:v/policy` on a property path. A verb's own `application/problem+json` output is its result and is passed on unchanged.
 
+### When a verb fails while it runs
+
+A verb that throws an error without a code of its own, or whose async entry point never settles, is `422`
+`script-error` with the detail "the verb's script failed". A component that traps is `500` `trap` with the detail "the
+verb's code faulted while it ran". An HTTP `handle` whose return value has the wrong shape, such as a non-object or an unexpected key, is `500` `invalid-verb-response`
+with the detail "the verb returned a response the server cannot send". Every caller reads the same `detail`. A caller who may replace the failed verb's code
+also gets the runtime's message in `restact_failure`:
+
+```json
+{
+  "type": "about:blank",
+  "title": "script-error",
+  "status": 422,
+  "restact_code": "script-error",
+  "detail": "the verb's script failed",
+  "restact_failure": {
+    "message": "Error: Pick a game on the shelf\n    at invoke (eval_script:3:17)\n",
+    "source": { "name": "shelf:played" },
+    "line": 3,
+    "column": 17
+  },
+  "restact_verb": ":played"
+}
+```
+
+The caller may replace the code when the server would accept `PUT …:verb/code` for that definition from the request's
+principal. If the verb ran on lent authority ([Runs as owner](#runs-as-owner)), only its owner with full authority
+reads the member. No one else gets any part of the message or the position, and a read-only verb store gives the member
+to no caller. A check that fails or runs out of time leaves the member off.
+
+`message` is the runtime's text, unedited. `source.name` is the failed verb's route, a pattern verb named by its
+pattern. `source`, `line` and `column` are absent when the message ends in no script stack, always so for a component
+trap or a malformed `handle` response, and the pool's 4,096-byte cap on a message can cut the stack off. An empty message sends no member. The core writes
+the message to no log.
+
+An error a verb raises with a code of its own reaches every caller with its code and text
+([authoring verbs](../../docs/authoring-verbs.md#errors)). See [ADR 0045](../../docs/decisions/0045-failure-detail.md).
+
 ### When a 5xx says the verb ran
 
 A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
@@ -2639,7 +2680,10 @@ nothing else needs a check. See [ADR 0035](../../docs/decisions/0035-write-scope
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
-`{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
+`{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or
+`{ ok: false, status, code, detail?, failure? }`. `failure` is the
+[`restact_failure`](#when-a-verb-fails-while-it-runs) object, present only when `principal` may replace the failed
+verb's code. The
 runner gets the `compose`, `object`, `request` and `response` imports and nothing else. The call is admitted as an
 HTTP call is, charged to `principal`, and refused `{ ok: false, status: 429, code: "quota", detail }` (or `503`) with no
 `Retry-After`.
@@ -2724,7 +2768,8 @@ before any byte of the body is read, and not a tool error. Once authenticated, a
 tool error (`isError: true`) whose structured content is the Problem Details object HTTP would have sent. The
 principal provider sees the `POST <base>/mcp` request for every message, so a provider that scopes authority by path
 or method must refuse at `/mcp` (for instance, a credential carrying less than full authority is refused);
-`bearerProvider` is not affected.
+`bearerProvider` is not affected. A tool error for a failed verb carries
+[`restact_failure`](#when-a-verb-fails-while-it-runs) when that principal may replace the verb's code.
 
 Every message is [admitted](#admission) before its body is read and holds one call and its body's bytes, charged to the
 caller's share (the anonymous bucket for a request with no credential), until it is answered. A full share is an HTTP

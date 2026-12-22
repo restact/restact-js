@@ -4,7 +4,7 @@
 import { failed } from "./call.ts";
 import { parseTree } from "./workerd/slots.ts";
 
-export { ANON, isId, parseTree, type Tree } from "./workerd/slots.ts";
+export { ANON, isId, parseTree, readOptions, type Tree } from "./workerd/slots.ts";
 
 // A malformed tree is the caller's bug: host-error before anything runs, on every driver.
 export const badTree = () =>

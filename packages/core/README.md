@@ -1491,9 +1491,11 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 `object` grant gives a page with no rows and no cursor whatever the arguments, and reads no store.
 
 - **Prefix.** Empty (every client-addressable object) or a string ending in `/` that an object path can begin with:
-  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate, and within
-  `maxPathBytes`. A segment may hold `{` or `}`, as a stored path may; `getAt` takes no path with a brace, so a verb
-  reads such a row from the page. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is
+  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate. A
+  segment may hold `{` or `}`, as a stored path may, and `getAt`, `setAt` and the other calls that take a path accept it
+  too. Length is no reason to refuse a prefix: one too long for any path within `maxPathBytes` to lie under it gives a
+  page with no rows and reads no store. A row's `path` with `/` added is always a well-formed prefix. One leading `/`
+  is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is
   the empty prefix, while `//ws/1/` is malformed. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself,
   compared code point by code point and case-sensitive.
 - **Malformed prefix.** Any other prefix ends the invocation `422`

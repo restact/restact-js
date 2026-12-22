@@ -26,7 +26,7 @@ import {
 import { isAborted, onAbort as listenAbort } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
 import { jspiAvailable } from "../suspend.ts";
-import type { Tree } from "../tree.ts";
+import { readOptions, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, MAX_MEMORY } from "../wasmFrame.ts";
 import { checkChildSupport, createChildFactory } from "./childproc.ts";
@@ -153,13 +153,24 @@ function checkDenoRun(): void {
 
 export function createPool(opts: PoolOptions = {}): Pool {
   // Read once: a getter must not change between the check and the use.
-  const maxTicks = opts.maxTicks;
-  const wasm = opts.wasm;
+  const read = readOptions(
+    opts,
+    "maxTicks",
+    "wasm",
+    "onEvent",
+    "wasmMaxMemoryBytes",
+    "size",
+    "maxWorkers",
+    "maxQueue",
+    "maxQueuedBytes",
+    "maxRunningPerKey",
+    "onLog",
+  );
+  const { maxTicks, wasm, onEvent, maxRunningPerKey } = read;
   checkMaxTicks(maxTicks);
-  const onEvent = opts.onEvent;
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("onEvent must be a function");
-  const memoryCeiling = checkMemoryOption(opts.wasmMaxMemoryBytes) ?? MAX_MEMORY;
+  const memoryCeiling = checkMemoryOption(read.wasmMaxMemoryBytes) ?? MAX_MEMORY;
   // Internal test seams, deliberately not in PoolOptions or the docs: __childSlots starts child-process slots on Node;
   // the first worker exits on its first call; the first bridge reply reaches its worker late (the worker also reaches
   // its wait late); the first reply is delivered twice; the first worker exits with its first import outstanding; the
@@ -181,13 +192,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
     checkChildSupport();
     checkDenoRun();
   } else checkPackageFiles({ worker: true, wasm: wasm === undefined }); // the thread path reads the worker entry, and the default wasm unless one is supplied
-  const size = Math.max(1, opts.size ?? 2);
+  const size = Math.max(1, read.size ?? 2);
   // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
   // is refused at once: its frames hold every executor and the next one is queued behind them.
-  const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
-  const maxQueue = Math.max(0, opts.maxQueue ?? 64);
-  const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
-  const maxRunningPerKey = opts.maxRunningPerKey; // read once
+  const maxWorkers = Math.max(read.maxWorkers ?? 9, size, 1);
+  const maxQueue = Math.max(0, read.maxQueue ?? 64);
+  const maxQueuedBytes = checkMaxQueuedBytes(read.maxQueuedBytes);
   if (maxRunningPerKey !== undefined && typeof maxRunningPerKey !== "number")
     throw new TypeError("maxRunningPerKey must be a number");
   if (
@@ -266,7 +276,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     maxQueuedBytes,
     maxRunningPerKey,
     onEvent,
-    onLog: opts.onLog,
+    onLog: read.onLog,
   });
 
   const submit = <T = Uint8Array>(

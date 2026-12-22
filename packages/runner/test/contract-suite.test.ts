@@ -821,22 +821,22 @@ describe("the exported shape", () => {
     }
   });
 
-  test("a queuedLimitMs that is not an integer from 2000 to 300000 is a RangeError from runContract and a fail from run", async () => {
+  test("a queuedLimitMs that is not an integer from 5500 to 300000 is a RangeError from runContract and a fail from run", async () => {
     const { runContract } = await suite();
     for (const queuedLimitMs of [
       0,
-      1_999, // under 2 s, a driver that ignores an abort could end in the abort's 1 s window
+      5_499, // lower, a driver's own limit could end a call before a late abort, or inside its 1 s window
       300_001,
-      1500.5,
+      6000.5,
       Number.NaN,
-      "3000" as unknown as number,
+      "6000" as unknown as number,
     ]) {
       const f = makeFake({ preempts: false });
       const what = String(queuedLimitMs);
       await assert.rejects(runContract(f.make, { queuedLimitMs }), RangeError, what);
       const r = await run("p1-validate-queued", f.make, { queuedLimitMs });
       assert.equal(r.status, "fail", what);
-      assert.match(observed(r), /queuedLimitMs must be an integer from 2000 to 300000/);
+      assert.match(observed(r), /queuedLimitMs must be an integer from 5500 to 300000/);
       assert.equal(f.rec.made, 0, "a bad option makes no driver");
     }
   });
@@ -1153,7 +1153,7 @@ describe("what the suite asks of a driver", () => {
     }
   });
 
-  // The fake ends a waiting call at 4 s. The suite holds it to the limit it is told, and keeps the queue full past it.
+  // The fake ends a waiting call at 5.5 s, or at 7.5 s. The suite holds it to the limit it is told, and keeps the queue full past it.
   test("queuedLimitMs is the limit the queued checks hold a driver to", {
     timeout: 60_000,
   }, async () => {
@@ -1161,19 +1161,19 @@ describe("what the suite asks of a driver", () => {
       ["p1-validate-queued", false],
       ["p1-compile-queued", true],
     ] as const) {
-      const make = () => makeFake({ wasm, slots: 2, queuedLimitMs: 4_000 });
-      const good = make();
-      const ok = await run(id, good.make, { queuedLimitMs: 4_000 });
+      const make = (queuedLimitMs: number) => makeFake({ wasm, slots: 2, queuedLimitMs });
+      const good = make(5_500);
+      const ok = await run(id, good.make, { queuedLimitMs: 5_500 });
       assert.equal(ok.status, "pass", ok.message);
-      assert.ok(ok.ms >= 3_900 && ok.ms < 5_000, id + ": the call waited out its limit, " + ok.ms);
+      assert.ok(ok.ms >= 5_400 && ok.ms < 6_500, id + ": the call waited out its limit, " + ok.ms);
       const fillers = good.rec.calls.filter((c) => LOOP.test(c.source ?? ""));
       assert.deepEqual(
         fillers.map((c) => optsOf(c).deadlineMs),
-        [7_000, 7_000],
+        [8_500, 8_500],
         "limit + 3 s",
       );
 
-      const late = await run(id, make().make, { queuedLimitMs: 2_000 });
+      const late = await run(id, make(7_500).make, { queuedLimitMs: 5_500 });
       await assertFailLine(late, id);
       assert.match(observed(late), /"timeout"/, "ended, but past the limit it was held to");
     }
@@ -1946,11 +1946,14 @@ describe("the long runs", { concurrency: true }, () => {
       "p1-signal-wasm-invoke-queue",
       "p1-signal-wasm-invoke-cold",
     ]) {
-      test(id + " still gives its call a 3,000 ms deadline", { timeout: 30_000 }, async () => {
+      test(id + " gives its call a deadline past the window of the latest abort it accepts", {
+        timeout: 30_000,
+      }, async () => {
         const f = makeFake({ wasm: true, slots: 2 });
         const r = await run(id, f.make, { makeGated: f.makeGated });
         assert.equal(r.status, "pass", r.message);
-        assert.deepEqual(subjectDeadlines(f.rec, id), [3_000]);
+        assert.deepEqual(subjectDeadlines(f.rec, id), [5_500]);
+        assert.ok(checks.SUBJECT_MS >= checks.ABORT_BY_MS + 1_000 + 500);
       });
     }
   });
@@ -2085,6 +2088,82 @@ describe("the long runs", { concurrency: true }, () => {
       assert.equal(report.lines.length, IDS.length);
     });
   });
+});
+
+// Outside "the long runs", as the next block is: one test's Math.random is fixed and the others block the event loop.
+describe("the queue and cold checks and the abort's time", () => {
+  const STAGES = ["queue", "cold"] as const;
+  // A good fake whose call under test is answered by `answer` in place of the fake's own reply.
+  const withSubject = (answer: (opts: Call) => Promise<Outcome<Uint8Array>>) => {
+    const f = makeFake({ slots: 2 });
+    const wrap = (d: ContractDriver): ContractDriver => ({
+      ...d,
+      invoke: (source, input, opts) =>
+        COMPOSE.test(source) ? answer(opts) : d.invoke(source, input, opts),
+    });
+    const make = async () => wrap(await f.make());
+    const makeGated: GatedMake = async (gate) => wrap(await f.makeGated(gate));
+    return { make, makeGated };
+  };
+
+  test("the abort's delay is drawn from a range wider than the 1 s window, and its latest is inside the accepted time", () => {
+    const first = checks.abortDelay(() => 0);
+    const last = checks.abortDelay(() => 1 - Number.EPSILON);
+    assert.equal(first, 100);
+    assert.ok(last - first >= 2_000, "at most half the draws fit one fixed answer: " + last);
+    assert.ok(last + 1_000 <= checks.ABORT_BY_MS, "a host may fire it a second late: " + last);
+    assert.ok(new Set(Array.from({ length: 20 }, () => checks.abortDelay())).size > 1);
+  });
+
+  // The answer comes 700 ms into the call whatever the signal does: inside the window of an abort at 100 ms, and before
+  // the abort of a later draw.
+  for (const stage of STAGES) {
+    test("p1-signal-invoke-" +
+      stage +
+      " fails a driver that answers on a fixed clock when the draw is late", {
+      timeout: 30_000,
+    }, async (t) => {
+      t.mock.method(Math, "random", () => 0.9);
+      const d = withSubject(
+        () => new Promise((resolve) => setTimeout(() => resolve(timeout()), 700)),
+      );
+      const r = await run("p1-signal-invoke-" + stage, d.make, { makeGated: d.makeGated });
+      await assertFailLine(r, "p1-signal-invoke-" + stage);
+      assert.match(observed(r), /before the abort, due 2350 ms into the call/);
+    });
+  }
+
+  // The host stalls from before the abort until 400 ms before the call's own deadline, so the overdue abort fires and the
+  // deadline then ends the call inside the abort's window.
+  for (const stage of STAGES) {
+    test("p1-signal-invoke-" +
+      stage +
+      " fails a driver that ignores the abort when the host stalls past the latest abort", {
+      timeout: 30_000,
+    }, async () => {
+      const seen = { abortedAt: 0, endedAt: 0 };
+      const d = withSubject((opts) => {
+        const t0 = performance.now();
+        opts.signal?.addEventListener("abort", () => (seen.abortedAt = performance.now() - t0), {
+          once: true,
+        });
+        setTimeout(() => {
+          while (performance.now() - t0 < opts.deadlineMs - 400) {}
+        }, 50);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            seen.endedAt = performance.now() - t0;
+            resolve(timeout());
+          }, opts.deadlineMs);
+        });
+      });
+      const r = await run("p1-signal-invoke-" + stage, d.make, { makeGated: d.makeGated });
+      assert.ok(seen.abortedAt > 0 && seen.endedAt > seen.abortedAt, "the abort came first");
+      assert.ok(seen.endedAt - seen.abortedAt <= 1_000, "the deadline fell in the abort's window");
+      await assertFailLine(r, "p1-signal-invoke-" + stage);
+      assert.match(observed(r), /the abort came \d+ ms into the call, past 4000 ms/);
+    });
+  }
 });
 
 // Outside "the long runs": two tests here block the event loop, which would stretch the abort windows of checks running

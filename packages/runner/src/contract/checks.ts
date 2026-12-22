@@ -21,7 +21,7 @@ const LIMIT_MS = 500; // the deadline of a timed call; the silence and signal ch
 export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
 export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
 // A wait on a call gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, the silence call 11 s, a signal check's
-// invoke 9 s (12.5 s during the run), validate and compile 16 s (a queued one its own limit + 6 s), warm-up 36 s. make gives up at 30 s, close at 5 s.
+// invoke 11.5 s (12.5 s during the run), validate and compile 16 s (a queued one its own limit + 6 s), warm-up 36 s. make gives up at 30 s, close at 5 s.
 export const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
 const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
 export const SILENCE_BACKSTOP_MS = SILENCE_DEADLINE_MS + BACKSTOP_SLACK_MS;
@@ -439,8 +439,17 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
 // Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
-const SUBJECT_MS = 3_000; // entry, queue and cold: the subject's deadline, past abort + window, so an ignored abort shows
-const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
+// queue and cold: the abort's time is drawn for each check, so a driver that ignores it cannot answer on a fixed clock.
+// The range is 2.5 times the window, so one fixed time fits a draw at most two times in five.
+const ABORT_FIRST_MS = 100; // the call has started waiting before the abort
+const ABORT_SPREAD_MS = 2_500;
+export const abortDelay = (random: () => number = Math.random): number =>
+  ABORT_FIRST_MS + random() * ABORT_SPREAD_MS;
+// queue and cold: the latest an abort may fire. A stalled host fires it later than drawn.
+export const ABORT_BY_MS = 4_000;
+// entry, queue and cold: the subject's deadline stays past the window of an abort made at ABORT_BY_MS, else the deadline
+// ends an ignored abort inside the window and it passes for an honoured one.
+export const SUBJECT_MS = ABORT_BY_MS + SIGNAL_MS + 500;
 // run: how long the parked import may take to be reached; a one-job executor's start counts against it.
 export const REACH_MS = 5_000;
 // run: the subject's deadline stays past the window of an abort made at REACH_MS, else the deadline ends an ignored
@@ -534,21 +543,35 @@ async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
   return v;
 }
 
+/** Starts a call that has to wait, aborts it at the drawn time and judges how it ended. */
+async function abortWaiting(subject: Subject): Promise<Verdict> {
+  const ctl = new AbortController();
+  let abortedAt: number | undefined;
+  const startedAt = performance.now();
+  const delayMs = abortDelay();
+  const timer = setTimeout(() => {
+    abortedAt = performance.now();
+    ctl.abort();
+  }, delayMs);
+  const s = await observe(() => subject(ctl.signal), SUBJECT_BACKSTOP_MS);
+  clearTimeout(timer);
+  if (abortedAt === undefined) {
+    const settled = `the call settled before the abort, due ${Math.round(delayMs)} ms into the call`;
+    return fail({ settled, call: view(s) }, s.ms);
+  }
+  const v = abortVerdict(s, abortedAt);
+  const abortMs = abortedAt - startedAt;
+  if (v.ok && abortMs > ABORT_BY_MS) {
+    const note = `the abort came ${Math.round(abortMs)} ms into the call, past ${ABORT_BY_MS} ms`;
+    return fail({ note, call: view(s) }, s.ms);
+  }
+  return v;
+}
+
 async function signalQueue(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
   const fill = await fillExecutors(c);
   try {
-    const ctl = new AbortController();
-    let abortedAt: number | undefined;
-    const timer = setTimeout(() => {
-      abortedAt = performance.now();
-      ctl.abort();
-    }, ABORT_AFTER_MS);
-    const s = await observe(
-      () => subjectOf(c.driver, call, SUBJECT_MS, probe)(ctl.signal),
-      SUBJECT_BACKSTOP_MS,
-    );
-    clearTimeout(timer);
-    return abortVerdict(s, abortedAt);
+    return await abortWaiting(subjectOf(c.driver, call, SUBJECT_MS, probe));
   } finally {
     await fill.release();
   }
@@ -572,18 +595,7 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
     }
     const driver = made.value;
     gated = driver;
-    const ctl = new AbortController();
-    let abortedAt: number | undefined;
-    const timer = setTimeout(() => {
-      abortedAt = performance.now();
-      ctl.abort();
-    }, ABORT_AFTER_MS);
-    const s = await observe(
-      () => subjectOf(driver, call, SUBJECT_MS, probe)(ctl.signal),
-      SUBJECT_BACKSTOP_MS,
-    );
-    clearTimeout(timer);
-    const v = abortVerdict(s, abortedAt);
+    const v = await abortWaiting(subjectOf(driver, call, SUBJECT_MS, probe));
     open();
     if (!v.ok) return v;
     // The abort must not leave the driver unusable: the load it held finishes and the next call answers.
@@ -889,13 +901,13 @@ export function concurrencyOf(v: unknown): number | string {
 }
 
 /**
- * The queued limit to use, or a message saying why the value is not one. The floor keeps the limit clear of the signal
- * checks' window: at 1 s, a driver that ignores an abort would end in time by its own limit.
+ * The queued limit to use, or a message saying why the value is not one. The floor is SUBJECT_MS for its reason: a lower
+ * limit could end a call before a late abort, or inside its window and pass for an honoured one.
  */
 export function queuedLimitOf(v: unknown): number | string {
   if (v === undefined) return VALIDATE_LIMIT_MS;
-  if (typeof v === "number" && Number.isInteger(v) && v >= 2_000 && v <= 300_000) return v;
-  return "queuedLimitMs must be an integer from 2000 to 300000";
+  if (typeof v === "number" && Number.isInteger(v) && v >= SUBJECT_MS && v <= 300_000) return v;
+  return `queuedLimitMs must be an integer from ${SUBJECT_MS} to 300000`;
 }
 
 function toCheck(spec: Spec): ContractCheck {

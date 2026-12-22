@@ -9,14 +9,23 @@ import { RunnerIntegrityError } from "./integrityError.ts";
 import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 import { syncGlue } from "./syncGlue.ts";
+import { readOptions } from "./tree.ts";
 
 export { RunnerIntegrityError };
 
 export type Digest = (bytes: Uint8Array) => string | Promise<string>;
 
+type Bytes = (name: string) => Promise<Uint8Array>;
+type Modules = Record<string, WebAssembly.Module>;
+
 export type RunnerSource =
   | { bytes(name: string): Promise<Uint8Array> }
   | { modules: Record<string, WebAssembly.Module> };
+
+// A source's members by the rule for options, so an inherited `modules` never skips the hash check. `modules` is a key of
+// the result only where the source has it.
+export const readSource = (source: RunnerSource) =>
+  readOptions(source as Partial<{ bytes: Bytes; modules: Modules }>, "modules", "bytes");
 
 export type RunnerComponent = {
   instantiate(opts?: {
@@ -70,7 +79,9 @@ export async function compileModules(
 ): Promise<Record<string, WebAssembly.Module>> {
   const names = Object.keys(integrityMap).sort();
   let modules: Record<string, WebAssembly.Module>;
-  if ("modules" in source) {
+  const read = readSource(source);
+  if ("modules" in read) {
+    const given = read.modules as Modules;
     // Precompiled modules cannot be hashed, so one source may hold several builds: each build needs every one of
     // its names, and a key that belongs to no build is refused.
     const known = new Set([
@@ -80,23 +91,23 @@ export async function compileModules(
       ...Object.keys(jspiRunner),
       ...Object.keys(wasmRunnerJspi),
     ]);
-    const have = (n: string) => Object.hasOwn(source.modules, n);
-    if (!Object.keys(source.modules).every((n) => known.has(n)) || !names.every(have)) {
+    const have = (n: string) => Object.hasOwn(given, n);
+    if (!Object.keys(given).every((n) => known.has(n)) || !names.every(have)) {
       throw new RunnerIntegrityError("modules do not match the core modules in gen/integrity.js");
     }
     // Exactly this build's names: the map is used as given; a map that also holds other builds is narrowed to it.
     modules =
-      Object.keys(source.modules).length === names.length
-        ? source.modules
-        : Object.fromEntries(names.map((n) => [n, source.modules[n] as WebAssembly.Module]));
+      Object.keys(given).length === names.length
+        ? given
+        : Object.fromEntries(names.map((n) => [n, given[n] as WebAssembly.Module]));
   } else {
-    const { bytes } = source;
+    const bytes = read.bytes as Bytes;
     const digest = o.digest;
     const entries = await Promise.all(
       names.map(async (name) => {
         // Copy first: a source that keeps its buffer could swap the bytes between the hash and the compile.
         // A fresh copy: Buffer.slice() would share memory with the source.
-        const b = new Uint8Array(await bytes(name));
+        const b = new Uint8Array(await bytes.call(source, name));
         // Hash before compile: refused bytes never reach the WebAssembly compiler.
         const got = digest
           ? await digest(b)

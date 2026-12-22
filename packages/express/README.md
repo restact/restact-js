@@ -38,6 +38,19 @@ The adapter handles every request it receives, including a `404` outside the bas
 It never calls `next()` to fall through to another route. Give separate mounts their
 own cores, stores and discovery documents.
 
+## Cross-origin calls
+
+`restactCors(core)` sends the CORS fields for the origins in the core's `origins`. Register it before the adapter,
+on the same path:
+
+```ts
+app.use("/restact", restactCors(core));
+app.use("/restact", restact(core));
+```
+
+It answers preflights itself and sets the fields before `next()`, so an error page has them too. See
+[Allow calls from another origin](../../docs/mounting.md#allow-calls-from-another-origin) before you use it.
+
 ## Request bodies
 
 Mount the adapter before body parsers. The core needs the bytes the caller sent, so the adapter uses, in this order:
@@ -99,7 +112,7 @@ the adapter hands the core a `Request` whose fields come from `req.rawHeaders`, 
 declared field sent on two lines arrives combined with `, ` and reaches the verb so (the core README has the rule). The
 response write copies the status and every field the core built (`Location`, `Content-Disposition`, `Cache-Control`,
 `Vary`, the entity tag) and the body, so a `201`, `302` or a verb's own `404` leaves as the core made it, except that
-`Vary` is the union of the core's fields and any that middleware (`cors`, for one) already set. There is no Express test
+`Vary` is the union of the core's fields and any that middleware (`restactCors`, for one) already set. There is no Express test
 with an HTTP verb; the hono black-box tests cover the core's answers.
 
 ## Conformance

@@ -33,6 +33,7 @@ import {
   wire2Hello,
 } from "./external-helpers.ts";
 import { importClosure, PKG } from "./helpers.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { FakeClock, flush } from "./scheduler-helpers.ts";
 
 const KEY = "k".repeat(32);
@@ -560,6 +561,38 @@ test("X3b.09 a tenant other than anon is replaced by the keyed name", async () =
   await call(a.driver, {});
   assert.equal(a.server.jobs[3]?.tree, undefined, "a tree is optional");
 });
+
+// An inherited tree field must not reach the job frame. The keyed tree is a copy, so it is checked with an own tenant too.
+const COMPONENT = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+const treeVerbs: [string, ServerScript, (d: any, tree: object) => Promise<any>][] = [
+  ["invoke", {}, (d, tree) => call(d, { tree })],
+  ["validate", {}, (d, tree) => d.validate("src", { tree })],
+  [
+    "compile",
+    // The job frame is all this reads; the server hangs up instead of compiling.
+    { onJob: (conn) => conn.close() },
+    (d, tree) => d.wasmVerbs.compile(COMPONENT, { recompile: false, tree }),
+  ],
+];
+for (const [name, value, tenant] of [
+  ["tenant", "a1".repeat(8), undefined],
+  ["nested", true, undefined],
+  ["nested", true, "0123456789abcdef"],
+] as const)
+  for (const [verb, script, run] of treeVerbs) {
+    const whose = tenant === undefined ? "a tree with no tenant" : "a tree with a tenant";
+    test(`own tree: ${verb} of ${whose} sends no inherited ${name}`, async () => {
+      const { driver, server } = await built({ ...script });
+      const tree = { token: "t", ...(tenant === undefined ? {} : { tenant }) };
+      const out = await pollutedAsync(name, value, () => run(driver, tree));
+      assert.equal(server.jobs.length, 1, "no job was sent: " + JSON.stringify(out));
+      if (verb !== "compile") assert.equal(out.ok, true, JSON.stringify(out));
+      const named =
+        tenant === undefined ? undefined : await tenantNamer(checkTenantKey(KEY))(tenant);
+      const sent = { ...server.jobs[0]?.tree };
+      assert.deepEqual(sent, { token: "t", ...(named === undefined ? {} : { tenant: named }) });
+    });
+  }
 
 // ---- X3b.10 calls ----
 

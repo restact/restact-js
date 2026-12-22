@@ -12,7 +12,7 @@ This page is the reference for the pre-release API.
 
 | Task                   | Where to look                                                                                                                                                                                                       |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [Authentication](#authentication-outcomes)                                               |
+| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)               |
 | Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                |
 | Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)              |
 | Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                  |
@@ -555,9 +555,31 @@ default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy
 is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
 same-origin write unless the public origin is listed in `origins`. Setting `publicOrigin` does not change this check.
 
+`origins` decides which requests are accepted. Once the application sends `core.cors`, for example through
+`restactCors`, pages on those origins can also read the answers, so an origin listed only for its writes gains
+that too. See [Cross-origin scripts](#cross-origin-scripts).
+
 The application that mounts the core is trusted. Under a base path its pages share the core's origin, so this check
 does not apply to them: script injected into a host page can call the mount with the user's credential. A host that
 serves content it does not control on the same origin gives that content the same reach.
+
+## Cross-origin scripts
+
+`fetch` sends no CORS field. The application that mounts the core answers the preflight and sets the response
+fields, and `core.cors` gives it what to send
+([ADR 0048](../../docs/decisions/0048-cors-lists.md)). The Hono and Express adapters wrap it as `restactCors`
+([mounting guide](../../docs/mounting.md#allow-calls-from-another-origin)).
+
+| Member          | What it holds                                                                                                                                                                                                                                                  |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `origins`       | The `origins` option. No other origin is allowed.                                                                                                                                                                                                              |
+| `allowMethods`  | `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS`, whatever the core serves.                                                                                                                                                                                      |
+| `allowHeaders`  | The request fields of the [CORS Header Fields registry](https://github.com/restact/restact/blob/main/registries/cors-header-fields.md) that bind every server or a token in `service.features`.                                                                |
+| `exposeHeaders` | The response fields of the registry, chosen the same way. The list is the same for every path and verb.                                                                                                                                                        |
+| `preflight`     | `(request) => Response \| null`. A `204` for an `OPTIONS` with `Origin` and `Access-Control-Request-Method` whose origin is listed and whose `Host` the core accepts, without authentication and on every path. `null` otherwise: pass the request to `fetch`. |
+
+`cors` and its arrays are frozen. The fields that a verb declared in `httpVerbs.requestHeaders` are not in
+`allowHeaders`.
 
 ## Authentication outcomes
 
@@ -1830,9 +1852,9 @@ is the verb's own answer, body included. A composed call and `core.invoke` see n
 functions only, and as a child its `4xx` reaches the parent as the matching code (`the verb answered NNN`).
 `core.invoke` returns `status` on `ok: true` for an HTTP verb.
 
-CORS stays the host's. A host that exposes response fields to cross-origin scripts through
-`Access-Control-Expose-Headers` should expose `Content-Disposition` and `Location`, and must not vary the list by verb
-(H§http-caching); the core sends no CORS field.
+CORS stays the host's, and the core sends no CORS field. With `httpVerbs`,
+[`core.cors.exposeHeaders`](#cross-origin-scripts) holds `Content-Disposition` and `Location` among the rest. A host
+must not vary that list by verb (H§http-caching).
 
 A script of an HTTP verb on a core with `httpVerbs` gets the frame's `request` and `response`. Any other script on such a
 core gets imports that end the invocation as above, and on a core without the option a script gets none, so a call throws
@@ -2677,9 +2699,8 @@ nothing runs.
 
 **The echo.** A response to a request that applied a scope carries the field with the members as received, and lists
 `Restact-Write-Scope` in `Vary`. The `400` for a bad field carries neither. A response with no field in it was not
-bounded, which is how a client tells that an intermediary removed the field. A host that serves browsers cross-origin
-lists the field in its CORS `Access-Control-Allow-Headers` and, to let a script read the echo, in
-`Access-Control-Expose-Headers`; the core sends no CORS field.
+bounded, which is how a client tells that an intermediary removed the field. The field is in both lists of
+[`core.cors`](#cross-origin-scripts), for a host that serves browsers cross-origin.
 
 **MCP.** Only a `tools/call` of `call_function` or `call_action` reads the field, from the HTTP request of `/mcp`, and
 it scopes that call as above. On any other tool the field is a `400` tool error, and on any other message or HTTP

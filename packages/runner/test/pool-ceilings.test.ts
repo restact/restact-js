@@ -539,10 +539,16 @@ test("pool ceilings: with every slot lost, a wasm call whose build is not loaded
 test("pool ceilings: with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", async () => {
   await onWarm({ maxQueuedBytes: CEIL, __lateEnd: 60_000 } as never, async (p) => {
     const held = parked();
-    const first = p.invoke(PARK, view(0), { deadlineMs: 3000, imports: held.imports });
+    const stop = new AbortController();
+    const first = p.invoke(PARK, view(0), {
+      deadlineMs: 60_000,
+      imports: held.imports,
+      signal: stop.signal,
+    });
     await reach(held.running);
     const queued = fill(0).map((j) => run(p, j, { deadlineMs: 60_000 }));
     await refusedAtOnce(run(p, { source: srcOf(100), input: view(0) }), "before the loss");
+    stop.abort();
     assert.equal(fail(await first).code, "timeout");
     await allLost(p);
     for (const q of queued)

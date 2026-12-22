@@ -1976,7 +1976,8 @@ createCore({
 
 `mounts` are patterns in the object grammar, written without a leading `/`: literal segments and `{id}`. A path is a
 mount path when it has as many segments as a pattern and every literal segment matches; an ancestor or a descendant
-of a mount path is an ordinary path. `createCore` throws a `TypeError` for an empty `mounts`, a pattern the grammar
+of a mount path is an ordinary path. `/modules` is the deploy route and holds no object, so a mount that matches it has
+no `seal` there. `createCore` throws a `TypeError` for an empty `mounts`, a pattern the grammar
 refuses (an empty segment, an unterminated or other wildcard), two equal patterns, or a `backend` without `put`,
 `resolve` or `delete`. Without `secrets` nothing here exists: `value` is ordinary data on every path and `seal` is an
 ordinary verb name. Discovery advertises `secrets-management` exactly while the option is set.
@@ -2019,7 +2020,7 @@ These answer before the body is read, in this order:
 | Request                                              | Answer                                   |
 | ---------------------------------------------------- | ---------------------------------------- |
 | a path that is not a mount path, any method          | `404` `not-found`                        |
-| `OPTIONS`                                            | `204` with `Allow: POST, OPTIONS`        |
+| `OPTIONS`                                            | `204` with `Allow`, as below             |
 | another method, or a read-only object store          | `405` `method-not-allowed`               |
 | `If-Match` or `If-None-Match`                        | `400` `invalid-input`; use `ifVersion`   |
 | `Idempotency-Key`                                    | `400` `invalid-input`; resend without it |
@@ -2027,6 +2028,8 @@ These answer before the body is read, in this order:
 | anonymous, on a server with authentication           | `401` `unauthorized`                     |
 | a delegated credential (an `act` claim)              | `403` `delegation-bound`                 |
 | a path outside [`Restact-Write-Scope`](#write-scope) | `403` `forbidden`                        |
+
+`Allow` is `POST, OPTIONS`, or `OPTIONS` alone on a read-only object store.
 
 A body over `maxObjectBytes` is then `413` `payload-too-large`, and a body that is not the object above is `400`
 `invalid-input`. After that the write is judged as a `PUT` of the object is, so it can answer `403`, `404`, `412`,

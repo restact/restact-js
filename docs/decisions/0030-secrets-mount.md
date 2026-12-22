@@ -10,7 +10,7 @@ step 4 follows the quota check.
 Amended 2026-12-22 (Nathan Byrd), for [#696](https://github.com/restact/restact-js/issues/696), by the rulings on
 [restact/restact#294](https://github.com/restact/restact/issues/294#issuecomment-7829500672) and [restact/restact#348](https://github.com/restact/restact/issues/348#issuecomment-7960169143): the value is written by the server verb `seal` and no
 longer by a `PUT`, and the name `seal` is reserved while a mount is configured. See the amendment of 2026-12-22.
-Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
+Every choice below waits for a maintainer's review.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
 restact/restactd ADR-0087 (its backend trait and mount).
@@ -376,9 +376,13 @@ reserved name are described in the [core README](../../packages/core/README.md#s
   "No fenced file is touched" no longer holds: `invoke.ts` resolves no verb named `seal` while a mount is configured.
 - Reserved name. While a mount is configured, no verb named `seal` is deployed, run, listed or read, on any path. An
   owner can still remove one stored earlier with `DELETE`. Without `secrets` it is an ordinary name.
+- `/modules` is the deploy route and holds no object, so a mount pattern that matches it has no `seal` there: `404`.
 - Threat model. A verb cannot call, shadow, deploy or see `seal`, and a stored `seal` is never resolved, so a secret
   sent to it reaches no code. Residuals: a secret sent to another verb name reaches that verb; a secret in a query
-  string is refused but a proxy may have logged it; a lost race or a failed delete can leave an unreferenced value.
+  string is refused but a proxy may have logged it; a lost race or a failed delete can leave an unreferenced value. A
+  signed-in caller who sends a query parameter gets `404` where a reference it may not read exists and `400` at a free
+  path, so it learns that the name is taken without a write. Without the parameter it learns the same by creating the
+  object. The core draft's order requires both answers.
 - Consequences. The conformance binary pinned at restactd v0.1.0-rc.1 seeds its webhook key with a `PUT` of `value`,
   so five webhook checks are expected skips ([ADR 0008](0008-conformance-ci.md), amendment line of 2026-12-22).
 - Open questions 1 to 3 are answered by the draft.

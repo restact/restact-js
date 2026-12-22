@@ -719,8 +719,8 @@ async function put(
   }
   if (body.tooLarge) return problem(413, "object-too-large");
   const mount = ctx.secrets?.isMount(path) === true;
-  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, so no refusal
-  // tells an existing object from an absent one; it ends in not-found only where a create would succeed.
+  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, and ends in
+  // not-found only where the free path would go on to the write (or, for `seal`, to the refusal it carries).
   const phantom = asFree && !!acc;
   const absent = !acc || phantom;
   // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner

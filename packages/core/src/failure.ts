@@ -17,7 +17,7 @@ export type Member = NonNullable<Extract<InvokeResult, { ok: false }>["failure"]
 // Section 5: the message can quote anything, so no more than its end is read, a line at a time.
 const TAIL = 8 * 1024;
 const AT = /^\s+at /;
-const POSITION = /eval_script:(\d{1,9})(?::(\d{1,9}))?\)?$/;
+const POSITION = /eval_script:([1-9]\d{0,8})(?::([1-9]\d{0,8}))?\)?$/;
 
 // The first eval_script frame of the unbroken run of `at` lines that ends the text. With no position, none of the
 // three position members is sent.
@@ -49,7 +49,7 @@ export async function failureMember(
     if (f.lent && !(p.sub !== null && p.sub === f.verb.owner && isFullAuthority(p))) {
       return undefined;
     }
-    if (!(await ctx.mayReplaceCode(ctx, p, f.verb)) || ctx.dl.expired()) return undefined;
+    if (!(await ctx.mayReplaceCode(ctx, p, f.verb))) return undefined;
     return { message: f.message, ...positionOf(f.message, routeKey(f.verb)) };
   } catch {
     return undefined;

@@ -10,6 +10,7 @@ import {
   SCRIPT_FAILED,
   TRAPPED,
   UNAVAILABLE,
+  UNSENDABLE,
 } from "./texts.ts";
 
 export type Settled = {
@@ -67,7 +68,7 @@ const MINTED: Record<string, [number, string?]> = {
   "cpu-budget": [429, "the verb exhausted its compute budget"],
   "memory-limit": [507, "the verb exceeded its memory limit"],
   trap: [500, TRAPPED],
-  "invalid-verb-response": [500],
+  "invalid-verb-response": [500, UNSENDABLE],
   "unsupported-feature": [501],
   unavailable: [503, UNAVAILABLE],
 };
@@ -96,7 +97,9 @@ export function settle(
       return { status: 503, code, detail: OPERATOR };
     }
     if (m) {
-      const raised = code === "trap" ? { raised: message } : {};
+      // Both texts come from the run itself; the runner's invalid-verb-response quotes a returned key.
+      const own = code === "trap" || code === "invalid-verb-response";
+      const raised = own ? { raised: message } : {};
       return { status: m[0], code, detail: m[1] ?? message, ...raised };
     }
     if (code === "host-error") {

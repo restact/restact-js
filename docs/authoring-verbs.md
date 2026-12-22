@@ -305,6 +305,8 @@ function handle(input) {
 ```
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
+`detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is
+in `restact_failure` for a caller who may replace the verb's code.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules. An HTTP verb's writes commit
 only when its status is below 400.

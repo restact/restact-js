@@ -2403,7 +2403,8 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 
 A verb that throws an error without a code of its own, or whose async entry point never settles, is `422`
 `script-error` with the detail "the verb's script failed". A component that traps is `500` `trap` with the detail "the
-verb's code faulted while it ran". Every caller reads the same `detail`. A caller who may replace the failed verb's code
+verb's code faulted while it ran". An HTTP `handle` that returns a malformed response is `500` `invalid-verb-response`
+with the detail "the verb returned a response the server cannot send". Every caller reads the same `detail`. A caller who may replace the failed verb's code
 also gets the runtime's message in `restact_failure`:
 
 ```json
@@ -2421,7 +2422,7 @@ to no caller. A check that fails or runs out of time leaves the member off.
 
 `message` is the runtime's text, unedited. `source.name` is the failed verb's route, a pattern verb named by its
 pattern. `source`, `line` and `column` are absent when the message ends in no script stack, always so for a component
-trap, and the pool's 4,096-byte cap on a message can cut the stack off. An empty message sends no member. The core writes
+trap or a malformed `handle` response, and the pool's 4,096-byte cap on a message can cut the stack off. An empty message sends no member. The core writes
 the message to no log.
 
 An error a verb raises with a code of its own reaches every caller with its code and text

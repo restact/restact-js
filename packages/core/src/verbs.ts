@@ -1704,7 +1704,7 @@ async function verbPath(
     });
   }
   if (prop === "code") {
-    // Both depend on the route and the credential alone, so they come before the media type and the body.
+    // Refused before the media type and the body are looked at.
     const early = codeRouteRefusal(ctx, p, r);
     if (early) return early;
     const lang = languageOf(ctx, req.headers.get("content-type"));

@@ -30,6 +30,7 @@ Every driver reports a failure as a code, a message and a `minted` flag. The pin
 | A component traps                                   | `trap`                     | true     | the engine's trap name (`UnreachableCodeReached`), no position    |
 | A verb returns an `invocation-error` of its own     | the verb's code            | false    | the verb's text, no stack                                         |
 | An import's refusal is left uncaught                | the refusal's code         | true     | the text the core handed over                                     |
+| An HTTP `handle` returns a malformed response       | `invalid-verb-response`    | true     | a sentence that can quote a returned key, no stack                |
 
 A position arrives only as text inside the message.
 
@@ -37,7 +38,8 @@ A position arrives only as text inside the message.
 
 ### 1. What counts as the runtime's message
 
-Exactly two outcomes carry one: a minted `trap`, and an unminted `script-error` from a script's frame. `settle` makes the
+Three outcomes carry one: a minted `trap`, the runner's minted `invalid-verb-response` for a malformed `handle` return,
+and an unminted `script-error` from a script's frame. `settle` makes the
 distinction, because it already maps every driver outcome. It is told whether the frame is a script's by a required
 argument, so a new call site cannot leave it out. A component or a native handler that returns the code `script-error` is
 giving its own text, which this record does not govern.
@@ -46,7 +48,8 @@ These stay as they are, in `detail`, for every caller:
 
 - the text of an error the verb returned with a code of its own;
 - the core's fixed texts for `timeout`, `cpu-budget`, `memory-limit`, `unavailable` and `internal`;
-- the refusals of the core's imports, and `invalid-verb-response`, whose detail the HTTP verbs draft requires;
+- the refusals of the core's imports, and the core's own `invalid-verb-response` (a refused setter, the checks on the
+  assembled response), whose detail the HTTP verbs draft requires;
 - the `trap` of a verb that calls `request` or `response` without `http=true`, a fixed text of the core.
 
 The deploy-time `422` `invalid-source` is out of scope. No invocation failed, and the parser's message describes the bytes
@@ -54,8 +57,8 @@ the caller sent in that same request.
 
 ### 2. `detail` is a fixed text for everyone
 
-`script-error` answers "the verb's script failed" and `trap` answers "the verb's code faulted while it ran", to every
-caller, admitted or not. Status and `restact_code` do not change. A path that knows nothing of this record therefore
+`script-error` answers "the verb's script failed", `trap` answers "the verb's code faulted while it ran" and the runner's
+`invalid-verb-response` answers "the verb returned a response the server cannot send", to every caller, admitted or not. Status and `restact_code` do not change. A path that knows nothing of this record therefore
 withholds.
 
 ### 3. The message travels beside the answer
@@ -87,8 +90,8 @@ The gate tests the request's principal, never the principal a frame ran as, agai
 2. If the frame ran on lent authority (ADR 0038 section 6), the principal is also the failed verb's owner and holds the
    full-authority mark of ADR 0027. The draft requires the owner and permits the mark.
 
-A thrown error, a failed store read, an unreadable record or an expired deadline withholds the member and leaves the
-answer otherwise as it was. The gate runs only for an answer that has a failure. It costs no store read under
+A thrown error, a failed store read (one the deadline cuts off included) or an unreadable record withholds the member and
+leaves the answer otherwise as it was. The gate runs only for an answer that has a failure. It costs no store read under
 `implicit` binding, one under `strict`, and a read of the secret for a verify-gated verb.
 
 `Restact-Write-Scope` does not enter the test. It narrows one request's writes and leaves the credential as it was.

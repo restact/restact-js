@@ -203,17 +203,16 @@ fi
 
 # ---- Step 3: the reach test ----
 # Calls <callback> with each newline-ended entry of <list>, in order.
+# The split is linear; cutting one entry at a time copies the rest each pass (#608). IFS is a newline for the split
+# only, and set -f, on at every call, keeps a name from globbing.
 walk() {
-  w_rest=$1
-  while [ -n "$w_rest" ]; do
-    case $w_rest in
-      *"$NL"*) ;;
-      *) break ;;
-    esac
-    w_p=${w_rest%%"$NL"*}
-    w_rest=${w_rest#*"$NL"}
+  IFS=$NL
+  # Unquoted on purpose: the list is split into its entries here.
+  for w_p in $1; do
+    IFS=" $TAB$NL"
     "$2" "$w_p"
   done
+  IFS=" $TAB$NL"
 }
 
 # status_of <Key:>: sets sa and sb to the first two fields of that line of /proc/self/status, or to nothing.
@@ -266,7 +265,7 @@ mount_scan() {
         *) ;;
       esac
     fi
-  done </proc/self/mountinfo; } 2>/dev/null
+  done </proc/self/mountinfo; } 2>/dev/null || m_found=0
 }
 
 ctl_read() {
@@ -287,7 +286,8 @@ atk_writable() {
   [ -w "$1" ] && refusep path-writable "$1"
 }
 
-# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies.
+# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies. The last
+# scan answers again for the same mount id, so the table is not read once per path (#608). An empty id refuses.
 atk_owned() {
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067
@@ -295,7 +295,10 @@ atk_owned() {
   mount_id "$1"
   m_ok=0
   if [ -n "$mnt" ]; then
-    mount_scan "$mnt"
+    if [ "$mnt" != "$m_last" ]; then
+      mount_scan "$mnt"
+      m_last=$mnt
+    fi
     if [ "$m_found" = 1 ] && [ "$m_ro" = 1 ] && [ "$m_rw" = 0 ]; then
       m_ok=1
     fi
@@ -441,6 +444,8 @@ reach_test() {
   # attempt: path-writable
   walk "$dirlist" atk_writable
   # attempt: owned-mount
+  # Only a scan made by these walks may answer: not root-mount's, and not an inherited variable.
+  m_last=
   walk "$filelist" atk_owned
   walk "$dirlist" atk_owned
   # attempt: secret-readable

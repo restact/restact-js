@@ -3,7 +3,8 @@
 // "P<n> ...", so a line can select one (P1 is one test per start: "P1 start <k>"):
 //   pnpm build   (once: the children run the dist entry production spawns, never the src one)
 //   node --test --test-name-pattern '^P2 ' test/bench/process-pool-measure.test.ts
-// Every pool here starts with the real startup proof, which grows memory to its limit: only the maintainer's lines run it.
+// Every pool here starts with the real startup proof, which grows memory to its limit, so the file refuses to load without
+// RESTACT_PROOF_LIVE=1. Only the maintainer's lines set it.
 // The leg comes from RESTACT_MEASURE_PRESET (none, bubblewrap or uid; none when unset). bubblewrap needs RESTACT_BWRAP=1 and
 // uid needs RESTACT_UID=1 in the line, and uid runs only in the container line. RESTACT_MEASURE_SMOKE=1 cuts P2 and P3 to
 // SMOKE_SAMPLES. Each test prints one JSON line through t.diagnostic: { id, node, arch, preset, observed }.
@@ -11,8 +12,9 @@
 // Bounds, by construction:
 //  - At most one pool open at a time; each is closed in finally, and every child the factory spawned is group-killed there
 //    (the public createProcessPool gives no handle, so P1, P2 and P4 rely on close()).
-//  - Every loop has a fixed bound, every call a deadline, every wait a limit; a test's own timeout ends before the line's 300 s.
-//  - Nothing is written.
+//  - Every loop has a fixed bound, every call a deadline, every wait a limit. A test's own timeout is under a host line's
+//    300 s; a line that selects several tests is bounded by its own timeout.
+//  - No file is created. P1 resets the memory.peak reading of its own cgroup, for its own descriptor.
 import assert from "node:assert/strict";
 import {
   closeSync,
@@ -56,7 +58,7 @@ const SPARES_MS = 20_000; // the wait for the pool's spares to be ready again
 const ENDED_MS = 10_000; // P3's wait for a job's executor to end
 const POLL_MS = 10; // how often a wait looks again
 const REAP_MS = 2_000; // the wait for a killed child's exit
-const TEST_MS = 270_000; // one test's timeout, under the line's 300 s
+const TEST_MS = 270_000; // one test's timeout, under a host line's 300 s
 const UID_BASE = Number(process.env.RESTACT_UID_BASE ?? "100000"); // the uid preset's range start
 
 const ECHO = "function invoke(input) { return input; }";
@@ -102,6 +104,11 @@ const PRESET: PresetName = ((): PresetName => {
   if (v === "bubblewrap")
     assert.equal(process.env.RESTACT_BWRAP, "1", "the bubblewrap leg needs RESTACT_BWRAP=1");
   if (v === "uid") assert.equal(process.env.RESTACT_UID, "1", "the uid leg needs RESTACT_UID=1");
+  assert.equal(
+    process.env.RESTACT_PROOF_LIVE,
+    "1",
+    "every pool here runs the growing startup proof: set RESTACT_PROOF_LIVE=1",
+  );
   return v;
 })();
 
@@ -239,16 +246,19 @@ test("P2 frames: JS echo invokes in a row on a started pool, spares warm", OPTS,
   const pool = await pools.createProcessPool(poolOptions(SIZE, MAX_PROCESSES));
   try {
     const walls: number[] = [];
+    const refills: number[] = [];
     const input = enc("abc");
     for (let i = 0; i < P2_INVOKES; i++) {
-      // Not timed: the refill of the child the last job used up.
+      // Not in the wall: the refill of the child the last job used up.
+      const w0 = performance.now();
       await sparesReady(pool, SIZE, t.signal);
+      refills.push(performance.now() - w0);
       const t0 = performance.now();
       const out = await invokeOk(pool, ECHO, input);
       walls.push(performance.now() - t0);
       assert.equal(out.length, input.length);
     }
-    emit(t, "P2", { inputBytes: input.length, wallMs: stats(walls) });
+    emit(t, "P2", { inputBytes: input.length, wallMs: stats(walls), refillWaitMs: stats(refills) });
   } finally {
     await pool.close();
   }
@@ -386,6 +396,8 @@ test("P5 starts: the identity read and afterHello per executor start", OPTS, asy
       "too few starts: " + String(probe.identifyMs.length),
     );
     emit(t, "P5", {
+      // The identity read scans /proc, so its time grows with the host's processes.
+      procEntries: readdirSync("/proc").filter((e) => /^\d+$/.test(e)).length,
       identifyMs: stats(probe.identifyMs.slice(0, P5_STARTS)),
       // null: this preset has no afterHello.
       afterHelloMs: probe.hasAfterHello ? stats(probe.afterHelloMs.slice(0, P5_STARTS)) : null,

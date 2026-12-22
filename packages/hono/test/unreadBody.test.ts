@@ -3,35 +3,8 @@
 // that connection (#400).
 import assert from "node:assert/strict";
 import http2 from "node:http2";
-import { connect } from "node:net";
 import { after, describe, it } from "node:test";
-import { BASE, listen, rig } from "./harness.ts";
-
-// The head of the first response on a fresh connection, after writing `head` and then `body` in full.
-function firstHead(port: number, head: string[], body: Uint8Array): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let got = "";
-    const sock = connect(port, "127.0.0.1", () => {
-      sock.write(`${head.join("\r\n")}\r\n\r\n`);
-      if (body.length) sock.write(body);
-    });
-    sock.setEncoding("latin1");
-    sock.on("data", (s: string) => {
-      got += s;
-      const end = got.indexOf("\r\n\r\n");
-      if (end >= 0) {
-        sock.destroy();
-        resolve(got.slice(0, end));
-      }
-    });
-    // The server may reset a connection whose body it left unread; the head has arrived by then or the test fails.
-    sock.on("error", () => {});
-    sock.on("close", () =>
-      reject(new Error(`closed before a response head: ${JSON.stringify(got)}`)),
-    );
-    sock.setTimeout(5000, () => sock.destroy());
-  });
-}
+import { BASE, firstHead, listen, rig } from "./harness.ts";
 
 const put = (path: string, n: number) => [
   `PUT ${BASE}/act/${path} HTTP/1.1`,

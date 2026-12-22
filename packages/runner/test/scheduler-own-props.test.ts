@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { aborted } from "../src/call.ts";
-import { own } from "../src/own.ts";
+import { member, own } from "../src/own.ts";
 import { LEVELS, proxied } from "./guard-proxy.ts";
 import { bytes } from "./invoke-helpers.ts";
 import { polluted } from "./pollute.ts";
@@ -209,18 +209,19 @@ for (const [label, make] of [
   });
 
 // An accessor has no value of its own, so a polluted `value` must not stand in for one.
-test("own reads: an accessor stays undefined with value on Object.prototype", () => {
-  let ran = 0;
-  const o = {
-    get x() {
-      return ++ran;
-    },
-    y: 1,
-  };
-  const got = polluted("value", "polluted", () => [own(o, "x"), own(o, "y"), own(o, "z")]);
-  assert.deepEqual(got, [undefined, 1, undefined]);
-  assert.equal(ran, 0, "the getter ran");
-});
+for (const read of [own, member])
+  test(`own reads: ${read.name} leaves an accessor undefined with value on Object.prototype`, () => {
+    let ran = 0;
+    const o = {
+      get x() {
+        return ++ran;
+      },
+      y: 1,
+    };
+    const got = polluted("value", "polluted", () => [read(o, "x"), read(o, "y"), read(o, "z")]);
+    assert.deepEqual(got, [undefined, 1, undefined]);
+    assert.equal(ran, 0, "the getter ran");
+  });
 
 // ---- R2: options ----------------------------------------------------------------------------------------------------
 

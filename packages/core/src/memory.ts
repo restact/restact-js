@@ -10,6 +10,8 @@ import type {
 
 // How many segments of a pattern the trie indexes; see the trie below.
 const TRIE_DEPTH = 8;
+// How many of an object's ancestor paths index it; see `under` below.
+const INDEX_DEPTH = 8;
 
 // Compiled artifacts are rebuilt on a miss, so the cache may drop them; this bounds what an unbounded run of deploys
 // can pin.
@@ -42,6 +44,39 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   const nextVersion = () => `v${++counter}`;
 
   const objs = new Map<string, Stored>();
+  // The keys below each ancestor path, so a read below a path does not pass over the whole store. A key is held under
+  // its first INDEX_DEPTH ancestors only: whoever may write must not be able to make one object cost a set per segment
+  // of a long path. A set keeps the order of `objs`, and an empty one is dropped.
+  const under = new Map<string, Set<string>>();
+  const ancestors = (path: string) => {
+    const out: string[] = [];
+    for (let at = path.indexOf("/", 1); at > 0 && out.length < INDEX_DEPTH; ) {
+      out.push(path.slice(0, at));
+      at = path.indexOf("/", at + 1);
+    }
+    return out;
+  };
+  const index = (path: string) => {
+    for (const a of ancestors(path)) {
+      const keys = under.get(a);
+      if (keys) keys.add(path);
+      else under.set(a, new Set([path]));
+    }
+  };
+  const unindex = (path: string) => {
+    for (const a of ancestors(path)) {
+      const keys = under.get(a);
+      keys?.delete(path);
+      if (keys?.size === 0) under.delete(a);
+    }
+  };
+  // The keys that start with `path/`. A path past the indexed depth reads the set of its deepest indexed ancestor.
+  function* below(path: string): Generator<string> {
+    const prefix = `${path}/`;
+    const at = ancestors(prefix).at(-1);
+    for (const k of at === undefined ? objs.keys() : (under.get(at) ?? []))
+      if (k.startsWith(prefix)) yield k;
+  }
   // Each owner's figures, moved in the same synchronous step as the write (ADR 0033). The core's own /@shared records
   // have no owner to charge, so an ownerless one stays out of the tally.
   const held = new Map<string | null, { n: number; bytes: number }>();
@@ -78,6 +113,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       const was = objs.get(path);
       if (was && !shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
       objs.set(path, { ...structuredClone(next), version });
+      if (!was) index(path);
       if (!shared(path, next.owner)) move(next.owner, 1, sizeOf(next));
       return version;
     },
@@ -85,6 +121,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       const was = objs.get(path);
       if (was?.version !== ifVersion) return false;
       if (!shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
+      unindex(path);
       return objs.delete(path);
     },
     usage: (owner) => {
@@ -92,8 +129,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
     },
     scanDescending: true,
-    // A pass over every key per call (#304 tracks a prefix index); fine for the in-memory store. Malformed input throws
-    // as store-sql's scan does.
+    // Each call sorts the keys below the prefix. Malformed input throws as store-sql's scan does.
     scan: (prefix, after, limit, o) => {
       for (const [v, what] of [
         [prefix, "scan prefix"],
@@ -107,11 +143,10 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       if (!Number.isSafeInteger(limit) || limit < 1)
         throw new TypeError("memoryStore: limit must be a positive safe integer");
       const down = o?.descending === true;
-      const keys = [...objs.keys()]
+      const keys = [...below(prefix.slice(0, -1))]
         .filter(
           (k) =>
-            k.startsWith(prefix) &&
-            (after === undefined || (down ? byCodePoint(k, after) < 0 : byCodePoint(k, after) > 0)),
+            after === undefined || (down ? byCodePoint(k, after) < 0 : byCodePoint(k, after) > 0),
         )
         .sort(down ? (a, b) => byCodePoint(b, a) : byCodePoint);
       return {
@@ -121,20 +156,16 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
         more: keys.length > limit,
       };
     },
-    // A scan of every key (#304 tracks a prefix index); fine for the in-memory store.
     foreignBelow: (path, owner, limit) => {
       let read = 0;
-      for (const [k, o] of objs) {
-        if (!k.startsWith(`${path}/`)) continue;
-        if (o.owner !== owner) return "found";
+      for (const k of below(path)) {
+        if (objs.get(k)?.owner !== owner) return "found";
         if (++read > limit) return "bound";
       }
       return "none";
     },
     children: (path) => ({
-      items: [...objs.keys()]
-        .filter((k) => k.startsWith(`${path}/`) && !k.includes("/", path.length + 1))
-        .sort(),
+      items: [...below(path)].filter((k) => !k.includes("/", path.length + 1)).sort(),
     }),
   };
 

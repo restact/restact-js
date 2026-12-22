@@ -233,9 +233,21 @@ const bare = (t: FieldType & { k: "record" }, i: number): FieldType => {
   return f.optional && f.type.k === "option" ? f.type.of : f.type;
 };
 
+// An optional field as fieldSize and writeField both read it. A plain read, so an import's answer may be a class instance
+// or have getters, except that a name only Object.prototype holds is absent: nothing the host built has it.
+function optionalField(o: { [k: string]: unknown }, k: string): unknown {
+  if (Object.hasOwn(Object.prototype, k)) {
+    let p: object | null = o;
+    while (p !== null && p !== Object.prototype && !Object.hasOwn(p, k))
+      p = Object.getPrototypeOf(p);
+    if (p === Object.prototype) return undefined;
+  }
+  return o[k];
+}
+
 // The bytes writeField writes for v, or undefined when v does not fit t. Values are read as jco's lowering reads them:
-// ordinary property reads, null or undefined for an absent option, a tuple from an array's first members. A value of
-// another JS type is refused, never coerced.
+// ordinary property reads (for an optional field, see optionalField), null or undefined for an absent option, a tuple
+// from an array's first members. A value of another JS type is refused, never coerced.
 export function fieldSize(t: FieldType, v: unknown): number | undefined {
   switch (t.k) {
     case "u8":
@@ -297,7 +309,7 @@ export function fieldSize(t: FieldType, v: unknown): number | undefined {
       let total = 0;
       for (let i = 0; i < t.fields.length; i++) {
         const f = t.fields[i] as { name: string; optional: boolean };
-        const x = v[f.name];
+        const x = f.optional ? optionalField(v, f.name) : v[f.name];
         if (f.optional) {
           if (absent(x)) {
             total += 1;
@@ -400,7 +412,7 @@ export function writeField(w: Writer, t: FieldType, v: unknown): void {
       const o = v as { [k: string]: unknown };
       for (let i = 0; i < t.fields.length; i++) {
         const f = t.fields[i] as { name: string; optional: boolean };
-        const x = o[f.name];
+        const x = f.optional ? optionalField(o, f.name) : o[f.name];
         if (f.optional) {
           if (absent(x)) {
             w.bytes[w.pos++] = 0;

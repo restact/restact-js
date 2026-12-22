@@ -26,7 +26,7 @@ import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { checkSecrets } from "./secrets.ts";
-import { RUNS_AS_TOKEN } from "./texts.ts";
+import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import { mayReplaceCode, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -790,7 +790,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           publicOrigin: publicOrigin ?? url.origin,
         };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary, dl, note),
+          authenticate(provider, request, host, objectsCtx.vary, dl, note, true),
         );
       }
 
@@ -824,7 +824,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note);
+      const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
+      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
       if (auth instanceof Response) return auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
       const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
@@ -876,6 +877,7 @@ async function authenticate<H>(
   vary: string,
   dl: Deadline,
   note: (line: string) => void,
+  invokes: boolean,
 ): Promise<Principal | Response> {
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
@@ -885,10 +887,17 @@ async function authenticate<H>(
     // Raced only: the provider is not handed the signal.
     out = await dl.gate(() => provider.authenticate(request, host));
   } catch {
-    // No detail: a provider's error text can carry backend internals.
     if (dl.expired()) return requestTimeout({ vary });
     note(UNAVAILABLE);
-    return refusal(503, "unavailable");
+    // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
+    // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
+    if (!invokes) return refusal(503, "unavailable");
+    return problem(
+      503,
+      "unavailable",
+      { "retry-after": retryAfterSeconds(undefined), vary },
+      { detail: withClause(NOT_STARTED, NOTHING_RAN) },
+    );
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch. `stage`
   // names what was under way if one throws; the lines hold no value from the answer.

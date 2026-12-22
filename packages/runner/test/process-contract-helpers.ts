@@ -30,10 +30,20 @@ export const cannedProof = (): ContainmentProof => ({
 export type Rec = {
   spawned: Spawned[];
   starts: number;
-  gatedSends: number; // jobs held back until the gate opened
+  gatedSends: number; // jobs sent while the gate was still closed, so held at it
+  readied: number; // real executors that came up, before any gate
   fired: number; // times the fault was made
 };
-export const newRec = (): Rec => ({ spawned: [], starts: 0, gatedSends: 0, fired: 0 });
+export const newRec = (): Rec => ({ spawned: [], starts: 0, gatedSends: 0, readied: 0, fired: 0 });
+
+// Polls until the condition holds or the bound passes; the loop is bounded.
+export async function until(cond: () => boolean, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    if (cond()) return true;
+    await new Promise<void>((r) => setTimeout(r, 25));
+  }
+  return cond();
+}
 
 // A frame of an unknown type, as a child that breaks the protocol would write: length 5, type 0x7f, id 0.
 const BREACH_FRAME = new Uint8Array([5, 0, 0, 0, 0x7f, 0, 0, 0, 0]);
@@ -61,7 +71,12 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
       cur = s;
       return seen;
     };
-    const real = createProcessFactory(fault === undefined ? input : { ...input, spawn });
+    // Every child is recorded, with or without a fault, so reapAll ends one a pool's close left behind.
+    const real = createProcessFactory({ ...input, spawn });
+    let opened = false;
+    void o.gate?.then(() => {
+      opened = true;
+    });
     let sends = 0;
     let importSeen = false;
     let lateEndDone = false;
@@ -72,6 +87,12 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
         rec.starts += 1;
         const startNo = rec.starts;
         const e = real.start(slot);
+        void e.ready.then(
+          () => {
+            rec.readied += 1;
+          },
+          () => undefined,
+        );
         const sp = cur as Spawned | undefined;
         if (fault?.kind === "fail-starts" && startNo <= fault.count && sp !== undefined) {
           rec.fired += 1;
@@ -107,13 +128,14 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
               e.send(job);
               return;
             }
-            rec.gatedSends += 1;
+            if (!opened) rec.gatedSends += 1;
             void o.gate.then(() => {
               if (ended) return;
               try {
                 e.send(job);
               } catch {
-                // The job was refused by the real executor; the scheduler's own end path settles the call.
+                // A refused send is swallowed here, so its call waits for its own deadline; send cannot throw to the
+                // scheduler after it has returned.
               }
             });
           },

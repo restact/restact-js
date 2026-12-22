@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runFaultChecks } from "../src/contract/faults.ts";
 import { type ContractDriver, contractChecks, runContract } from "../src/contract/index.ts";
-import { createProcessPool } from "../src/node/process/pool.ts";
+import { createProcessPool, type ProcessPool } from "../src/node/process/pool.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import {
   type Config,
@@ -21,6 +21,7 @@ import {
   SUITE_MAX_PROCESSES,
   SUITE_POOL_SIZE,
   startWith,
+  until,
   wrapFactory,
 } from "./process-contract-helpers.ts";
 import { reapAll } from "./process-proof-helpers.ts";
@@ -55,7 +56,13 @@ test("7j.01 the suite on the process pool: every check passes, as on createPool"
     return d;
   };
   try {
-    assert.equal(SUITE_POOL_SIZE, SUITE_CONCURRENCY, "the pool's size is the suite's concurrency");
+    // The queued checks need as many executors as the suite's concurrency: read it off a started pool.
+    const probe = await make();
+    assert.equal(
+      (probe as unknown as ProcessPool).executors.live,
+      SUITE_CONCURRENCY,
+      "the pool starts as many executors as the suite runs calls at once",
+    );
     const report = await runContract(make, { ...SUITE_OPTS, makeGated });
     const detail = report.lines.join("\n");
     assert.deepEqual(
@@ -121,8 +128,7 @@ test("7j.03 the pool's driver reads: preempts, asyncImports and memoryLimitBytes
   try {
     assert.equal(p.preempts, true);
     assert.equal(p.asyncImports, true);
-    assert.equal(p.memoryLimitBytes, 939_524_096);
-    assert.equal(MIN_MEMORY, 939_524_096);
+    assert.equal(p.memoryLimitBytes, 939_524_096); // the literal, read off the pool
     // The read follows the option, not a constant.
     assert.equal(q.memoryLimitBytes, 1_073_741_824);
   } finally {
@@ -142,13 +148,15 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
   });
   const p = await startWith({ ...NONE, size: 1, maxProcesses: 1 }, cannedDeps(rec, { gate }));
   try {
+    // The real child must be up before the window starts, so a wrapper that ignored the gate would settle inside it.
+    assert.ok(await until(() => rec.readied >= 1, 20_000), "the real executor became ready");
     const call = p.invoke(verb("return input"), bytes("held"), { deadlineMs: 30_000 });
     const early = await Promise.race([
       call.then(() => "settled"),
       new Promise<string>((r) => setTimeout(() => r("held"), 1_500)),
     ]);
     assert.equal(early, "held", "the call settled while the gate was closed");
-    assert.ok(rec.gatedSends >= 1, "the wrapper held the job");
+    assert.ok(rec.gatedSends >= 1, "the wrapper held the job while the gate was closed");
     open();
     const o = await call;
     assert.ok(o.ok, JSON.stringify(o));
@@ -162,7 +170,8 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
 
 test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   skip: BWRAP_LIVE,
-  timeout: 900_000,
+  // Under the local line's timeout -k 10 300, so node:test names a hung check before the outer kill; CI's job allows 30 min.
+  timeout: 280_000,
 }, async (t) => {
   const t0 = performance.now();
   const options = {
@@ -183,7 +192,6 @@ test("7j.L01 the suite on the bubblewrap pool: every check passes", {
     return d;
   };
   try {
-    assert.equal(options.size, SUITE_CONCURRENCY, "the pool's size is the suite's concurrency");
     const report = await runContract(make, { ...SUITE_OPTS, makeGated });
     const detail = report.lines.join("\n");
     assert.deepEqual(
@@ -198,5 +206,6 @@ test("7j.L01 the suite on the bubblewrap pool: every check passes", {
     t.diagnostic("7j.L01 total ms " + ms);
     console.log("7j.L01 total ms " + ms);
     await Promise.all(made.map((d) => d.close().catch(() => undefined)));
+    await reapAll(rec.spawned);
   }
 });

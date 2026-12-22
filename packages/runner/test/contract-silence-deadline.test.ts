@@ -4,6 +4,7 @@
 // checks; these two only need a tick before the settle and none after it.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import * as checks from "../src/contract/checks.ts";
 import { SILENCE_DEADLINE_MS } from "../src/contract/checks.ts";
 import type { ContractCall, ContractDriver, ContractOutcome } from "../src/contract/index.ts";
 import { contractChecks } from "../src/contract/index.ts";
@@ -125,6 +126,59 @@ describe("the silence checks and an executor that is still starting", { concurre
       const r = await check(id).run(f.make, { concurrency: 2 });
       assert.equal(r.status, "fail", r.message);
       assert.equal(f.looping.at(-1)?.ticks, 0, "the inert fake never ticked");
+    });
+  }
+});
+
+// A wait is its limit plus 1 s plus 5 s (checks.ts, README). The silence call's limit is SILENCE_DEADLINE_MS, so a driver
+// that settles it as a timeout 2 s late is judged on its bound, not reported as hung.
+describe("the silence call's backstop", () => {
+  const LATE_MS = SILENCE_DEADLINE_MS + 2_000;
+
+  test("SILENCE_BACKSTOP_MS is the silence deadline plus 6 s", () => {
+    const named = (checks as Record<string, unknown>).SILENCE_BACKSTOP_MS;
+    assert.equal(named, SILENCE_DEADLINE_MS + 6_000);
+  });
+
+  for (const id of ids) {
+    test(`${id} fails a call that settles as a timeout ${LATE_MS} ms in, as late, not as hung`, {
+      timeout: 30_000,
+    }, async () => {
+      const timers = new Set<ReturnType<typeof setTimeout>>();
+      let looped = 0;
+      const driver: ContractDriver = {
+        preempts: true,
+        asyncImports: true,
+        async validate() {
+          return { ok: true, value: undefined };
+        },
+        invoke(source: string) {
+          if (source.includes("return 1")) {
+            return Promise.resolve<ContractOutcome<Uint8Array>>({
+              ok: true,
+              value: enc.encode("1"),
+            });
+          }
+          looped++;
+          return new Promise<ContractOutcome<Uint8Array>>((resolve) => {
+            const t = setTimeout(() => resolve(timeout()), LATE_MS);
+            timers.add(t);
+          });
+        },
+        async close() {
+          for (const t of timers) clearTimeout(t);
+          timers.clear();
+        },
+      };
+      const r = await check(id).run(() => driver, { concurrency: 2 });
+      assert.equal(looped, 1, "the fake saw the silence call");
+      assert.equal(r.status, "fail", r.message);
+      assert.doesNotMatch(
+        r.message,
+        /no settle within/,
+        "a settle at 7 s is late, not hung: " + r.message,
+      );
+      assert.match(r.message, /timeout/, r.message);
     });
   }
 });

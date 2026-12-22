@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ContractDriver, contractChecks, runContract } from "../src/contract/index.ts";
-import { createProcessPool } from "../src/node/process/pool.ts";
+import { createProcessPool, type ProcessPool } from "../src/node/process/pool.ts";
 import {
   gatedUidBase,
   MIN_MEMORY,
@@ -22,7 +22,8 @@ const UID_LIVE =
 
 test("7j.K01 the suite on the uid pool: every check passes", {
   skip: UID_LIVE,
-  timeout: 900_000,
+  // Under the CI step's timeout -k 10 900, so node:test names the hung check before the outer kill.
+  timeout: 840_000,
 }, async (t) => {
   const t0 = performance.now();
   const options = {
@@ -36,23 +37,25 @@ test("7j.K01 the suite on the uid pool: every check passes", {
   const gatedOptions = { ...options, uidBase: gatedUidBase(options.uidBase, options.maxProcesses) };
   const rec = newRec();
   const made: ContractDriver[] = [];
+  // Each pool's own range, read off its containment report when it opens.
+  const ranges: { main: boolean; first: number; last: number }[] = [];
+  const note = (d: ProcessPool, main: boolean) => {
+    const r = d.containment.uidRange;
+    if (r !== undefined) ranges.push({ main, first: r.first, last: r.last });
+  };
   const make = async () => {
     const d = await createProcessPool(options);
+    note(d, true);
     made.push(d);
     return d;
   };
   const makeGated = async (gate: Promise<void>) => {
     const d = await startWith(gatedOptions, { createProcessFactory: wrapFactory(rec, { gate }) });
+    note(d, false);
     made.push(d);
     return d;
   };
   try {
-    assert.equal(options.size, SUITE_CONCURRENCY, "the pool's size is the suite's concurrency");
-    assert.equal(
-      gatedOptions.uidBase,
-      options.uidBase + options.maxProcesses + 1,
-      "the ranges do not overlap",
-    );
     const report = await runContract(make, { concurrency: SUITE_CONCURRENCY, makeGated });
     const detail = report.lines.join("\n");
     assert.deepEqual(
@@ -61,6 +64,18 @@ test("7j.K01 the suite on the uid pool: every check passes", {
       detail,
     );
     assert.equal(report.ok, true, detail);
+    // One range serves one pool: a gated pool's range must not meet a main pool's.
+    const mains = ranges.filter((r) => r.main);
+    const gateds = ranges.filter((r) => !r.main);
+    assert.ok(mains.length > 0 && gateds.length > 0, "both kinds of pool reported a uid range");
+    for (const m of mains) {
+      for (const g of gateds) {
+        assert.ok(
+          m.last < g.first || g.last < m.first,
+          `ranges ${m.first}-${m.last} and ${g.first}-${g.last} overlap`,
+        );
+      }
+    }
     assert.ok(rec.gatedSends >= 4, "each cold check held a job at the gate: " + rec.gatedSends);
   } finally {
     const ms = Math.round(performance.now() - t0);

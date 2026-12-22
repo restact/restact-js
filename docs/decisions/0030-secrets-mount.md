@@ -362,6 +362,9 @@ reserved name are described in the [core README](../../packages/core/README.md#s
   `invalid-input` before any store or backend call. `seal` answers `200` `{"version"}` for a create and a rotation,
   with no representation and no entity tag. It calls the same `put` for authorization, birth policy, quota, size and
   backend steps.
+- Section 4, step 4. A `seal` with a query parameter is refused `400` here, after the authorization, the size caps and the
+  quota and before the backend call. The core draft wants the refusal only after the server has authorized the request
+  ("Query parameters"), and for `seal` that decision is made from the reference's own policy, inside `put`.
 - Section 4, step 6. The `ifVersion` comparison and the compare-and-set read one access version, so no new store method
   is needed. A lost race under `ifVersion` has already forwarded its value; the retry answers `412` and the value is
   deleted best effort.

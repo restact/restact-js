@@ -2016,22 +2016,26 @@ best effort, so a failed delete leaves an unreferenced value there.
 
 These answer before the body is read, in this order:
 
-| Request                                              | Answer                                      |
-| ---------------------------------------------------- | ------------------------------------------- |
-| a path that is not a mount path, any method          | `404` `not-found`                           |
-| `OPTIONS`                                            | `204` with `Allow: POST, OPTIONS`           |
-| another method, or a read-only object store          | `405` `method-not-allowed`                  |
-| any query parameter                                  | `400` `invalid-input`, naming the parameter |
-| `If-Match` or `If-None-Match`                        | `400` `invalid-input`; use `ifVersion`      |
-| `Idempotency-Key`                                    | `400` `invalid-input`; resend without it    |
-| `Prefer: respond-async`                              | `400` `invalid-input`                       |
-| anonymous, on a server with authentication           | `401` `unauthorized`                        |
-| a delegated credential (an `act` claim)              | `403` `delegation-bound`                    |
-| a path outside [`Restact-Write-Scope`](#write-scope) | `403` `forbidden`                           |
+| Request                                              | Answer                                   |
+| ---------------------------------------------------- | ---------------------------------------- |
+| a path that is not a mount path, any method          | `404` `not-found`                        |
+| `OPTIONS`                                            | `204` with `Allow: POST, OPTIONS`        |
+| another method, or a read-only object store          | `405` `method-not-allowed`               |
+| `If-Match` or `If-None-Match`                        | `400` `invalid-input`; use `ifVersion`   |
+| `Idempotency-Key`                                    | `400` `invalid-input`; resend without it |
+| `Prefer: respond-async`                              | `400` `invalid-input`                    |
+| anonymous, on a server with authentication           | `401` `unauthorized`                     |
+| a delegated credential (an `act` claim)              | `403` `delegation-bound`                 |
+| a path outside [`Restact-Write-Scope`](#write-scope) | `403` `forbidden`                        |
 
 A body over `maxObjectBytes` is then `413` `payload-too-large`, and a body that is not the object above is `400`
 `invalid-input`. After that the write is judged as a `PUT` of the object is, so it can answer `403`, `404`, `412`,
 `413` `object-too-large`, `409` (`ancestor-claim`, or `conflict` after three lost races), `429` `quota`, `503` or `504`.
+
+`seal` takes no query parameter, `input` included. A request that carries one is `400` `invalid-input`, with a detail and
+an `errors` entry that name the parameter. That refusal comes last, just before the value would go to the backend, so a
+caller who may not write the object gets the answer it would get without the parameter.
+
 No problem detail repeats the value, a member name from the body or a query parameter's value.
 
 The value goes to the backend and nowhere else: not to a log, the request ledger or a verb. No verb can call `seal`. A

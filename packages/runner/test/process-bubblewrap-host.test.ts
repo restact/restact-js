@@ -59,7 +59,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bwrapArgv, type SystemLayout } from "../src/process/bubblewrap.ts";
@@ -865,7 +865,7 @@ test("6b.H15 a timeout kill that fails with EPERM leaves the run to the grace ti
   assert.ok(child.unrefs >= 1, "the child is unref'd");
 });
 
-// ---- the default io's settling after 'exit' (6b.H16 to 6b.H19) ----------------------------------------------------
+// ---- the default io's settling after 'exit' (6b.H16 to 6b.H22) ----------------------------------------------------
 // One SIGCHLD can reap several children, so 'exit' may come before the output is read. Timers are mocked; setImmediate
 // is real and moves the fake pipes.
 
@@ -980,6 +980,88 @@ test("6b.H19 B1 an exit after the timeout kill keeps its signal, and the kill gr
   });
 });
 
+test("6b.H21 B1 output ready when the drain ends late is kept", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  await turn();
+  // An event loop held past the drain: the timer is due before the ready output is read.
+  child.emit("exit", 0, null);
+  t.mock.timers.tick(200);
+  if (!child.stdout?.destroyed) child.stdout?.write(VERSION_LINE);
+  await turn();
+  await turn();
+  assert.deepEqual(seen.value, {
+    status: 0,
+    signal: null,
+    timedOut: false,
+    stdout: VERSION_LINE,
+    stderr: "",
+  });
+});
+
+// Records every global timer from here on: `left` lists the delays of those neither fired nor cleared.
+const recordTimers = (t: TestContext) => {
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const live = new Map<unknown, number>();
+  let made = 0;
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    made++;
+    const handle: unknown = set(() => {
+      live.delete(handle);
+      fn();
+    }, ms);
+    live.set(handle, ms);
+    return handle;
+  }) as never;
+  globalThis.clearTimeout = ((handle: never) => {
+    live.delete(handle);
+    clear(handle);
+  }) as never;
+  t.after(() => {
+    globalThis.setTimeout = set;
+    globalThis.clearTimeout = clear;
+  });
+  return { made: () => made, left: () => [...live.values()] };
+};
+
+for (const [name, killed, end] of [
+  ["'close' within the drain", false, "close"],
+  ["'close' after the deadline's kill", true, "close"],
+  ["the drain after the deadline's kill", true, "drain"],
+  ["the kill grace, with 'exit' arriving later", true, "grace"],
+] as const) {
+  test("6b.H22 B1 no timer is left after a run settled by " + name, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const timers = recordTimers(t);
+    const { makeProbeIo } = await loadHost();
+    const child = new FakeChild(true);
+    // The grace outlasts the drain, so it is still pending when 'close' or the drain settles.
+    const io = makeProbeIo((() => child) as never, { killGraceMs: 1000 });
+    const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+    if (killed) {
+      t.mock.timers.tick(LIMITS.timeoutMs);
+      assert.deepEqual(child.signals, ["SIGKILL"], "the timeout kill fired");
+    }
+    if (end === "grace") {
+      t.mock.timers.tick(1000);
+      await turn();
+      assert.notEqual(seen.value, undefined, "the grace settled the run");
+    }
+    child.emit("exit", killed ? null : 0, killed ? "SIGKILL" : null);
+    if (end === "close") child.emit("close", null, null);
+    if (end === "drain") t.mock.timers.tick(200);
+    await turn();
+    await turn();
+    assert.equal(seen.value?.timedOut, killed, "the run settled");
+    assert.ok(timers.made() >= 1, "the recorded setTimeout was the one used");
+    assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+  });
+}
+
 // ---- the default io over real children (6b.S1) --------------------------------------------------------------------
 // Each test starts exactly one /bin/sh: 6 in all (a: 2, b, c, d, e). (b), (c) and (d) each leave one "sleep 20": (b) and
 // (c) exec it, so the probe's own timeout kill ends it; (d) backgrounds it, so the test kills it. Each records the
@@ -1078,7 +1160,7 @@ test("6b.S1c B1 the same holds when the child closes its stdout and stderr first
   }
 });
 
-test("6b.S1d B1 a grandchild that holds the pipes delays the result by the drain at most, and no pipe handle stays open", {
+test("6b.S1d B1 a grandchild that holds the pipes does not hold the run open, and no pipe handle stays open", {
   timeout: 15_000,
 }, async () => {
   const { realProbeIo } = await loadHost();

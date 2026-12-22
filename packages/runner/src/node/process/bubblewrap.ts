@@ -239,7 +239,9 @@ export function makeProbeIo(
           exit = { status, signal };
           clearTimeout(timer);
           if (done) return;
-          drainTimer = setTimeout(finish, DRAIN_MS);
+          // The immediate runs after the loop's next read of the pipes, so output that is ready when a held loop wakes
+          // is kept.
+          drainTimer = setTimeout(() => setImmediate(finish), DRAIN_MS);
           child.once("close", finish);
         });
       });

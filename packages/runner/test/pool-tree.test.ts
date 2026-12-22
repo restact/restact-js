@@ -8,6 +8,10 @@ import { makePool, type Pool } from "./pool-helpers.ts";
 import { fixture, type wasmVerbsOf } from "./wasm-contract.ts";
 
 const D = 30_000;
+// For calls judged only by whether their tree was accepted. The first one to load a build's modules waits for seconds of
+// compile CPU, which a loaded machine stretches past any figure sized here, so no deadline applies: this is setTimeout's
+// longest delay.
+const NO_DEADLINE = 2_147_483_647;
 const MiB = 1024 * 1024;
 const HEX_A = "a1".repeat(8);
 const HEX_B = "b2".repeat(8);
@@ -58,13 +62,13 @@ async function allFour(d: { validate: unknown; invoke: unknown; wasmVerbs?: Wasm
   const built = await v.compile(fixture("probe"), { recompile: false });
   assert.ok(built.ok, "the probe component did not compile");
   return {
-    invoke: await calls.invoke(verb("return 1"), bytes(""), { deadlineMs: D, tree }),
+    invoke: await calls.invoke(verb("return 1"), bytes(""), { deadlineMs: NO_DEADLINE, tree }),
     validate: await calls.validate("1", { tree }),
     compile: await v.compile(fixture("probe"), { recompile: false, tree } as never),
     wasmInvoke: await v.invoke(
       built.value.artifact,
       new Uint8Array([9]),
-      wasmCall(built.value, { tree }),
+      wasmCall(built.value, { tree, deadlineMs: NO_DEADLINE }),
     ),
   } as Record<string, { ok: boolean; error?: { code: string; minted: boolean } }>;
 }

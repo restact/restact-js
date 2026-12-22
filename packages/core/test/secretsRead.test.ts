@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { verbIds } from "./cascade.helpers.ts";
+import { lateDeploy, verbIds } from "./cascade.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
@@ -162,6 +162,28 @@ describe("DELETE (section 6)", () => {
     );
     assert.deepEqual(r.order, ["backend.delete", "store.delete"]);
     assert.equal(r.b.kept.size, 0);
+    assert.equal(await r.inner.getObject(REF), undefined);
+  });
+
+  it("an owner-run verb that lands during the backend delete is 409, and a DELETE after it is gone completes", async () => {
+    const r = mounted();
+    await born(r);
+    const real = r.b.delete.bind(r.b);
+    let calls = 0;
+    r.b.delete = async (...a) => {
+      await real(...a);
+      if (calls++ === 0) {
+        const late = await lateDeploy(r, REF, "guard", { runsAs: "owner", runsAsBy: "alice" });
+        assert.equal(typeof late, "string", "the late deploy committed");
+      }
+    };
+    await assertProblem(await send(r, "DELETE", REF, "alice"), 409, "object-binding");
+    assert.equal(calls, 1);
+    assert.ok(await r.inner.getObject(REF), "the object stays");
+    assert.equal(r.b.kept.size, 0, "its value is already gone");
+    const verb = await send(r, "DELETE", REF + ":guard/code", "alice");
+    assert.ok(verb.status === 200 || verb.status === 204, "deleting the verb: " + verb.status);
+    assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
     assert.equal(await r.inner.getObject(REF), undefined);
   });
 

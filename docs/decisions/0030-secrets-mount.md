@@ -190,7 +190,9 @@ new object and could have written that policy itself.
   with nothing removed. A lost compare-and-set re-reads and repeats, deleting the newer version's ref. A store failure
   after the backend delete is `503`; the reference then names a deleted value until a retry, which completes because
   a backend delete of an absent ref succeeds. Under strict binding the cascade of ADR 0027 section 7 removes the
-  anchored verbs first, then the backend ref, then the object.
+  anchored verbs first, then the backend ref, then the object. A verb that runs as its owner refuses that `DELETE`; one
+  deployed while the backend delete runs refuses it after the value is gone. The object then stays, its reference names
+  a deleted value, and a `DELETE` completes once that verb is deleted.
 
 ### 7. Object imports
 

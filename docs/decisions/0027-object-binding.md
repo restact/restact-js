@@ -350,7 +350,10 @@ Each attempt of an object `DELETE`:
    `409` `conflict`.
 
 A retry decides step 5 on its own listing. When an owner-run verb lands after an earlier attempt removed ordinary verbs,
-the answer is the `409` and those verbs stay removed.
+the answer is the `409` and those verbs stay removed. At a secrets mount the backend value may be gone too, because it
+is deleted before the object (ADR 0030 section 6). The draft asks for a refusal that removes nothing, a verb deployed
+during the request included. This host meets that for every verb the first listing shows, and departs from it in this
+race, since the store has no call that removes the verbs and the object together.
 
 Verbs go before the object so that a failure or a crash part-way leaves the object in place with fewer verbs, every
 one of which the caller was allowed to remove, and never leaves a verb on an absent object, which a later creator of

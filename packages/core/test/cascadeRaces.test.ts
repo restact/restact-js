@@ -1,4 +1,4 @@
-// ADR 0027 section 7 steps 5 and 6: verbs go before the object, a lost race starts the next attempt, and the third
+// ADR 0027 section 7 steps 6 and 7: verbs go before the object, a lost race starts the next attempt, and the third
 // loss is 409 conflict.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

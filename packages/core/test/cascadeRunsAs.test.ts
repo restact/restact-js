@@ -149,7 +149,7 @@ describe("the refusal follows every other one", () => {
 });
 
 describe("a deploy that lands during the DELETE is decided on the new list", () => {
-  it("an owner-run verb that lands after the listing refuses the next attempt and the object stays", async () => {
+  it("an owner-run verb that lands after the listing refuses the next attempt; the object stays, an ordinary verb is gone", async () => {
     const ref: { r?: Rig } = {};
     let landed = 0;
     const r = rig({
@@ -179,7 +179,7 @@ describe("a deploy that lands during the DELETE is decided on the new list", () 
         }),
     });
     ref.r = r;
-    await seed(r.inner, PATH, { owner: "alice" });
+    await put(r, "pets/fido:plain");
     const res = await del(r);
     assert.equal(landed, 2, "listed twice");
     await assertBlocked(res, ["pets/fido:late"]);

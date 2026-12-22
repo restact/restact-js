@@ -971,7 +971,8 @@ A verb that [runs as its owner](#runs-as-owner) never goes with the object. Whil
 `DELETE …:verb/code`, then the object, and repeat if the answer lists more. The refusal comes after `403`, `404` and
 `412`, so only a caller who may remove every one of the verbs sees the list. A stored record that carries `runsAs` counts
 on a host without the option too, where discovery omits it. If such a verb is deployed while the `DELETE` runs, the
-answer is the same `409`, and ordinary verbs that the request had already removed stay removed.
+answer is the same `409`, and what the request had already removed stays removed: ordinary verbs, and at a
+[secrets mount](#secrets-mount) the stored value.
 
 ### The ancestor-creation guard
 

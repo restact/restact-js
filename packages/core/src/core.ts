@@ -1,6 +1,7 @@
 import { serveAccessor } from "./accessors.ts";
 import { checkAdmission } from "./admit.ts";
 import { type BindingConfig, markFullAuthority } from "./binding.ts";
+import { coreCors } from "./cors.ts";
 import {
   checkRequestTimeout,
   type Deadline,
@@ -689,6 +690,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       }
     },
     executorContext: (id) => executors.lookup(id),
+    cors: coreCors(allowedOrigins, features, acceptHost),
     async invoke(route, input, o) {
       let v: Principal | Rule = "principalThrew";
       try {
@@ -719,6 +721,35 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     },
   };
 
+  // The Host refusals, which `fetch` and `cors.preflight` share so that neither accepts a name the other refuses.
+  function acceptHost(request: Request): URL | Response {
+    // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
+    // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
+    const hostField = request.headers.get("host");
+    if (
+      hostField !== null &&
+      (!HOST.test(hostField) ||
+        (hostField.startsWith("[") &&
+          !URL.canParse(`http://${hostField.slice(0, hostField.indexOf("]") + 1)}/`)))
+    )
+      return problem(400, "invalid-input");
+    // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).
+    const url = URL.parse(request.url);
+    if (!url) return problem(400, "invalid-input");
+    // Before the target, base path or provider: a rebinding page presents a name we do not own.
+    if (hosts && !hosts.has(url.hostname))
+      return problem(
+        403,
+        "forbidden",
+        {},
+        {
+          detail:
+            "the request's host is not in this server's hosts list; add the name clients use to the hosts option of createCore",
+        },
+      );
+    return url;
+  }
+
   async function serve(
     request: Request,
     host: H,
@@ -732,30 +763,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         octx: { ...objectsCtx, dl, writeScope } satisfies ObjectsCtx,
         vctx: { ...verbsCtx, dl, writeScope, applied } satisfies VerbsCtx,
       });
-      // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
-      // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
-      const hostField = request.headers.get("host");
-      if (
-        hostField !== null &&
-        (!HOST.test(hostField) ||
-          (hostField.startsWith("[") &&
-            !URL.canParse(`http://${hostField.slice(0, hostField.indexOf("]") + 1)}/`)))
-      )
-        return problem(400, "invalid-input");
-      // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).
-      const url = URL.parse(request.url);
-      if (!url) return problem(400, "invalid-input");
-      // Before the target, base path or provider: a rebinding page presents a name we do not own.
-      if (hosts && !hosts.has(url.hostname))
-        return problem(
-          403,
-          "forbidden",
-          {},
-          {
-            detail:
-              "the request's host is not in this server's hosts list; add the name clients use to the hosts option of createCore",
-          },
-        );
+      const url = acceptHost(request);
+      if (url instanceof Response) return url;
       // A parsed request.url has lost its dot segments and turned `\` into `/`, so the raw target shows them
       // (§grammar). Without one the core reads request.url, which Deno and workerd hand over as received (ADR 0004).
       if (target !== null && typeof target !== "string") return problem(500, "internal");

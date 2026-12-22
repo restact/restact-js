@@ -271,7 +271,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     exited,
     status: () =>
       exited.then(() => {
-        // Closed here once the exit is known; on a path that never asks, the outer's exit ends it.
+        // Closed here once the exit is known; release() closes it on a path that never asks, a lost child's included.
         statusStream?.destroy();
         return statusNow();
       }),

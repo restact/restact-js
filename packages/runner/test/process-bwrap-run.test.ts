@@ -2,10 +2,10 @@
 // PresetRuntime that Task 5's executor calls: afterHello reads the init from descriptor 4's stream and checks it, end
 // kills the init first.
 //
-// Pure tests (7f.01 to 7f.24) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
+// Pure tests (7f.01 to 7f.25) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
 // bwrapRuntime(io) takes a RunIo: the EndIo of bubblewrap.ts plus one optional member.
 //   procEntries?(pids: readonly number[]): ProcEntry[]   the one scan afterHello judges (default: readProcEntries)
-// endBubblewrap takes the EndIo (readStat, kill) and "{ spawned }" in place of a LiveCanary:
+// endBubblewrap takes the EndIo (readStat, kill, now) and "{ spawned }" in place of a LiveCanary:
 //   kill?(pid: number, signal: "SIGKILL"): void          how the init is signalled (default: process.kill)
 // Every pid below is above the kernel's pid_max (4,194,304), so a signal that escapes the seam reaches nothing; the tests
 // also wrap process.kill for the span of a test and fail when a fake pid is signalled through it.

@@ -47,6 +47,10 @@ empty payload when the property is absent.
 
 Imports `object` and calls `set-subject` or `set-subject-at`, the functions of the `object-set-subject` token. The first input byte picks the call and the rest is the name: byte 0 is `set-subject(name)`, byte 1 is `set-subject-at("/x/y", name)`. An `ok` returns `ok`; an `err` is returned as it came. The core refuses it at deploy unless `object-set-subject` is advertised.
 
+## byte-writer
+
+Imports `object` and calls `set-bytes` with N MiB of zeros, N the first input byte. An `ok` returns the input; an `err` is returned as it came.
+
 ## bytes
 
 Like `objects`, and also imports `object.get-bytes`, a method restact-js does not implement. VALIDATE accepts it; the core refuses it at deploy (H15, `403`).

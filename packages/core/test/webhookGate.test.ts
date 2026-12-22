@@ -1,5 +1,5 @@
 // ADR 0032 section 5, "Entry gate": a verify-gated verb runs only for a signed delivery at its own route. A composed
-// call, core.invoke and MCP invoke_verb reach it with no delivery, so none of them runs it.
+// call, core.invoke and MCP call_action reach it with no delivery, so none of them runs it.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls } from "./compose.helpers.ts";
@@ -73,8 +73,8 @@ describe("core.invoke of a gated verb", () => {
   });
 });
 
-describe("MCP invoke_verb on a gated verb", () => {
-  const call = async (r: ReturnType<typeof pipeRig>, route: string) => {
+describe("MCP call_action on a gated verb", () => {
+  const call = async (r: ReturnType<typeof pipeRig>, route: string, name = "call_action") => {
     const res = await r.core.fetch(
       new Request(`http://localhost${BASE}/mcp`, {
         method: "POST",
@@ -83,7 +83,7 @@ describe("MCP invoke_verb on a gated verb", () => {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "invoke_verb", arguments: { route } },
+          params: { name, arguments: { route } },
         }),
       }),
       {},
@@ -112,6 +112,17 @@ describe("MCP invoke_verb on a gated verb", () => {
       r.audits.map((a) => a.reason),
       ["missing-header"],
     );
+  });
+
+  it("call_function of a gated action is 405 before the signature check: nothing audited, claimed or run", async () => {
+    const r = pipeRig({ mcp: true });
+    await ready(r);
+    const res = await call(r, "a/b:v", "call_function");
+    assert.equal(res.structuredContent?.status, 405);
+    assert.equal(res.structuredContent?.restact_code, "method-not-allowed");
+    assert.equal(r.runs.length, 0);
+    assert.equal(r.rec.claims.length, 0);
+    assert.equal(r.audits.length, 0);
   });
 
   it("an earlier step refuses first: a route no verb answers to is 404, not a signature refusal", async () => {

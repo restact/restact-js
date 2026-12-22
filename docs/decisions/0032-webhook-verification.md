@@ -30,6 +30,10 @@ Amended 2026-12-22, for #749 and #750: a replacement that keeps the gate and sta
 `produces` list from the stored `httpProduces` (ADR 0011 section 3) and refuses a server-only `produces` (section 4;
 Nathan Byrd's ruling of 2026-12-22).
 
+Amended 2026-12-22, for #783: a replacement that keeps the `http` declaration is checked as one that states `http=true`
+(section 4). A component importing `request` or `response` is accepted, and `calls` naming a deployed action is `400`
+`invalid-call-graph`.
+
 References: #76, #339, #265, restact/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this
 record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).

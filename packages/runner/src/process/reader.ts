@@ -46,7 +46,7 @@ export function createFrameReader(
   const checked = checkLimits(l, { maxFrameBytes: MAX_FRAME_BYTES });
   const maxFrame = checked.maxFrameBytes ?? MAX_FRAME_BYTES;
   const maxLength = maxFrame - LENGTH_BYTES;
-  const capOf = l.capOf;
+  const capOf = Object.hasOwn(l, "capOf") ? l.capOf : undefined;
   let hdr = new Uint8Array(HEADER);
   let hn = 0; // header bytes collected
   let bodyLen = 0; // the declared body length, once the header is in

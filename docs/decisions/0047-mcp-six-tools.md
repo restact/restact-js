@@ -15,7 +15,8 @@ facet) and ADR 0035 (write scope).
 
 An MCP host decides whether to ask its user before a call from the tool's annotations. One tool that runs both
 functions and actions cannot be annotated truthfully, so a host either asks before every read or approves every write.
-Separately, a call whose HTTP equivalent answers `202` would hand the client an operation with no tool to read it.
+Separately, a call whose HTTP equivalent starts an asynchronous operation would hand the client an operation with no
+tool to read it.
 
 The draft now fixes six tools, their arguments and their annotations. The two rulings are one change to the tool list
 and land together. The list is a fixed MUST, so changing it after a release would cost every client both forms.
@@ -57,7 +58,8 @@ policy is read.
 `name` is `operations/` followed by one non-empty id segment, the `name` an operation resource carries over HTTP
 (Chris Byrd's ruling). Any other shape is a `400` `invalid-input` tool error. A well-formed name gets the outcome of
 `GET <base>/operations/<id>` by the same principal. This server starts no asynchronous operation, so no caller owns one
-and the outcome is `404` `not-found` for every id and every caller.
+and the outcome is `404` `not-found` for every id and every caller. The name is raw and never percent-decoded, so an id
+that no URL can carry, such as `..`, is a `404` like any other, where HTTP refuses that target with `400`.
 
 ### 4. No wait loop
 
@@ -86,7 +88,10 @@ read.
 
 - Breaking for a client that calls `invoke_verb`. It reads the verb's `kind` from `list_verbs` and calls
   `call_function` or `call_action`.
-- The pinned conformance binary, at restactd v0.1.0-rc.1, still calls `invoke_verb`.
+- The conformance binary pinned at restactd v0.1.0-rc.1 calls `invoke_verb`, so `OPT/HTTPV-MCP-RESPONSE` and
+  `OPT/HTTPV-MCP-BINARY` fail against this facet until the pin moves to a release with
+  [restact/restactd#2305](https://github.com/restact/restactd/pull/2305). The move is
+  [#761](https://github.com/restact/restact-js/issues/761).
 - The `seal` verb of a mediated secrets mount, which the draft keeps out of the facet, is
   [#696](https://github.com/restact/restact-js/issues/696).
 - Docs: the core README's MCP section and [the agent walkthrough](../agents.md). ADR 0017 and ADR 0035 carry an

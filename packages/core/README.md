@@ -731,8 +731,8 @@ decodes to `/a/b`, two segments.
 A path, verb route (`?verb=`, `calls`, a `PUT` of `:code`) or compose target that holds U+0000 or a lone surrogate is
 refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a `core.invoke` route answer `400`
 `invalid-input`, a compose target `403` `not-declared`, and a path a verb names is not client-addressable (no read, no
-write). The MCP tools `get_object`, `call_function` and `call_action` answer such a path with an `isError` result carrying `400`
-`invalid-input`.
+write). The MCP tools `get_object`, `call_function` and `call_action` answer such a path with an `isError` result
+carrying `400` `invalid-input`.
 
 ### Owner quota
 
@@ -2211,8 +2211,8 @@ valid signature can trigger it. Where no authentication is configured, the objec
 what the anonymous principal may write.
 
 A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the step 2 detail, and the MCP
-`call_function` and `call_action` tools answer as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless
-an earlier step refuses first.
+`call_action` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless an
+earlier step refuses first. A gated verb is always an action, so `call_function` is `405`.
 
 ### Audit
 
@@ -2681,12 +2681,12 @@ bounded, which is how a client tells that an intermediary removed the field. A h
 lists the field in its CORS `Access-Control-Allow-Headers` and, to let a script read the echo, in
 `Access-Control-Expose-Headers`; the core sends no CORS field.
 
-**MCP.** Only a `tools/call` of `call_function` or `call_action` reads the field, from the HTTP request of `/mcp`, and it scopes that call as
-above. On any other tool the field is a `400` tool error, and on any other message or HTTP method, an HTTP `400`. A
-malformed value on either is a `400` tool error with no echo. Arguments that fail the JSON-RPC check (non-object
-`arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field is malformed;
-nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo, where HTTP
-answers `400`.
+**MCP.** Only a `tools/call` of `call_function` or `call_action` reads the field, from the HTTP request of `/mcp`, and
+it scopes that call as above. On any other tool the field is a `400` tool error, and on any other message or HTTP
+method, an HTTP `400`. A malformed value on either is a `400` tool error with no echo. Arguments that fail the JSON-RPC
+check (non-object `arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field
+is malformed; nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo,
+where HTTP answers `400`.
 
 **What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
 it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when
@@ -2790,9 +2790,9 @@ or method must refuse at `/mcp` (for instance, a credential carrying less than f
 
 Every message is [admitted](#admission) before its body is read and holds one call and its body's bytes, charged to the
 caller's share (the anonymous bucket for a request with no credential), until it is answered. A full share is an HTTP
-`429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. A `call_function` or `call_action` runs in
-that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and `get_object` too, which
-HTTP serves.
+`429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. A `call_function` or
+`call_action` runs in that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and
+`get_object` too, which HTTP serves.
 
 The six tools are the same for every caller:
 

@@ -596,17 +596,17 @@ and the call is not queued. The check for promise 3 sends one call per
 executor after a timeout to see that none receives the late reply, so a lower value leaves some executors unchecked.
 The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
 both fail on a correct driver. A value outside 1 to 9 is a `RangeError` from `runContract` and a `fail` result from one
-check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
-be true with promise 4 never shown; run at least 2 to show it.
+check's `run`. The check for promise 4 ends one call while another runs. At `concurrency: 1` the other call is queued
+behind it instead, and must still answer; the result's message says what was seen.
 
 Each result has a `status`:
 
-| Status           | Meaning                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pass`           | The promise held.                                                                                                                                                        |
-| `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                                                                    |
-| `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, `preempts` not `true`, or `concurrency` 1 for the check that needs two calls. |
-| `skipped`        | `slow: false` left the check out, or `makeGated` is not given for a cold check.                                                                                          |
+| Status           | Meaning                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `pass`           | The promise held.                                                                                                    |
+| `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                |
+| `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, or `preempts` not `true`. |
+| `skipped`        | `slow: false` left the check out, or `makeGated` is not given for a cold check.                                      |
 
 `report.ok` is true when no check failed or was skipped and at least one passed. A driver whose `preempts` is not
 `true`, the in-process runner for one, gets every check `not-applicable` and `ok` false: nothing was shown, so it

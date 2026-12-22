@@ -142,8 +142,8 @@ A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 
 The response type is the verb's `produces` type. A script verb deployed without `produces` declares
 `application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` declares
-`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and declares
-`application/json` when it creates the verb.
+`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and one that
+[overrides an inherited verb](../packages/core/README.md#verb-properties) keeps the inherited type.
 
 A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
 that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its

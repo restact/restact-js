@@ -705,7 +705,7 @@ describe("invoking a component: failure detail", () => {
     r.wasm.run = () => runErr("trap", TRAP, true);
     const mine = await assertProblem(await send(r), 500, "trap");
     assert.equal(mine.detail, "the verb's code faulted while it ran");
-    assert.deepEqual(mine.restact_failure, { message: TRAP, source: { name: ROUTE } });
+    assert.deepEqual(mine.restact_failure, { message: TRAP });
     const theirs = await assertProblem(await send(r, "hi", ROUTE, "bob"), 500, "trap");
     assert.equal(theirs.detail, "the verb's code faulted while it ran");
     assert.equal(theirs.restact_failure, undefined);

@@ -7,6 +7,9 @@ import type { Json, MaybePromise, Stored } from "./types.ts";
 // store and the frame's pending writes arrive as functions, so a `sync` store gives a synchronous answer.
 
 export const QUERY_REFUSAL = "the query examines more objects than this server orders in one call";
+// Fixed text: the prefix is verb input, so no part of it is echoed.
+export const QUERY_PREFIX_REFUSAL =
+  "the query prefix must be empty or end in /, and be a prefix an object path can begin with";
 const PAGE_MAX = 100;
 const SCAN_PAGE = 256;
 // The guest heap is 24 MiB; a page of rows stays well under it.
@@ -113,12 +116,13 @@ export type Q = {
   cursor: { key: Key; path: string } | undefined;
 };
 
-// The arguments as the runner's bridge hands them (an absent option is undefined). None for any the call cannot
-// read: it answers a page with no rows and reads nothing.
-export function parseQuery(a: unknown[], maxPathBytes: number): Q | undefined {
+// The arguments as the runner's bridge hands them (an absent option is undefined). "bad-prefix" for a prefix outside
+// the grammar, judged first: the call is refused. None for any other argument the call cannot read: it answers a page
+// with no rows. Neither reads an object.
+export function parseQuery(a: unknown[], maxPathBytes: number): Q | "bad-prefix" | undefined {
   const [prefix, orderBy, descending, predicate, limit, cursor] = a;
   const pk = prefixKey(prefix, maxPathBytes);
-  if (pk === undefined) return undefined;
+  if (pk === undefined) return "bad-prefix";
   if (orderBy !== undefined && orderBy !== null && typeof orderBy !== "string") return undefined;
   let match: Q["match"] = () => true;
   if (predicate !== undefined && predicate !== null) {

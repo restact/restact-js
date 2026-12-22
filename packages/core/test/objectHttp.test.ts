@@ -515,6 +515,13 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
       });
     }
 
+    it("a held write to a path with braces commits to the object of that name", async () => {
+      const r = await rigged();
+      r.use((o: Obj) => o.setAt?.("x/{id}", "n", json("2")));
+      assert.equal((await post(r)).status, 200);
+      assert.deepEqual((await r.inner.getObject("/x/{id}"))?.members, { n: 2 });
+    });
+
     it("the control: a write to another real path, let out, is 200 and commits", async () => {
       const r = await rigged();
       r.use((o: Obj) => o.setAt?.("x/y", "n", json("2")));

@@ -98,6 +98,8 @@ describe("the refusal of a malformed prefix (ADR 0031 section 3)", () => {
       if (h.tier !== "full") return;
       const shape = await as<{ properties: string[] }>(r, "bob", (o) => o.shapeAt?.("posts/{x}"));
       assert.deepEqual(shape.properties, ["at"]);
+      const parent = await as<{ children: string[] }>(r, "bob", (o) => o.shapeAt?.("posts"));
+      assert.deepEqual(parent.children, ["posts/a", "posts/x}", "posts/{x}"]);
     });
 
     it(`${h.name}: getAt of a braced path the caller may not read is none`, async () => {

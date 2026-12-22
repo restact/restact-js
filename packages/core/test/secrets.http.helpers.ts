@@ -144,6 +144,17 @@ export function secretsHttpSuite(label: string, mount: Mount) {
       assert.ok(!s.seen.join("\n").includes(VALUE));
     });
 
+    it("an anonymous caller's query parameter changes nothing: 401", async (t) => {
+      const s = await start(t, mount);
+      const anon = await s.send(null, "POST", `${REF}:seal?x=1`, J({ value: VALUE }));
+      assert.equal(anon.status, 401);
+      const owner = await s.send("alice", "POST", `${REF}:seal?x=1`, J({ value: VALUE }));
+      assert.equal(owner.status, 400);
+      const { errors } = (await owner.json()) as { errors?: { source?: unknown }[] };
+      assert.deepEqual(errors?.[0]?.source, { parameter: "x" });
+      assert.deepEqual(s.backend.ops, []);
+    });
+
     const refusals: [string, unknown, number][] = [
       ["a client version", { version: "mine" }, 400],
       ["a null version", { version: null }, 400],

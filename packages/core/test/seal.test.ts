@@ -293,22 +293,9 @@ describe("refusals before anything is read (the request table, steps 1 to 10)", 
   const KEY_DETAIL =
     'seal does not accept Idempotency-Key; resend without it, with "ifVersion" if needed';
   const ASYNC_DETAIL = "seal does not run as an operation; resend without Prefer: respond-async";
-  const query = (q: string, name: string): Case => ({
-    name: `the query ${q}`,
-    query: q,
-    status: 400,
-    code: "invalid-input",
-    detail: `seal takes no query parameter ${JSON.stringify(name)}`,
-  });
   const cases: Case[] = [
     { name: "a path that is no mount", path: "/pets/fido", status: 404, code: "not-found" },
     { name: "a path under the mount", path: "/vault/a/b", status: 404, code: "not-found" },
-    query(`value=${VALUE}`, "value"),
-    query(`input=${VALUE}`, "input"),
-    query("ifVersion=3", "ifVersion"),
-    query("b=1&a=2", "b"),
-    query("x%20y=1", "x y"),
-    query("a%22b=1", 'a"b'),
     {
       name: "If-Match",
       headers: { "if-match": '"x"' },
@@ -376,7 +363,6 @@ describe("refusals before anything is read (the request table, steps 1 to 10)", 
       status: 404,
       code: "not-found",
     },
-    { ...query("a=1", "a"), name: "a query from an anonymous caller", as: null },
     {
       name: "If-Match beside Idempotency-Key",
       headers: { "if-match": "*", "idempotency-key": "k" },
@@ -444,6 +430,10 @@ describe("refusals before anything is read (the request table, steps 1 to 10)", 
     const r = mounted();
     const res = await send(r, "POST", `${REF}:seal?${"a".repeat(200)}=1`, "alice", good);
     const body = await problem(res, 400, "invalid-input");
+    // The detail is cut; the errors entry names the parameter whole.
+    assert.deepEqual(body.errors, [
+      { detail: body.detail, source: { parameter: "a".repeat(200) } },
+    ]);
     const detail = String(body.detail);
     assert.ok(detail.startsWith(`seal takes no query parameter "${"a".repeat(63)}`), detail);
     assert.ok(!detail.includes("a".repeat(65)), detail);

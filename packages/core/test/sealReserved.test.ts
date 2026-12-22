@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, composeRig, post } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
-import { deploy, listing, putCode, putPolicy, routeOf, stored } from "./deploy.helpers.ts";
+import {
+  deploy,
+  discovery,
+  listing,
+  putCode,
+  putPolicy,
+  routeOf,
+  SRC2,
+  stored,
+} from "./deploy.helpers.ts";
 import { assertProblem, BASE, makeCore } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
 import { nrig, nv } from "./native.helpers.ts";
@@ -125,11 +134,14 @@ describe("deploying a verb named seal is refused", () => {
     assert.deepEqual(await stored(r), []);
   });
 
+  // Replaces code the caller owns, which is accepted whether or not a code PUT may create a definition.
   it("control: PUT of code under another name reads the body and is stored", async () => {
     const r = srig();
-    await put(r, "pets/fido:other");
-    const res = await putCode(r, "/pets/fido:seals", { as: "alice" });
-    assert.equal(res.status, 201, await res.clone().text());
+    await put(r, "pets/fido:seals");
+    const res = await putCode(r, "/pets/fido:seals", { as: "alice", src: SRC2 });
+    assert.equal(res.status, 200, await res.clone().text());
+    const [record] = await stored(r);
+    assert.equal(new TextDecoder().decode(record?.code), SRC2);
   });
 
   it("PUT of policy is 404 with none stored and 403 for the owner of a stored one", async () => {
@@ -262,6 +274,27 @@ describe("a seal stored before the mount was configured", () => {
     assert.ok(line, "one warning");
     assert.match(line, /^restact: 7 stored verbs /);
     assert.equal(routes.filter((x) => line.includes(JSON.stringify(x))).length, 5, line);
+  });
+
+  // A pattern stored before the mount may hold bytes that drive a terminal or reorder the line.
+  it("percent-encodes a route's control and non-ASCII bytes", async (t) => {
+    const logs = captureLogs(t);
+    const r = await planted(["p\u{9b}q\u{202e}r\u{2028}s:seal"]);
+    await listing(r, "alice");
+    const [line] = warnings(logs);
+    assert.ok(line, "one warning");
+    assert.match(line, /^[\x20-\x7e]*$/, JSON.stringify(line));
+    assert.ok(line.includes("p%C2%9Bq%E2%80%AEr%E2%80%A8s:seal"), line);
+  });
+
+  it("discovery answers when console.warn throws", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {
+      throw new Error("console is closed");
+    });
+    const r = await planted();
+    const res = await discovery(r, "alice");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(warn.mock.callCount(), 1, "the warning was tried");
   });
 
   it("control: nothing stored, nothing warned", async (t) => {

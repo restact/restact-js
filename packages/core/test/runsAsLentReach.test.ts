@@ -400,7 +400,7 @@ describe("L9: no lent authority, no check", () => {
     assert.deepEqual(await caught(r, "a/p:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, CAROL_SRC));
   });
-  it("a root reached through /mcp invoke_verb with no switch runs it", async () => {
+  it("a root reached through /mcp call_action with no switch runs it", async () => {
     const r = await shadowWorld({ mcp: true });
     await carolShadow(r);
     const res = await r.core.fetch(
@@ -411,7 +411,7 @@ describe("L9: no lent authority, no check", () => {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "invoke_verb", arguments: { route: "ws/1:render" } },
+          params: { name: "call_action", arguments: { route: "ws/1:render" } },
         }),
       }),
       {},

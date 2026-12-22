@@ -230,20 +230,21 @@ function dropSession(s: Session): void {
 const GONE = Symbol("gone");
 
 /** One started, unsettled frame of a tree, in start order. */
+// As in Req, no field of a Frame or a Root is optional.
 type Frame = {
   /** Compose imports of this frame still running. */
   composes: number;
   /** Ends the frame because a frame that started before it has ended. */
   stop(): void;
-  idle?: () => void;
+  idle: (() => void) | undefined;
 };
 
 type Root = {
   tenant: string;
   /** Why admission failed, when the front has a more specific text than NOTHING_RAN. */
-  why?: string;
-  session?: Session;
-  sessionP?: Promise<Session | undefined>;
+  why: string | undefined;
+  session: Session | undefined;
+  sessionP: Promise<Session | undefined> | undefined;
   live: Set<string>;
   n: number;
   ended: boolean;
@@ -556,7 +557,17 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     if (root !== undefined && root.tenant !== tenant)
       return Promise.resolve(failed("host-error", "tree.tenant differs from the tree's root"));
     const owner = root === undefined;
-    const r: Root = root ?? { tenant, live: new Set(), n: 0, ended: false, frames: [], orphans: 0 };
+    const r: Root = root ?? {
+      tenant,
+      why: undefined,
+      session: undefined,
+      sessionP: undefined,
+      live: new Set(),
+      n: 0,
+      ended: false,
+      frames: [],
+      orphans: 0,
+    };
     root = r;
     if (owner && tree !== undefined) roots.set(tree.token, r);
     const token = `f${++r.n}`;
@@ -575,6 +586,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     const rec: Frame = {
       composes: 0,
       stop: () => (dispatched ? bridge.expire() : void bridge.refuse(NOTHING_RAN)),
+      idle: undefined,
     };
     r.frames.push(rec);
 

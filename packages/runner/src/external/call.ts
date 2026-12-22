@@ -61,14 +61,24 @@ export type HelloRead =
   | {
       k: "connect-failed";
       classification: "unreachable" | "upgrade" | "hello";
-      why?: "rejected" | "bound" | "status" | "no-socket" | "extension";
-      status?: number;
-      message?: string;
-      reference?: string;
+      why: "rejected" | "bound" | "status" | "no-socket" | "extension" | undefined;
+      status: number | undefined;
+      message: string | undefined;
+      reference: string | undefined;
     }
   | { k: "bad-hello"; why: "malformed" | "over its cap" | "another frame first" }
   | { k: "refused"; reason: RefusedReason }
   | { k: "deadline" };
+
+// Every field is set, as in every connect-failed result, so none is read from Object.prototype.
+const NO_HELLO: HelloRead = {
+  k: "connect-failed",
+  classification: "hello",
+  why: undefined,
+  status: undefined,
+  message: undefined,
+  reference: undefined,
+};
 
 type HandshakeOptions = { deadlineAt: number; signal?: AbortSignal; clock: CallClock };
 
@@ -78,23 +88,25 @@ type HelloHook = (hello: ExecutorHello, conn: Connection) => void;
 
 function openHello(
   open: Upgrade,
-  o: HandshakeOptions,
+  given: HandshakeOptions,
   onHello: HelloHook | undefined,
 ): Promise<HelloRead> {
+  // An absent signal, and an absent field of the upgrade's answer below, must not be read from Object.prototype.
+  const o: HandshakeOptions = Object.assign(Object.create(null), given);
   const { clock } = o;
-  return openUpgrade(open, o).then((up): Promise<HelloRead> | HelloRead => {
+  return openUpgrade(open, o).then((answer): Promise<HelloRead> | HelloRead => {
+    const up: typeof answer = Object.assign(Object.create(null), answer);
     if (up.k === "deadline") return { k: "deadline" };
     if (up.k === "server-full") return { k: "server-full" };
     if (up.k === "failed") {
-      const r: HelloRead = {
+      return {
         k: "connect-failed",
         classification: up.why === "rejected" || up.why === "bound" ? "unreachable" : "upgrade",
         why: up.why,
+        status: up.status,
+        message: up.message,
+        reference: up.reference,
       };
-      if (up.status !== undefined) r.status = up.status;
-      if (up.message !== undefined) r.message = up.message;
-      if (up.reference !== undefined) r.reference = up.reference;
-      return r;
     }
     return new Promise<HelloRead>((resolve) => {
       const left = o.deadlineAt - clock.now();
@@ -118,7 +130,7 @@ function openHello(
       const carrier = wireSocket(up.socket, (e) => {
         if (dead) return;
         if (e.k === "end") {
-          if (!decided) finish({ k: "connect-failed", classification: "hello" });
+          if (!decided) finish(NO_HELLO);
           else push({ k: "end" });
           return;
         }
@@ -220,13 +232,7 @@ function openHello(
         finish({ k: "deadline" });
         return;
       }
-      timer = clock.setTimeout(
-        () =>
-          finish(
-            bound === left ? { k: "deadline" } : { k: "connect-failed", classification: "hello" },
-          ),
-        bound,
-      );
+      timer = clock.setTimeout(() => finish(bound === left ? { k: "deadline" } : NO_HELLO), bound);
       o.signal?.addEventListener("abort", onAbort, { once: true });
     });
   });

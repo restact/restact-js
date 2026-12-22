@@ -19,6 +19,7 @@ import {
   scriptedServer,
   wire2Hello,
 } from "./external-helpers.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { FakeClock, flush } from "./scheduler-helpers.ts";
 
 const LIMIT = 60_000;
@@ -1242,3 +1243,47 @@ test("X2c.53 a job that cannot be sent is a failed connect: unavailable, start-f
   assert.ok(backoff.calls.includes("failed:7"), backoff.calls.join());
   assert.equal(server.jobs.length, 0);
 });
+
+// ---- absent fields of the handshake (#760) ----
+
+test("own handshake: an inherited aborted signal does not end it", async () => {
+  const mod = await loadCall();
+  const clock = new FakeClock();
+  const server = scriptedServer({}, clock);
+  live.push(server);
+  const r = await pollutedAsync("signal", AbortSignal.abort(), () =>
+    mod.openAndReadHello(server.upgrade, { deadlineAt: LIMIT, clock }),
+  );
+  assert.equal(r.k, "hello");
+  r.conn.close();
+  await server.settled();
+});
+
+// A rejection carries no status; an answer that is no object carries no message or reference.
+for (const [name, value, open] of [
+  ["status", 418, () => Promise.reject(undefined)],
+  ["message", "evil", () => Promise.resolve(undefined)],
+  ["reference", "evil", () => Promise.resolve(undefined)],
+] as const)
+  test(`own handshake: a failed connect reports no inherited ${name}`, async () => {
+    const mod = await loadCall();
+    const events: PendingEvent[] = [];
+    await pollutedAsync(name, value, () =>
+      mod.runCall(
+        { op: { k: "validate", source: "s" }, limitMs: LIMIT, http: false },
+        {
+          open,
+          clock: new FakeClock(),
+          pinned: PINNED,
+          emit: (e) => events.push(e),
+          backoff: {
+            admit: () => ({ k: "go", token: 1 }),
+            failed: () => 1000,
+            connected: () => {},
+          },
+        },
+      ),
+    );
+    assert.equal(events.length, 1);
+    assert.equal((events[0] as { untrustedHead?: string }).untrustedHead, undefined);
+  });

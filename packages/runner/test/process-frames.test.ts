@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WIT_ARG_TYPES } from "../src/dispatch.ts";
 import {
+  build,
   decodeFromChild,
   decodeFromHost,
   encodeCall,
@@ -22,6 +23,7 @@ import {
   PROTOCOL_VERSION,
   type WireJob,
 } from "../src/process/frames.ts";
+import { createFrameReader } from "../src/process/reader.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
 import { polluted } from "./pollute.ts";
 import {
@@ -724,4 +726,56 @@ test("5.81 a query page answered without a cursor has none while Object.prototyp
   const write = () => toHex(encodeResult(4, answer, "object", "query").bytes as Uint8Array);
   const clean = write();
   assert.equal(polluted("cursor", { orderValue: "o", path: "p" }, write), clean);
+});
+
+// An absent limit is the default, whatever Object.prototype has (#760). An inherited 0 would refuse every frame.
+const LOG = { stream: "stderr", level: "warn", line: "m" } as const;
+const JOB: WireJob = {
+  kind: "run",
+  source: "x",
+  input: bytes(1),
+  http: false,
+  log: false,
+  ms: 1500,
+};
+
+test("5.82 an encoder takes no inherited maxFrameBytes, with no limits or with another one", () => {
+  const clean = toHex(okBytes(encodeLog(LOG)));
+  for (const l of [undefined, { maxItems: 5 }])
+    assert.equal(
+      polluted("maxFrameBytes", 0, () => toHex(okBytes(encodeLog(LOG, l)))),
+      clean,
+    );
+});
+
+test("5.83 build with no limits takes no inherited maxFrameBytes", () => {
+  assert.equal(polluted("maxFrameBytes", 0, () => build(1, 0, [])).ok, true);
+});
+
+test("5.84 a decoder takes no inherited maxItems", () => {
+  const answer = { k: "ok" as const, v: ["a", "b"] };
+  const frame = unframe(encodeResult(4, answer, "identity", "roles").bytes as Uint8Array);
+  const read = () =>
+    plain(decodeFromHost(frame, { k: "result", id: 4, iface: "identity", fn: "roles" }));
+  const clean = read();
+  assert.deepEqual(clean, { k: "result", reply: answer });
+  assert.deepEqual(polluted("maxItems", 0, read), clean);
+});
+
+test("5.85 a limit with no cap of its own takes no inherited cap", () => {
+  const read = () =>
+    plain(decodeFromHost(unframe(okBytes(encodeJob(JOB))), { k: "job" }, { maxItems: 9 }));
+  assert.deepEqual(polluted("maxItems", 1, read), read());
+});
+
+test("5.86 a frame reader takes no inherited capOf", () => {
+  const read = () => {
+    const r = createFrameReader();
+    r.push(okBytes(encodeLog(LOG)));
+    return (r.next() as { k: string }).k;
+  };
+  assert.equal(
+    polluted("capOf", () => 0, read),
+    read(),
+  );
 });

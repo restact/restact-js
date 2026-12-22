@@ -20,7 +20,10 @@ Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677):
 2026-12-16 (#677).
 
 Amended 2026-12-22 for [#796](https://github.com/restact/restact-js/issues/796): the cost of an instantiation on an engine
-without JSPI; see the last section.
+without JSPI; see Amendment, 2026-12-22 (#796).
+
+Amended 2026-12-22 for [#820](https://github.com/restact/restact-js/issues/820): a pool worker's young generation is capped at
+16 MB; see the last section.
 
 ## Context
 
@@ -430,3 +433,20 @@ passes that glue a `promising` that returns its argument, through jco's own `opt
   chain 1182 and 1151 ms before, 1026 and 901 ms after. The rest of the chain is worker starts ([#619](https://github.com/restact/restact-js/issues/619)).
 - The spare instance stays. Its reason above was a median at or over the mark, which no longer holds on this machine;
   whether to drop it is a separate decision.
+
+## Amendment, 2026-12-22 (#820)
+
+A pool worker thread starts with `resourceLimits: { maxYoungGenerationSizeMb: 16 }`. A fresh instance per call leaves about
+550 KB of short-lived objects in the worker, most of them from jco's glue (sampled on Node 24.22.3). With no limit set, V8 let
+the young generation grow on them up to its default, which `worker.resourceLimits` reports as 48 MB on Node 22.23.4, 192 MB
+on 24.22.3 and 24.24.0, and 96 MB on 26.13.1. The old-space limit, the stack size and the code range keep Node's defaults
+(`test/pool-young-gen.test.ts`). The option bounds V8's heap only; wasm linear memory has its own maximum (Memory, above).
+
+- Measured 2026-12-22 on x86-64 Linux: resident memory one second after 10,000 echo calls on 8 workers, median of 3 interleaved
+  runs on a busy machine, at the default and at 16 MB: 739 and 615 MB on Node 22.23.4, 1019 and 615 MB on 24.22.3, 1016 and
+  628 MB on 24.24.0, 554 and 487 MB on 26.13.1. One capped run on 26.13.1 ended at 618 MB, so the gain there is not certain.
+- CPU time a call stayed within 2% in those runs. A 500 KB JSON round trip on Node 24.22.3 took 1% more, the median of 7 paired
+  runs.
+- 4 MB held less memory and cost about 14% more CPU time a call in one run on Node 24.22.3. Lost.
+- Not covered: the in-process runner, whose garbage lands in the host's own isolate, and the child-process slots on Deno and
+  Bun, which were not measured.

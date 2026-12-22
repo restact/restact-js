@@ -53,6 +53,9 @@ export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
             maxTicks: cfg.maxTicks,
           },
           transferList: [ch.port2],
+          // Every call builds a fresh instance and leaves about 550 KB of short-lived objects. V8's default limit, 48 to
+          // 192 MB by Node version, lets the young generation grow on them and the memory stays resident (ADR 0003).
+          resourceLimits: { maxYoungGenerationSizeMb: 16 },
         });
       } catch (e) {
         ch.port1.close();

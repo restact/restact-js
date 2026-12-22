@@ -821,22 +821,22 @@ describe("the exported shape", () => {
     }
   });
 
-  test("a queuedLimitMs that is not an integer from 1000 to 300000 is a RangeError from runContract and a fail from run", async () => {
+  test("a queuedLimitMs that is not an integer from 2000 to 300000 is a RangeError from runContract and a fail from run", async () => {
     const { runContract } = await suite();
     for (const queuedLimitMs of [
       0,
-      999,
+      1_999, // under 2 s, a driver that ignores an abort could end in the abort's 1 s window
       300_001,
       1500.5,
       Number.NaN,
-      "2000" as unknown as number,
+      "3000" as unknown as number,
     ]) {
       const f = makeFake({ preempts: false });
       const what = String(queuedLimitMs);
       await assert.rejects(runContract(f.make, { queuedLimitMs }), RangeError, what);
       const r = await run("p1-validate-queued", f.make, { queuedLimitMs });
       assert.equal(r.status, "fail", what);
-      assert.match(observed(r), /queuedLimitMs must be an integer from 1000 to 300000/);
+      assert.match(observed(r), /queuedLimitMs must be an integer from 2000 to 300000/);
       assert.equal(f.rec.made, 0, "a bad option makes no driver");
     }
   });
@@ -1153,7 +1153,7 @@ describe("what the suite asks of a driver", () => {
     }
   });
 
-  // The fake ends a waiting call at 3 s. The suite holds it to the limit it is told, and keeps the queue full past it.
+  // The fake ends a waiting call at 4 s. The suite holds it to the limit it is told, and keeps the queue full past it.
   test("queuedLimitMs is the limit the queued checks hold a driver to", {
     timeout: 60_000,
   }, async () => {
@@ -1161,19 +1161,19 @@ describe("what the suite asks of a driver", () => {
       ["p1-validate-queued", false],
       ["p1-compile-queued", true],
     ] as const) {
-      const make = () => makeFake({ wasm, slots: 2, queuedLimitMs: 3_000 });
+      const make = () => makeFake({ wasm, slots: 2, queuedLimitMs: 4_000 });
       const good = make();
-      const ok = await run(id, good.make, { queuedLimitMs: 3_000 });
+      const ok = await run(id, good.make, { queuedLimitMs: 4_000 });
       assert.equal(ok.status, "pass", ok.message);
-      assert.ok(ok.ms >= 2_900 && ok.ms < 4_000, id + ": the call waited out its limit, " + ok.ms);
+      assert.ok(ok.ms >= 3_900 && ok.ms < 5_000, id + ": the call waited out its limit, " + ok.ms);
       const fillers = good.rec.calls.filter((c) => LOOP.test(c.source ?? ""));
       assert.deepEqual(
         fillers.map((c) => optsOf(c).deadlineMs),
-        [6_000, 6_000],
+        [7_000, 7_000],
         "limit + 3 s",
       );
 
-      const late = await run(id, make().make, { queuedLimitMs: 1_000 });
+      const late = await run(id, make().make, { queuedLimitMs: 2_000 });
       await assertFailLine(late, id);
       assert.match(observed(late), /"timeout"/, "ended, but past the limit it was held to");
     }

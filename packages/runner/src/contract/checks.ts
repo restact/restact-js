@@ -888,11 +888,14 @@ export function concurrencyOf(v: unknown): number | string {
   return "concurrency must be an integer from 1 to 9";
 }
 
-/** The queued limit to use, or a message saying why the value is not one. */
+/**
+ * The queued limit to use, or a message saying why the value is not one. The floor keeps the limit clear of the signal
+ * checks' window: at 1 s, a driver that ignores an abort would end in time by its own limit.
+ */
 export function queuedLimitOf(v: unknown): number | string {
   if (v === undefined) return VALIDATE_LIMIT_MS;
-  if (typeof v === "number" && Number.isInteger(v) && v >= 1_000 && v <= 300_000) return v;
-  return "queuedLimitMs must be an integer from 1000 to 300000";
+  if (typeof v === "number" && Number.isInteger(v) && v >= 2_000 && v <= 300_000) return v;
+  return "queuedLimitMs must be an integer from 2000 to 300000";
 }
 
 function toCheck(spec: Spec): ContractCheck {

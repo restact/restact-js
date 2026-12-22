@@ -587,7 +587,7 @@ The promises of a `preempts: true` driver, each shown through what the host can 
 
 `validate` and a wasm `compile` that find a free executor settle within 10 s too. Two slow checks fill the executors with
 busy loops and show that a queued `validate` or `compile` ends as a `timeout` at the driver's own limit.
-`queuedLimitMs` (an integer from 1000 to 300000, default 10000) is that limit, and each check takes about that long.
+`queuedLimitMs` (an integer from 2000 to 300000, default 10000) is that limit, and each check takes about that long.
 Set it to 45000 for `createPool`, or `p1-validate-queued` and `p1-compile-queued` fail: its 10 s start once the call is
 on a worker, and only the 45 s limit runs while it waits. `slow: false` skips both checks. `concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
 set it to the number of calls the driver runs at once, a pool's `size`. The four signal checks of the `queue` stage

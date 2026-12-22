@@ -79,7 +79,7 @@ export type ContractOptions = {
   slow?: boolean;
   /**
    * How long the driver lets a validate or compile that waits for an executor go on before it ends as a timeout: an
-   * integer from 1000 to 300000. Default 10000. createPool's is 45000.
+   * integer from 2000 to 300000. Default 10000. createPool's is 45000.
    */
   queuedLimitMs?: number;
   /**

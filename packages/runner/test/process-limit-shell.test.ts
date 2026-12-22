@@ -5,7 +5,7 @@
 // Bounds, by construction:
 //  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
 //    shell, od in the reporter); a bubblewrap run adds bwrap's own one or two. A test spawns at most three times, in
-//    sequence; no test loops over spawns.
+//    sequence, except where a test loops over a short fixed list: nine at most (6c.N13's rows), still one at a time.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
 //    goes to a negative pid only after the pid is checked to be above 1.
@@ -15,6 +15,9 @@
 //  - No test needs root, a container, a second uid or a changed sysctl; those are todos in process-shell.test.ts.
 //    The #608 mount-layout tests start /usr/bin/bwrap and run only with RESTACT_BWRAP=1 (see below). A test signals
 //    only a process it spawned: signal 0 to the test's own pid is the "host".
+//
+// The scope line for the #608 tests on a development machine, from packages/runner:
+//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=180 timeout -k 10 120 node --test --test-name-pattern='^#608 ' test/process-limit-shell.test.ts
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -1691,10 +1694,13 @@ for (const sh of SHELLS) {
       const parse = await cpu(args.with(sep, "x"), "restact-limit/1 usage no-separator");
       const walked = await cpu(args, "restact-limit/1 end " + String(files.length));
       t.diagnostic("CPU seconds: arguments " + String(parse) + ", with the walk " + String(walked));
-      assert.ok(parse > 0, "the baseline is measurable");
+      // `times` counts in ticks of 10 ms, and a fast host's argument loop can read none or one: a tick is the floor.
+      const baseline = Math.max(parse, 0.01);
       assert.ok(
-        walked < 6 * parse,
-        "one walk of the list costs " + (walked / parse).toFixed(1) + " times the argument loop",
+        walked < 6 * baseline,
+        "one walk of the list costs " +
+          (walked / baseline).toFixed(1) +
+          " times the argument loop, or a tick",
       );
     },
   );
@@ -2020,33 +2026,66 @@ for (const sh of SHELLS) {
     );
   }
 
+  // The script reads a copy of the sandbox's table, which the shim changes between the two owned passes.
+  const onCopiedTable = (
+    files: readonly string[],
+    after: (table: string) => string,
+    fail?: string,
+  ) => {
+    const table = (t: Tree): string => join(t.base, "mountinfo");
+    return onMounts(
+      sh.cmd,
+      files,
+      (root, t) =>
+        "/bin/cat " +
+        MOUNTINFO +
+        ' >"' +
+        table(t) +
+        '"\n' +
+        ownedPasses({
+          first: join(root, "twin/1"),
+          table: table(t),
+          fail,
+          end: '[ "$pass" -eq 1 ] && ' + after(table(t)),
+        }),
+      (t) => {
+        assert.ok(script().includes(MOUNTINFO), "limit.sh names the mount table");
+        return script().replaceAll(MOUNTINFO, () => table(t));
+      },
+    );
+  };
+
   test(
     "#608 under " + sh.label + ": a second pass that cannot open the mount table refuses",
     BW,
     async () => {
       const files = ["twin/1", "twin/2"];
-      // The script reads a copy of the sandbox's table, which the shim removes between the two passes.
-      const table = (t: Tree): string => join(t.base, "mountinfo");
-      const r = await onMounts(
-        sh.cmd,
+      const r = await onCopiedTable(
         files,
-        (root, t) =>
-          "/bin/cat " +
-          MOUNTINFO +
-          ' >"' +
-          table(t) +
-          '"\n' +
-          ownedPasses({
-            first: join(root, "twin/1"),
-            table: table(t),
-            end: '[ "$pass" -eq 1 ] && /bin/rm -- "' + table(t) + '" && echo removed >&9',
-          }),
-        (t) => {
-          assert.ok(script().includes(MOUNTINFO), "limit.sh names the mount table");
-          return script().replaceAll(MOUNTINFO, () => table(t));
-        },
+        (table) => '/bin/rm -- "' + table + '" && echo removed >&9',
       );
       assert.match(r.stderr, /^removed$/m, "the table went after the first owned pass");
+      assert.deepEqual(r.owned, files, r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": a second pass that stops before the mount's own line refuses, though it read an earlier one",
+    BW,
+    async () => {
+      const files = ["twin/1", "twin/2"];
+      // The table is cut to one line of a device that no mount here has: neither the mount's own line nor a writable
+      // twin is left to meet. A line of the real table could share the package's device.
+      const r = await onCopiedTable(
+        files,
+        (table) => 'echo "1 0 999:999 / / rw - x x rw" >"' + table + '" && echo cut >&9',
+        // Never fails a read; reports each one the second pass makes.
+        '{ [ "$pass" -eq 2 ] && echo reading >&9; false; }',
+      );
+      assert.match(r.stderr, /^cut$/m, "the table was cut after the first owned pass");
+      assert.match(r.stderr, /^reading\nreading$/m, "the second pass read a line and then ended");
       assert.deepEqual(r.owned, files, r.stderr);
     },
   );

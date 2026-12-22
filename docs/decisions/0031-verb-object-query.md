@@ -388,11 +388,11 @@ Each slice starts with test-engineer writing failing tests; ts-engineer follows.
    malformed prefix of section 3 and an undecodable cursor read nothing (amended 2026-12-22, for #690: the prefix is
    refused `422` `invalid-input`, and the cursor answers a page with no rows); a forged cursor moves the start; the
    cursor never carries an unreadable path, checked over a prefix of unreadable objects; path order with 10,001
-   unreadable objects then a readable one refuses, and with a readable one inside the first 10,000 returns a short page with a
-   cursor; property order refuses at 10,001 under the prefix and answers at 10,000; the refusal is `501` with the fixed
-   detail and drops buffered writes; buffered and held writes show in rows and a pending path is merged in order; a
-   store failure answers `503`, a deadline `504`; a store wrapper returning an out-of-order item answers `503`; reserved
-   keys never appear; a `function` verb may call it; each run on the pool and in process.
+   unreadable objects then a readable one refuses, and with a readable one inside the first 10,000 returns a short
+   page with a cursor; property order refuses at 10,001 under the prefix and answers at 10,000; the refusal is `501`
+   with the fixed detail and drops buffered writes; buffered and held writes show in rows and a pending path is merged
+   in order; a store failure answers `503`, a deadline `504`; a store wrapper returning an out-of-order item answers
+   `503`; reserved keys never appear; a `function` verb may call it; each run on the pool and in process.
 5. Documentation (docs-keeper, S). `packages/core/README.md` (the query section, the bound and the refusal, the scan
    member for host stores, `getBytes` answering none), `packages/store-sql/README.md` (the Postgres collation),
    amendments to ADR 0013 section 1 and ADR 0025 sections 2 and 3 with this record's date, and the conformance counts.

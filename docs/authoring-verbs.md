@@ -335,13 +335,13 @@ Avoid naming a top-level variable after a host global you need to use.
 
 An uncaught exception in an entry point fails the call, and so does a rejected promise it returns. What the caller sees depends on what was thrown.
 
-| Thrown                                                                             | Answer                                                     |
-| ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with the message in `detail`         |
-| A host error the script did not catch, or rethrew unchanged                        | The host's code and status, such as `409` `property-final` |
-| An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`        | That code, with `403`, `404`, `409` or `422`               |
-| An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
-| An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
+| Thrown                                                                            | Answer                                                     |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| An `Error` with no host code, such as `throw new Error("no title")`               | `422` `script-error`, with the message in `detail`         |
+| A host error the script did not catch, or rethrew unchanged                       | The host's code and status, such as `409` `property-final` |
+| An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`       | That code, with `403`, `404`, `409` or `422`               |
+| An `Error` carrying any other lower-kebab-case code of at most 64 bytes           | `422` with that code                                       |
+| An `Error` carrying a code only the server may raise, such as `request-in-flight` | `422` `invalid-input`, with the code named in `detail`     |
 
 A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
 follows the table above, so an ordinary `Error` is `422` `script-error` with the message in `detail` and a host code keeps

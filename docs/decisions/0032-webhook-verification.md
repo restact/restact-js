@@ -39,6 +39,10 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: step 9 runs
 owner's attenuated principal, and for a verify-gated root the delivery preflight comes before the write-scope refusal
 (ADR 0038 sections 7 and 8). The notes that restact-js has no `runs-as-owner` hold only with the option off.
 
+Amended 2026-12-22, for #700, by the ruling on restact/restact#302 (Nathan Byrd, 2026-12-17): a delivery whose identity is
+still in flight is `409` `request-in-flight` with `Retry-After: 1`, not `conflict`, and the code is one only the server
+attests, so a verb that returns it gets `422` `invalid-input` (ADR 0009). The audit reason stays `in-flight`.
+
 ## Context
 
 The draft (H l.805-1132): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the
@@ -290,6 +294,8 @@ store-sql's counts read the expired rows that remain.
 By the answer: `claimed` continues; `in-flight` is `409` `conflict` at once (audit `in-flight`); `done` is
 `200` with an empty body and `Restact-Webhook-Replay: 1`, and the verb does not run (audit `replay`); `full` is
 `503` `unavailable` with nothing discarded (audit `guard-full`); a store failure is `503`, "nothing ran".
+
+Amended 2026-12-22, for #700: the `in-flight` answer above is `409` `request-in-flight` with `Retry-After: 1`.
 
 The finish differs from ADR 0029's idempotency rule, because H l.1021-1026 forbids releasing a claim when the server
 cannot tell whether the verb committed:

@@ -2140,8 +2140,9 @@ step 1's length check, and the run to the verb owner from after step 6:
 5. The key: one `503` `unavailable` for every cause on the receiver's side.
 6. The signature: `403` `signature-invalid`, "does not match".
 7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
-   the MAC). A duplicate in flight is `409` `conflict`, a finished one is `200` with an empty body and
-   `Restact-Webhook-Replay: 1` and does not run, and a full ledger is `503`.
+   the MAC). A duplicate in flight is `409` `request-in-flight` with `Retry-After: 1`, a
+   finished one is `200` with an empty body and `Restact-Webhook-Replay: 1` and does not run, and a full ledger is
+   `503`.
    Admission charges the run to the owner here: at its limit the delivery is `429` `quota` or `503`, with no claim
    taken.
 8. The owner's account: past `deliveriesPerDay` is `429` `quota` and the claim is released.
@@ -2289,10 +2290,10 @@ them. A call made after the handler has returned is refused.
 The handler returns bytes of at most 12 MiB for a `200`. A larger result is `500`, and a result that is not a
 `Uint8Array` is `500`. A `VerbError` the handler constructs reaches the caller with the code's usual status:
 `forbidden`, `not-found`, `conflict` and `invalid-input` keep `403`, `404`, `409` and `422`. A code only the server
-attests (`unavailable`, `quota`, `timeout`) built by hand becomes `422` `invalid-input`, as does a malformed code. Any
-other code is the verb's own and is `422`. Any other throw is `500` with a
-fixed detail, and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context
-function passes through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
+attests (`unavailable`, `quota`, `timeout`, `request-in-flight`) built by hand becomes `422` `invalid-input`, as does a
+malformed code. Any other code is the verb's own and is `422`. Any other throw is `500` with a fixed detail,
+and its text is sent and logged nowhere, so catch and log it in the handler. A refusal from a context function passes
+through unchanged. The error from `ctx.unavailable` is `503` `unavailable`.
 
 A native function's `503` carries `Retry-After` while the tree has made no write through the core and no native action
 has run. A native action's `503` never carries it, because the core cannot see what an action wrote to the host's state.
@@ -2502,13 +2503,18 @@ as received, so `"abc"` and `abc` are two keys.
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | a new key                                                         | the verb runs, as it would without a key                                         |
 | the key is repeated with the same request and the first finished  | the stored answer; the verb does not run                                         |
-| the key is repeated while the first request is still running      | `409` `conflict`, at once                                                        |
+| the key is repeated while the first request is still running      | `409` `request-in-flight`, at once, with `Retry-After: 1`                        |
 | the key is repeated with another method, content type or body     | `422` `invalid-input`                                                            |
 | the ledger is full for the caller or in total, or the store fails | `503` `unavailable`, "nothing ran", with `Retry-After: 1`; the verb does not run |
 | the store holds a finished entry with no result                   | the same `503`; the verb does not run                                            |
 
-A client that retries on `409` bounds its retries: a verb can answer `409` too. The caller's current `execute` grant is
-checked before a replay, so a caller whose grant was revoked gets the refusal it would get without a key.
+A client may repeat a request answered `request-in-flight`, and must not repeat it before the time `Retry-After` gives.
+A `409` `conflict` is the verb's own or a write conflict and says nothing about an earlier attempt, so a client does not
+retry it on the ground that one may still be running. Only the server attests `request-in-flight`: a verb that returns
+it gets `422` `invalid-input`.
+
+The caller's current `execute` grant is checked before a replay, so a caller whose grant was revoked gets the refusal it
+would get without a key.
 
 **What is stored.** Only a committed success: a plain action's `200`, and an HTTP verb's status below `400` whose writes
 all committed. Every other outcome frees the key: the verb's own error, an HTTP verb's status of `400` or more, a trap, a
@@ -2517,7 +2523,7 @@ again, as it would without a key, so the verb keeps its own retry safety
 ([Partial commits and retries](#partial-commits-and-retries)). An answer larger than `maxResultBytes` is not stored and
 its key is freed at once: the key guards results up to that size, and the first request's answer is unaffected.
 A release that fails leaves the claim to lapse after the request deadline, the wall ceiling and 60 s, and a repeat is `409`
-until then.
+`request-in-flight` until then.
 
 **Instances.** Every instance needs the same ledger. With a ledger per process, a repeat that reaches another instance
 runs again, and the core cannot see that. Put one database behind them, as with `etagKey`.

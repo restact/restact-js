@@ -18,6 +18,7 @@ const R1 = "§limits wall clock; §composition rule 3, termination at the tree d
 const R4 = "§security, isolation between tenants";
 
 const LIMIT_MS = 500; // the deadline every timed call gets
+export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
 export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
 // Every await on the driver gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, validate and compile 16 s,
 // warm-up 36 s, make 30 s, close 5 s.
@@ -230,7 +231,7 @@ async function neverRejects(c: Ctx): Promise<Verdict> {
   return pass("three malformed calls each resolved host-error");
 }
 
-/** One call under a fixed 500 ms deadline whose host-side hooks count how often a settled call is still heard. */
+/** One call under the silence deadline whose host-side hooks count how often a settled call is still heard. */
 async function silentAfterSettle(
   c: Ctx,
   source: string,
@@ -240,8 +241,8 @@ async function silentAfterSettle(
   const bad = await warm(c);
   if (bad) return bad;
   let count = 0;
-  const s = await runCall(c, source, { deadlineMs: LIMIT_MS, ...wire(() => count++) });
-  const t = timedOut(s);
+  const s = await runCall(c, source, { deadlineMs: SILENCE_DEADLINE_MS, ...wire(() => count++) });
+  const t = timedOut(s, SILENCE_DEADLINE_MS + GRACE_MS);
   if (!t.ok) return t;
   const atSettle = count;
   await sleep(SILENCE_MS);

@@ -273,6 +273,14 @@ jobs:
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
             timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \
             test/process-uid-proof.test.ts
+      - name: Run the uid contract suite as root
+        timeout-minutes: 18
+        run: |
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            timeout -k 10 900 "$N" --test --test-concurrency=1 test/process-contract-uid.test.ts
       # The same five files with the host as uid and gid 299000, which holds the four capabilities as ambient (setpriv, as
       # a systemd AmbientCapabilities= start would) and nothing else: the bounding set is cut to them. 299000 sits just
       # below the slot range (300000 to 300016) and must be no account and in no subordinate span, or the range check

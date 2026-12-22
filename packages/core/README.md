@@ -1812,9 +1812,14 @@ followed by the `http_produces` types not already listed. When such a deploy sen
 starts with `application/json`, so the verb may set `application/octet-stream` only when `http_produces` lists it, and
 a component's list starts with `application/octet-stream`.
 
-The last three without `http=true` are `400`. `http_produces`, and `produces` of an HTTP verb, may not name
-`application/problem+json`, `application/problem+xml` or `text/event-stream`. An HTTP verb's `calls` edges are recorded
-as a function's; an edge to a deployed action is `400` `invalid-call-graph`.
+A replacement of a [verify-gated](#webhook-verification) verb that omits `verify` and `http` rebuilds the list: the
+replacement's `produces`, or the default above when it sends none, followed by the `http_produces` types the verb was
+deployed with. A type is listed once, ignoring case and media type parameters.
+
+`request_headers`, `http_produces` and `redirects` without `http=true` are `400`. `http_produces`, and `produces` of an
+HTTP verb, may not name `application/problem+json`, `application/problem+xml` or `text/event-stream`, including on a
+replacement that keeps a webhook gate. An HTTP verb's `calls` edges are recorded as a function's; an edge to a deployed
+action is `400` `invalid-call-graph`.
 
 The ceiling is the reference default (`accept`, `accept-language`, `content-type`, the GitHub, Stripe, Slack and
 Standard Webhooks signature and delivery fields; the list is `DEFAULT_CEILING` in `src/http.ts`) plus `requestHeaders`.
@@ -2186,8 +2191,9 @@ A deployment that sets `verify` is checked in this order, and nothing is written
    not decode). A secrets backend that fails is `503` and nothing deploys, and so does a reference whose stored `$policy`
    does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
 
-A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration and checks items 1 and 4 again,
-so an owner who removes the route from `verifiers` stops the next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
+A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
+[rebuilt](#http-verbs)) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
+next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
 declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.

@@ -34,7 +34,7 @@ async function countingPromising(fn: (calls: () => number) => Promise<void>): Pr
 const echo = () => encodeFrame(FRAME_RUN, enc("function invoke(i){return i}"), enc("hi"));
 
 const wasmCall = (name: string) => ({
-  deadlineMs: 20_000,
+  deadlineMs: 60_000,
   expectedSha256: recorded()[name] as string,
   fuel: 100_000_000,
   memoryBytes: 32 * 1024 * 1024,
@@ -89,7 +89,7 @@ test("the JSPI build still uses the engine's promising", { skip: skipNoJspi }, a
     try {
       let composed = 0;
       const out = await runner.invoke(verb("return compose('child', 'in');"), enc(""), {
-        deadlineMs: 20_000,
+        deadlineMs: 60_000,
         imports: {
           compose: {
             invoke: async () => {

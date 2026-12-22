@@ -2,9 +2,9 @@
 // not a gate: it lives under test/bench, which the package's test entry never runs. One test() per measurement, named
 // "P<n> ...", so a line can select one (P1 is one test per start: "P1 start <k>"):
 //   pnpm build   (once: the children run the dist entry production spawns, never the src one)
-//   node --test --test-name-pattern '^P2 ' test/bench/process-pool-measure.test.ts
+//   RESTACT_PROOF_LIVE=1 node --test --test-name-pattern '^P2 ' test/bench/process-pool-measure.test.ts
 // Every pool here starts with the real startup proof, which grows memory to its limit, so the file refuses to load without
-// RESTACT_PROOF_LIVE=1. Only the maintainer's lines set it.
+// RESTACT_PROOF_LIVE=1. Only the maintainer's lines run this file; CI sets the variable and never runs test/bench.
 // The leg comes from RESTACT_MEASURE_PRESET (none, bubblewrap or uid; none when unset). bubblewrap needs RESTACT_BWRAP=1 and
 // uid needs RESTACT_UID=1 in the line, and uid runs only in the container line. RESTACT_MEASURE_SMOKE=1 cuts P2 and P3 to
 // SMOKE_SAMPLES. Each test prints one JSON line through t.diagnostic: { id, node, arch, preset, observed }.
@@ -249,7 +249,8 @@ test("P2 frames: JS echo invokes in a row on a started pool, spares warm", OPTS,
     const refills: number[] = [];
     const input = enc("abc");
     for (let i = 0; i < P2_INVOKES; i++) {
-      // Not in the wall: the refill of the child the last job used up.
+      // A replacement child starts when a job is sent, so its start overlaps that job's wall. This wait is the rest of that
+      // start; the first sample follows the pool's own start.
       const w0 = performance.now();
       await sparesReady(pool, SIZE, t.signal);
       refills.push(performance.now() - w0);

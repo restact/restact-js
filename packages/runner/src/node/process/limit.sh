@@ -241,8 +241,8 @@ mount_id() {
 
 # mount_scan <mount id>: sets m_found, m_ro (the mount is read-only) and m_rw (a writable mount of the same device is
 # listed), from two passes over mountinfo. m_found needs both to meet the mount's own line; a read cut short after that
-# line is not detected. A mount is accepted only when m_found and m_ro are set and m_rw is not; a read-only mount's
-# line never sets m_rw.
+# line is not detected. atk_owned accepts a mount only when m_found and m_ro are set and m_rw is not; a read-only
+# mount's line never sets m_rw.
 mount_scan() {
   m_found=0
   m_ro=0

@@ -737,7 +737,7 @@ Amended 2026-12-22 (issue #608): the reach test did cause it, and most of its co
 `js` child under bubblewrap (20 starts each, Node 22.23.4, load 5 to 6): 164.09 ms with the test skipped, 1140.44 ms
 with the script as it was, 222.67 ms with the script that scans a mount once per run of paths on it and walks its lists
 in one pass. The build was `890816ba` with only `limit.sh` changed, and `/bin/sh` was bash; dash is not timed. An earlier
-round ran while the load fell from 17 to 6, so its legs do not compare; its order was the same.
+round ran while the load fell from 17 to 6, so its legs do not compare; there too the old script was much the slowest.
 
 ## Threat model
 
@@ -1056,6 +1056,8 @@ Amended 2026-12-22 (issue #247), from slice 7's measurements:
   took about 1.1 s at p50, with the reach test, which task 11's children skipped and task 12's did not. That the test
   causes the difference is inferred, not measured ([#608](https://github.com/restact/restact-js/issues/608)). A depth-8
   tree that finds two spares under bubblewrap is unmeasured, and the 1.2 s estimate predates these starts.
+  Amended 2026-12-22 (issue #608): the test's cost is measured, and the 1.1 s is from before the test's change (section
+  10, amendment).
 - On the admission bullet above: with admission off, the share (`maxRunningPerKey`) still keeps one key's plain calls
   from holding the process pool, and only a composing tree's executors remain (ADR 0023, Amendment, 2026-12-04, Residual
   risk).

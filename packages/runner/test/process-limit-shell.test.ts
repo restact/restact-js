@@ -1028,7 +1028,7 @@ test(
   "6c.N13 B1 a slot id that is not - or a decimal from 1 with no sign and no leading zero is usage bad-slot-id, exit 2",
   OPTS,
   async () => {
-    // One shell a row, six rows; the id is the ninth argument, so a shell that reads Node there refuses another word.
+    // One shell a row, nine rows; the id is the ninth argument, so a shell that reads Node there refuses another word.
     const base = [...shellArgs(skipInput({ slotId: 2001 }))];
     assert.equal(base[8], "2001", "the slot id is the 9th argument");
     // The last three pin the upper bound: 2^32 - 1 is no id, and 10 digits above it or 11 digits are not ids either.
@@ -1694,13 +1694,14 @@ for (const sh of SHELLS) {
       const parse = await cpu(args.with(sep, "x"), "restact-limit/1 usage no-separator");
       const walked = await cpu(args, "restact-limit/1 end " + String(files.length));
       t.diagnostic("CPU seconds: arguments " + String(parse) + ", with the walk " + String(walked));
-      // `times` counts in ticks of 10 ms, and a fast host's argument loop can read none or one: a tick is the floor.
-      const baseline = Math.max(parse, 0.01);
+      // dash and busybox count `times` in ticks of 10 ms, and a fast host's argument loop can read none or one: two
+      // ticks are the floor.
+      const baseline = Math.max(parse, 0.02);
       assert.ok(
         walked < 6 * baseline,
         "one walk of the list costs " +
           (walked / baseline).toFixed(1) +
-          " times the argument loop, or a tick",
+          " times the argument loop, or two ticks",
       );
     },
   );

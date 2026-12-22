@@ -1569,3 +1569,315 @@ test("6a.L24 every spec entry whose flip is 6a has a live test in this file", ()
     live.sort(),
   );
 });
+
+// ---- #608: the reach test's cost, and guards on what a cheaper walk and mount scan must keep ----
+
+// A tree as makeTree's, with package files of the test's choosing; decoys are beside them and in no list.
+function namedTree(names: readonly string[], decoys: readonly string[] = []): Tree {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-names-")));
+  bases.push(base);
+  const root = join(base, "pkg");
+  for (const n of [...names, ...decoys]) {
+    mkdirSync(dirname(join(root, n)), { recursive: true });
+    writeFileSync(join(root, n), "// fake\n", { mode: 0o644 });
+  }
+  const node = join(base, "bin", "node");
+  mkdirSync(dirname(node));
+  writeFileSync(node, "// not run\n", { mode: 0o755 });
+  return { base, root, node, files: names.map((n) => join(root, n)) };
+}
+
+// The paths of the refuse lines of one id, in the order the shell wrote them.
+const refusedPaths = (stderr: string, id: string): string[] => {
+  const head = "restact-limit/1 refuse " + id + " path=";
+  return shellLines(stderr)
+    .filter((l) => l.startsWith(head))
+    .map((l) => l.slice(head.length));
+};
+
+// Counts the passes over mountinfo: each full read of it ends with exactly one failing `read`, whatever variables the
+// script reads into and however many mounts the host has.
+const passShim = (log: string): string =>
+  [
+    "read() {",
+    '  command read "$@" && return 0',
+    '  if [ /proc/self/fd/0 -ef /proc/self/mountinfo ]; then printf "pass\\n" >>"' + log + '"; fi',
+    "  return 1",
+    "}",
+  ].join("\n");
+
+// Names a glob or a split on white space would change: each decoy is what one of them would match.
+const AWKWARD = [
+  "-n",
+  " lead.js",
+  "trail.js ",
+  "a b.js",
+  "t\tb.js",
+  "*",
+  "?",
+  "[ab]",
+  "a\\b.js",
+  "d *[x]/f.js",
+];
+const DECOYS = ["a", "b", "q", "ab.js", "d yx/f.js"];
+
+for (const sh of SHELLS) {
+  test(
+    "#608 under " +
+      sh.label +
+      ": the mount table is read no more often for 30 owned files than for 3",
+    REACH,
+    async () => {
+      const passes = async (n: number): Promise<number> => {
+        const t = namedTree(Array.from({ length: n }, (_, i) => "f" + String(i) + ".js"));
+        const log = join(t.base, "passes");
+        const r = await run([
+          ...sh.cmd,
+          "-c",
+          shimmed(passShim(log)),
+          ...shellArgs(reachInput(t)),
+          ...CHILD,
+        ]);
+        assert.equal(r.timedOut, false, "timed out");
+        const owned = refusedPaths(r.stderr, "owned-mount");
+        for (const f of t.files) assert.ok(owned.includes(f), "the ownership test reached " + f);
+        const count = readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+        assert.ok(count > 0, "the shim saw the mount table being read");
+        return count;
+      };
+      const few = await passes(3);
+      const many = await passes(30);
+      assert.equal(many, few, "all the files are on one mount, so one scan answers for them");
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": walking a long file list costs little more CPU than reading it as arguments",
+    REACH,
+    async (t) => {
+      const base = scratchDir();
+      const root = join(base, "pkg");
+      // 100 names of about 3,000 bytes, none of which exists: the shell walks the list once, for package-read, and
+      // ends. The same list without its separator ends in the argument loop, before any walk, and is the baseline,
+      // so no figure depends on how fast or how busy the host is.
+      const long = Array.from({ length: 15 }, () => "x".repeat(200)).join("/");
+      const files = Array.from({ length: 100 }, (_, i) => join(root, long, String(i)));
+      const args = shellArgs(reachInput({ base, root, node: join(base, "node"), files }));
+      const sep = args.indexOf("--");
+      assert.ok(sep > 0, "the arguments have a separator");
+      const times = join(base, "times");
+      const text = shimmed("trap 'times >\"" + times + "\"' EXIT");
+      const cpu = async (argv: readonly string[], last: string): Promise<number> => {
+        let least = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < 3; i++) {
+          rmSync(times, { force: true });
+          const r = await run([...sh.cmd, "-c", text, ...argv, ...CHILD]);
+          assert.equal(r.timedOut, false, "timed out");
+          assert.equal(shellLines(r.stderr).at(-1), last);
+          // The first line of `times` is the shell's own user and system time.
+          const own = (readFileSync(times, "utf8").split("\n")[0] ?? "").matchAll(
+            /(\d+)m([\d.]+)s/g,
+          );
+          const s = [...own].reduce((sum, m) => sum + Number(m[1]) * 60 + Number(m[2]), 0);
+          least = Math.min(least, s);
+        }
+        return least;
+      };
+      const parse = await cpu(args.with(sep, "x"), "restact-limit/1 usage no-separator");
+      const walked = await cpu(args, "restact-limit/1 end " + String(files.length));
+      t.diagnostic("CPU seconds: arguments " + String(parse) + ", with the walk " + String(walked));
+      assert.ok(parse > 0, "the baseline is measurable");
+      assert.ok(
+        walked < 6 * parse,
+        "one walk of the list costs " + (walked / parse).toFixed(1) + " times the argument loop",
+      );
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": awkward package file names are each visited once and never expanded",
+    REACH,
+    async () => {
+      const t = namedTree(AWKWARD, DECOYS);
+      // Two files that do not open to append, so that a shifted or repeated file index shows.
+      for (const i of [1, 6]) chmodSync(t.files[i] as string, 0o444);
+      const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+      const want = expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid });
+      // busybox is refused as the limit shell; the rest of its list is the same.
+      if (sh.label === "busybox sh") want.push(["limit-shell", realpathSync(BUSYBOX)]);
+      if (sh.label === "/bin/sh" && basename(realpathSync("/bin/sh")) === "busybox")
+        want.push(["limit-shell", realpathSync("/bin/sh")]);
+      assertRefused(r, want.sort(byPair));
+    },
+  );
+
+  test(
+    "#608 under " + sh.label + ": package-read names each unreadable file by its own index",
+    REACH,
+    async () => {
+      const t = namedTree(AWKWARD, DECOYS);
+      for (const i of [0, 5, 9]) rmSync(t.files[i] as string);
+      const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+      assert.equal(r.timedOut, false, "timed out");
+      assert.deepEqual(shellLines(r.stderr), [
+        "restact-limit/1 refuse package-read file=0",
+        "restact-limit/1 refuse package-read file=5",
+        "restact-limit/1 refuse package-read file=9",
+        "restact-limit/1 end 3",
+      ]);
+      assert.equal(r.code, 3, r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": every owned path on a refused mount has one owned-mount line, files then directories",
+    REACH,
+    async () => {
+      const t = namedTree(["b/two.js", "a/deep/one.js", "a/three.js", "b/four.js"]);
+      const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+      assert.equal(r.timedOut, false, "timed out");
+      // The shell's list of directories: from each file up to /, then the root's and Node's chains, each once.
+      const dirs: string[] = [];
+      const chain = (p: string): void => {
+        for (let d = p; !dirs.includes(d); d = dirname(d)) dirs.push(d);
+      };
+      for (const f of t.files) chain(dirname(f));
+      chain(t.root);
+      chain(t.node);
+      const owned = (p: string): boolean => statSync(p).uid === UID;
+      assert.deepEqual(refusedPaths(r.stderr, "owned-mount"), [...t.files, ...dirs].filter(owned));
+    },
+  );
+}
+
+test(
+  "#608 a mount table that cannot be read: mountinfo-read and root-mount refuse",
+  REACH,
+  async () => {
+    const shim =
+      'read() { [ /proc/self/fd/0 -ef /proc/self/mountinfo ] && return 1; command read "$@"; }';
+    const r = await run(spawnArgv([], shimmed(shim), shellArgs(reachInput(makeTree())), CHILD));
+    assert.equal(r.code, 3, r.stderr);
+    assert.deepEqual(shellLines(r.stderr), [
+      "restact-limit/1 refuse mountinfo-read path=/proc/self/mountinfo",
+      "restact-limit/1 refuse root-mount path=/",
+      "restact-limit/1 end 2",
+    ]);
+  },
+);
+
+// Owned files on three mounts of a user and mount namespace: ro (a read-only tmpfs, which passes), rw (a writable
+// tmpfs) and twin (a read-only view of a writable tmpfs). The last two are refused.
+const MOUNTS = [
+  "set -e",
+  "r=$1; shift",
+  '/usr/bin/mount -t tmpfs ro "$r/ro"',
+  '/usr/bin/mount -t tmpfs rw "$r/rw"',
+  '/usr/bin/mount -t tmpfs tw "$r/src"',
+  'for f in ro/1 ro/2 ro/3 rw/1 rw/2 src/1; do : >"$r/$f"; done',
+  '/usr/bin/mount --bind "$r/src" "$r/twin"',
+  '/usr/bin/mount -o remount,bind,ro "$r/twin"',
+  // Per mount, not remount of the file system: that would repeat uid= options this namespace does not map.
+  '/usr/bin/mount -o remount,bind,ro "$r/ro"',
+  'exec "$@"',
+].join("\n");
+
+async function onMounts(
+  sh: readonly string[],
+  names: readonly string[],
+  shim: (root: string) => string = () => "",
+): Promise<{ owned: string[]; root: string; stderr: string }> {
+  const t = namedTree(["package.json"]);
+  for (const d of ["ro", "rw", "src", "twin"]) mkdirSync(join(t.root, d));
+  const files = names.map((n) => join(t.root, n));
+  const r = await run([
+    ...UNSHARE,
+    MOUNTS,
+    "x",
+    t.root,
+    ...sh,
+    "-c",
+    shimmed(shim(t.root)),
+    ...shellArgs(reachInput(t, { packageFiles: files })),
+    ...CHILD,
+  ]);
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.deepEqual(refusedPaths(r.stderr, "mountinfo-read"), [], r.stderr);
+  // The files' own lines: the directories above the mounts are on the writable host file system.
+  const owned = refusedPaths(r.stderr, "owned-mount")
+    .filter((p) => files.includes(p))
+    .map((p) => p.slice(t.root.length + 1));
+  return { owned, root: t.root, stderr: r.stderr };
+}
+
+const ORDERS = [
+  { name: "the passing mount first", files: ["ro/1", "ro/2", "rw/1", "rw/2", "twin/1", "ro/3"] },
+  { name: "a refused mount first", files: ["rw/1", "ro/1", "twin/1", "ro/2", "rw/2", "ro/3"] },
+];
+
+for (const sh of SHELLS) {
+  for (const order of ORDERS) {
+    test(
+      "#608 under " + sh.label + ", " + order.name + ": each owned file is judged by its own mount",
+      REACH,
+      async (t) => {
+        if (!namespaceProbe()) return t.skip("no user and mount namespace here");
+        const r = await onMounts(sh.cmd, order.files);
+        assert.deepEqual(
+          r.owned,
+          order.files.filter((f) => !f.startsWith("ro/")),
+          r.stderr,
+        );
+      },
+    );
+  }
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": a mount id that cannot be read refuses that file, after one that passed",
+    REACH,
+    async (t) => {
+      if (!namespaceProbe()) return t.skip("no user and mount namespace here");
+      // Fails the read of the descriptor's fdinfo while descriptor 3 is open on ro/2 alone.
+      const r = await onMounts(sh.cmd, ["ro/1", "ro/2", "ro/3"], (root) =>
+        [
+          "read() {",
+          '  [ /proc/self/fd/3 -ef "' + root + '/ro/2" ] && return 1',
+          '  command read "$@"',
+          "}",
+        ].join("\n"),
+      );
+      assert.deepEqual(r.owned, ["ro/2"], r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": a mount table that stops reading before the ownership test refuses every owned file",
+    REACH,
+    async (t) => {
+      if (!namespaceProbe()) return t.skip("no user and mount namespace here");
+      // The controls read the table; from the first mount id taken of a package file on, it reads as nothing.
+      const r = await onMounts(sh.cmd, ["ro/1", "ro/2", "ro/3"], (root) =>
+        [
+          "lost=",
+          "read() {",
+          '  if [ /proc/self/fd/3 -ef "' + root + '/ro/1" ]; then lost=1; fi',
+          '  [ -n "$lost" ] && [ /proc/self/fd/0 -ef /proc/self/mountinfo ] && return 1',
+          '  command read "$@"',
+          "}",
+        ].join("\n"),
+      );
+      assert.deepEqual(r.owned, ["ro/1", "ro/2", "ro/3"], r.stderr);
+    },
+  );
+}

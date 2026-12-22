@@ -981,9 +981,8 @@ missing one and the opt-out `objectBinding: "implicit"`:
 | `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
 
 `memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
-guard scans every object key, so a create under `strict` with authentication costs the number of objects held
-([#304](https://github.com/restact/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
-[README](../store-sql/README.md#object-binding).
+guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment
+ancestor. The store-sql costs are in its [README](../store-sql/README.md#object-binding).
 
 A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
 busy anchor can make a deploy `409` `conflict` after three attempts. Entity tags do not change.

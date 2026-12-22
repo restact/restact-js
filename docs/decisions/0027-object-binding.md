@@ -370,7 +370,7 @@ Under `strict` with a configured provider, a writable `ObjectStore` needs `forei
 - No operator exemption: the draft allows one (O l.293-298), and restact-js has no operator act on the data plane.
 - Core-owned `/@shared/…` records (ADR 0018 Q3) are storage, not objects: no request names a path with an `@` segment.
   They are outside the guard, and the cascade never touches them.
-- On `memoryStore` the guard scans every object key; #304 tracks a prefix index.
+- On `memoryStore` the guard reads the keys below the path through an index of each key's first eight ancestors (#304).
 - The guard read and the create are two calls. A concurrent create below the new path by another principal can land
   between them, which ends as creating an object below an existing one, a case the rule leaves open (O l.298-299).
 

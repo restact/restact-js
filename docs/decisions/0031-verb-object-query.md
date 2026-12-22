@@ -126,7 +126,7 @@ The contract the suite in `packages/core/src/contract/objectStore.ts` checks:
 Implementations:
 
 - `memoryStore` filters its keys by prefix and sorts them with a code-point comparator, not the default sort. Each
-  call costs a pass over every key; #304 tracks a prefix index.
+  call reads and sorts the keys below the prefix, found through the index of ADR 0027 (#304).
 - store-sql runs one range query per call: `ns = ? AND path >= prefix AND path < upper AND path > after ORDER BY path
   LIMIT ?`. Since `prefix` ends in `/` (U+002F), `upper` is `prefix` with its last character replaced by `0`
   (U+0030), which bounds the range exactly under byte order. SQLite and D1 compare TEXT with `BINARY`, which is UTF-8

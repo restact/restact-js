@@ -387,8 +387,8 @@ also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and
 `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
 without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
 capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `/usr/bin/setpriv`, an option it does
-not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields
-(`uid-range`, before the helper starts; the process scan stays behind it), one that `/etc/passwd`, `/etc/group` or a
+not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields or
+one of its supplementary groups (`uid-range`, before the helper starts; the process scan stays behind it), one that `/etc/passwd`, `/etc/group` or a
 range in `/etc/subuid` or `/etc/subgid` names, or one that a process has, a zombie included; the last is looked for
 before each start too, and its refusal names the pids and says that the container, not the host process, must restart.
 The helper starts before the scan, and startup also refuses where any process but this pool's own helper has the spare

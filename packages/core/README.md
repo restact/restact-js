@@ -1852,9 +1852,9 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
 - A frame buffers its `shared` writes and commits them when the verb returns, each at the version the frame first saw.
   If another invocation moved a record meanwhile, the frame ends `409` `conflict` and the output is dropped, so of two
   concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a record,
-  so writers of different names on it can conflict. A frame reads each shared record once, so a later `get`, `shape` or
-  `query` in it does not see another invocation's commit to that record, a composed child's included. Records that
-  committed before the conflict stay written.
+  so writers of different names on it can conflict. Records that committed before the conflict stay written. A frame
+  reads each shared record once, so a later `get`, `shape` or `query` in it does not see another invocation's commit to
+  that record, a composed child's included.
 - Discovery advertises `data-properties`, `put-null-removes` and `property-inheritance` with the writable data plane.
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option

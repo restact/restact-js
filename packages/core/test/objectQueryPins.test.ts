@@ -3,10 +3,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { IN_PROCESS } from "./compose.helpers.ts";
-import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { NONE, objectRig, refusal } from "./object.helpers.ts";
+import { NONE, refusal } from "./object.helpers.ts";
 import {
   answer,
   as,
@@ -14,7 +12,6 @@ import {
   bulk,
   type Cursor,
   EMPTY,
-  FULL,
   HOSTS,
   json,
   mk,

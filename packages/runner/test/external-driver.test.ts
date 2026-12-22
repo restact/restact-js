@@ -33,6 +33,7 @@ import {
   wire2Hello,
 } from "./external-helpers.ts";
 import { importClosure, PKG } from "./helpers.ts";
+import { inheritedReads, instanceOf } from "./option-reads.ts";
 import { pollutedAsync } from "./pollute.ts";
 import { FakeClock, flush } from "./scheduler-helpers.ts";
 
@@ -594,16 +595,14 @@ for (const [name, value, tenant] of [
     });
   }
 
-// Own and undefined, so that only what the driver builds from them is under test.
-const ABSENT = { tree: undefined, heapBytes: undefined, correlationId: undefined };
 // The driver leaves an absent option off the call it builds, so the job must not take one from Object.prototype (#760).
 for (const [verb, script, run] of [
-  ["invoke", {}, (d) => call(d, ABSENT)],
-  ["validate", {}, (d) => d.validate("src", ABSENT)],
+  ["invoke", {}, (d) => call(d, {})],
+  ["validate", {}, (d) => d.validate("src", {})],
   [
     "compile",
     { onJob: (conn) => conn.close() },
-    (d) => d.wasmVerbs.compile(COMPONENT, { recompile: false, ...ABSENT }),
+    (d) => d.wasmVerbs.compile(COMPONENT, { recompile: false }),
   ],
 ] as [string, ServerScript, (d: any) => Promise<any>][])
   for (const [name, value] of [
@@ -637,7 +636,7 @@ for (const name of ["onLog", "imports", "correlationId"] as const)
         await conn.sendCall(9, "identity", "subject", []);
       },
     });
-    await pollutedAsync(name, inherited, () => driver.validate("src", ABSENT));
+    await pollutedAsync(name, inherited, () => driver.validate("src", {}));
     assert.deepEqual(replies, ["unsupported"]);
     assert.equal(used, 0);
     const breaches = events.filter((e) => e.kind === "protocol-breach");
@@ -659,7 +658,7 @@ test("a driver built with no onEvent takes no inherited one", async () => {
     async () => {
       const driver = await r.make();
       script.upgrade = "reject";
-      const out = await driver.validate("src", ABSENT);
+      const out = await driver.validate("src", {});
       assert.equal(out.ok, false);
     },
   );
@@ -1014,3 +1013,50 @@ test("X3b.15 the workerd entry's closure holds no node: or cloudflare: specifier
     [],
   );
 });
+
+// The options of a call come from the object and then its class, each once (#760).
+const signalOf = () => new AbortController().signal;
+const optionVerbs: [string, ServerScript, Record<string, unknown>, (d: any, o: any) => any][] = [
+  [
+    "invoke",
+    {},
+    { deadlineMs: 1000, onLog: () => {}, imports: {}, heapBytes: 2 ** 21, http: false },
+    (d, o) => d.invoke("src", new Uint8Array(1), o),
+  ],
+  ["validate", {}, {}, (d, o) => d.validate("src", o)],
+  [
+    "wasm invoke",
+    {},
+    {
+      deadlineMs: 1000,
+      onLog: () => {},
+      imports: {},
+      http: false,
+      expectedSha256: "0".repeat(64),
+      fuel: 1e9,
+      memoryBytes: 2 ** 24,
+    },
+    (d, o) => d.wasmVerbs.invoke(COMPONENT, new Uint8Array(1), o),
+  ],
+  [
+    "compile",
+    { onJob: (conn) => conn.close() },
+    { recompile: false },
+    (d, o) => d.wasmVerbs.compile(COMPONENT, o),
+  ],
+];
+for (const [verb, script, values, run] of optionVerbs) {
+  const all = { ...values, signal: signalOf(), correlationId: "c-1", tree: { token: "t" } };
+  test(`own options: ${verb} reads none from Object.prototype`, async () => {
+    const { driver } = await built({ ...script });
+    const o = {};
+    assert.deepEqual(await inheritedReads(o, Object.keys(all), () => run(driver, o)), []);
+  });
+  test(`own options: ${verb} takes a class instance with getters and reads each once`, async () => {
+    const { driver, server } = await built({ ...script });
+    const o = instanceOf(all);
+    await run(driver, o.options);
+    assert.equal(server.jobs.length, 1, "the job was sent");
+    assert.deepEqual(o.reads, o.once);
+  });
+}

@@ -30,7 +30,7 @@ import {
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
-import { checkTree, type Tree } from "./tree.ts";
+import { checkTree, readOptions, type Tree } from "./tree.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
   decodeEnvelope,
@@ -197,7 +197,6 @@ export function createWasmVerbs(
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();
-        // Options are read once: a getter must not change between the check and the use.
         const {
           deadlineMs,
           onLog: sink,
@@ -208,7 +207,18 @@ export function createWasmVerbs(
           http,
           signal,
           tree,
-        } = o ?? ({} as WasmCall);
+        } = readOptions(
+          o ?? ({} as WasmCall),
+          "deadlineMs",
+          "onLog",
+          "imports",
+          "expectedSha256",
+          "fuel",
+          "memoryBytes",
+          "http",
+          "signal",
+          "tree",
+        );
         const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(tree);
         if (bad) return bad;
         // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
@@ -322,9 +332,9 @@ export function createWasmVerbs(
     },
     async compile(component, o) {
       if (isClosed()) return closed();
-      const signal = o.signal; // read once
+      const { signal, tree, recompile } = readOptions(o, "signal", "tree", "recompile");
       if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
-      const badTree = checkTree(o.tree);
+      const badTree = checkTree(tree);
       if (badTree) return badTree;
       if (isAborted(signal)) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
@@ -377,7 +387,7 @@ export function createWasmVerbs(
           return fail(p.code, p.message);
         return {
           ok: false,
-          error: mapValidateTrap({ capture: stubs.captured(), recompile: o.recompile }),
+          error: mapValidateTrap({ capture: stubs.captured(), recompile }),
         };
       }
     },

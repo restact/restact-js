@@ -214,9 +214,13 @@ The verb registry:
      at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.322-327, l.1944), so
      the non-reader rule for verbs the server ties to an object (l.866) does not apply, and a refused caller
      gets the verb policy's answer whether or not an object is stored there (Nathan, 2026-11-10).
-  3. The authority decision against what step 2 read. With no definition there, a deploy or `PUT …:verb/code`
-     creates the verb and the deployer becomes its owner, and a `PUT …:verb/policy` or `DELETE …:verb/code` is
-     `404` (`not-found`). With one, the existing verb's policy decides, as §deployment "Replacement" and
+  3. The authority decision against what step 2 read. With no definition there, a deploy creates
+     the verb and the deployer becomes its owner, and a `PUT …:verb/policy` or `DELETE …:verb/code` is `404`
+     (`not-found`). Amended 2026-12-22, for #785: a `PUT …:verb/code` there reads the inherited definition, as a `GET` of
+     the code does. With one it creates a local definition the caller owns, which keeps the inherited declarations and the
+     `read` and `execute` rules. It is `409` (`conflict`) where the inherited verb runs as its owner, verifies webhooks or
+     holds a redirect grant, and `404` where nothing is inherited. The inherited record is a snapshot: a change to it
+     after that read isn't checked at the write. With one, the existing verb's policy decides, as §deployment "Replacement" and
      §verb-properties direct for that interface.
   4. The write, which keeps the existing owner on a replacement (§ownership).
   5. `put` passes the version step 2 read, or `null` (create-only) when no definition was there, and

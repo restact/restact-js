@@ -78,8 +78,8 @@ latest declarations write. A code or declarations write by another principal, or
 A full deploy by the owner restores both writers; a code PUT by the owner restores the code writer only, and a code
 PUT by anyone else that changes a derived declaration (a component's imports, a script's dropped memory limit) leaves
 the declarations writer unset. A policy write does not count, and the anonymous caller always reads `false`. The
-writers are recorded on create and deploy, and a code-only PUT records the code writer and keeps the declarations writer
-unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
+writers are recorded on deploy and on a code PUT that overrides an inherited verb. A code PUT over an existing
+definition records the code writer and keeps the declarations writer unless it changes a derived declaration; see [ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md).
 With the token advertised, each entry in `verbs` and each MCP `list_verbs` entry carries the member beside `route` and
 `verb`. Without it, the member is absent.
 
@@ -587,7 +587,8 @@ The provider is asked once per request and its answer never falls back to the an
 
 - A valid principal is served.
 - `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
-- A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
+- A provider that throws or rejects is `503` (`unavailable`), with no detail from the error. On a verb call or a
+  `POST /mcp` the `detail` says [nothing ran](#when-a-5xx-says-the-verb-ran), with `Retry-After: 1`.
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
   not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
 
@@ -1155,8 +1156,8 @@ and its imports before storing anything. It caps stored fuel at 1e11 and memory 
 
 A component with `http=true` runs in mode `0x03` with the frame’s `request` and
 `response`. After checking authorization, `PUT …:verb/code` rejects a component
-importing either interface if the verb lacks that declaration or doesn’t exist.
-The response is `400` naming `http`.
+importing either interface if the verb, its own or inherited, lacks that declaration.
+The response is `400` naming `http`. With no verb to edit or override it is `404`.
 
 ### Verb schemas
 
@@ -1338,7 +1339,7 @@ and H19 are rules of restactd's
    `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
-   store read, unless it may keep a declaration as below), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
+   store read, unless it may keep a declaration as below), and for a `PUT …:verb/code` over a verb, its own or inherited, without the declaration (H16). A
    `POST` with `http=true` is accepted, and so is one that keeps a [verify-gated](#webhook-verification) verb's
    declaration. With `webhooks` configured, a `POST` that sends neither `http` nor `verify` is judged after the store
    read and the authority decision, as the `PUT` is.
@@ -1490,9 +1491,11 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 `object` grant gives a page with no rows and no cursor whatever the arguments, and reads no store.
 
 - **Prefix.** Empty (every client-addressable object) or a string ending in `/` that an object path can begin with:
-  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate, and within
-  `maxPathBytes`. A segment may hold `{` or `}`, as a stored path may; `getAt` takes no path with a brace, so a verb
-  reads such a row from the page. One leading `/` is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is
+  no empty segment, no `.` or `..` segment, no segment beginning with `@`, no `:`, U+0000 or lone surrogate. A
+  segment may hold `{` or `}`, as a stored path may, and `getAt`, `setAt` and the other calls that take a path accept it
+  too. Length is no reason to refuse a prefix: one too long for any path within `maxPathBytes` to lie under it gives a
+  page with no rows and reads no store. A row's `path` with `/` added is always a well-formed prefix. One leading `/`
+  is read as absent: `/ws/1/` is the prefix `ws/1/` and `/` alone is
   the empty prefix, while `//ws/1/` is malformed. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself,
   compared code point by code point and case-sensitive.
 - **Malformed prefix.** Any other prefix ends the invocation `422`
@@ -1673,14 +1676,27 @@ passes it up answers `429` with "the verb may have written" and no `Retry-After`
 
 Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 
-| Property | Methods                        | Notes                                                                                         |
-| -------- | ------------------------------ | --------------------------------------------------------------------------------------------- |
-| `code`   | `GET`, `HEAD`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined (kind `action`, born policy); `DELETE` is owner-only |
-| `policy` | `GET`, `HEAD`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
-| `meta`   | `GET`, `HEAD`                  | the verb's discovery entry, its owner and its grants (see [Verb metadata](#verb-metadata))    |
+| Property | Methods                        | Notes                                                                                        |
+| -------- | ------------------------------ | -------------------------------------------------------------------------------------------- |
+| `code`   | `GET`, `HEAD`, `PUT`, `DELETE` | `PUT` edits the definition or overrides an inherited one, else `404`; `DELETE` is owner-only |
+| `policy` | `GET`, `HEAD`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                        |
+| `meta`   | `GET`, `HEAD`                  | the verb's discovery entry, its owner and its grants (see [Verb metadata](#verb-metadata))   |
 
-`PUT …:verb/code` keeps the record's declarations, `produces` included. When it creates a script verb, the verb
-declares `application/json` (see [deploy parameters](#deploy-parameters)).
+`PUT …:verb/code` does one of three things:
+
+- **Edit.** A definition exists at the exact path. Only its code changes: the record's declarations stay, `produces`
+  included, and its `write` rule decides who may do it.
+- **Override.** None exists there, but the verb is inherited. The answer is `201` and the caller owns the new
+  definition. It keeps the inherited kind, limits, calls, `produces`, `http` declaration, required features, schemas,
+  description, withheld grants, and `read` and `execute` rules, in which `owner` now means the new owner. Its `write` is
+  the owner alone. The caller must be allowed to define a verb there and to read the inherited code, or gets the answer a
+  `GET` of the code gives. `write` on the inherited verb isn't needed, and that verb doesn't change. Each call's kind and
+  owner are recorded again, so a function whose callee has become an action is `400` `invalid-call-graph`.
+- **Neither.** `404` `not-found`, and nothing is stored. Create a new name with
+  [`POST /act/modules`](#verbs-deploy-and-properties).
+
+An override is `409` `conflict` when the inherited verb runs as its owner, verifies webhooks or holds a redirect grant. A
+deployment has to ask for each of those, so the `detail` names `POST /act/modules`.
 
 `GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the
 verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with
@@ -1713,8 +1729,7 @@ default is off, and then the six names stay refused everywhere and every bare ob
 - An accessor answers no `3xx`, `201` only from `create`, and `204` only from `create`, `update`, `set` and
   `delete`. Any other status is `500` `invalid-verb-response`. A record already stored at an accessor name is held
   to this rule whether or not the option is on.
-- A `PUT …/code` that would create `get` or `list` is `400` naming `kind`, since a code write can only create an
-  action. It stores nothing.
+- A `PUT …/code` creates an accessor only by overriding an inherited one, and the override keeps its kind.
 - With a configured principal provider and implicit binding, `createCore` throws, because any deployer could then bind
   an accessor above another principal's objects. Set `objectBinding: "strict"`, or name the opt-out with
   `accessors: { implicitBinding: "allow" }`, which also turns the option on. Any other value throws a `TypeError`.
@@ -2622,9 +2637,10 @@ An error a verb raises with a code of its own reaches every caller with its code
 A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
 
 Nothing ran, so the request can be retried: the core refused the call before the runner was handed the verb, or the
-runner refused it for want of an executor. An [admission](#admission) refusal is the same: `429` for the caller's own
-limit and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent
-passed up is "the verb may have written", since the root had begun.
+runner refused it for want of an executor. A principal provider that fails on a verb
+route or `POST /mcp` is the first kind. An [admission](#admission) refusal is the same: `429` for the caller's own limit
+and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent passed up
+is "the verb may have written", since the root had begun.
 
 ```http
 HTTP/1.1 503 Service Unavailable
@@ -2650,7 +2666,7 @@ Among these answers `Retry-After` is sent only on a "nothing ran" 503, as whole 
 gives `retryAfterMs` on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
 A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
 an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity
-check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
+check; the operator must reinstall it`. In a `/mcp` tool result and from `core.invoke` the `detail` is the only signal; there is no
 `Retry-After` member. The request deadline's `504` keeps its own sentence, which says writes may have landed.
 
 No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. Without the `idempotency` option restact-js ignores `Idempotency-Key`, and with it

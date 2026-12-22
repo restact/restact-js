@@ -1882,7 +1882,10 @@ test("7h.L02 the default pool is bubblewrap, serves JS and wasm, and ends a loop
     assert.equal(p.containment.preset, "bubblewrap");
     assert.ok(
       String(p.containment.presetVersion).includes(version),
-      "presetVersion names bwrap's version",
+      "presetVersion names bwrap's version: saw " +
+        JSON.stringify(p.containment.presetVersion) +
+        ", wanted " +
+        version,
     );
     await liveCalls(p);
   } finally {

@@ -297,6 +297,13 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   shutdown), then terminates the workers. It waits for each job to end, not for a composed frame's outcome held
   while its compose import still runs; that outcome is delivered if the import returns.
 
+An options object, of a call or of `createRunner`, `createPool` or `createWorkerdDriver`, may be a class instance and
+may use getters. An option is looked up on the object and then on its class, never on `Object.prototype`, so an option
+you leave out stays absent whatever else runs in the process. Each option is read once. `slots`, `budget` and the
+`wasm` source are looked up the same way, the source's members again at each load and wasm call; `tree` above and
+`imports` below have their own. A Proxy must report the options it supplies as properties: one with only a `get` trap
+has none.
+
 None of them rejects for a verb's, caller's or import's failure. An `Outcome<T>` is
 `{ ok: true, value: T } | { ok: false, error: { code: string, message: string, minted: boolean } }`.
 
@@ -567,7 +574,7 @@ closed. One check alone runs as
 `contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
 or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop.
 A wait on a call gives up at its limit plus 1 s plus 5 s: 6.5 s for a call with the 500 ms limit, 11 s for the call of
-the two silence checks (5 s limit), 9 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
+the two silence checks (5 s limit), 11.5 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
 and `compile`, and 36 s for a warm-up call. The wait for `make` is 30 s and for `close` 5 s.
 
 The promises of a `preempts: true` driver, each shown through what the host can see:
@@ -589,17 +596,17 @@ and the call is not queued. The check for promise 3 sends one call per
 executor after a timeout to see that none receives the late reply, so a lower value leaves some executors unchecked.
 The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
 both fail on a correct driver. A value outside 1 to 9 is a `RangeError` from `runContract` and a `fail` result from one
-check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
-be true with promise 4 never shown; run at least 2 to show it.
+check's `run`. The check for promise 4 ends one call while another runs. At `concurrency: 1` the other call is queued
+behind it instead, and must still answer; the result's message says what was seen.
 
 Each result has a `status`:
 
-| Status           | Meaning                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pass`           | The promise held.                                                                                                                                                        |
-| `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                                                                    |
-| `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, `preempts` not `true`, or `concurrency` 1 for the check that needs two calls. |
-| `skipped`        | `slow: false` left the check out, or `makeGated` is not given for a cold check.                                                                                          |
+| Status           | Meaning                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `pass`           | The promise held.                                                                                                    |
+| `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                |
+| `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, or `preempts` not `true`. |
+| `skipped`        | `slow: false` left the check out, or `makeGated` is not given for a cold check.                                      |
 
 `report.ok` is true when no check failed or was skipped and at least one passed. A driver whose `preempts` is not
 `true`, the in-process runner for one, gets every check `not-applicable` and `ok` false: nothing was shown, so it
@@ -611,28 +618,30 @@ true if nothing else failed or was skipped. Without `makeGated` the suite is not
 An abort ends a call as a minted `timeout` within 1 s of the abort, wherever the call is. Fourteen checks, with ids
 `p1-signal-<call>-<stage>`, ask this of `invoke`, `validate`, `compile` and the wasm `invoke`:
 
-| Stage   | What the check does                                                                                                                           |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `entry` | Passes an already-aborted signal. The call ends within 1 s of the call, and for the two invoking calls no `compose` import is reached.        |
-| `queue` | Fills every executor with a busy loop, starts the call and aborts it 100 ms later.                                                            |
-| `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 100 ms later. Afterwards the gate opens and one call must answer. |
-| `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.           |
+| Stage   | What the check does                                                                                                                                 |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entry` | Passes an already-aborted signal. The call ends within 1 s of the call, and for the two invoking calls no `compose` import is reached.              |
+| `queue` | Fills every executor with a busy loop, starts the call and aborts it 0.1 to 2.6 s later.                                                            |
+| `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 0.1 to 2.6 s later. Afterwards the gate opens and one call must answer. |
+| `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.                 |
 
 What an ignored abort looks like depends on the stage:
 
 - `entry`: the call runs. It answers something other than a `timeout`, or the `compose` import is called, and the check
   fails.
-- `queue`, `cold`: the subject's own deadline is 3 s, so `invoke` and the wasm `invoke` end after the 1 s window and the
-  check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s limit
-  does, or never, and the check fails at its 9 s backstop at the latest.
+- `queue`, `cold`: the subject's own deadline is 5.5 s, so `invoke` and the wasm `invoke` end after the 1 s window and
+  the check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s
+  limit does, or never, and the check fails at its 11.5 s backstop at the latest. An abort that a stalled host fires more
+  than 4 s into the call fails the check, because the call's own deadline could then end it inside the window.
 - `run`: the import must be reached within 5 s, which covers an executor's start. The subject's own deadline is 6.5 s,
   so an ignored abort outlasts the window. A call that reaches the import later fails, because its own deadline could
   end it inside the window and pass for an honoured abort.
 
-The queue and cold checks measure from the moment the abort fires, and fail a call that settled before it. A fifteenth
-check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options and with a detached component;
-each must resolve `host-error` within 1 s and not reject. One well-formed compile runs first, so a cold toolchain is not
-charged to the two calls, which do no compile work.
+The queue and cold checks draw the abort's time anew for each check, so a driver that ignores the abort and answers a
+`timeout` on a fixed clock of its own rarely passes them all. They measure from the moment the abort fires, and fail a
+call that settled before it. A fifteenth check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options
+and with a detached component; each must resolve `host-error` within 1 s and not reject. One well-formed compile runs
+first, so a cold toolchain is not charged to the two calls, which do no compile work.
 
 A cold load is one the suite cannot hold open on a driver it did not build, so the four `cold` checks need
 `makeGated`: a function that gets a `gate` promise and returns a driver whose every runner and build fetch awaits it.

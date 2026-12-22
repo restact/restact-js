@@ -25,6 +25,7 @@ import {
 } from "./deploy.helpers.ts";
 import { grantWasmRig, noScan } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
 import { malformedThrough } from "./storedRecords.helpers.ts";
 import {
@@ -494,12 +495,14 @@ describe("PUT .../code of a component over an HTTP verb (#174, H§http-deploy)",
     assert.equal((await rec(r))?.lang, "application/wasm");
   });
 
-  it("an importing component over a non-HTTP script verb, or to a route with no verb, is 400 naming http and writes nothing", async () => {
-    for (const setup of ["script", "none"]) {
+  it("an importing component over a non-HTTP script verb, at its path or inherited, is 400 naming http and writes nothing", async () => {
+    for (const setup of ["script", "inherited"]) {
       const r = wasmRig({ wasm: importing() });
+      if (setup === "inherited") await putRaw(r, "animals:noise");
       if (setup === "script") assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
       const before = await rec(r);
-      const writes = () => r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+      const writes = () =>
+        r.verbs.calls.filter((c) => !["get", "list", "candidates"].includes(c)).length;
       const writesBefore = writes();
       const b = await assertProblem(await putWasm(r, VERB), 400, "invalid-input");
       assert.match(String(b.detail), /http=true/, setup);
@@ -926,9 +929,11 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       ] as const) {
         it(`${how}: ${name}: ${detail === undefined ? "accepted and lists object" : "403 disallowed-import, nothing stored"}`, async () => {
           const r = mk();
+          // A code write needs a definition to replace.
+          if (how === "PUT .../code" && detail === undefined) await putRaw(r, ROUTE);
           const res = await send(r);
           if (detail === undefined) {
-            assert.equal(res.status, 201, await res.clone().text());
+            assert.equal(res.ok, true, await res.clone().text());
             assert.ok((await listedOf(r)).includes(OBJECT_IFACE));
           } else {
             const b = await assertProblem(res, 403, "disallowed-import");
@@ -1215,10 +1220,12 @@ describe("replacing a component", () => {
     assert.deepEqual(r.verbs.calls, [], "the cap comes before the store read");
   });
 
-  it("PUT .../code creates a component verb with its imports", async () => {
+  it("PUT .../code over an inherited verb creates a component verb with its imports", async () => {
     const r = wasmRig();
+    await putRaw(r, "animals:noise");
     assert.equal((await putWasm(r, VERB)).status, 201);
-    assert.deepEqual((await rec(r))?.declarations.imports, STORED_IMPORTS);
+    const made = await r.innerVerbs.get("animals/dogs/fido", "noise");
+    assert.deepEqual(made?.declarations.imports, STORED_IMPORTS);
   });
 
   it("PUT .../code replaces imports, hash and pin together with the code", async () => {

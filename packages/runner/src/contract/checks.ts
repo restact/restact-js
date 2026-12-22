@@ -21,7 +21,7 @@ const LIMIT_MS = 500; // the deadline of a timed call; the silence and signal ch
 export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
 export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
 // A wait on a call gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, the silence call 11 s, a signal check's
-// invoke 9 s (12.5 s during the run), validate and compile 16 s, warm-up 36 s. make gives up at 30 s, close at 5 s.
+// invoke 11.5 s (12.5 s during the run), validate and compile 16 s, warm-up 36 s. make gives up at 30 s, close at 5 s.
 export const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
 const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
 export const SILENCE_BACKSTOP_MS = SILENCE_DEADLINE_MS + BACKSTOP_SLACK_MS;
@@ -52,6 +52,8 @@ const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BU
 const LOOP_LOG = `function invoke(input) { for (;;) { console.log('x'); ${BUSY}} }`;
 const SLOW_B =
   "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
+// p4 at concurrency 1: B logs as it starts, so the check can tell a start after A's end from a run beside it.
+const LOGGED_B = SLOW_B.replace("{ ", "{ console.log('b'); ");
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
 export type Seen<T> =
@@ -145,7 +147,7 @@ type Spec = {
   rule: string;
   title: string;
   slow?: boolean;
-  needs?: readonly ("wasm" | "imports" | "parallel")[];
+  needs?: readonly ("wasm" | "imports")[];
   cold?: boolean; // holds a load open, so it needs the host's makeGated
   body(c: Ctx): Promise<Verdict>;
 };
@@ -297,6 +299,7 @@ async function lateReply(c: Ctx): Promise<Verdict> {
 async function endOneNotOther(c: Ctx): Promise<Verdict> {
   const bad = await warm(c);
   if (bad) return bad;
+  if (c.concurrency === 1) return endOneNotQueued(c);
   const b = observe(
     () => c.driver.invoke(SLOW_B, EMPTY, { deadlineMs: WARM_MS }),
     WARM_BACKSTOP_MS,
@@ -325,6 +328,48 @@ async function endOneNotOther(c: Ctx): Promise<Verdict> {
   if (!t.ok) return fail({ A: view(a), B: view(bs), note: beside }, a.ms);
   if (bs.kind === "value" && outText(bs.value) === "b") return pass(beside, a.ms);
   return fail({ B: view(bs), note: beside }, bs.ms);
+}
+
+/** One executor: A runs, B waits behind it, and A's end must leave B to run and answer. */
+async function endOneNotQueued(c: Ctx): Promise<Verdict> {
+  let aStarted = false;
+  let aSettled = false;
+  let bBeside = false;
+  const a = observe(
+    () =>
+      c.driver.invoke(LOOP_A, EMPTY, {
+        deadlineMs: LIMIT_MS,
+        onLog: () => {
+          aStarted = true;
+        },
+      }),
+    INVOKE_BACKSTOP_MS,
+  );
+  void a.then(() => {
+    aSettled = true;
+  });
+  await sleep(100);
+  const aEndedFirst = aSettled;
+  const b = observe(
+    () =>
+      c.driver.invoke(LOGGED_B, EMPTY, {
+        deadlineMs: WARM_MS,
+        onLog: () => {
+          if (!aSettled) bBeside = true;
+        },
+      }),
+    WARM_BACKSTOP_MS,
+  );
+  const as = await a;
+  const bs = await b;
+  let note = "B started after A ended";
+  if (!aStarted) note = "A did not start";
+  else if (aEndedFirst) note = "A ended before B was sent";
+  else if (bBeside) note = "B ran beside A";
+  const t = timedOut(as);
+  if (!t.ok) return fail({ A: view(as), B: view(bs), note }, as.ms);
+  if (bs.kind === "value" && outText(bs.value) === "b") return pass(note, as.ms);
+  return fail({ B: view(bs), note }, bs.ms);
 }
 
 async function validateSettles(c: Ctx): Promise<Verdict> {
@@ -432,8 +477,17 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
 // Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
-const SUBJECT_MS = 3_000; // entry, queue and cold: the subject's deadline, past abort + window, so an ignored abort shows
-const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
+// queue and cold: the abort's time is drawn for each check, so a driver that ignores it cannot answer on a fixed clock.
+// The range is 2.5 times the window, so one fixed time fits a draw at most two times in five.
+const ABORT_FIRST_MS = 100; // the call has started waiting before the abort
+const ABORT_SPREAD_MS = 2_500;
+export const abortDelay = (random: () => number = Math.random): number =>
+  ABORT_FIRST_MS + random() * ABORT_SPREAD_MS;
+// queue and cold: the latest an abort may fire. A stalled host fires it later than drawn.
+export const ABORT_BY_MS = 4_000;
+// entry, queue and cold: the subject's deadline stays past the window of an abort made at ABORT_BY_MS, else the deadline
+// ends an ignored abort inside the window and it passes for an honoured one.
+export const SUBJECT_MS = ABORT_BY_MS + SIGNAL_MS + 500;
 // run: how long the parked import may take to be reached; a one-job executor's start counts against it.
 export const REACH_MS = 5_000;
 // run: the subject's deadline stays past the window of an abort made at REACH_MS, else the deadline ends an ignored
@@ -527,21 +581,35 @@ async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
   return v;
 }
 
+/** Starts a call that has to wait, aborts it at the drawn time and judges how it ended. */
+async function abortWaiting(subject: Subject): Promise<Verdict> {
+  const ctl = new AbortController();
+  let abortedAt: number | undefined;
+  const startedAt = performance.now();
+  const delayMs = abortDelay();
+  const timer = setTimeout(() => {
+    abortedAt = performance.now();
+    ctl.abort();
+  }, delayMs);
+  const s = await observe(() => subject(ctl.signal), SUBJECT_BACKSTOP_MS);
+  clearTimeout(timer);
+  if (abortedAt === undefined) {
+    const settled = `the call settled before the abort, due ${Math.round(delayMs)} ms into the call`;
+    return fail({ settled, call: view(s) }, s.ms);
+  }
+  const v = abortVerdict(s, abortedAt);
+  const abortMs = abortedAt - startedAt;
+  if (v.ok && abortMs > ABORT_BY_MS) {
+    const note = `the abort came ${Math.round(abortMs)} ms into the call, past ${ABORT_BY_MS} ms`;
+    return fail({ note, call: view(s) }, s.ms);
+  }
+  return v;
+}
+
 async function signalQueue(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
   const fill = await fillExecutors(c);
   try {
-    const ctl = new AbortController();
-    let abortedAt: number | undefined;
-    const timer = setTimeout(() => {
-      abortedAt = performance.now();
-      ctl.abort();
-    }, ABORT_AFTER_MS);
-    const s = await observe(
-      () => subjectOf(c.driver, call, SUBJECT_MS, probe)(ctl.signal),
-      SUBJECT_BACKSTOP_MS,
-    );
-    clearTimeout(timer);
-    return abortVerdict(s, abortedAt);
+    return await abortWaiting(subjectOf(c.driver, call, SUBJECT_MS, probe));
   } finally {
     await fill.release();
   }
@@ -565,18 +633,7 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
     }
     const driver = made.value;
     gated = driver;
-    const ctl = new AbortController();
-    let abortedAt: number | undefined;
-    const timer = setTimeout(() => {
-      abortedAt = performance.now();
-      ctl.abort();
-    }, ABORT_AFTER_MS);
-    const s = await observe(
-      () => subjectOf(driver, call, SUBJECT_MS, probe)(ctl.signal),
-      SUBJECT_BACKSTOP_MS,
-    );
-    clearTimeout(timer);
-    const v = abortVerdict(s, abortedAt);
+    const v = await abortWaiting(subjectOf(driver, call, SUBJECT_MS, probe));
     open();
     if (!v.ok) return v;
     // The abort must not leave the driver unusable: the load it held finishes and the next call answers.
@@ -780,8 +837,7 @@ const SPECS: readonly Spec[] = [
     id: "p4-end-one-not-other",
     promises: [4],
     rule: R4,
-    title: "ending one call at its deadline leaves a concurrent call running",
-    needs: ["parallel"],
+    title: "ending one call at its deadline leaves another call, running or queued, to answer",
     body: endOneNotOther,
   },
   {
@@ -845,14 +901,11 @@ const SPECS: readonly Spec[] = [
   ...SIGNAL_SPECS,
 ];
 
-function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string | undefined {
+function skipReason(spec: Spec, d: ContractDriver): string | undefined {
   if (d.preempts !== true) return "the promises apply to a driver with preempts: true";
   if (spec.needs?.includes("wasm") && !d.wasmVerbs) return "the driver has no wasmVerbs";
   if (spec.needs?.includes("imports") && d.asyncImports !== true) {
     return "the driver's asyncImports is not true, so an import that never answers cannot be expressed";
-  }
-  if (spec.needs?.includes("parallel") && concurrency < 2) {
-    return "the check needs two calls at once: concurrency is 1";
   }
   return undefined;
 }
@@ -932,7 +985,7 @@ function toCheck(spec: Spec): ContractCheck {
         }
         let result: CheckResult;
         try {
-          const why = skipReason(spec, driver, concurrency);
+          const why = skipReason(spec, driver);
           if (why) result = other("not-applicable", why);
           else {
             const v = await spec

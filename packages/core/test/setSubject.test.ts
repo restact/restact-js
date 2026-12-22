@@ -187,7 +187,7 @@ describe("the set and setAt pipeline after consent (section 8 step 4)", () => {
       path: "x/../y",
       want: "forbidden",
     },
-    { name: "a path with a brace", at: true, path: "x/{id}", want: "forbidden" },
+    { name: "a path with a colon", at: true, path: "x/a:b", want: "forbidden" },
     {
       name: "a final property that is already set",
       opts: { dataProperties: [{ pattern: "a/b", name: "for", final: true }] },
@@ -256,6 +256,17 @@ describe("the set and setAt pipeline after consent (section 8 step 4)", () => {
       assert.deepEqual(got, control);
     });
   }
+
+  it("setSubjectAt of a path with braces writes the object of that name", async () => {
+    const r = rigWith(PAIR);
+    for (const p of ["/a/b", "/x/{id}", "/x/y"])
+      await seed(r.inner, p, { owner: "bob", policy: OPEN });
+    await verbOf(r, "a/b:v", "bob", [["setSubjectAt", "x/{id}", "for"]]);
+    const res = await run(r, "a/b:v", as("bob"));
+    assert.deepEqual(trace(res.out).codes, ["ok"]);
+    assert.deepEqual(await members(r, "/x/{id}"), { n: 1, for: "bob" });
+    assert.equal((await members(r, "/x/y"))?.for, undefined, "not a pattern");
+  });
 });
 
 describe("consent in pairwise mode (section 8, D4)", () => {

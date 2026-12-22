@@ -162,6 +162,7 @@ describe("the deploy response lists the gated capabilities the verb was granted"
 
   it("a code write's answer lists them, created or replaced", async () => {
     const r = composeRig();
+    await putRaw(r, ":v");
     const created = await putCode(r, "/n:v", { as: "alice", src: prog(["out", "x"]) });
     assert.equal(created.status, 201);
     assert.deepEqual((await body(created)).imports, [COMPOSE, OBJECT]);

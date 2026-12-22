@@ -95,17 +95,15 @@ function decodeKey(t: string): Key | undefined {
 
 // A prefix is empty or ends in "/", with no empty segment, none beginning with "@" and none holding ":" (ADR 0031
 // section 3); a segment may hold braces, as a stored path may. One leading "/" is read as absent, so "/" alone is the
-// empty prefix. The store's key form is "/" and then the prefix.
-export function prefixKey(given: unknown, maxPathBytes: number): string | undefined {
+// empty prefix. The store's key form is "/" and then the prefix. Length is not judged here, so the form is tested in
+// one pass with no split: a verb may hand in megabytes of "a/".
+const BAD_SEGMENT = /:|(?:^|\/)(?:@|\.{0,2}(?:\/|$))/;
+export function prefixKey(given: unknown): string | undefined {
   if (typeof given !== "string") return undefined;
   const raw = given.startsWith("/") ? given.slice(1) : given;
   if (raw === "") return "/";
-  if (!raw.endsWith("/") || !storable(raw) || overBytes(raw, maxPathBytes)) return undefined;
-  const ok = raw
-    .slice(0, -1)
-    .split("/")
-    .every((g) => g !== "" && g !== "." && g !== ".." && !/^@|:/.test(g));
-  return ok ? `/${raw}` : undefined;
+  if (!raw.endsWith("/") || !storable(raw) || BAD_SEGMENT.test(raw.slice(0, -1))) return undefined;
+  return `/${raw}`;
 }
 
 export type Q = {
@@ -118,12 +116,14 @@ export type Q = {
 };
 
 // The arguments as the runner's bridge hands them (an absent option is undefined). "bad-prefix" for a prefix outside
-// the grammar, judged first: the call is refused. None for any other argument the call cannot read: it answers a page
-// with no rows. Neither reads an object.
+// the grammar, judged first: the call is refused. None for a prefix longer than any path under it can be, or for any
+// other argument the call cannot read: it answers a page with no rows. Neither reads an object.
 export function parseQuery(a: unknown[], maxPathBytes: number): Q | "bad-prefix" | undefined {
   const [prefix, orderBy, descending, predicate, limit, cursor] = a;
-  const pk = prefixKey(prefix, maxPathBytes);
+  const pk = prefixKey(prefix);
   if (pk === undefined) return "bad-prefix";
+  // A path under the prefix is at least one byte longer, so none can be stored: no rows, and nothing to read.
+  if (pk !== "/" && overBytes(pk.slice(1), maxPathBytes - 1)) return undefined;
   if (orderBy !== undefined && orderBy !== null && typeof orderBy !== "string") return undefined;
   let match: Q["match"] = () => true;
   if (predicate !== undefined && predicate !== null) {

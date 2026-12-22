@@ -54,7 +54,7 @@ import {
   type Place,
   suspendable,
 } from "./suspend.ts";
-import { checkTree, type Tree } from "./tree.ts";
+import { checkTree, readOptions, type Tree } from "./tree.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
 
@@ -219,13 +219,23 @@ const runOn = (
 
 export function createRunner(opts: RunnerOptions = {}): Runner {
   // Read once: a getter must not change between the check and the use.
-  const maxTicks = opts.maxTicks;
+  const read = readOptions(
+    opts,
+    "maxTicks",
+    "wasmMaxMemoryBytes",
+    "asyncImports",
+    "maxSuspended",
+    "maxQueue",
+    "onLog",
+    "wasm",
+  );
+  const { maxTicks, wasm } = read;
   checkMaxTicks(maxTicks);
-  const memoryOption = checkMemoryOption(opts.wasmMaxMemoryBytes);
+  const memoryOption = checkMemoryOption(read.wasmMaxMemoryBytes);
   // Checked in both modes: a bad option is a caller bug whichever build the engine gives.
-  const jspi = chooseAsyncImports(opts.asyncImports);
-  const maxSuspended = checkCount("maxSuspended", opts.maxSuspended, DEFAULT_MAX_SUSPENDED, 1);
-  const maxQueue = checkCount("maxQueue", opts.maxQueue, DEFAULT_MAX_QUEUE, 0);
+  const jspi = chooseAsyncImports(read.asyncImports);
+  const maxSuspended = checkCount("maxSuspended", read.maxSuspended, DEFAULT_MAX_SUSPENDED, 1);
+  const maxQueue = checkCount("maxQueue", read.maxQueue, DEFAULT_MAX_QUEUE, 0);
   const gate = jspi ? createGate(maxSuspended, maxQueue) : undefined;
   const seam = (
     opts as {
@@ -269,10 +279,10 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     }
     const onLog = (e: LogEntry) => {
       const call = slot.call;
-      if (call) return call.log(e, opts.onLog);
+      if (call) return call.log(e, read.onLog);
       // No call attached: the runner-level sink only, and nothing to record a failure on.
       try {
-        const r: unknown = opts.onLog?.(e);
+        const r: unknown = read.onLog?.(e);
         if (r && typeof (r as PromiseLike<unknown>).then === "function")
           (r as PromiseLike<unknown>).then(undefined, () => {});
       } catch {}
@@ -283,12 +293,12 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       env: maxTicks === undefined ? undefined : ([[TICK_CAP_ENV, String(maxTicks)]] as const),
       onLog,
       raw,
-      wanted: () => !!(slot.call?.sink ?? opts.onLog),
+      wanted: () => !!(slot.call?.sink ?? read.onLog),
       deadline: () => slot.call?.check(),
     };
   };
   const build = async (): Promise<Spare> => {
-    component ??= loadRunner(opts.wasm, digest);
+    component ??= loadRunner(wasm, digest);
     const comp = component;
     try {
       loaded = await comp;
@@ -303,7 +313,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     return { inst: await loaded.instantiate(instOpts), slot };
   };
   const buildAsync = async (): Promise<AsyncSpare> => {
-    jspiComponent ??= loadJspiRunner(opts.wasm, digest);
+    jspiComponent ??= loadJspiRunner(wasm, digest);
     const comp = jspiComponent;
     let loadedJspi: JspiRunnerComponent;
     try {
@@ -437,9 +447,9 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const badSignal = failed("host-error", "signal must be an AbortSignal");
   const validate: Runner["validate"] = async (source, o) => {
     if (typeof source !== "string") return badSource;
-    const signal = o?.signal;
+    const { signal, tree } = readOptions(o ?? {}, "signal", "tree");
     if (notSignal(signal)) return badSignal;
-    const badTree = checkTree(o?.tree);
+    const badTree = checkTree(tree);
     if (badTree) return badTree;
     const frame = () => encodeFrame(FRAME_VALIDATE, encodeSource(source));
     const r = jspi
@@ -447,16 +457,29 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       : await run(frame, undefined, Number.POSITIVE_INFINITY, undefined, signal);
     return r.ok ? { ok: true, value: undefined } : validateOverflow(r);
   };
-  // Shared by invoke and invokeSync. Options are read once: a getter must not change between check and use.
+  // Shared by invoke and invokeSync.
   const prepare = (source: unknown, input: unknown, o: AsyncCallOptions | undefined) => {
     if (typeof source !== "string") return badSource;
-    const deadlineMs = o?.deadlineMs;
-    const imports = o?.imports;
-    const sink = o?.onLog;
-    const signal = o?.signal;
-    const mode = o?.http === true ? FRAME_HTTP : FRAME_RUN;
-    const heapBytes = o?.heapBytes;
-    const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(o?.tree);
+    const {
+      deadlineMs,
+      imports,
+      onLog: sink,
+      signal,
+      http,
+      heapBytes,
+      tree,
+    } = readOptions(
+      o ?? ({} as Partial<AsyncCallOptions>),
+      "deadlineMs",
+      "imports",
+      "onLog",
+      "signal",
+      "http",
+      "heapBytes",
+      "tree",
+    );
+    const mode = http === true ? FRAME_HTTP : FRAME_RUN;
+    const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(tree);
     if (bad) return bad;
     return {
       frame: () => {
@@ -533,7 +556,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       await (jspi ? asyncSpares.start() : syncSpares.start());
     },
     wasmVerbs: createWasmVerbs(
-      opts.wasm,
+      wasm,
       () => closed,
       undefined,
       {

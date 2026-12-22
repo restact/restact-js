@@ -261,10 +261,11 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
     if (isAborted(signal as AbortSignal | undefined)) return Promise.resolve(aborted());
     return undefined;
   };
-  // The core's tenant is replaced by the keyed name, so the server never sees a name that is the core's own.
+  // The core's tenant is replaced by the keyed name, so the server never sees a name that is the core's own. The copy
+  // has no prototype, like parseTree's result, so an inherited field never reaches the job.
   const keyed = async (tree: Tree | undefined): Promise<Tree | undefined> => {
     if (tree === undefined || tree.tenant === undefined || tree.tenant === ANON) return tree;
-    return { ...tree, tenant: await nameOf(tree.tenant) };
+    return Object.assign(Object.create(null) as Tree, tree, { tenant: await nameOf(tree.tenant) });
   };
   async function run(f: () => Promise<Outcome<unknown>>): Promise<Outcome<never>> {
     try {

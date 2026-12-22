@@ -159,9 +159,17 @@ export function createPool(opts: PoolOptions = {}): Pool {
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("onEvent must be a function");
   const memoryCeiling = checkMemoryOption(opts.wasmMaxMemoryBytes) ?? MAX_MEMORY;
+  // Internal test seams, deliberately not in PoolOptions or the docs: __childSlots starts child-process slots on Node;
+  // the first worker exits on its first call; the first bridge reply reaches its worker late (the worker also reaches
+  // its wait late); the first reply is delivered twice; the first worker exits with its first import outstanding; the
+  // pool's second job ends its worker when it takes the job; the first worker sends a message the protocol forbids; the
+  // next __failStarts starts fail; an asked end is observed __lateEnd ms late; __validateMs shortens the compile limit
+  // and never lengthens it past VALIDATE_MS. None loosens a check or a limit.
+  // Own properties only, so a polluted Object.prototype cannot switch one on.
+  const seam = (name: string): unknown =>
+    Object.hasOwn(opts, name) ? (opts as Record<string, unknown>)[name] : undefined;
   // The seam makes Node start child-process slots too, so the driver is tested where the Deno and Bun one runs.
-  const children =
-    usesChildProcesses() || (opts as { __childSlots?: unknown }).__childSlots === true;
+  const children = usesChildProcesses() || seam("__childSlots") === true;
   if (children) {
     // A child awaits each host import over the bridge, so without JSPI none of its slots would start. Refused here, before
     // checkDenoRun can prompt for a permission that would not be used.
@@ -191,14 +199,6 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  // Internal test seams, deliberately not in PoolOptions or the docs: the first worker exits on its first call; the first
-  // bridge reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice; the
-  // first worker exits with its first import outstanding; the pool's second job ends its worker when it takes the job;
-  // the first worker sends a message the protocol forbids; the next __failStarts starts fail; an asked end is observed
-  // __lateEnd ms late. Each can only make the pool fail.
-  // Own properties only, so a polluted Object.prototype cannot switch one on.
-  const seam = (name: string): unknown =>
-    Object.hasOwn(opts, name) ? (opts as Record<string, unknown>)[name] : undefined;
   const seamCount = (v: unknown, max: number) =>
     typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
@@ -213,9 +213,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
     extraNext: seam("__extraReply") === true,
   };
 
-  // Internal test seam, like the ones above: a short compile limit.
   const validateMs = seam("__validateMs");
-  const compileMs = typeof validateMs === "number" ? validateMs : VALIDATE_MS;
+  const compileMs =
+    typeof validateMs === "number" && Number.isFinite(validateMs) && validateMs > 0
+      ? Math.min(validateMs, VALIDATE_MS)
+      : VALIDATE_MS;
   const wasmSource = wasm ?? nodeSource;
   const compiler = lazyModules(wasmSource, wasmCompiler);
   const runtime = lazyModules(wasmSource, wasmRunner);

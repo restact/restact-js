@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { type ContractDriver, contractChecks, runContract } from "../src/contract/index.ts";
 import { createProcessPool, type ProcessPool } from "../src/node/process/pool.ts";
 import {
+  COLD_CHECKS,
   gatedUidBase,
   MIN_MEMORY,
   newRec,
@@ -14,6 +15,7 @@ import {
   startWith,
   wrapFactory,
 } from "./process-contract-helpers.ts";
+import { reapAll } from "./process-proof-helpers.ts";
 
 const UID_LIVE =
   process.env.RESTACT_UID === "1" && process.env.RESTACT_UID_BASE !== undefined
@@ -76,11 +78,13 @@ test("7j.K01 the suite on the uid pool: every check passes", {
         );
       }
     }
-    assert.ok(rec.gatedSends >= 4, "each cold check held a job at the gate: " + rec.gatedSends);
+    assert.equal(rec.gatedSends, COLD_CHECKS, "each cold check held one job at the gate");
   } finally {
     const ms = Math.round(performance.now() - t0);
     t.diagnostic("7j.K01 total ms " + ms);
     console.log("7j.K01 total ms " + ms);
     await Promise.all(made.map((d) => d.close().catch(() => undefined)));
+    // The gated pools' children only: createProcessPool shows no handle on the main pools' children.
+    await reapAll(rec.spawned);
   }
 });

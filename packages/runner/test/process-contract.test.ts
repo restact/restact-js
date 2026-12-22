@@ -2,7 +2,8 @@
 //
 // 7j.01 to 7j.04 are B2: the real executor factory and real children, with only the containment proof canned, under the
 // uncontained preset. 7j.L01 is B3 (bubblewrap) and is skipped unless its gates are set; the orchestrator and CI run it.
-// The suite and the fault hook are not changed for the pool: a check that cannot pass here stays red.
+// The rulings on issue 247 changed four checks for every driver: the two silence checks and the two during-the-run signal
+// checks. The suite and the fault hook make no exception for the pool: a check that cannot pass here stays red.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runFaultChecks } from "../src/contract/faults.ts";
@@ -10,6 +11,7 @@ import { type ContractDriver, contractChecks, runContract } from "../src/contrac
 import { createProcessPool, type ProcessPool } from "../src/node/process/pool.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import {
+  COLD_CHECKS,
   type Config,
   cannedDeps,
   type Fault,
@@ -72,7 +74,7 @@ test("7j.01 the suite on the process pool: every check passes, as on createPool"
     );
     assert.equal(report.ok, true, detail);
     // A gate that never holds would let the cold checks pass without a cold stage.
-    assert.ok(rec.gatedSends >= 4, "each cold check held a job at the gate: " + rec.gatedSends);
+    assert.equal(rec.gatedSends, COLD_CHECKS, "each cold check held one job at the gate");
   } finally {
     await Promise.all(made.map((d) => d.close().catch(() => undefined)));
     await reapAll(rec.spawned);
@@ -170,8 +172,9 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
 
 test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   skip: BWRAP_LIVE,
-  // Under the local line's timeout -k 10 300, so node:test names a hung check before the outer kill; CI's job allows 30 min.
-  timeout: 280_000,
+  // Locally under the run line's timeout -k 10 300, so node:test names a hung check before the outer kill. CI's ci and
+  // test-node24 jobs run this file beside others and have no per-file kill, so the bound there is wider, inside their 30 min.
+  timeout: process.env.GITHUB_ACTIONS === "true" ? 840_000 : 280_000,
 }, async (t) => {
   const t0 = performance.now();
   const options = {
@@ -200,12 +203,13 @@ test("7j.L01 the suite on the bubblewrap pool: every check passes", {
       detail,
     );
     assert.equal(report.ok, true, detail);
-    assert.ok(rec.gatedSends >= 4, "each cold check held a job at the gate: " + rec.gatedSends);
+    assert.equal(rec.gatedSends, COLD_CHECKS, "each cold check held one job at the gate");
   } finally {
     const ms = Math.round(performance.now() - t0);
     t.diagnostic("7j.L01 total ms " + ms);
     console.log("7j.L01 total ms " + ms);
     await Promise.all(made.map((d) => d.close().catch(() => undefined)));
+    // The gated pools' children only: createProcessPool shows no handle on the main pools' children.
     await reapAll(rec.spawned);
   }
 });

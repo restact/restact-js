@@ -7,10 +7,12 @@
 // "return 1" (warm calls), "return +;" (the syntax-error source), and for p4's guest A "console.log('a')" before its
 // "for (;;)" (the start line counted through onLog). Whitespace inside "for (;;)" may vary. Counts are fixed and small: at most 9 warm calls, one pool per pool test.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { promisify } from "node:util";
 import * as checks from "../src/contract/checks.ts";
 import type {
   ContractCall as Call,
@@ -1474,7 +1476,7 @@ describe("the long runs", { concurrency: true }, () => {
   });
 
   // ------------------------------------------------------------------------------------------- the signal checks
-  // Abort timings are real: a check on a fake takes a few seconds, the longest about 6.5 s. The fakes honour signal at
+  // Abort timings are real: a check on a fake takes a few seconds, the longest about 9.3 s. The fakes honour signal at
   // every stage unless a flaw says otherwise; slots: 2 is the default concurrency, so the queue checks have a queue.
   const kindOf = (id: string) =>
     id.includes("wasm-invoke")
@@ -1810,7 +1812,8 @@ describe("the long runs", { concurrency: true }, () => {
         assert.equal(r.status, "pass", r.message);
         assert.ok(f.rec.imports >= 1, "the import was reached");
         assert.ok(f.rec.aborts >= 1, "the fake answered the abort");
-        assert.ok(r.ms >= 2_500, "the fake delayed the call: " + r.ms);
+        // A timer may fire a fraction of a millisecond early.
+        assert.ok(r.ms >= 2_490, "the fake delayed the call: " + r.ms);
       });
 
       // The guard: the longer reach window must not let an ignored abort pass.
@@ -1991,6 +1994,98 @@ describe("the long runs", { concurrency: true }, () => {
 });
 
 // ----------------------------------------------------------------------------------------------- the probe
+
+// Outside "the long runs": one test here blocks the event loop, which would stretch the abort windows of checks running
+// beside it.
+describe("the run checks and the clock", () => {
+  // A stalled host fires the reach window's timer late, so the import can be seen before it. The window is a time, not
+  // the order of two callbacks: an import past it is "not reached", whichever the check hears of first.
+  test("p1-signal-invoke-run fails a driver whose import is reached past the window while the host is stalled", {
+    timeout: 30_000,
+  }, async () => {
+    const STALL_FROM_MS = 4_900; // under REACH_MS, and before its timer
+    const STALL_TO_MS = 5_700; // past REACH_MS; the call's own deadline is then 800 ms away, inside the abort window
+    const seen = { stalledFrom: 0, reachedAt: 0, aborts: 0 };
+    const make = (): ContractDriver => ({
+      preempts: true,
+      asyncImports: true,
+      validate: async () => ({ ok: true, value: undefined }),
+      invoke(source, _input, opts) {
+        if (!COMPOSE.test(source)) return Promise.resolve(okOut("1"));
+        const t0 = performance.now();
+        // The abort is ignored: only the call's deadline, set at its start, ends it.
+        opts.signal?.addEventListener("abort", () => seen.aborts++, { once: true });
+        const out = new Promise<Outcome<Uint8Array>>((resolve) => {
+          setTimeout(() => resolve(timeout()), opts.deadlineMs);
+        });
+        setTimeout(() => {
+          seen.stalledFrom = performance.now() - t0;
+          while (performance.now() - t0 < STALL_TO_MS) {}
+          seen.reachedAt = performance.now() - t0;
+          void opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: 1 });
+        }, STALL_FROM_MS);
+        return out;
+      },
+      close: async () => {},
+    });
+    const r = await run("p1-signal-invoke-run", make);
+    assert.ok(
+      seen.stalledFrom > 0 && seen.stalledFrom < checks.REACH_MS,
+      "the stall began inside the window",
+    );
+    assert.ok(seen.reachedAt > checks.REACH_MS, "the import was reached past the window");
+    assert.equal(seen.aborts, 1, "the check aborted the call");
+    await assertFailLine(r, "p1-signal-invoke-run");
+    assert.match(observed(r), /reach/i);
+  });
+
+  // A host that runs the suite exits when its checks are done. A child process shows it: what keeps Node alive is read
+  // without the timers of this file's other tests.
+  test("a passing run check leaves no reach timer holding the process", {
+    timeout: 30_000,
+  }, async () => {
+    const script = `
+      const { contractChecks } = await import(${JSON.stringify(
+        new URL("../src/contract/index.ts", import.meta.url).href,
+      )});
+      let imports = 0;
+      const ok = { ok: true, value: new Uint8Array() };
+      const make = () => ({
+        preempts: true,
+        asyncImports: true,
+        validate: async () => ok,
+        invoke(source, input, opts) {
+          if (!source.includes("compose(")) return Promise.resolve(ok);
+          return new Promise((resolve) => {
+            const end = () => {
+              clearTimeout(t);
+              resolve({ ok: false, error: { code: "timeout", message: "deadline exceeded", minted: true } });
+            };
+            const t = setTimeout(end, opts.deadlineMs);
+            opts.signal.addEventListener("abort", end, { once: true });
+            imports++;
+            void opts.imports.compose.invoke("v", new Uint8Array(), { remainingMs: 1 });
+          });
+        },
+        close: async () => {},
+      });
+      const r = await contractChecks.find((c) => c.id === "p1-signal-invoke-run").run(make);
+      const done = performance.now();
+      process.on("exit", () => {
+        console.log(JSON.stringify({ status: r.status, imports, heldMs: performance.now() - done }));
+      });
+    `;
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ["--input-type=module", "-e", script],
+      { timeout: 20_000 },
+    );
+    const out = JSON.parse(stdout) as { status: string; imports: number; heldMs: number };
+    assert.equal(out.status, "pass", stdout);
+    assert.equal(out.imports, 1, "the run check reached the import");
+    assert.ok(out.heldMs < 2_000, `the finished check held Node for ${Math.round(out.heldMs)} ms`);
+  });
+});
 
 describe("the embedded probe", () => {
   test("src/contract/probe.ts holds probe.wasm byte for byte, with its sha256", () => {

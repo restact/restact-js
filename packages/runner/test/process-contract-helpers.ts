@@ -30,7 +30,7 @@ export const cannedProof = (): ContainmentProof => ({
 export type Rec = {
   spawned: Spawned[];
   starts: number;
-  gatedSends: number; // jobs sent while the gate was still closed, so held at it
+  gatedSends: number; // jobs sent to a gated pool whose gate was still closed a macrotask later
   readied: number; // real executors that came up, before any gate
   fired: number; // times the fault was made
 };
@@ -128,7 +128,11 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
               e.send(job);
               return;
             }
-            if (!opened) rec.gatedSends += 1;
+            // Counted a macrotask later: a cold check opens the gate and sends its follow-up in one turn, before the
+            // gate's callback has run, and that job is not held.
+            setImmediate(() => {
+              if (!opened) rec.gatedSends += 1;
+            });
             void o.gate.then(() => {
               if (ended) return;
               try {
@@ -177,6 +181,9 @@ export function wrapFactory(rec: Rec, o: Opts): (i: FactoryInput) => ExecutorFac
 // on a refill. Every suite run passes SUITE_CONCURRENCY to runContract, so a change to the suite's default cannot move the
 // pool out from under it.
 export const SUITE_CONCURRENCY = 4;
+
+// Each cold check sends one job while its gate is closed. A follow-up counted too would hide a check that held nothing.
+export const COLD_CHECKS = 4;
 export const SUITE_POOL_SIZE = SUITE_CONCURRENCY;
 export const SUITE_MAX_PROCESSES = SUITE_POOL_SIZE;
 

@@ -594,6 +594,59 @@ for (const [name, value, tenant] of [
     });
   }
 
+// Own and undefined, so that only what the driver builds from them is under test.
+const ABSENT = { tree: undefined, heapBytes: undefined, correlationId: undefined };
+// The driver leaves an absent option off the call it builds, so the job must not take one from Object.prototype (#760).
+for (const [verb, script, run] of [
+  ["invoke", {}, (d) => call(d, ABSENT)],
+  ["validate", {}, (d) => d.validate("src", ABSENT)],
+  [
+    "compile",
+    { onJob: (conn) => conn.close() },
+    (d) => d.wasmVerbs.compile(COMPONENT, { recompile: false, ...ABSENT }),
+  ],
+] as [string, ServerScript, (d: any) => Promise<any>][])
+  for (const [name, value] of [
+    ["tree", { token: "evil", tenant: "anon" }],
+    ["heapBytes", 4_194_304],
+    ["correlationId", "evil"],
+  ] as const)
+    test(`own call: ${verb} with no ${name} sends no inherited one`, async () => {
+      const { driver, server } = await built({ ...script });
+      const out = await pollutedAsync(name, value, () => run(driver));
+      assert.equal(server.jobs.length, 1, "no job was sent: " + JSON.stringify(out));
+      if (verb !== "compile") assert.equal(out.ok, true, JSON.stringify(out));
+      assert.equal(server.jobs[0]?.[name], undefined);
+    });
+
+// A validate takes neither, so what the server sends for them must not reach an inherited one (#760).
+for (const name of ["onLog", "imports", "correlationId"] as const)
+  test(`own call: validate serves no inherited ${name}`, async () => {
+    let used = 0;
+    const inherited = {
+      onLog: () => used++,
+      imports: { identity: { subject: () => used++ } },
+      correlationId: "evil",
+    }[name];
+    const replies: string[] = [];
+    const { driver, events } = await built({
+      onJob: async (conn) => {
+        await conn.sendLog("line");
+        replies.push((await conn.call("identity", "subject", [])).k);
+        // A skipped id: the breach event names the call's own correlation id.
+        await conn.sendCall(9, "identity", "subject", []);
+      },
+    });
+    await pollutedAsync(name, inherited, () => driver.validate("src", ABSENT));
+    assert.deepEqual(replies, ["unsupported"]);
+    assert.equal(used, 0);
+    const breaches = events.filter((e) => e.kind === "protocol-breach");
+    assert.deepEqual(
+      breaches.map((e) => e.correlationId),
+      [null],
+    );
+  });
+
 // ---- X3b.10 calls ----
 
 test("X3b.10 invoke sends the deadline, http, heapBytes and correlationId as given", async () => {

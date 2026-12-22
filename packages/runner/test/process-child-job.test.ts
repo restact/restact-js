@@ -7,8 +7,8 @@
 //  - At most 1 child alive at once (the plan allows 2): every test starts its children one after another and ends each
 //    before the next. A child is the shell, then Node; the runner it builds is about 100 MiB under the shell's RLIMIT_DATA
 //    (1 GiB, the default memoryLimitBytes) and --max-old-space-size=128. No test grows memory beyond a 12 MiB verb string.
-//  - Verbs return at once, except 7d.18's tick-capped loop, which a 2 s deadline bounds. A call has a 20 s deadline; a
-//    test has a 60 s timeout.
+//  - Verbs return at once, except 7d.18's loop, which ends by itself. A call has a 20 s deadline; a test has a 60 s
+//    timeout, and 7d.18's calls have no shorter one.
 //  - Files only in a mkdtemp directory under the OS temp directory (7d.07's package copy), removed in after().
 //  - 7d.L01 starts the real bubblewrap and is skipped unless RESTACT_BWRAP=1; it starts 1 sandbox at a time.
 //
@@ -740,21 +740,23 @@ test(
     const loop =
       "function invoke(input) { let x = 0; for (let i = 0; i < 1000000; i++) { x += i; } return input; }";
     for (const precompile of ["none", "js"] as const) {
-      // The warm runner has no tick cap, so a job that sets one must not run on it.
+      // The loop is finite, so the test's own timeout is the only limit: a cold runner's build counts against `ms`, and
+      // a loaded machine stretches it. The warm runner has no tick cap, so a job that sets one must not run on it.
       const capped = await oneJob(
-        runJob(loop, new Uint8Array(), { maxTicks: 100, ms: 2_000 }),
+        runJob(loop, new Uint8Array(), { maxTicks: 100, ms: OPTS.timeout }),
         undefined,
         {
           precompile,
         },
       );
       const o = plain(capped.done.outcome) as { ok: boolean; error?: { code: string } };
-      assert.equal(o.error?.code, "cpu-budget", precompile);
+      assert.equal(o.error?.code, "cpu-budget", precompile + ": " + JSON.stringify(o));
       // The same verb with no cap finishes, so the cap above is what ended the first.
-      const free = await oneJob(runJob(loop, new Uint8Array(), { ms: 2_000 }), undefined, {
+      const free = await oneJob(runJob(loop, new Uint8Array(), { ms: OPTS.timeout }), undefined, {
         precompile,
       });
-      assert.equal((plain(free.done.outcome) as { ok: boolean }).ok, true, precompile);
+      const f = plain(free.done.outcome) as { ok: boolean };
+      assert.equal(f.ok, true, precompile + " with no cap: " + JSON.stringify(f));
     }
   },
 );

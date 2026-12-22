@@ -4,6 +4,7 @@
 import { type Deadline, RequestTimeout } from "./deadline.ts";
 import { type Held, hex128, releaseClaim, sweepOnce } from "./idempotency.ts";
 import { problem } from "./problem.ts";
+import { retryAfterSeconds } from "./texts.ts";
 import type { LedgerAnswer } from "./types.ts";
 import type { DeliveryRecord, Verified } from "./webhookDelivery.ts";
 import type { WebhooksCtx } from "./webhookDeploy.ts";
@@ -71,8 +72,8 @@ export async function admitDelivery(
       wh.verifier.refused(rec, "in-flight");
       return problem(
         409,
-        "conflict",
-        {},
+        "request-in-flight",
+        { "retry-after": retryAfterSeconds(undefined) },
         { detail: "a delivery with this signature is still in flight" },
       );
     case "done":

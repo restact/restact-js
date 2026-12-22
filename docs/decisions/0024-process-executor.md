@@ -504,10 +504,11 @@ node server.js
 ```
 
 For that host `CapEff` shows what `setpriv` will hold, because the kernel rule that gives `setpriv` its set gave the host
-its own when it was started: a bounding set without `CAP_KILL`, and `SECBIT_NOROOT` with nothing ambient, each left the
-host and its child without the same capabilities, and only a process that cuts its own bounding set after its exec
-differed, which then fails at `helper-start` (measured in a user namespace on Linux 7.3.10; ruling, Nathan, 2026-12-22,
-issue #693).
+its own when it was started: a bounding set without `CAP_KILL`, and `SECBIT_NOROOT` with nothing ambient, each left both
+the host and its child without the same capabilities (measured in a user namespace on Linux 7.3.10; ruling, Nathan,
+2026-12-22, issue #693). Only a process that cuts its own bounding set after its exec differs. `setpriv` with a slot's
+options then exits 127 for a late cut of `CAP_SETGID`, `CAP_SETUID` or `CAP_SETPCAP`, and runs without `CAP_KILL`, which
+it does not use (measured the same way).
 
 A non-root start, the ambient form (measured without `--bounding-set`, as uid 1000 in the same container):
 

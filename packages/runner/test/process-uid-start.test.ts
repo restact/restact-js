@@ -1,4 +1,4 @@
-// Task 6c.4: a start under a slot uid (ADR 0024 sections 4, 7 and 8, slice 6c). Ids 6c.C01 to 6c.C07 name the cases; each
+// Task 6c.4: a start under a slot uid (ADR 0024 sections 4, 7 and 8, slice 6c). Ids 6c.C01 to 6c.C08 name the cases; each
 // test name starts with its id and class.
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each

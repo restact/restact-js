@@ -23,6 +23,9 @@ runner's report, and the stub driver that the tests name stands in for one.
 Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: a
 native verb is exempt from the lent-reach check too, and a native frame's records pin no owner, so a verb it composes
 below a switch reaches only the lender's own.
+Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): while `secrets` is set the name `seal`
+is the server's at every path, so `createCore` throws a `TypeError` for a native verb named `seal` rather than shadow
+it, and no verb of the name is deployed or resolved ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),

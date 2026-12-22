@@ -7,6 +7,9 @@ Amended 2026-11-30, for #339: section 4 step 6 keeps the minted ref when the sto
 and deletes it only on a lost compare-and-set (Nathan's ruling).
 Amended 2026-12-01 (Nathan), for #339: section 4 step 2 gives a non-reader at a mount path the free path's answer, and
 step 4 follows the quota check.
+Amended 2026-12-22 (Nathan Byrd), for [#696](https://github.com/restact/restact-js/issues/696), by the rulings on
+[restact/restact#294](https://github.com/restact/restact/issues/294#issuecomment-7829500672) and [restact/restact#348](https://github.com/restact/restact/issues/348#issuecomment-7960169143): the value is written by the server verb `seal` and no
+longer by a `PUT`, and the name `seal` is reserved while a mount is configured. See the amendment of 2026-12-22.
 Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
@@ -340,3 +343,46 @@ Each slice starts with test-engineer writing failing tests, then ts-engineer, th
 5. Documentation (docs-keeper): this record's status, a core README section (the option, the backend contract,
    `memorySecrets` as development only, the legacy-value note, the orphan residual), the CHANGELOG under Unreleased,
    and the D10 note on #339 for the coordinator.
+
+## Amendment, 2026-12-22: the seal verb (#696)
+
+The rulings are on [restact/restact#294](https://github.com/restact/restact/issues/294#issuecomment-7829500672) and [restact/restact#348](https://github.com/restact/restact/issues/348#issuecomment-7960169143). The draft citations here are
+draft-byrd-restact-connectors-00.md at restact/restact 0a74498. Where the sections above differ, this section is what
+the code does.
+
+A secret travels only as the input of `POST <mount path>:seal`, with the body `{"value", "ifVersion"?}`. A `PUT`
+that names `value` had two meanings, a secret on a mount path and plain data elsewhere, so a client that missed the
+mount stored a secret without an error. A verb that does not exist stores nothing. The request, its refusals and the
+reserved name are described in the [core README](../../packages/core/README.md#secrets-mount).
+
+- Context and section 1. The mount patterns are advertised, as the routes of the `seal` entries. `createCore` also
+  throws a `TypeError` when `secrets` is set and a native verb is named `seal`.
+- Section 3. `ifVersion` is compared with this version; `"0"` stands for an object with none.
+- Section 4. The `value` steps are `seal`'s. A `PUT` that names `value`, of any type and beside any member, is `400`
+  `invalid-input` before any store or backend call. `seal` answers `200` `{"version"}` for a create and a rotation,
+  with no representation and no entity tag. It calls the same `put` for authorization, birth policy, quota, size and
+  backend steps.
+- Section 4, step 6. The `ifVersion` comparison and the compare-and-set read one access version, so no new store method
+  is needed. A lost race under `ifVersion` has already forwarded its value; the retry answers `412` and the value is
+  deleted best effort.
+- Section 5. The `value` write onto an object with no policy of its own is `seal`'s.
+- Section 7. `shape` does not list `seal`, and no verb can call it.
+- Section 8. Discovery lists one `seal` entry per mount pattern to a signed-in, undelegated caller while the object
+  store is writable. MCP `list_verbs` has none.
+- Section 9. `seal.ts` is added; `verbs.ts`, `invoke.ts` and `core.ts` route, reserve and list the name. The sentence
+  "No fenced file is touched" no longer holds: `invoke.ts` resolves no verb named `seal` while a mount is configured.
+- Reserved name. While a mount is configured, no verb named `seal` is deployed, run, listed or read, on any path. An
+  owner can still remove one stored earlier with `DELETE`. Without `secrets` it is an ordinary name.
+- Threat model. A verb cannot call, shadow, deploy or see `seal`, and a stored `seal` is never resolved, so a secret
+  sent to it reaches no code. Residuals: a secret sent to another verb name reaches that verb; a secret in a query
+  string is refused but a proxy may have logged it; a lost race or a failed delete can leave an unreferenced value.
+- Consequences. The conformance binary pinned at restactd v0.1.0-rc.1 seeds its webhook key with a `PUT` of `value`,
+  so five webhook checks are expected skips ([ADR 0008](0008-conformance-ci.md), amendment line of 2026-12-22).
+- Open questions 1 to 3 are answered by the draft.
+
+Alternatives considered:
+
+- A second write path for `seal`. Lost: it copies the authorization rules of `put`, and the two would drift.
+- Splitting `put` into phases. Lost: a refactor of the most security-sensitive function for no change in behaviour.
+- A `403` for a composed `seal`, as restactd answers. Lost: property reads would need a second check, and it tells a
+  verb more. Resolving the name to nothing covers every caller of the resolver with one line.

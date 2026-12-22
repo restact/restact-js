@@ -1940,7 +1940,15 @@ The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 ## Secrets mount
 
 `secrets` makes the paths that match its `mounts` write-only holders of a secret value. The value goes to a backend the
-host supplies; the object store keeps metadata only.
+host supplies; the object store keeps metadata only. The server provides the verb `seal` at each mount path, and
+`seal` is the only request that writes a value.
+
+```sh
+# BASE is the server's base URL and TOKEN a bearer token. The core mounts secrets at vault/{id}.
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"value":"example-key","ifVersion":"0"}' "$BASE/act/vault/openai:seal"
+# 200 {"version":"<22 characters>"}
+```
 
 ```ts
 import { createCore, memorySecrets } from "@restact/core";
@@ -1955,8 +1963,8 @@ createCore({
 mount path when it has as many segments as a pattern and every literal segment matches; an ancestor or a descendant
 of a mount path is an ordinary path. `createCore` throws a `TypeError` for an empty `mounts`, a pattern the grammar
 refuses (an empty segment, an unterminated or other wildcard), two equal patterns, or a `backend` without `put`,
-`resolve` or `delete`. Without `secrets` nothing here exists and `value` is ordinary data on every path. Discovery
-advertises `secrets-management` exactly while the option is set, and does not advertise the patterns.
+`resolve` or `delete`. Without `secrets` nothing here exists: `value` is ordinary data on every path and `seal` is an
+ordinary verb name. Discovery advertises `secrets-management` exactly while the option is set.
 
 A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as `opts.signal`:
 
@@ -1970,26 +1978,101 @@ A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as
 it for development and tests. `secretsBackendContract(test, name, make)` in `@restact/core/contract` runs the seam's
 rules against a host's own backend.
 
-At a mount path:
+### The seal verb
 
-- A `PUT` carrying `value` sends it to the backend and stores the other members with a `version`, 22 characters of
-  base64url the core mints per write. A client detects a rotation by a changed `version` or entity tag. The response and
-  the tag are built from the metadata. The old version's value is deleted after the new metadata lands, best effort.
-- `value` must be a JSON string. A `value` of another type or `null`, any `version` member (`null` included), a
-  `value` beside a `null` member, and `"$policy": null` beside `value` are `400` `invalid-input`. `"$policy": null`
-  alone is `422` `invalid-input`. A non-JSON body is `415`. These answer before any store or backend call.
-- A backend failure on `put` is `503` (`504` past the request deadline) with nothing stored. A lost compare-and-set
-  deletes the minted value and retries with a new version. A store write that throws keeps the minted value and
-  the previous one, since the write may have landed.
-- A write that creates the object, with or without `value`, is born with `{ "read": ["owner"], "write": ["owner"],
+`POST <base>/act/<mount path>:seal` creates or rotates a value. The body is one JSON object:
+
+- `value` (required) is the secret, a string.
+- `ifVersion` (optional) is a string that makes the write conditional.
+
+Any other member is refused. Success is `200` with `{"version":"..."}` and no `ETag`, for a create and for a rotation
+alike. The other members of the object are kept. The version is an opaque string: compare it for equality only, and
+detect a rotation by a changed `version` or entity tag. The previous version's value is deleted after the new metadata
+lands, best effort.
+
+`ifVersion` is compared with the object's `version`, or with `"0"` where there is none: no object yet, or an object
+that holds no value. So `"ifVersion":"0"` writes only a first value. A mismatch is `412` `precondition-failed` and
+nothing is sent to the backend. A caller who may write the object and may not read it gets `412` without a comparison.
+Without `ifVersion` the write replaces whatever is there.
+
+The comparison and the write are one atomic step. When two requests race with the same `ifVersion`, one wins and the
+other is `412`. The loser's value had already reached the backend under a version nothing names; the core deletes it
+best effort, so a failed delete leaves an unreferenced value there.
+
+These answer before the body is read, in this order:
+
+| Request                                              | Answer                                      |
+| ---------------------------------------------------- | ------------------------------------------- |
+| a path that is not a mount path, any method          | `404` `not-found`                           |
+| `OPTIONS`                                            | `204` with `Allow: POST, OPTIONS`           |
+| another method, or a read-only object store          | `405` `method-not-allowed`                  |
+| any query parameter                                  | `400` `invalid-input`, naming the parameter |
+| `If-Match` or `If-None-Match`                        | `400` `invalid-input`; use `ifVersion`      |
+| `Idempotency-Key`                                    | `400` `invalid-input`; resend without it    |
+| `Prefer: respond-async`                              | `400` `invalid-input`                       |
+| anonymous, on a server with authentication           | `401` `unauthorized`                        |
+| a delegated credential (an `act` claim)              | `403` `delegation-bound`                    |
+| a path outside [`Restact-Write-Scope`](#write-scope) | `403` `forbidden`                           |
+
+A body over `maxObjectBytes` is then `413` `payload-too-large`, and a body that is not the object above is `400`
+`invalid-input`. After that the write is judged as a `PUT` of the object is, so it can answer `403`, `404`, `412`,
+`413` `object-too-large`, `409` (`ancestor-claim`, or `conflict` after three lost races), `429` `quota`, `503` or `504`.
+No problem detail repeats the value, a member name from the body or a query parameter's value.
+
+The value goes to the backend and nowhere else: not to a log, the request ledger or a verb. No verb can call `seal`. A
+composed call is `not-found` (`403` `not-declared` first, when the edge is undeclared), `core.invoke` answers `404`,
+the MCP facet neither lists nor calls it, and a verb's `shape` does not list it.
+
+A secret sent to any other verb name, `:seals` for example, reaches that verb. A secret in the query string is refused,
+but a proxy in front of the server may already have logged the URL.
+
+Discovery lists one entry for each mount pattern, which is how a client learns where the mount is. The entry is shown to
+a signed-in caller without a delegated credential while the object store is writable. Its `maxInputBytes` is the
+core's `maxObjectBytes`. On a server with no authentication an anonymous caller may call `seal` and does not see it
+listed.
+
+```json
+{
+  "route": "vault/{id}:seal",
+  "verb": {
+    "name": "seal",
+    "kind": "action",
+    "produces": "application/json",
+    "capabilities": { "maxInputBytes": 1048576, "interfaces": [] }
+  },
+  "ownedByCaller": false
+}
+```
+
+### The reserved name
+
+While `secrets` is set, the name `seal` belongs to the server at every path, mounted or not.
+
+- Every deployment of a verb named `seal` is `403` `forbidden`: `POST /act/modules`, `PUT …:seal/code` and, for a stored
+  one, `PUT …:seal/policy`. A native verb named `seal` makes `createCore` throw a `TypeError`.
+- Off a mount path `:seal` is `404`.
+- A verb named `seal` stored before the mount existed never runs, is not listed, and its `code`, `meta` and `policy`
+  are `404`. Its owner removes it with `DELETE <base>/act/<route>:seal/code`. The core warns once, at the first
+  discovery request that finds one, naming up to five routes.
+
+### The object at a mount path
+
+- A `PUT` that names `value` is `400` `invalid-input` with the detail `a PUT does not write "value" here; POST it to the
+  seal verb at this path`. Nothing is forwarded or stored. A `PUT` of other members, `$policy` included, writes the
+  metadata and leaves `version` and the backend unchanged.
+- Any `version` member (`null` included) is `400` `invalid-input`, `"$policy": null` is `422` `invalid-input`, and a
+  non-JSON body is `415`. These answer before any store or backend call.
+- A backend failure during `seal` is `503` (`504` past the request deadline) with nothing stored. A lost compare-and-set
+  deletes the minted value and retries with a new version. A store write that throws keeps the minted value and the
+  previous one, since the write may have landed.
+- A write that creates the object, by `seal` or otherwise, is born with `{ "read": ["owner"], "write": ["owner"],
   "delete": ["owner"] }` in the same store write when it carries no `$policy`. A creating `$policy` that lets any
-  matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `value` write onto
-  an object that has no policy of its own writes the owner-only policy with it. After birth the owner widens the policy
+  matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `seal` onto an
+  object that has no policy of its own writes the owner-only policy with it. After birth the owner widens the policy
   with an ordinary `$policy` write; a `read` grant shows the metadata and never the value.
 - A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size
   cap (`413`), the ancestor-creation guard (`409`) where it is on, and the owner quota (`429`) over the members a create
-  would write, `version` included when the body
-  carries `value`, and only then `404`. The quota check comes before the backend `put`.
+  would write, `version` included for a `seal`, and only then `404`. The quota check comes before the backend `put`.
 - `GET`, MCP `get_object` and a verb's `get` and `shape` serve metadata only, and `version` comes from the stored
   member, never from a declared `default` or `inherit`.
 - `DELETE` keeps today's authorization, deletes the stored version's value from the backend, and then the object. A
@@ -2151,6 +2234,20 @@ const core = createCore({
 The core then advertises `webhook-verification` and `service.httpVerbs.webhookSchemes` (the four schemes, sorted), lists
 a gated verb in discovery and `list_verbs` with `verify: { scheme }`, and serves deliveries. Without the option a gated
 verb answers `501` and is not listed.
+
+The reference's owner seeds the key in two requests: a `PUT` of the routes allowed to verify with it, then
+[`seal`](#the-seal-verb) for the key.
+
+```sh
+# BASE is the server's base URL and TOKEN is alice's bearer token.
+curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"verifiers":"[{\"route\":\"repos/site/hooks:push\",\"owner\":\"alice\"}]"}' "$BASE/act/ws/w1/secrets/github"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"value":"an-example-webhook-key"}' "$BASE/act/ws/w1/secrets/github:seal"
+```
+
+`verifiers` is a string holding the JSON text of a list of `{ "route", "owner" }` pairs: a verb route and the subject
+that deploys it. The deploy then names the reference as `verify_secret=ws/w1/secrets/github`.
 
 Options:
 
@@ -2391,6 +2488,9 @@ A write at a native key is `403` `forbidden` with the detail "the verb at this r
 cannot be written": `POST /act/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
 operator's root-scope removal does not reach it.
 
+While [`secrets`](#secrets-mount) is set, the name `seal` is the server's own and `createCore` throws a `TypeError`
+for a native verb that uses it ([the reserved name](#the-reserved-name)).
+
 With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
 `forbidden` with the detail "a server-provided verb covers this route". A definition is refused when its verb name
 equals the native verb's and the two patterns agree segment by segment over their common length, where a segment agrees
@@ -2611,7 +2711,8 @@ or an HTTP verb of kind action. The scope is the caller's subject, the request's
 another route with the same key is a different request.
 
 **Where it is ignored**, with no answer of its own: an anonymous caller, `GET` and `HEAD`, a verify-gated verb, deploy,
-verb property writes, the data plane, `/mcp`, `core.invoke` and every composed call.
+verb property writes, the data plane, `/mcp`, `core.invoke` and every composed call. [`seal`](#the-seal-verb) does
+not ignore the header: it refuses it with `400`.
 
 **The key.** It is 1 to 256 visible ASCII characters (space included). Any other value, including one that holds `, `
 because a Fetch runtime joined two header lines, is `400` `invalid-input` and the verb does not run. The key is compared
@@ -2821,6 +2922,9 @@ caller's share (the anonymous bucket for a request with no credential), until it
 `429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. A `call_function` or
 `call_action` runs in that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and
 `get_object` too, which HTTP serves.
+
+The facet neither lists nor calls the [`seal`](#the-seal-verb) verb of a secrets mount: `list_verbs` has no entry for
+it, and a call of a `:seal` route is a `404` `not-found` tool error.
 
 The six tools are the same for every caller:
 

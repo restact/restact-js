@@ -2,7 +2,8 @@ name: Slow
 
 # The tick-cap test of @restact/runner takes minutes, so it stays out of pull request CI (ADR 0001). It runs when the
 # runner, its build scripts or the test and its helpers change on main, which is when an interrupt can stop ending a
-# pure loop, and weekly.
+# pure loop, and weekly. The weekly and manual runs also check that no restactd release is newer than the conformance
+# binary ci.yml pins (ADR 0008).
 on:
   push:
     branches: [main]
@@ -64,6 +65,27 @@ jobs:
         working-directory: packages/runner
         env:
           RESTACT_SLOW: "1"
+
+  # Red when restactd has published a version release after the pinned one (scripts/conformance-pin.mts). Not on push:
+  # the answer depends on restactd, not on the change.
+  conformance-pin:
+    if: github.repository == 'restact/restact-js' && github.event_name != 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      # pipefail, so that a failed gh is red whatever the script makes of its output.
+      - run: |
+          set -o pipefail
+          gh release list -R restact/restactd --limit 100 --json tagName,publishedAt,isDraft | node scripts/conformance-pin.mts
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # XW of ADR 0042: measures the URL form of the external executor under wrangler dev. Non-gating, a record of how
   # the pinned wrangler behaves; the probe installs wrangler and ws in a scratch directory only.

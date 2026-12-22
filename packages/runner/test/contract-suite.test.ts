@@ -2048,7 +2048,7 @@ describe("the run checks and the clock", () => {
   });
 
   // A stalled host fires the reach window's timer late, so the import can be seen before it. The window is a time, not
-  // the order of two callbacks: an import past it is "not reached", whichever the check hears of first.
+  // the order of two callbacks: an import past it fails the check, whichever callback runs first.
   test("p1-signal-invoke-run fails a driver whose import is reached past the window while the host is stalled", {
     timeout: 30_000,
   }, async () => {
@@ -2085,7 +2085,7 @@ describe("the run checks and the clock", () => {
     assert.ok(seen.reachedAt > checks.REACH_MS, "the import was reached past the window");
     assert.equal(seen.aborts, 1, "the check aborted the call");
     await assertFailLine(r, "p1-signal-invoke-run");
-    assert.match(observed(r), /reach/i);
+    assert.match(observed(r), /the abort came \d+ ms into the call/);
   });
 
   // A host that runs the suite exits when its checks are done. A child process shows it: what keeps Node alive is read

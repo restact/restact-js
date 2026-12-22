@@ -14,7 +14,10 @@ export type RunningChild = Readonly<{
   found: { pid: number; startTime: bigint };
 }>;
 
-/** counted is true only when the child's end is known; fallbackAt is when the group SIGKILL went out, if it did. */
+/**
+ * counted is true only when the child's end is known; fallbackAt is when the group SIGKILL went out, if it did, on the
+ * executor's clock: an executor given a clock of its own needs its now in RunIo.
+ */
 export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?: number }>;
 
 export type PresetRuntime = Readonly<{
@@ -23,12 +26,15 @@ export type PresetRuntime = Readonly<{
   blocked?(): { message: string; fix: string } | undefined;
 }>;
 
+export type RunIo = UidEndIo & Readonly<{ now?: () => number }>;
+
 export function uidRuntime(o: {
   range: { uidBase: number; slots: number };
   helper: RuntimeHelper;
-  io?: UidEndIo;
+  io?: RunIo;
 }): PresetRuntime {
   const { range, helper, io = {} } = o;
+  const now = io.now ?? Date.now;
   const holders = io.holders ?? ((uid: number) => holdersOfIds(uid, uid));
 
   // The helper is down: the group SIGKILL goes at once, but nothing proves the uid was swept (ADR 0024 section 8: only a
@@ -37,8 +43,8 @@ export function uidRuntime(o: {
   const endBlocked = async (c: RunningChild, signal?: AbortSignal): Promise<EndVerdict> => {
     const uid = range.uidBase + c.slot;
     const sent = c.spawned.killGroup();
-    const fallbackAt = Date.now();
-    const deadline = fallbackAt + END_WAIT_MS;
+    const fallbackAt = now();
+    const deadline = Date.now() + END_WAIT_MS;
     // The scan only tells a left-over holder from a clear uid; the verdict is not counted either way.
     let clean = false;
     for (;;) {
@@ -70,7 +76,7 @@ export function uidRuntime(o: {
         exited: c.spawned.exited,
         killGroup: (): boolean => {
           const sent = c.spawned.killGroup();
-          if (sent) sentAt = Date.now();
+          if (sent) sentAt = now();
           return sent;
         },
       };

@@ -336,7 +336,7 @@ describe("a throwing sink", () => {
 });
 
 describe("the MCP facet's entry", () => {
-  it("a tree started by tools/call invoke_verb gets the budget and one marker at depth 0", async () => {
+  it("a tree started by tools/call call_action gets the budget and one marker at depth 0", async () => {
     const seen: Seen[] = [];
     const r = composeRig({
       mcp: true,
@@ -352,7 +352,7 @@ describe("the MCP facet's entry", () => {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "invoke_verb", arguments: { route: "t:v" } },
+          params: { name: "call_action", arguments: { route: "t:v" } },
         }),
       }),
       {},

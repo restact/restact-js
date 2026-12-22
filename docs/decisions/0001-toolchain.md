@@ -80,7 +80,8 @@ hosted minutes are not billed. The org has no self-hosted runner set for it. The
 need a runner with more than one shared CPU, which a hosted runner on a public repository gives (4 vCPUs).
 
 `.github/workflows/slow.yml` runs the runner's `RESTACT_SLOW` interrupt test on `ubuntu-26.04`, outside pull request CI:
-when the pinned runner or the test changes on main, weekly, and on demand.
+when the pinned runner or the test changes on main, weekly, and on demand. Its `conformance-pin` job, weekly and on
+demand only, fails when the conformance pin is stale (ADR 0008, amendment line of 2026-12-22).
 
 The label is pinned because the process executor's tests depend on the image: its AppArmor user-namespace setting
 and the busybox and bubblewrap it serves (ADR 0024). A move to the next image is one PR that changes the label and

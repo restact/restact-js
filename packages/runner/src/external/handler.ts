@@ -57,7 +57,9 @@ export function handlerWith<Env>(
     const message = error instanceof Error ? error.message : String(error);
     // A subscriber or a spec that throws must not turn a 503 into a 500.
     try {
-      createEmitter({ onEvent: spec(env).driver.onEvent, now: deps.now }).emit({
+      const { driver } = spec(env);
+      const onEvent = Object.hasOwn(driver, "onEvent") ? driver.onEvent : undefined;
+      createEmitter({ onEvent, now: deps.now }).emit({
         kind: "start-failed",
         slot: null,
         correlationId: null,

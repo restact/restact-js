@@ -1385,7 +1385,7 @@ list a pin by redeploying while read-only replicas run on another one.
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
-that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
+that `get` and `getAt` read back (`query` and `shape` do not) and that commits as one conditional write, decided again, when the verb returns successfully; a
 `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
 property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
 read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected` is. A write refused
@@ -1403,7 +1403,7 @@ write gets what the same call gets at a path holding no object, so a refusal rev
 `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a removal is never refused for
 size. An HTTP verb's writes, to its bound object and to other paths, are held per path and commit only when the status
 is below `400`, the bound path first and then the others in the order written; `get` and `getAt` of a path read its held
-writes. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
+writes, and [`query`](#query) and `shape` do not. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
 refusal's status, not the verb's. A frame holds a bounded amount: held writes to other paths share a budget of
 `maxObjectBytes` (names and values, a removal counting by its name, and every entry a fixed 32 bytes more) over at most
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
@@ -1457,10 +1457,13 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
   answers a page with no rows and no cursor and reads nothing.
 - **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
   name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives (inherited values and
-  defaults included, `shared` names with a set value included), sorted by name. The same gate serves `getAt` and
-  `query`, and the row shows the invocation's own view: the bound object's buffered writes and an HTTP verb's held
-  writes apply, and a pending path not yet stored is merged in key order. A key with a segment beginning with `@` is
-  never a row.
+  defaults included, `shared` names with a set value included), sorted by name. The authority decision is the one
+  `getAt` makes.
+  A row is built from committed state. The invocation's own buffered writes (to the bound object, an HTTP verb's held
+  writes and buffered `shared` writes) do not show in a row or move its place in the order, and a path that only the
+  buffer holds is not a row: a page built partly from in-flight rows has no coherent order or cursor. `get` and
+  `getAt` see those writes. A write that commits at the call (`setAt` to another path in a verb that is not an HTTP
+  verb, and every `setAtIf`) is committed state and shows. A key with a segment beginning with `@` is never a row.
 - **Order.** With no `orderBy` the path orders. With a name, the row's readable value of that name does: strings (an
   absent, unreadable, `$`/`@` or JSON null value counts as `""`) first by code point, then numbers numerically, `false` before
   `true`, arrays, then objects (the last two compare equal), and the path breaks every tie by code point.

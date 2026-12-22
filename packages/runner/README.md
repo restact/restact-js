@@ -1013,9 +1013,10 @@ What refuses a wrong setup:
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
   most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
   spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
-- Under steady load a worker also holds garbage that V8 has not collected yet. On Node its young generation is capped at
-  16 MB; 8 workers held 615 to 628 MB in total after 10,000 small calls on Node 22 and 24, x86-64 Linux
-  ([ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md)).
+- Under steady load a worker also holds garbage that V8 has not collected yet. On Node, with at least 2 GiB of memory, the
+  pool caps each worker's young generation (`maxYoungGenerationSizeMb: 16`); under that V8's own default stays, which is as
+  low or lower on most versions. With the cap, 8 workers held about 600 to 760 MB in total after 10,000 small calls on Node 22
+  and 24, measured on one x86-64 Linux machine ([ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md)).
 - On the pool, a `deadlineMs` over about 24.8 days ends at the timer clamp.
 
 ## Provenance

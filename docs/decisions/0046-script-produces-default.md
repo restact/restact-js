@@ -22,8 +22,8 @@ answers alike on both servers.
   too.
 - With `http=true` and no `produces`, `httpVerb.produces` leads with `application/json`. The verb may set
   `application/octet-stream` only when `http_produces` lists it.
-- `PUT …:verb/code` over an existing record keeps its declarations. When it creates a verb from JavaScript source, the
-  record declares `application/json`.
+- `PUT …:verb/code` over an existing record keeps its declarations. Amended 2026-12-22, for #785: over an inherited
+  verb it keeps the inherited `produces`, or none where that verb has none.
 - A component deployed without `produces` and a native verb are unchanged.
 - A stored record without `produces` still answers `application/octet-stream`.
 - The `kind=action` check on the UI media type (ADR 0037) is unchanged, since the default is not that type.
@@ -33,8 +33,8 @@ answers alike on both servers.
 - The default is stored at deploy, not applied when the verb answers. Discovery, `meta`, the MCP verb listing and the
   response all read the declaration, so they agree without each repeating a rule.
 - `PUT …:verb/code` replaces the program and nothing else. Adding a default there would change the declared type of an
-  existing verb, and a component replaced by script source would gain a declaration no deployer made. A record it
-  creates has no declarations to keep and is a script verb deployed without `produces`.
+  existing verb, and a component replaced by script source would gain a declaration no deployer made. An
+  override of an inherited verb keeps its declarations for the same reason (#785).
 - The same rule holds in the other direction. A component written by `PUT …:verb/code` over a script verb that
   declared the default keeps `application/json`, and the owner redeploys to change the type.
 - A component's output is bytes in a format the server cannot know, and a native verb's author writes the declaration

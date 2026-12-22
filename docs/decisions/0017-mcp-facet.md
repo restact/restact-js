@@ -26,6 +26,11 @@ the Alternatives.
 Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 6's tool error carries `restact_failure` when
 the request's principal may replace the failed verb's code.
 
+Amended by [ADR 0047](0047-mcp-six-tools.md) (2026-12-22), for #701 and #702: the facet has six tools. `call_function`
+and `call_action` take the place of `invoke_verb`, with no alias, and `get_operation` is new. Every tool but
+`call_action` is annotated read-only, and a call of the wrong kind is a `405` tool error. Where this record says four
+tools or `invoke_verb`, it describes the facet as first built.
+
 ## Context
 
 A host that mounts restact-js cannot offer its verbs to a Model Context Protocol client, such as an agent. The MCP

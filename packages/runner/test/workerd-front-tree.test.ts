@@ -10,16 +10,20 @@ import { pollutedAsync } from "./pollute.ts";
 import {
   type AdmitArg,
   BUSY,
+  compose,
   type Driver,
   deferred,
   errOf,
   type Fake,
   GRANT,
   IN,
+  imports,
   isErr,
   mk,
+  never,
   okRun,
   opts,
+  owner,
   SRC,
   sleep,
   TENANT,
@@ -468,3 +472,55 @@ test("own log and imports: validate serves no inherited onLog or imports", async
   await pollutedAsync("imports", served, validate);
   assert.deepEqual([logs, calls], [0, 0]);
 });
+
+// ---- the front's own records of a tree and a frame (#760) ----
+
+test("own idle: a compose import that ends calls no inherited idle", async () => {
+  let calls = 0;
+  const { raw } = await mk({
+    run: async (r) => {
+      await compose(r, "v");
+      return okRun();
+    },
+  });
+  const o = await pollutedAsync(
+    "idle",
+    () => void calls++,
+    () => owner(raw, { imports: imports({}) }),
+  );
+  assert.equal(o.ok, true, JSON.stringify(o));
+  assert.equal(calls, 0);
+});
+
+test("own why: a call the executor never admitted answers with no inherited text", async () => {
+  const { raw } = await mk({
+    tryAdmit: () => {
+      throw new Error("rpc");
+    },
+  });
+  const o = await pollutedAsync("why", "evil", () => owner(raw));
+  assert.ok(isErr(o, "unavailable"), JSON.stringify(o));
+  assert.equal(errOf(o).message, NOTHING_RAN);
+});
+
+test("own session: a call that ends before admission releases no inherited session", async () => {
+  let used = 0;
+  const { raw } = await mk({ tryAdmit: () => never() });
+  const session = { release: () => used++, cancel: () => used++, [Symbol.dispose]: () => used++ };
+  const o = await pollutedAsync("session", session, () => owner(raw, { deadlineMs: 50 }));
+  assert.equal(o.ok, false, JSON.stringify(o));
+  assert.equal(used, 0);
+});
+
+for (const name of ["fix", "message"] as const)
+  test(`own event: a failed admit reports no inherited ${name}`, async () => {
+    const { raw, events } = await mk({
+      tryAdmit: () => {
+        throw new Error("rpc");
+      },
+    });
+    await pollutedAsync(name, "evil", () => owner(raw));
+    const [e] = events.filter((x) => x.classification === "executor-rpc-failed");
+    assert.ok(e, JSON.stringify(events));
+    assert.ok(!JSON.stringify(e).includes("evil"), JSON.stringify(e));
+  });

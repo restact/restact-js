@@ -514,11 +514,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " of the uid preset's range is " +
       (scalar(v, "place") === "past 4294967294" ||
       scalar(v, "place") === "the host's own uid" ||
-      scalar(v, "place") === "the host's own gid"
+      scalar(v, "place") === "the host's own gid" ||
+      scalar(v, "place") === "one of the host's supplementary groups"
         ? String(scalar(v, "place"))
         : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
     fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
     optOut: "launcher",
   },
   "uid-proc-hidden": {

@@ -17,8 +17,8 @@
 //  5. judgeRange(range, maps, files, host): range is { uidBase, slots } with the ids uidBase to uidBase + slots, the last the
 //     spare; uidBase is from 1, slots is from 0 to 1024, and any other value throws. maps is { uid, gid } as parseIdMap
 //     gives them (an id is mapped when inside <= id < inside + count). files is { passwd, group, subuid, subgid } spans.
-//     host is { uid, gid }: the four uid and the four gid fields of the host's own status.
-//     It returns one uid-range refusal per bad id, in id order, naming the first failing place of: "uid_map", "gid_map", "the host's own uid", "the host's own gid", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
+//     host is { uid, gid, groups }: the four uid and the four gid fields of the host's own status, and its Groups line.
+//     It returns one uid-range refusal per bad id, in id order, naming the first failing place of: "uid_map", "gid_map", "the host's own uid", "the host's own gid", "one of the host's supplementary groups", "/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid". A range
 //     with an id past 4294967294 gives one refusal instead, naming the first such id with the place "past 4294967294".
 //  6. judgeProcMount takes { point, fsType, superOptions } entries: hidepid is a superblock option, which
 //     mountinfo prints after the file system type. Only entries at "/proc" count: every one must be a proc file
@@ -461,7 +461,7 @@ describe("6c.A05 judgeRange", () => {
   const NONE: Files = { passwd: [], group: [], subuid: [], subgid: [] };
   const maps: Maps = { uid: FULL, gid: FULL };
   // A root host: its ids are never in a range, which starts at 1.
-  const ROOT = { uid: [0, 0, 0, 0], gid: [0, 0, 0, 0] };
+  const ROOT = { uid: [0, 0, 0, 0], gid: [0, 0, 0, 0], groups: [] as number[] };
   const one = (id: number, place: string) => ({ code: "uid-range", values: { id, place } });
   const run = (r: { uidBase: number; slots: number }, mp: Maps, files: Files, host = ROOT) => {
     return judgeRange(r, mp, files, host).map(plain);
@@ -562,7 +562,11 @@ describe("6c.A05 judgeRange", () => {
   });
   // Negative: a slot that held an id of the host would signal the host, and the host would signal it; each id is one
   // refusal (a root host cannot hit this, a range starting at 1).
-  const mine = (uid: number[], gid: number[] = [1000, 1000, 1000, 1000]) => ({ uid, gid });
+  const mine = (
+    uid: number[],
+    gid: number[] = [1000, 1000, 1000, 1000],
+    groups: number[] = [],
+  ) => ({ uid, gid, groups });
   test("an id that is the host's own uid refuses with that place, and the id after it passes", () => {
     const r = { uidBase: 998, slots: 3 }; // 998 to 1001, the spare last
     assert.deepStrictEqual(run(r, maps, NONE, mine([1000, 1000, 1000, 1000], [5, 5, 5, 5])), [
@@ -598,6 +602,36 @@ describe("6c.A05 judgeRange", () => {
   test("the spare is checked like a slot", () => {
     assert.deepStrictEqual(run(range, maps, NONE, mine([2002, 2002, 2002, 2002])), [
       one(2002, "the host's own uid"),
+    ]);
+  });
+  // Negative: a slot's id is its gid too, so a slot with a supplementary group of the host (a Kubernetes fsGroup, docker
+  // --group-add) that no account file names would get that group's access.
+  const SUPPLEMENTARY = "one of the host's supplementary groups";
+  test("an id among the host's supplementary groups refuses with that place, for a root host and another", () => {
+    for (const host of [
+      { ...ROOT, groups: [1999, 2001, 2003] },
+      mine([1000, 1000, 1000, 1000], [1000, 1000, 1000, 1000], [4, 2001]),
+    ]) {
+      assert.deepStrictEqual(run(range, maps, NONE, host), [one(2001, SUPPLEMENTARY)]);
+    }
+  });
+  test("every supplementary group in the range refuses, the first slot and the spare included", () => {
+    assert.deepStrictEqual(run(range, maps, NONE, { ...ROOT, groups: [2002, 7, 2000] }), [
+      one(2000, SUPPLEMENTARY),
+      one(2002, SUPPLEMENTARY),
+    ]);
+  });
+  test("a supplementary group is named after the maps and the host's own ids, and before an account file", () => {
+    const gid = [
+      { inside: 0, outside: 0, count: 2002 },
+      { inside: 2003, outside: 2003, count: 10 },
+    ]; // every id of the range but the spare
+    const host = mine([1, 1, 1, 1], [2000, 2000, 2000, 2000], [2000, 2001, 2002]);
+    const files = { ...NONE, group: [{ first: 2000, count: 3 }] };
+    assert.deepStrictEqual(run(range, { uid: FULL, gid }, files, host), [
+      one(2000, "the host's own gid"),
+      one(2001, SUPPLEMENTARY),
+      one(2002, "gid_map"),
     ]);
   });
   test("an id that is both the host's uid and its gid names the uid", () => {

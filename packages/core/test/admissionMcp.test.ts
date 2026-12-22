@@ -12,7 +12,7 @@ const call = (route: string, id = 1) =>
     jsonrpc: "2.0",
     id,
     method: "tools/call",
-    params: { name: "invoke_verb", arguments: { route } },
+    params: { name: "call_action", arguments: { route } },
   });
 const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
 const init = JSON.stringify({

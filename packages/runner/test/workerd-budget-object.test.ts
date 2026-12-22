@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PKG } from "./helpers.ts";
+import { pollutedAsync } from "./pollute.ts";
 import {
   type Any,
   BUDGET_LEDGER,
@@ -278,6 +279,22 @@ test("only own data properties are read: an inherited or accessor field is as go
   });
   assert.deepEqual(await obj.lease(protoV), { status: "unavailable", reason: "wire-mismatch" });
   assert.equal(reads, 0, "a getter must never run");
+  assert.equal(storage.puts.length, 0);
+});
+
+test("an accessor stays absent while Object.prototype has a value", async (t) => {
+  mockDate(t, "2026-12-13T10:00:00Z");
+  const { obj, storage } = await makeObject();
+  const req = {
+    v: 1,
+    wantMs: 300,
+    figureMs: 10_000,
+    get needMs() {
+      return 100;
+    },
+  };
+  const r = await pollutedAsync("value", 100, () => obj.lease(req));
+  assert.deepEqual(r, { status: "unavailable", reason: "bad-request" });
   assert.equal(storage.puts.length, 0);
 });
 

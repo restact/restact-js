@@ -664,6 +664,17 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
   the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit
   on a fresh isolate (ADR 0026).
 
+## Amendment, 2026-12-22: the process pool
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)). The process pool is built and not
+exported.
+
+- Section 5: a verb's memory there is at most `wasmVerbs.maxMemoryBytes`, which is (`memoryLimitBytes` − 640 MiB) / 4 in
+  whole wasm pages and at most 512 MiB: 96 MiB at the default 1024 MiB. `wasmMaxMemoryBytes` lowers it.
+- H14's message: a first compile that runs out of the child's memory is `invalid-component`, "compiling the component
+  needs more memory than this host allows (memoryLimitBytes = 1024 MiB)", with the pool's own limit. The thread pool's
+  text, which names `RESTACT_COMPILE_MAX_MEMORY_MB`, is unchanged. A recompile that does so is `internal`.
+
 ## Revisit when
 
 - restactd#485 ships a release: re-pin to it and point the evidence at it.

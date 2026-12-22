@@ -37,6 +37,10 @@ The wire layout, the item cap and the version rule of section 3, the order of th
 `memory.oom.group` checks read (section 6) are recorded 2026-12-22 for issue #406, as built and as Nathan ruled on
 2026-12-02 (issue #247). The kernel floor stays with issue #413.
 
+Amended 2026-12-22 for slice 7 as built, issue #247: the pool's options (section 1), the measured share (section 5), the
+uid preset's second helper, the loss times and the event words (section 8), the Evidence, the as-built paragraph under
+Slices, the Consequences and the Proposals.
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
@@ -63,6 +67,24 @@ options, with the worst case and the wasm ceilings. A started pool has a read-on
 discovery, `/openapi.json` or a response: the preset and its version, whether the reach test ran, the limits, the wasm
 ceiling, the uid range (the last id the helper's), `uncontained`, and `notContained`, the threat model's residuals for
 that preset. The examples print it at boot (ruling 20).
+
+Amended 2026-12-22 (issue #247; rulings by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482) and
+[2026-12-19](https://github.com/restact/restact-js/issues/247#issuecomment-7876713502)). The list above is completed as
+follows (`src/process/options.ts`):
+
+- `size` is a whole number from 1 to `maxProcesses`, `maxProcesses` from 1 to 1,024, the uid range's slot bound, and
+  `maxQueue` from 0 to 4,096. Out of range is a `RangeError`.
+- `maxRunningPerKey` is a whole number from 1 to `size`, `max(1, size − 1)` by default. The four calls take `tree`
+  (ADR 0023, Amendment, 2026-12-04).
+- `precompile` is `"none"`, `"js"`, `"wasm-run"` or `"compile"`, and `"js"` by default: what a spare compiles before its
+  hello. A value that is not a string is a `TypeError` and an unknown string a `RangeError`. Under a sandbox, `"js"`
+  took 27 to 78 ms off a JS job's median wall time, and it costs an idle spare 6 to 8 MiB of `VmData` (Evidence, task
+  11).
+- `correlationId` is 1 to 128 printable ASCII characters, else the call is `host-error`, as on `createPool`.
+
+A non-empty internal list of extra reach targets is refused until ADR 0042's X5 builds the test for it. The pool starts
+up to `size` spares as soon as it resolves.
 
 ### 2. The child
 
@@ -284,6 +306,12 @@ MiB held with a 12 MiB input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a h
 one is a `RangeError` that names the `memoryLimitBytes` it needs. The 128 MiB share of the 640 MiB is an estimate from
 before #279; slice 7 measures it. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where
 §limits asks for `507`.
+
+Amended 2026-12-22 (issue #247): slice 7 measured part of the share (Evidence, task 11). On Node 24 the limit that
+passed was 624 MiB for a JS run that allocates about 20 MiB of its 24 MiB heap and 816 MiB for the 2 MiB compile, 112
+and 304 MiB above the 512 MiB code range. On Node 22, which does not count the code range, the compile needed 304 MiB.
+The wasm grow's limits measure no share: its verb returns when a growth is refused, and the probe did not check the
+memory it reached. The four-times term is neither confirmed nor refuted. The clamp and its 640 MiB base are unchanged.
 
 ### 6. The proof
 
@@ -631,6 +659,29 @@ and queued calls `unavailable`, lets running ones reach their limits, and resolv
 lost. If the host dies, a waiting child reads end of file and exits, and `RLIMIT_CPU` ends a looping one. It also caps a
 direct caller's longer `deadlineMs` (`host-error`).
 
+Amended 2026-12-22 (issue #247), as built in slice 7:
+
+- Under the uid preset there are two helpers (ruling by Nathan,
+  [2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482)). The proof closes its own, as
+  ruled in #674. The pool starts a second after the proof, with its own spare-uid scan, keeps it for its life and closes
+  it at `close()`. This replaces "one Node process a pool" above.
+- While that helper is down no child starts, and a spare that already waits takes no job: the call is `unavailable` with
+  the operator's message.
+- Under a preset `end` a slot is therefore lost at most 2 s after its end is asked, the ruled bound: the `end`, the
+  group `SIGKILL` after 1 s and 1 s more. It is 1 s when the group `SIGKILL` goes out at once (the uid helper is down,
+  or a bubblewrap child's init was never checked) or the child has already exited. The scheduler also marks a slot lost,
+  without a pid, when its executor settles neither its end nor its loss in 10 s.
+- A lost child's pipes are closed, bubblewrap's status stream among them.
+- An `end` that does not count emits `end-rerun`, at most once a second, with the child's pid where the host has it. Its
+  classification is `end-timeout`, `end-before-exit`, `end-not-counted`, or the preset's own word: `helper-down`,
+  `uid-holders`, `helper-answer` and `not-ended` from the uid preset, and a refusal code from bubblewrap's.
+- A failed start emits `start-failed`, or `reach-failed` (`security: true`) for a `reach-*` code. The classification is
+  a refusal code of section 4's catalogue, among them `preset-check-failed` for a preset's own check that threw or
+  answered with no refusal the host could read, or `constructor-threw`, `ready-timeout`, `exited-before-ready`, or a
+  word of the channel such as `runner-pin`, `integrity-digest`, `gen-hash`, `child-setup` or `protocol-version`.
+- The uid preset's helper emits `helper-died`, classified `exited`, `kill-refused` or, at `close()`, `close-refused`,
+  with a fix, and `helper-restarted`, classified `restarted`. Both have a null slot and no pid.
+
 ### 9. Loss
 
 | Event                                                       | Code                                                       | Core's answer           |
@@ -661,6 +712,12 @@ escaped verb can write the line, and it gains a wrong code for its own call.
 The Lost column in full is in #247. A preset is an internal unit: its argv, its needs check, its end and its proof
 steps; the driver core has one path, and #275 adds a preset without touching it. The follow-up issue on kernel filters
 records how each preset would take one and which versions carry it.
+
+Amended 2026-12-22 (issue #247): the reach test row's "about 5 ms" does not describe a start under bubblewrap as
+measured. A child with the reach test skipped was ready in 143.49 ms (median of 20, Node 22, `js`; Evidence, task 11).
+A replacement start in the pool, which runs the test, took about 1.1 s at p50: a call wall of 40.98 ms and then a wait
+of 1054.03 ms (Evidence, task 12). That the reach test causes the difference is inferred, not measured
+([#608](https://github.com/restact/restact-js/issues/608)).
 
 ## Threat model
 
@@ -740,6 +797,88 @@ root of the initial user namespace; its first green run, on pull request #656 ([
 first measurement of that case. The non-root legs' first green run is on pull request #686 (2026-12-15), the first
 measurement of a non-root host outside a container. Test 6c.N17 skips there.
 
+### Slice 7, one child (task 11)
+
+Measured 2026-12-18 on the development machine, x64, with the built package and one child at a time; probe at b08a693b,
+the uid leg and the split compile runs at e5f11ac6. Node 22.23.4 and Node 24 (24.22.3 without a sandbox, as
+[#734](https://github.com/restact/restact-js/pull/734) records; the bubblewrap leg's patch version was not recorded). No
+load was recorded for any leg. The uid leg is a container run on Node 22.23.4, and it is not compared with the other
+legs.
+
+Every child ran with the reach test skipped, as the pool starts one with no preset. Under a preset the pool runs that
+test in every child, so the bubblewrap and uid rows leave out its time and CPU; task 12's starts include it.
+
+Time to ready from spawn to hello, at the default 1024 MiB, medians of 20 children: milliseconds, then the child's CPU
+milliseconds, then its `VmData` in KiB, for each `precompile`.
+
+| Preset, Node   | `none`                | `js`                  | `wasm-run`            | `compile`             |
+| -------------- | --------------------- | --------------------- | --------------------- | --------------------- |
+| none, 22       | 132.96 / 130 / 56314  | 160.68 / 160 / 61946  | 152.76 / 160 / 61784  | 183.85 / 220 / 83376  |
+| none, 24       | 138.77 / 130 / 583926 | 156.36 / 150 / 592272 | 150.21 / 150 / 593060 | 187.98 / 220 / 628700 |
+| bubblewrap, 22 | 118.09 / 105 / 55888  | 143.49 / 140 / 62428  | 124.89 / 120 / 61482  | 160.49 / 190 / 83150  |
+| bubblewrap, 24 | 175.89 / 160 / 584170 | 166.73 / 160 / 592440 | 135.45 / 130 / 593416 | 171.95 / 200 / 629224 |
+| uid, 22        | 178.19 / 170 / 55884  | 236 / 240 / 62432     | 216.94 / 220 / 61502  | 278.23 / 335 / 83164  |
+
+One job on a ready child, 20 each, lazy and then precompiled for its kind: median and p95 milliseconds from the job frame
+to `done`, then the child's median CPU milliseconds over its whole life. The JS run is the echo verb with 3 bytes; the
+wasm run and the compile use the identity fixture.
+
+| Preset, Node   | JS run lazy           | JS run precompiled    | wasm run lazy         | wasm run precompiled  | compile lazy           | compile precompiled    |
+| -------------- | --------------------- | --------------------- | --------------------- | --------------------- | ---------------------- | ---------------------- |
+| none, 22       | 69.56 / 74.02 / 220   | 41.32 / 45.06 / 210   | 70.99 / 80.51 / 220   | 62.01 / 64.52 / 220   | 254.29 / 266 / 775     | 211.8 / 232.94 / 800   |
+| none, 24       | 48.32 / 55.14 / 190   | 37.63 / 60.24 / 240   | 71.62 / 86.53 / 240   | 55.35 / 66.72 / 210   | 267.47 / 280.12 / 850  | 226.84 / 239.9 / 870   |
+| bubblewrap, 22 | 177.26 / 206.97 / 410 | 99.65 / 109.51 / 410  | 189.59 / 250.17 / 430 | 73.9 / 202.04 / 260   | 252.32 / 273.76 / 770  | 207.74 / 221.82 / 750  |
+| bubblewrap, 24 | 161.32 / 225.04 / 395 | 134.78 / 241.49 / 520 | 178.89 / 268.98 / 420 | 133.84 / 209.62 / 410 | 311.63 / 408.72 / 970  | 229.39 / 244.07 / 870  |
+| uid, 22        | 126.91 / 152.47 / 340 | 70.19 / 106.15 / 310  | 193.03 / 246.26 / 475 | 122.21 / 158.5 / 365  | 530.85 / 762.14 / 1400 | 429.63 / 600.52 / 1290 |
+
+- The share: the smallest data limit, on 16 MiB steps, at which 5 runs of 5 passed. Node 24, no sandbox: the wasm grow
+  with a 12 MiB input at 64, 96 and 128 MiB, 784 (768 failed once with a Zone out-of-memory; nothing lower was tried),
+  656 (640 failed) and 656 (640 failed) MiB; the JS run 624 (608 failed); the compile 816 (800 failed). Under
+  bubblewrap on Node 24, JS 624 and compile 816. Node 22.23.4: every wasm and JS part passed at the 144 MiB floor of the
+  search, which is not a minimum, and the compile needed 304 (288 failed). Sampled at a 2688 MiB limit with a 512 MiB
+  guest memory ceiling, peak `VmData` was 1655 MiB on Node 22 and 2204 MiB on Node 24. A wasm run passed when the call
+  ended ok; the memory the guest reached was not checked.
+- The 2 MiB compile: the component is 2,049,746 bytes, 3,744 functions, SHA-256
+  `c927b1304ea6afb893837451b0787cb52e4feade00f5cd9ff6394c0dcbb7b9b5`. 20 of 20 compiles passed at 896 MiB and 20 of 20
+  at 1024 MiB, on Node 22 without a sandbox (peak `VmData` 302.7 MiB), on Node 24 without one (median peak about 820
+  MiB) and on Node 24 under bubblewrap (818.48 and 819.36 MiB).
+- Hand-off: on both Node versions `v8.serialize` of a compiled `WebAssembly.Module` wrote 2 bytes and did not round
+  trip, so no module passes from one process to another.
+
+### Slice 7, the pool (task 12)
+
+Measured 2026-12-22, x64, Linux 7.3.10, Node 22.23.4, 896 MiB a child, `size` 2 and `maxProcesses` 3 (the tree: 8 and
+9). The legs without a sandbox and under bubblewrap started on an idle machine (load 0.36) and ran one at a time (load
+to 4.14). A replacement child starts when a job is sent, so its start overlaps that call: the wait until the spares are
+ready again is the rest of the start, and a whole start is about the call's wall plus the wait. Times are milliseconds.
+
+| Measurement                                   | none                | bubblewrap         |
+| --------------------------------------------- | ------------------- | ------------------ |
+| pool start, 5 runs, to resolve                | 1304.76 to 1350.79  | 5713.65 to 6528.23 |
+| pool start, to spares ready                   | 1447.76 to 1505.74  | 6771.95 to 7641.93 |
+| echo invoke on a ready spare, p50 / p95 of 50 | 31.35 / 37.55       | 40.98 / 72.82      |
+| wait until the spares are ready, p50 / p95    | 108.87 / 117.61     | 1054.03 / 1463.28  |
+| `done` to `ended`, p50 / p95 of 20            | 2.93 / 3.86         | 10.67 / 11.48      |
+| depth-8 tree, 8 spares ready, 5 runs          | 416.5 to 449.53     | 1377.61 to 1460.1  |
+| identity read, p50 / p95 of 20                | 11.24 / 13.61       | 12.8 / 21.46       |
+| `afterHello`, p50 / p95                       | the preset has none | 13.06 / 16.94      |
+
+The scope's `memory.peak` over a start, the test runner included, was 1638 to 1650 MiB without a sandbox and 1635 to
+1647 MiB under bubblewrap. The identity read scanned 338 and 356 `/proc` entries. The tree starts with 8 spares, so one
+child starts inside its wall.
+
+The uid preset ran in a rootless container at load 3 to 10 on a shared machine, so these figures are not compared with the
+table above, and they rank no preset. Its `memory.peak` is a running maximum of the container's cgroup, not reset for a
+start. Each figure has the load around its run:
+
+- pool start, 5 runs (load 3.03 to 5.13): 4745.99 to 5111.33 to resolve, 5530.36 to 5969.16 to spares ready, peak 1633 to
+  1641 MiB;
+- echo invoke, p50 / p95 (load 5.13 to 8.76): 84.59 / 104.95, and the wait for the spares 661.39 / 807.95;
+- `done` to `ended`, p50 / p95 (load 8.76 to 9.04): 14.42 / 40.54;
+- depth-8 tree (load 9.04 to 9.50): 944.31 to 1446.24;
+- identity read, p50 / p95 (load 9.50 to 9.68): 1.2 / 3.36, scanning 6 `/proc` entries, so this is not its cost on a
+  host with many processes. The preset has no `afterHello`.
+
 ## What slice 8 checks
 
 | Assumption                                                                                                                                                                                     | If it fails                                                                                     |
@@ -800,6 +939,29 @@ implementation.
 Process-executor test files run one proof at a time at a `memoryLimitBytes` of 896 MiB, and the depth-8 composition
 check at `size` 8 or more or a deadline scaled from a measured start.
 
+### As built, slice 7
+
+The process driver is in `src/node/process/pool.ts` and `executor.ts`, over the scheduler it shares with `createPool`;
+nothing is exported. It was built by [#721](https://github.com/restact/restact-js/pull/721),
+[#733](https://github.com/restact/restact-js/pull/733), [#737](https://github.com/restact/restact-js/pull/737),
+[#727](https://github.com/restact/restact-js/pull/727), [#740](https://github.com/restact/restact-js/pull/740),
+[#720](https://github.com/restact/restact-js/pull/720), [#724](https://github.com/restact/restact-js/pull/724),
+[#742](https://github.com/restact/restact-js/pull/742), [#728](https://github.com/restact/restact-js/pull/728),
+[#755](https://github.com/restact/restact-js/pull/755), [#734](https://github.com/restact/restact-js/pull/734) and
+[#776](https://github.com/restact/restact-js/pull/776), with
+[#763](https://github.com/restact/restact-js/pull/763). The forwarding pool of
+[ADR 0042](0042-external-executor.md) is internal. Spares for each kind of job were not built. The core does not read
+`maxOutputBytes` yet, so discovery does not advertise section 3's cap. It does not read `memoryLimitBytes`, which a host
+checks itself (ADR 0023 section 2).
+
+The contract suite runs on the pool under no preset, bubblewrap and uid. Its process pools use `size` 4, since the queued
+checks need the pool full at the suite's concurrency. Four checks allow for a child's start, for every driver (rulings by
+Nathan, 2026-12-22, [silence checks](https://github.com/restact/restact-js/issues/247#issuecomment-7939839777) and
+[signal checks](https://github.com/restact/restact-js/issues/247#issuecomment-7954925989)):
+`p3-no-import-after-settle` and `p3-no-log-after-settle` give their call 5 s instead of 500 ms;
+`p1-signal-invoke-run` and `p1-signal-wasm-invoke-run` allow 5 s to reach the import instead of 1.5 s and give their
+call 6.5 s instead of 3 s. An abort still has 1 s to end the call.
+
 ## Test matrix
 
 Beyond the process column of ADR 0023's:
@@ -847,6 +1009,34 @@ Beyond the process column of ADR 0023's:
   `calls` for each key that may run at once, plus 1. A host that turns admission off, or an open host (ADR 0036 R2),
   keeps the gap: one caller can hold the process pool, availability, not confidentiality.
 
+Amended 2026-12-22 (issue #247), from slice 7's measurements:
+
+- Frames a second a core, 1,000 over the child's median whole-life CPU milliseconds, lazy then precompiled. Under
+  bubblewrap the figure counts the Node process alone, not the sandbox's own processes. The bubblewrap rows leave out
+  the reach test, so they are upper bounds.
+
+  | Preset, Node   | JS run    | wasm run  | compile   |
+  | -------------- | --------- | --------- | --------- |
+  | none, 22       | 4.5 / 4.8 | 4.5 / 4.5 | 1.3 / 1.3 |
+  | none, 24       | 5.3 / 4.2 | 4.2 / 4.8 | 1.2 / 1.1 |
+  | bubblewrap, 22 | 2.4 / 2.4 | 2.3 / 3.8 | 1.3 / 1.3 |
+  | bubblewrap, 24 | 2.5 / 1.9 | 2.4 / 2.4 | 1.0 / 1.1 |
+
+  A start with the default `precompile` costs the child 140 to 160 ms of CPU in these four legs, without the
+  reach test (Evidence).
+- The estimate of 1.2 s for a depth-8 tree that finds two spares is not confirmed. The easier case measured, 8 spares
+  ready under bubblewrap, took 1.38 to 1.46 s.
+- A replacement bubblewrap child's start overlaps the call that causes it: the call's wall was 40.98 ms at p50 and
+  72.82 ms at p95, and the wait after it until the spares were ready was 1054.03 ms at p50 and 1463.28 ms at p95. Slice
+  9 sizes from these.
+- The 120 to 215 ms a composed call above is from before these starts. Under bubblewrap a replacement start in the pool
+  took about 1.1 s at p50, with the reach test, which task 11's children skipped and task 12's did not. That the test
+  causes the difference is inferred, not measured ([#608](https://github.com/restact/restact-js/issues/608)). A depth-8
+  tree that finds two spares under bubblewrap is unmeasured, and the 1.2 s estimate predates these starts.
+- On the admission bullet above: with admission off, the share (`maxRunningPerKey`) still keeps one key's plain calls
+  from holding the process pool, and only a composing tree's executors remain (ADR 0023, Amendment, 2026-12-04, Residual
+  risk).
+
 ## Open questions
 
 Questions 6 to 12, the expert board's (2026-11-28), are ruled: rulings 16 to 22, listed in ADR 0023.
@@ -883,3 +1073,6 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
 | `RESTACT_UNSHARE`: name                                      | slice 6b         |
 | the `/dev/null` type check (issue #509)                      | sections 2, 4    |
+| `end-rerun`, `helper-died`, `helper-restarted`: event names  | section 8        |
+| `reach-failed`, `ExecutorEvent.pid`: names                   | section 8        |
+| `containment.notContained`'s lines (`NOT_CONTAINED`)         | section 1        |

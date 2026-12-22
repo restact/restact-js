@@ -42,6 +42,10 @@ describe("composition on the Node pool", () => {
     await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
     const b = await verbProblem(await post(r, "p:v"), 500, "trap");
     assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+    // A fixed text of the core, so a caller who may not replace either verb reads it too.
+    const other = await verbProblem(await post(r, "p:v", "bob"), 500, "trap");
+    assert.equal(other.detail, b.detail);
+    assert.equal(other.restact_failure, undefined);
   });
 
   it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY)", async () => {

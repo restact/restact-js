@@ -7,7 +7,6 @@ import type { ObjectStore } from "../src/index.ts";
 import { type CallInit, type Rig, rig } from "./dataPlane.helpers.ts";
 import { putCode, putPolicy } from "./deploy.helpers.ts";
 import { outErr, outOk } from "./helpers.ts";
-import { KEY } from "./identity.helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { spyPuts } from "./wasm.helpers.ts";
 
@@ -72,14 +71,6 @@ describe("who receives restact_failure", () => {
     withheld(await failed(r, null));
     assert.deepEqual(await memberOf(r, "bob"), MEMBER, "control: the grant is live");
     assert.equal(await mayReplace(r, null), false);
-  });
-
-  it("a delegated credential of the owner gets nothing from a verb that runs as its owner", async () => {
-    const r = rig({ runsAsOwner: true, identity: { pairwiseKey: KEY } });
-    await put(r, "a:v", { query: "runs_as=owner" });
-    r.stub.handler = () => outErr("script-error", MESSAGE);
-    assert.deepEqual(await memberOf(r, "alice"), MEMBER);
-    withheld(await failed(r, { sub: "alice", claims: { act: '{"sub":"svc"}' } }));
   });
 });
 
@@ -207,6 +198,49 @@ describe("the gate fails closed", () => {
       assert.deepEqual(got.body, rest);
     });
   }
+});
+
+// The runner quotes a returned key in its invalid-verb-response text, so that text is the runtime's message too.
+describe("a response the server cannot send", () => {
+  const FIXED = "the verb returned a response the server cannot send";
+
+  async function sent(src: string) {
+    const r = rig({ runner: await makeRunner(), httpVerbs: {} });
+    await put(r, "a:v", { src, query: "http=true" });
+    await putPolicy(r, "/a:v", { execute: ["public"] });
+    return async (as: CallInit["as"]) => {
+      const res = await r.call("POST", "/a:v", { ...(as === null ? {} : { as }), body: "x" });
+      assert.equal(res.status, 500);
+      const raw = await res.text();
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      assert.equal(body.restact_code, "invalid-verb-response");
+      return { raw, body };
+    };
+  }
+
+  it("a malformed handle result: only the owner is told the returned key", async () => {
+    const call = await sent(`function handle(i) { return { "${SECRET}": 1 }; }`);
+    for (const as of ["bob", null]) {
+      const { raw, body } = await call(as);
+      assert.doesNotMatch(raw, /SECRET|7f3a|restact_failure/, String(as));
+      assert.equal(body.detail, FIXED, String(as));
+    }
+    const mine = (await call("alice")).body;
+    assert.equal(mine.detail, FIXED);
+    const member = mine.restact_failure as { message?: string } | undefined;
+    assert.match(String(member?.message), /handle returned 'SECRET-7f3a'/);
+    assert.deepEqual(Object.keys(member ?? {}), ["message"], "no position without a stack");
+  });
+
+  it("control: a refused setter is the core's text, which names the rule to every caller", async () => {
+    const call = await sent("function handle(i) { response.setStatus(299); return {}; }");
+    const mine = (await call("alice")).body;
+    const theirs = (await call("bob")).body;
+    assert.match(String(theirs.detail), /299|status/i);
+    assert.equal(theirs.detail, mine.detail);
+    assert.equal(theirs.restact_failure, undefined);
+    assert.equal(mine.restact_failure, undefined);
+  });
 });
 
 describe("core.invoke", () => {

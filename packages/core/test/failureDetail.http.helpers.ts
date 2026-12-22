@@ -74,6 +74,20 @@ export function failureDetailSuite(label: string, mount: Mount) {
       assert.doesNotMatch(raw, /SECRET|7f3a|eval_script|restact_failure/);
       assert.equal((JSON.parse(raw) as { detail?: string }).detail, "the verb's script failed");
       assert.equal(runner.calls.length, 2, "the verb ran for both");
+
+      // The runner's invalid-verb-response text quotes what the verb returned.
+      const TEXT = "handle returned 'SECRET-7f3a'; its keys are status, headers, body";
+      runner.handler = () => outErr("invalid-verb-response", TEXT, true);
+      const fixed = "the verb returned a response the server cannot send";
+      const other = await post("bob", "/a:v", "x");
+      assert.equal(other.status, 500);
+      const hidden = await other.text();
+      assert.doesNotMatch(hidden, /SECRET|7f3a|restact_failure/);
+      assert.equal((JSON.parse(hidden) as { detail?: string }).detail, fixed);
+      const owners = (await (await post("alice", "/a:v", "x")).json()) as Record<string, unknown>;
+      assert.equal(owners.detail, fixed);
+      assert.deepEqual(owners.restact_failure, { message: TEXT });
+      assert.equal(runner.calls.length, 4, "the verb ran for both again");
     });
   });
 }

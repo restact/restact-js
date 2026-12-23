@@ -490,9 +490,10 @@ test("pool ceilings: after a job is handed to its worker the pool holds no copy 
 });
 
 // With every slot lost no call can be served, whatever the ceilings say: the answer names the operator, and a capacity
-// refusal would have the core send Retry-After (#365). __lateEnd keeps the killed worker's end unobserved.
+// refusal would have the core send Retry-After (#365). __lateEnd keeps the killed worker's end unobserved. The call that
+// loses the slot is parked in an import and ended by an abort: a worker still running at its deadline can end the call by
+// its own clock before the pool's timer fires, and a worker that finished its call is kept, not killed (#837).
 const LOST = "operator: every executor slot is lost; restart the host process";
-const LOOP = "function invoke(input) { for (;;) {} }";
 const allLost = async (p: CPool) => {
   const counts = () => (p as unknown as { executors: { lost: number } }).executors.lost;
   const until = performance.now() + D;
@@ -523,8 +524,16 @@ test("pool ceilings: with every slot lost, a wasm call whose build is not loaded
       assert.ok(performance.now() < until, "the pool never warmed");
       await sleep(20);
     }
-    const o = await run(p, { source: LOOP, input: view(0) }, { deadlineMs: 300 });
-    assert.equal(fail(o).code, "timeout");
+    const held = parked();
+    const stop = new AbortController();
+    const first = p.invoke(PARK, view(0), {
+      deadlineMs: 60_000,
+      imports: held.imports,
+      signal: stop.signal,
+    });
+    await reach(held.running);
+    stop.abort();
+    assert.equal(fail(await first).code, "timeout");
     await allLost(p);
     await operator(p.wasmVerbs.compile(view(8), { recompile: false }), "compile");
     await operator(
@@ -532,6 +541,7 @@ test("pool ceilings: with every slot lost, a wasm call whose build is not loaded
       "wasm invoke",
     );
   } finally {
+    releaseAll();
     await p.close();
   }
 });

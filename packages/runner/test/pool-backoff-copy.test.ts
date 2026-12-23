@@ -70,7 +70,8 @@ test("pool: calls the backoff refuses keep no bytes, and one over the byte ceili
   try {
     breaks = true;
     await call(bytes("a"));
-    // The breach is answered before the worker's exit; 12 MiB of input is the most one call may carry.
+    // The failed worker still holds its place, so the pool needs more than one or these calls would wait. 12 MiB of
+    // input is the most one call may carry.
     const big = new Uint8Array(12 * MiB);
     for (let i = 0; i < 3; i++)
       assert.equal(

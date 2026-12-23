@@ -1,5 +1,13 @@
 import { chargedRead, enter, openCell, refusalResponse, type Slot } from "./admit.ts";
-import { contentTypeOf, facetInvoke, handOver, outputHeaders, tagged, verbTag } from "./invoke.ts";
+import {
+  contentTypeOf,
+  facetInvoke,
+  handOver,
+  type Input,
+  outputHeaders,
+  tagged,
+  verbTag,
+} from "./invoke.ts";
 import { parseJson } from "./json.ts";
 import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
 import { notFound, readBytes, serveObject } from "./objects.ts";
@@ -113,21 +121,26 @@ const pathUri = (ctx: McpCtx, path: string) =>
 const refused = (res: Response, version: string) => toToolResult(res, version, "");
 const JSON_TYPE = { headers: { "content-type": "application/json" } };
 
+// What a tool call keeps of its message. Its strings are copies, not views of the body's text.
+type ToolCall = {
+  name: string;
+  // The route, path or operation name the tool was given.
+  target: string | undefined;
+  // Set for the tools that run a verb.
+  input: Input | undefined;
+};
+
 // Neither `route` nor `path` is decoded; the HTTP grammar's refusals apply in HTTP's order, before authentication.
 async function callTool(
   ctx: McpCtx,
-  name: string,
-  args: Record<string, Json>,
+  { name, target, input }: ToolCall,
   version: string,
   p: Principal,
   scope: ParsedScope | undefined,
   slot: Slot | undefined,
-): Promise<CallToolResult | undefined> {
-  const tool = TOOLS.find((t) => t.name === name);
-  if (!tool) return undefined;
-  if (!schemaOk(tool.inputSchema, args)) return refused(problem(400, "invalid-input"), version);
+): Promise<CallToolResult> {
   if (name === "get_operation") {
-    const op = args.name as string;
+    const op = target as string;
     // One segment of any characters: the name is raw, never percent-decoded or read as a URL (ADR 0017 M6).
     if (!/^operations\/[^/]+$/.test(op)) {
       return refused(problem(400, "invalid-input"), version);
@@ -137,7 +150,7 @@ async function callTool(
   }
   // One scope for this call, as one HTTP request has one; the shared context is not mutated.
   const v = { ...ctx.verbs, writeScope: scope && { ...scope, by: p.sub } };
-  const raw = (args.route ?? args.path) as string | undefined;
+  const raw = target;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
   // `<base>/act/` names no object: HTTP answers it after authentication, so the tool does too.
   const none = raw !== undefined && rest === "/";
@@ -170,7 +183,7 @@ async function callTool(
     v,
     r,
     CALL_KIND[name as keyof typeof CALL_KIND],
-    handOver(new TextEncoder().encode(args.input === undefined ? "" : JSON.stringify(args.input))),
+    input as Input,
     p,
     slot,
   );
@@ -241,10 +254,34 @@ async function answerMessage(
   slot: Slot | undefined,
   header: string | null,
 ): Promise<Response> {
+  // Only what `readMessage` returns is in scope while the call waits: not the body, its text or its tree (#829).
+  const msg = await readMessage(ctx, request, slot, header);
+  if (msg instanceof Response) return msg;
+  const { id, version } = msg;
+  if ("refusal" in msg) return reply(id, { result: await refused(msg.refusal, version) });
+  return reply(id, { result: await callTool(ctx, msg.call, version, who, msg.scope, slot) });
+}
+
+// A response that is already the answer, or a tools/call still to be answered.
+type Message =
+  | Response
+  | { id: string | number; version: string; refusal: Response }
+  | { id: string | number; version: string; call: ToolCall; scope: ParsedScope | undefined };
+
+async function readMessage(
+  ctx: McpCtx,
+  request: Request,
+  slot: Slot | undefined,
+  header: string | null,
+): Promise<Message> {
   const bytes = await readBytes(request, ctx.maxRequestBytes, ctx.verbs.dl, chargedRead(slot));
   if (bytes instanceof Response) return bytes;
   if (!bytes) return problem(413, "payload-too-large");
+  return parseMessage(ctx, bytes, header);
+}
 
+// Synchronous, so the parsed tree is gone before anything else runs: one at most is alive at a time.
+function parseMessage(ctx: McpCtx, bytes: Uint8Array, header: string | null): Message {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -295,8 +332,9 @@ async function answerMessage(
       const version = (asked ?? header ?? "2025-06-18") as string;
       if (ctx.scopeField !== null && typeof params.name !== "string") return refuseMessage();
       const args = params.arguments ?? {};
+      const { name } = params;
       if (
-        typeof params.name !== "string" ||
+        typeof name !== "string" ||
         args === null ||
         typeof args !== "object" ||
         Array.isArray(args)
@@ -306,26 +344,37 @@ async function answerMessage(
       // Decided after authentication, which came before the body was read, and before the schema check.
       let scope: ParsedScope | undefined;
       if (ctx.scopeField !== null) {
-        const read = isCall(params.name)
+        const read = isCall(name)
           ? readWriteScope(ctx.scopeField, ctx.verbs.maxPathBytes)
           : { detail: SCOPE_DETAIL.mcpTool };
         if ("detail" in read) {
-          const res = problem(400, "invalid-input", {}, { detail: read.detail });
-          return reply(id, { result: await refused(res, version) });
+          return {
+            id,
+            version,
+            refusal: problem(400, "invalid-input", {}, { detail: read.detail }),
+          };
         }
         scope = read.scope;
         ctx.applied.text = scope.echo;
       }
-      const out = await callTool(
-        ctx,
-        params.name,
-        args as Record<string, Json>,
-        version,
-        who,
-        scope,
-        slot,
-      );
-      return out ? reply(id, { result: out }) : fail(id, -32602, "Unknown tool");
+      const tool = TOOLS.find((t) => t.name === name);
+      if (!tool) return fail(id, -32602, "Unknown tool");
+      const given = args as Record<string, Json>;
+      if (!schemaOk(tool.inputSchema, given)) {
+        return { id, version, refusal: problem(400, "invalid-input") };
+      }
+      const call: ToolCall = {
+        name,
+        target: (given.route ?? given.path ?? given.name) as string | undefined,
+        input: isCall(name)
+          ? handOver(
+              new TextEncoder().encode(
+                given.input === undefined ? "" : JSON.stringify(given.input),
+              ),
+            )
+          : undefined,
+      };
+      return { id, version, call, scope };
     }
     default:
       return fail(id, -32601, "Method not found");

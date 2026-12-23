@@ -206,7 +206,16 @@ test("an executor refusal after admission carries its fixed reason, and an unkno
   assert.equal(odd.seen[0]?.refusal, null);
 });
 
-for (const name of ["cause", "cpuMs", "holdMs", "runMs", "child", "end", "refusal"] as const)
+for (const name of [
+  "cause",
+  "cpuMs",
+  "admitMs",
+  "holdMs",
+  "runMs",
+  "child",
+  "end",
+  "refusal",
+] as const)
   test(`own record: a call that ends before admission records no inherited ${name}`, async () => {
     const { driver, seen } = await rig({ tryAdmit: () => new Promise(() => {}) });
     const o = await pollutedAsync(name, "evil", () =>

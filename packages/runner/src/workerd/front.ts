@@ -97,9 +97,9 @@ export type WorkerdDriverOptions = {
   wasmMaxMemoryBytes?: number;
   onEvent?: (e: ExecutorEvent) => unknown;
   /**
-   * Test runs only: called once per call with its end as fixed words and numbers (the cause, the CPU limit sent, the
-   * times, the child's scrubbed end reason and the executor's refusal reason). Off by default, and nothing in it reaches
-   * a caller. A production host leaves it unset.
+   * Test runs only: called once for each call that opens a frame or that the budget refuses first, with its end as fixed
+   * words and numbers (the cause, the CPU limit sent, the times, the child's scrubbed end reason and the executor's refusal
+   * reason). Off by default, and nothing in it reaches a caller. A production host leaves it unset.
    *
    * @experimental The record's shape may change in any release.
    */

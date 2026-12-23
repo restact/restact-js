@@ -27,6 +27,8 @@ test("verify() of the shipped js, wr and cc bundles fits in a small heap", {
        const bundles = {};
        for (const [kind, file] of workerData.bundles) bundles[kind] = { ...(await import(file)) };
        parentPort.postMessage("loaded");
+       const { heap_size_limit } = require("node:v8").getHeapStatistics();
+       parentPort.postMessage({ heapSizeLimit: heap_size_limit });
        await childCode(bundles).verify();
        parentPort.postMessage("verified");
      })();`,
@@ -45,8 +47,12 @@ test("verify() of the shipped js, wr and cc bundles fits in a small heap", {
   worker.on("message", (m) => seen.push(m));
   worker.on("error", (e: Error & { code?: string }) => seen.push(e.code ?? e.message));
   await new Promise((done) => worker.on("exit", done));
+  // NODE_OPTIONS=--max-old-space-size overrides resourceLimits, so the limit the worker really has is checked too.
+  const [loaded, limit, ...after] = seen as [unknown, { heapSizeLimit?: number }?, ...unknown[]];
+  const bytes = limit?.heapSizeLimit ?? Number.NaN;
+  assert.ok(bytes < 512 * 1024 * 1024, `the worker's heap limit is ${bytes} bytes`);
   // "loaded" first: whatever follows it is verify()'s doing, not the import of the bundles.
-  assert.deepEqual(seen, ["loaded", "verified"]);
+  assert.deepEqual([loaded, ...after], ["loaded", "verified"]);
 });
 
 const shipped = async () => ({

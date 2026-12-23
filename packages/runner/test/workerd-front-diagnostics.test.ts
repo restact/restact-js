@@ -373,22 +373,41 @@ async function rejected(e: unknown) {
 const err = (message: string, more: Record<string, unknown> = {}) =>
   Object.assign(new Error(message), more);
 
-// Messages that name two categories pin the order: the earlier one wins.
+// Messages that name two categories pin the order: the earlier one wins. The patterns are substrings, as the platform
+// also writes exceededMemory and exceededCpu.
 const CASES: [category: string, what: string, error: unknown][] = [
   ["memory-limit", "a memory reset", err("Isolate exceeded its MEMORY limit and was reset.")],
   ["memory-limit", "memory before cpu", err("cpu and memory")],
   ["cpu-limit", "a CPU reset", err("Object exceeded its CPU time limit and was reset.")],
   ["cpu-limit", "cpu before a code update", err("cpu: code was updated")],
+  ["memory-limit", "exceededMemory", err("exceededMemory")],
+  ["cpu-limit", "exceededCpu", err("exceededCpu")],
   ["code-updated", "a new deploy", err("Durable Object reset because its code was updated.")],
   ["code-updated", "a code update before overloaded", err("code was updated; overloaded")],
   ["overloaded", "the overloaded flag", err("Network connection lost.", { overloaded: true })],
   ["overloaded", "the word", err("Durable Object is overloaded; connection queued.")],
+  [
+    "wall-time",
+    "an event that ran too long, before the disconnect it names",
+    err("Actor exceeded event execution time and was disconnected."),
+  ],
+  ["wall-time", "a timeout, before the connection it names", err("connection timed out")],
+  ["overloaded", "overloaded before a timeout", err("overloaded: request timed out")],
   ["connection-lost", "a lost connection", err("Network connection lost.")],
   ["connection-lost", "a disconnect", err("peer disconnected")],
   ["connection-lost", "a connection before a reset", err("connection reset")],
   ["connection-lost", "a false overloaded flag", err("connection", { overloaded: false })],
   ["reset", "a reset", err("the object was reset")],
   ["reset", "a broken object", err("broken.inputGateBroken")],
+  ["reset", "the reset flag alone", err("internal fault", { durableObjectReset: true })],
+  ["reset", "the reset flag on a non-Error", { message: "x", durableObjectReset: true }],
+  [
+    "connection-lost",
+    "a connection before the reset flag",
+    err("connection", { durableObjectReset: true }),
+  ],
+  ["exception", "a false reset flag", err("internal fault", { durableObjectReset: false })],
+  ["exception", "a reset flag that is no boolean", err("x", { durableObjectReset: "true" })],
   ["exception", "an Error the vocabulary misses", err("internal fault")],
   ["other", "not an Error", { message: "internal fault" }],
 ];
@@ -407,6 +426,19 @@ test("each category has one fixed sentence of its own", async () => {
   }
   for (const [category, set] of details) assert.equal(set.size, 1, `${category} varies`);
   assert.equal(new Set([...details.values()].map((s) => [...s][0])).size, details.size);
+});
+
+// A match says what the text names, not what happened: the sentence must not claim a cause.
+test("a matched category's sentence says what the error names, never why", async () => {
+  for (const [category, what, error] of CASES) {
+    if (category === "exception" || category === "other") continue;
+    const { r } = await rejected(error);
+    assert.ok(
+      r.detail.startsWith("the run call rejected with an error that names "),
+      `${what}: ${r.detail}`,
+    );
+    assert.ok(!r.detail.includes("because"), r.detail);
+  }
 });
 
 test("nothing of the error's text reaches the record or the caller", async () => {

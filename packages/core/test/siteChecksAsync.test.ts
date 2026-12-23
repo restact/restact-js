@@ -277,6 +277,36 @@ describe("the signal of a check (S6)", () => {
   });
 });
 
+describe("the signal of a check once its answer is judged (S6)", () => {
+  it("aborts, so nothing the check left running outlives the answer", async (t) => {
+    const w = await world(t);
+    const res = get(w.r);
+    const call = await w.called();
+    const signal = call.signal();
+    await waits(res);
+    assert.equal(signal.aborted, false);
+    call.resolve(true);
+    assert.equal((await answeredAfter(res)).status, 200);
+    assert.equal(signal.aborted, true);
+    assert.equal((signal.reason as DOMException).name, "AbortError");
+  });
+
+  it("is already aborted, and starts no timer, when it is first read then", async (t) => {
+    let kept: { signal: AbortSignal } | undefined;
+    const r = await checkedRig([
+      under("/", (result: { signal: AbortSignal }) => {
+        kept = result;
+        return true;
+      }),
+    ]);
+    assert.equal((await get(r)).status, 200);
+    assert.ok(kept);
+    const spy = t.mock.method(globalThis, "setTimeout");
+    assert.equal(kept.signal.aborted, true);
+    assert.equal(spy.mock.callCount(), 0);
+  });
+});
+
 describe("a synchronous check starts no timer (S7)", () => {
   // The setTimeout calls of one request, on a rig deployed before the count starts.
   async function timers(t: TestContext, siteChecks?: unknown[]) {

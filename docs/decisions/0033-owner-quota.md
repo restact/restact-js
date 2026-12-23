@@ -71,9 +71,9 @@ through an index on `(ns, owner)`:
 - Nothing can put the answer out of step with the rows. The database computes it at each read, so an aborted request,
   a lost race, an older build's write and an operator's restore all count as the rows stand.
 
-The memory store keeps a `Map` from owner to its figures beside the objects, moved in `putObject` and `deleteObject` in
-the same synchronous step as the write, and one beside the verbs, moved in its one verb write path (`putRec`, which
-`put` and `putBound` share) and in `delete`. `putBound`'s new anchor version changes no members, so it moves no object
+The memory store keeps a `Map` from owner to its figures beside the objects, moved in `putObject` and in the one object
+delete `deleteObject` and `deleteBound` share, in the same synchronous step as the write, and one beside the verbs, moved in its one verb write path (`putRec`, which
+`put` and `putBound` share) and its one delete path (which `delete` and `deleteBound` share). `putBound`'s new anchor version changes no members, so it moves no object
 figure. A scan would read every owner's objects on each growing write; the tally is exact because the memory store's
 writes are synchronous.
 

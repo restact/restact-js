@@ -1050,6 +1050,22 @@ if (!URL) {
       });
     }
 
+    it("deleteBound leaves another namespace's object and verbs at the same path", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      const one = await storeOn(prefix, query, { namespace: "one" });
+      const two = await storeOn(prefix, query, { namespace: "two" });
+      const version = await one.objects.putObject?.("/p", obj(), null);
+      await two.objects.putObject?.("/p", obj(), null);
+      for (const s of [one, two]) await s.verbs.put?.(verb({ pattern: "p/{id}" }), null);
+      const anchor = { path: "/p", version: version as string };
+      assert.equal(await two.verbs.deleteBound?.(anchor), false, "not at the other's version");
+      assert.equal(await one.verbs.deleteBound?.(anchor), true);
+      assert.equal((await one.verbs.list()).items.length, 0);
+      assert.equal((await two.verbs.list()).items.length, 1);
+      assert.ok(await two.objects.getObject("/p"));
+    });
+
     it("keeps two namespaces on one prefix apart, and compares segments by bytes", async () => {
       const prefix = freshPrefix();
       await install(prefix);

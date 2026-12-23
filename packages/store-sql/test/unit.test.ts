@@ -302,6 +302,24 @@ describe("namespaces: tenants share a table set and never see each other", () =>
     assert.ok(va);
   });
 
+  it("deleteBound leaves another namespace's object and verbs at the same path", () => {
+    const db = freshDb();
+    const a = sqliteStore(db, { namespace: "a" });
+    const b = sqliteStore(db, { namespace: "b" });
+    const at = (s: typeof a) => {
+      const version = win(s.objects.putObject?.("/p", obj(), null) as never);
+      win(s.verbs.put?.(verb({ pattern: "p/{id}" }), null) as never);
+      return { path: "/p", version };
+    };
+    const [ofA, ofB] = [at(a), at(b)];
+    const count = (s: typeof a) => (s.verbs.list() as { items: unknown[] }).items.length;
+    assert.equal(b.verbs.deleteBound?.(ofA), false, "b cannot delete at a's version");
+    assert.deepEqual([count(a), count(b)], [1, 1]);
+    assert.equal(b.verbs.deleteBound?.(ofB), true);
+    assert.deepEqual([count(a), count(b)], [1, 0]);
+    assert.ok(a.objects.getObject("/p"));
+  });
+
   it("every statement but the meta read binds the namespace, and none interpolates it", async () => {
     const ns = "tenant-é'; DROP TABLE restact_objects; --";
     const db = freshDb();
@@ -320,6 +338,14 @@ describe("namespaces: tenants share a table set and never see each other", () =>
     await verbs.list("noise");
     await verbs.put?.(verb(), vv);
     await verbs.delete?.("/animals/dogs", "noise", vv);
+    const bound = win((await objects.putObject?.("/p", obj(), null)) as never);
+    const next = await verbs.putBound?.(verb({ pattern: "p" }), null, {
+      path: "/p",
+      version: bound,
+    });
+    assert.equal(typeof next, "string");
+    const now = (await objects.getObject("/p"))?.version as string;
+    assert.equal(await verbs.deleteBound?.({ path: "/p", version: now }), true);
     const others = rec.calls.filter((c) => !c.sql.includes("restact_meta"));
     assert.ok(others.length >= 12, `statements were recorded (${others.length})`);
     for (const c of others) {
@@ -1036,9 +1062,12 @@ describe("an object path must start with a slash", () => {
     it(`${JSON.stringify(path)} is a TypeError on every object operation, and no statement runs`, () => {
       const db = freshDb();
       const rec = recorder(db);
-      const { objects } = sqlStore(rec.driver, sqliteDialect);
+      const { objects, verbs } = sqlStore(rec.driver, sqliteDialect);
       rec.calls.length = 0;
+      const anchor = { path, version: "v" };
       const ops: [string, () => unknown][] = [
+        ["putBound", () => verbs.putBound?.(verb(), null, anchor)],
+        ["deleteBound", () => verbs.deleteBound?.(anchor)],
         ["putObject", () => objects.putObject?.(path, obj(), null)],
         ["getObject", () => objects.getObject(path)],
         ["getAccess", () => objects.getAccess?.(path)],

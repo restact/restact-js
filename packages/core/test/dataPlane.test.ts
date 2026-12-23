@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { over } from "./cascade.helpers.ts";
 import {
   bodyOf,
   isPrivate,
@@ -619,25 +620,37 @@ describe("preconditions", () => {
 });
 
 describe("DELETE", () => {
-  it("removes the object and passes the version the access read returned", async () => {
-    const seen: string[] = [];
-    const r = rig({
-      objects: (i) => ({
-        ...i,
-        deleteObject: (p, v) => {
-          seen.push(v);
-          return i.deleteObject?.(p, v) as boolean;
-        },
-      }),
+  for (const member of ["deleteBound", "deleteObject"] as const) {
+    it(`removes the object and passes ${member} the version the access read returned`, async () => {
+      const seen: string[] = [];
+      const r = rig({
+        verbs: (i) =>
+          over(i, {
+            deleteBound:
+              member === "deleteObject"
+                ? undefined
+                : (real, a: { path: string; version: string }) => {
+                    seen.push(a.version);
+                    return real.deleteBound?.(a);
+                  },
+          }),
+        objects: (i) => ({
+          ...i,
+          deleteObject: (p, v) => {
+            seen.push(v);
+            return i.deleteObject?.(p, v) as boolean;
+          },
+        }),
+      });
+      const v = await seed(r.inner, PATH);
+      const del = await r.call("DELETE", PATH, { as: "alice" });
+      assert.equal(del.status, 204);
+      assert.equal(await del.text(), "");
+      assert.deepEqual(seen, [v]);
+      assert.equal(await r.inner.getObject(PATH), undefined);
+      await assertProblem(await r.call("GET", PATH, { as: "alice" }), 404, "not-found");
     });
-    const v = await seed(r.inner, PATH);
-    const del = await r.call("DELETE", PATH, { as: "alice" });
-    assert.equal(del.status, 204);
-    assert.equal(await del.text(), "");
-    assert.deepEqual(seen, [v]);
-    assert.equal(await r.inner.getObject(PATH), undefined);
-    await assertProblem(await r.call("GET", PATH, { as: "alice" }), 404, "not-found");
-  });
+  }
 
   it("a later create at the path is owned by its creator, nothing of the old owner remains", async () => {
     const r = rig();

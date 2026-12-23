@@ -993,12 +993,12 @@ exemption. The core's own `/@shared` records are outside it.
 Under `strict` a writable store pair needs four optional members, and `createCore` throws a `TypeError` that names the
 missing one and the opt-out `objectBinding: "implicit"`:
 
-| Member                                    | On            | Used for                                                                    |
-| ----------------------------------------- | ------------- | --------------------------------------------------------------------------- |
-| `putBound(rec, ifVersion, anchor, opts?)` | `VerbStore`   | one atomic write of a verb and the anchor's new version; `false` on a loss  |
-| `anchors`                                 | `VerbStore`   | the `ObjectStore` `putBound` versions; it must be the `objects` store given |
-| `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                   |
-| `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
+| Member                                    | On            | Used for                                                                                                   |
+| ----------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `putBound(rec, ifVersion, anchor, opts?)` | `VerbStore`   | one atomic write of a verb and the anchor's new version; `false` on a loss                                 |
+| `anchors`                                 | `VerbStore`   | the `ObjectStore` `putBound` versions and `deleteBound` deletes from; it must be the `objects` store given |
+| `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                                                  |
+| `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records                                      |
 
 A `VerbStore` may also have `deleteBound(anchor, opts?)`: one atomic delete of the object at `anchor.path`, only at
 `anchor.version`, with every verb anchored there. It answers `false` on a loss and then removes nothing. Under `strict` the

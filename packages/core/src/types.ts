@@ -120,7 +120,7 @@ export interface VerbStore {
     opts?: CallOpts,
   ): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
-  // The ObjectStore whose records `putBound` reads and versions; strict object binding needs it to be the very
+  // The ObjectStore whose records `putBound` reads and versions, and `deleteBound` deletes; strict object binding needs it to be the very
   // store the core is given (ADR 0027 section 6), so a pair from two backends cannot pass.
   readonly anchors?: ObjectStore;
   // In one atomic step: writes `rec` when the stored verb has `ifVersion` (null: none stored) and the object at

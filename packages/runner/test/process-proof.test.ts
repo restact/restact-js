@@ -522,7 +522,7 @@ describe("6a.R07 judgeState", () => {
   ) => ({
     k: "state" as const,
     env: o.env ?? [],
-    fds: o.fds ?? [{ fd: 3, open: false }],
+    fds: o.fds ?? [{ fd: 100, open: false }],
     limits: o.limits ?? limitsText(),
   });
   // The context: the descriptors asked, the configured data limit, the task limit (none by default), and the host's own
@@ -530,7 +530,7 @@ describe("6a.R07 judgeState", () => {
   const ctx = (
     o: Partial<Parameters<typeof judgeState>[1]> = {},
   ): Parameters<typeof judgeState>[1] => ({
-    fds: [3],
+    fds: [100],
     dataLimit: L,
     hostLimits: hostRead(),
     ...o,
@@ -539,17 +539,19 @@ describe("6a.R07 judgeState", () => {
   test("a clean state passes", () => {
     passes(judgeState(stateOf(), ctx()));
   });
-  test("descriptor 3 open is proof-descriptors naming it", () => {
+  test("descriptor 100 open is proof-descriptors naming it and the child's own report", () => {
     const v = refusesWith(
-      judgeState(stateOf({ fds: [{ fd: 3, open: true }] }), ctx()),
+      judgeState(stateOf({ fds: [{ fd: 100, open: true }] }), ctx()),
       "proof-descriptors",
     );
-    assert.equal(said(v.descriptor), "3");
+    assert.equal(said(v.descriptor), "100");
+    assert.equal(v["read"], "child");
   });
   test("a report with no record for the descriptor asked is refused, not passed", () => {
     // A hostile child can omit the one record that would have shown the leak.
     const v = refusesWith(judgeState(stateOf({ fds: [] }), ctx()), "proof-descriptors");
-    assert.equal(said(v.descriptor), "3");
+    assert.equal(said(v.descriptor), "100");
+    assert.equal(v["read"], "child");
   });
   test("an env name is proof-environment with the count and the names", () => {
     const one = refusesWith(judgeState(stateOf({ env: ["A"] }), ctx()), "proof-environment");
@@ -755,7 +757,7 @@ describe("6a.R07 judgeState", () => {
   });
   test("with descriptors, environment and limits all wrong the first refusal is the descriptor", () => {
     const r = judgeState(
-      stateOf({ fds: [{ fd: 3, open: true }], env: ["A"], limits: limitsText({ cpu: [1, 1] }) }),
+      stateOf({ fds: [{ fd: 100, open: true }], env: ["A"], limits: limitsText({ cpu: [1, 1] }) }),
       ctx(),
     );
     assert.equal(r?.code, "proof-descriptors");
@@ -1079,7 +1081,7 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
       { pid: NODE, links: other },
       { pid: INIT, links: other },
     ],
-    listed: [3],
+    listed: [100],
   };
   // A thrown error is a failure of the judge, not a refusal.
   const call: (h: In) => Refusal | undefined = judgeStatusStream;
@@ -1098,7 +1100,7 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
     else assert.equal(v["errno"], errno);
   };
 
-  test("an outer holding a socket or a pipe, other links and a list of [3] pass", () => {
+  test("an outer holding a socket or a pipe, other links and a list of [100] pass", () => {
     passes(judge({}));
     passes(judge({ outer: "pipe:[7]" }));
   });
@@ -1166,6 +1168,7 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
     ]) {
       const v = refusesWith(judge({ holders }), "proof-descriptors");
       assert.equal(said(v["descriptor"]), "4");
+      assert.equal(v["read"], "host");
     }
   });
   test("a holder's link with the same number but another inode is no hold", () => {
@@ -1178,12 +1181,13 @@ describe("6b.R09 judgeStatusStream judges the outer's descriptor 4 first, then w
       }),
     );
   });
-  test("a list naming 4 is proof-descriptors 4; a list of [3] passes", () => {
-    for (const listed of [[3, 4], [4], [4, 9]]) {
+  test("a list naming 4 is proof-descriptors 4; a list of [100] passes", () => {
+    for (const listed of [[4, 100], [4], [4, 9]]) {
       const v = refusesWith(judge({ listed }), "proof-descriptors");
       assert.equal(said(v["descriptor"]), "4");
+      assert.equal(v["read"], "host");
     }
-    passes(judge({ listed: [3] }));
+    passes(judge({ listed: [100] }));
     passes(judge({ listed: [] }));
   });
   // A failed read keeps its errno; a missing or ill-formed argument is "malformed" and names none.
@@ -2281,7 +2285,7 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
       const d = await driveProve({
         canary: true,
         // The canary answers its state ask, so the proof goes on to start the host's reader as a second process.
-        stateReport: { k: "state", env: [], fds: [{ fd: 3, open: false }], limits: "" },
+        stateReport: { k: "state", env: [], fds: [{ fd: 100, open: false }], limits: "" },
       });
       const took = Date.now() - t0;
       assert.ok(
@@ -2300,10 +2304,18 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
         "the canary passed identify: " + codes.join(","),
       );
       assert.ok(
-        d.calls.length >= 2 && d.calls[1]?.args.some((a) => a.includes("fd3=")) === true,
+        d.calls.length >= 2 && d.calls[1]?.args.some((a) => a.includes("extra=")) === true,
         "the state step's reader was started as the second process: " +
           JSON.stringify(d.calls.map((c) => c.args.slice(-2))),
       );
+      // The proof plants descriptor 100, asks for it and judges it: a report on it alone leaves only the limits, which
+      // this canary's empty text fails.
+      const stdio = d.calls[0]?.options.stdio as unknown[] | undefined;
+      assert.equal(typeof stdio?.[100], "number", "planted");
+      const probe = encodeProbe({ k: "report", fds: [100] });
+      assert.ok(probe.ok);
+      assert.deepEqual(d.sent, [Buffer.from(probe.bytes)], "the one probe asks for 100 alone");
+      assert.deepEqual(codes, ["proof-limits"]);
       assert.deepEqual(
         codes.filter((c) => c.startsWith("bwrap-")),
         [],
@@ -2311,6 +2323,23 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
       );
       // identifyInit polls a status stream for 2 s before it refuses; a uid canary has none to wait for.
       assert.ok(took < 1_500, "the rejection came after " + String(took) + " ms");
+    },
+  );
+
+  test(
+    "a canary that reports descriptor 100 open is refused by the child's read",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const d = await driveProve({
+        canary: true,
+        stateReport: { k: "state", env: [], fds: [{ fd: 100, open: true }], limits: "" },
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "the proof rejects: " + String(d.err));
+      assert.deepEqual(
+        d.err.refusals.filter((r) => r.code === "proof-descriptors").map((r) => r.values),
+        [{ descriptor: 100, read: "child" }],
+      );
     },
   );
 });

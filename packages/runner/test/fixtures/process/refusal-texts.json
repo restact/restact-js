@@ -527,9 +527,10 @@
   },
   "proof-descriptors": {
     "values": {
-      "descriptor": 3
+      "descriptor": 100,
+      "read": "child"
     },
-    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor 3 open, where only descriptors 0 to 2 may be open.\nFix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
+    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor 100 open, where only descriptors 0 to 2 may be open.\nFix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
   },
   "proof-environment": {
     "values": {

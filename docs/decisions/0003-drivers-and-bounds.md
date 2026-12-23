@@ -23,7 +23,7 @@ Amended 2026-12-22 for [#796](https://github.com/restact/restact-js/issues/796):
 without JSPI; see Amendment, 2026-12-22 (#796).
 
 Amended 2026-12-22 for [#820](https://github.com/restact/restact-js/issues/820): a pool worker's young generation is
-capped on a host with 2 GiB of memory or more; see the last section.
+capped on a host with more than 1 GiB of memory; see the last section.
 
 ## Context
 
@@ -436,17 +436,23 @@ passes that glue a `promising` that returns its argument, through jco's own `opt
 
 ## Amendment, 2026-12-22 (#820)
 
-On a host with at least 2 GiB of memory a pool worker thread starts with `resourceLimits: { maxYoungGenerationSizeMb: 16 }`,
+On a host with more than 1 GiB of memory a pool worker thread starts with `resourceLimits: { maxYoungGenerationSizeMb: 16 }`,
 which V8 rounds up to 24 MB. A fresh instance per call leaves about 550 KB of short-lived objects in the worker, most of them
-from jco's glue (sampled on Node 24.22.3), and V8 lets the young generation grow on them up to its limit. Its default follows
-the host's memory and the Node version: from 4 GB up, 48 MB on Node 22.23.4, 192 MB on 24.22.3 and 24.24.0, and 96 MB on
-26.13.1; at 512 MB, 3 to 12 MB.
+from jco's glue (sampled on Node 24.22.3), and V8 lets the young generation grow on them up to its limit. The default follows
+the host's memory and the Node version, in MB:
 
-Under 2 GiB, by `process.constrainedMemory()` or `os.totalmem()`, whichever is lower, the worker keeps V8's default, because the
-option would raise it there. Under a 512 MB limit on Node 24.24.0, 8 workers given the option ended at 468 to 488 MB after 3,000
-calls in one harness and were OOM-killed in three runs of three in another; at the default they ended at 394 to 399 MB and
-finished every run. Node 24 would still gain at 1 GB (a 48 MB
-default); one rule for every version was chosen over a table per version.
+| Memory | 22.23.4 | 24.22.3 and 24.24.0 | 26.13.1 |
+|---|---|---|---|
+| 512 MiB | 3 | 3 | 12 |
+| 1 GiB | 12 | 48 | 24 |
+| over 1 GiB, to 2 GiB | 24 | 96 | 48 |
+| over 2 GiB, to 4 GiB | 48 | 192 | 96 |
+
+The host's memory is `process.constrainedMemory()` or `os.totalmem()`, whichever is lower. At 1 GiB or less the worker keeps
+V8's default, because the option would raise it on some versions; Node 24 gives up a gain at 1 GiB for one rule on every
+version. Above 1 GiB the option never raises it. Eight workers in 512 MB are at the edge either way: on Node 24.24.0, over
+3,000 calls, one harness ended at 468 to 488 MB with the option and 394 to 399 MB without it, and in a second the kernel's
+OOM killer ended 8 runs of 8 with the option and 3 of 16 without it.
 
 The old-space limit, the stack size and the code range keep Node's defaults (`test/pool-young-gen.test.ts`). The option bounds
 V8's heap only; wasm linear memory has its own maximum (Memory, above).
@@ -455,6 +461,8 @@ V8's heap only; wasm linear memory has its own maximum (Memory, above).
   workers, median of 3 interleaved runs, at the default and with the option: 739 and 615 MB on Node 22.23.4, 1019 and 615 MB on
   24.22.3, 1016 and 628 MB on 24.24.0, 554 and 487 MB on 26.13.1. One run with the option on 26.13.1 ended at 618 MB, so the
   gain there is not certain. A second harness ended between 667 and 762 MB with the option, against 787 to 1154 MB.
+- Under a 1966 MB limit, which is what a 2 GB virtual machine reports, on Node 24.24.0: 585 to 639 MB with the option, 960 to
+  988 MB without it (8 workers, 5,000 calls, three pairs). Node 26.13.1 showed no clear gain there.
 - CPU time a call: within 2% in the first set of runs, 2% to 5% more with the option in five pairs of the second.
 - 4 MB held less memory and cost about 14% more CPU time a call in one run on Node 24.22.3. Lost.
 - Not covered: the in-process runner, whose garbage lands in the host's own isolate, and the child-process slots on Deno and

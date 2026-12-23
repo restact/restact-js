@@ -16,12 +16,12 @@ const workerUrl = () => new URL(`./worker${codeExt()}`, here());
 
 // Every call builds a fresh instance and leaves about 550 KB of short-lived objects, and V8 lets a worker's young
 // generation grow on them up to its limit, by default 48 to 192 MB on a host with 4 GB or more. V8 rounds the 16 up to
-// 24 MB. Below 2 GiB V8's default can be lower than that, so it stays: the option would raise it (ADR 0003).
+// 24 MB. At 1 GiB or less V8's default can be lower than that, so it stays: the option would raise it (ADR 0003).
 function youngGenerationLimit(): ResourceLimits {
   const total = totalmem();
   const constrained = process.constrainedMemory(); // 0 or a huge number when there is no limit
   const memory = constrained > 0 ? Math.min(constrained, total) : total;
-  return memory >= 2 * 1024 ** 3 ? { maxYoungGenerationSizeMb: 16 } : {};
+  return memory > 1024 ** 3 ? { maxYoungGenerationSizeMb: 16 } : {};
 }
 
 // Internal test seams, owned by the pool (see __crashFirstWorker and the others there). Each one can only make a worker or

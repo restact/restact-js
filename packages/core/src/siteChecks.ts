@@ -42,7 +42,6 @@ const KINDS: readonly SiteCheckKind[] = [
 // (section 2). `listings` and `events` are not served.
 const UNCHECKED: readonly {
   kind: SiteCheckKind;
-  // `name` is the verb name of a `route` scope; only `:get` covers stored objects.
   reaches: (httpVerbs: boolean) => boolean;
 }[] = [
   { kind: "actions", reaches: () => true },

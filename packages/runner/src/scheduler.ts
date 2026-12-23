@@ -167,6 +167,9 @@ export type Scheduler = {
   // startable once the calls in transit (reserved, not yet submitted) have each taken one. The pool takes a queue
   // place for such a job before it copies anything.
   wouldWait(tree?: Tree): boolean;
+  // What a job submitted now would get when it would not wait but needs an executor a failed-start backoff keeps from
+  // starting; undefined when submit decides. The pool answers with it before it copies anything.
+  backoffRefusal(tree?: Tree): Outcome<never> | undefined;
   // An event the executor owns (its end reran, its helper died) goes out through the pool's emitter.
   emit(e: PendingEvent): void;
   // Starts executors up to `size` at once, so the first call finds a ready spare. A pool that loads nothing first calls it.
@@ -1089,6 +1092,15 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return Math.min(room, free) <= transitRuns;
   };
 
+  // The refusal step() gives, with everything submit and step() check before it: a late frame, an idle executor (a call
+  // in transit takes one first) and a blocked factory.
+  const backoffRefusal = (tree?: Tree): Outcome<never> | undefined => {
+    if (!inBackoff || closed || lostCount() === maxWorkers || wouldWait(tree)) return undefined;
+    if (tree && isNested(tree) && (trees.get(tree.token)?.orphans ?? 0) > 0) return undefined;
+    if (live().filter((s) => !s.job).length > transitRuns || blockedNow()) return undefined;
+    return refusedForBackoff();
+  };
+
   const reserve = (bytes: number, waits: boolean, tree?: Tree): Reservation | undefined => {
     if (reservedBytes + bytes > maxBytes) return undefined;
     if (waits && queue.length + waitPlaces >= maxQueue) return undefined;
@@ -1274,6 +1286,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     reserve,
     reserveRefusal,
     wouldWait,
+    backoffRefusal,
     emit: (e: PendingEvent) => emitter.emit(e),
     warm() {
       if (closed) return;

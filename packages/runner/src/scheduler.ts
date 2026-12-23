@@ -1092,12 +1092,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return Math.min(room, free) <= transitRuns;
   };
 
-  // The refusal step() gives, with everything submit and step() check before it: a late frame, an idle executor (a call
-  // in transit takes one first) and a blocked factory.
+  // The refusal step() gives, after everything submit and step() check before it. An idle executor leaves the call to
+  // submit even when calls in transit may take it: one that is aborted or refused takes none.
   const backoffRefusal = (tree?: Tree): Outcome<never> | undefined => {
     if (!inBackoff || closed || lostCount() === maxWorkers || wouldWait(tree)) return undefined;
     if (tree && isNested(tree) && (trees.get(tree.token)?.orphans ?? 0) > 0) return undefined;
-    if (live().filter((s) => !s.job).length > transitRuns || blockedNow()) return undefined;
+    if (live().some((s) => !s.job) || blockedNow()) return undefined;
     return refusedForBackoff();
   };
 

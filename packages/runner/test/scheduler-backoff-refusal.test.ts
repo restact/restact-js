@@ -1,5 +1,5 @@
 // #376: during a failed-start backoff backoffRefusal() gives, before the pool copies a call, the answer submit would give
-// after it, and undefined whenever submit would decide otherwise. Fake executor, fake time.
+// after it, and undefined whenever submit might run or queue the call. Fake executor, fake time.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -42,16 +42,51 @@ test("scheduler backoffRefusal: a call that needs a start gets submit's own answ
   await finish(t, clock);
 });
 
-test("scheduler backoffRefusal: an idle executor serves one call, and a call in transit takes it first", async () => {
+test("scheduler backoffRefusal: with an idle executor the call is left to submit, whatever is in transit", async () => {
   const { clock, f, t } = await inBackoff();
   f.execs[0]?.done();
   await flush();
   assert.equal(t.backoffRefusal(), undefined, "refused with an idle executor");
   const first = t.reserve(10);
   assert.ok(first);
-  assert.ok(t.backoffRefusal(), "the idle executor was counted for two calls");
-  first.release();
-  assert.equal(t.backoffRefusal(), undefined, "a released call kept its executor");
+  assert.equal(
+    t.backoffRefusal(),
+    undefined,
+    "refused though the call in transit may take nothing",
+  );
+  // The call in transit is aborted, so the executor is still there for the second.
+  const ctl = new AbortController();
+  ctl.abort();
+  t.submit({ reservation: first, signal: ctl.signal });
+  const second = t.submit();
+  await flush();
+  assert.equal(f.execs[0]?.sent.length, 2, "the idle executor did not take the second call");
+  f.execs[0]?.done();
+  await flush();
+  assert.equal(code(second.value), "ok");
+  await finish(t, clock);
+});
+
+test("scheduler backoffRefusal: with every slot lost the operator's message is left to submit", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual", autoReady: false });
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const breach = { t: "bridge", id: 99, iface: "object", fn: "get", args: ["a"] };
+  t.submit();
+  await flush();
+  f.execs[0]?.post(breach); // before ready: a failed start, and a backoff of 1 s
+  f.execs[0]?.settleEnd();
+  await clock.advance(1000);
+  t.submit();
+  await flush();
+  f.execs[1]?.post(breach); // the second backoff is 2 s, and this end is never observed
+  await clock.advance(1000);
+  assert.equal(t.counts().lost, 1, "the slot was not lost: the test proved nothing");
+  assert.equal(t.events.filter((e) => e.kind === "backoff-left").length, 1, "the backoff is over");
+  assert.equal(t.backoffRefusal(), undefined, "the backoff hid the operator's message");
+  const o = t.submit();
+  await flush();
+  assert.match(JSON.stringify(o.value), /every executor slot is lost/);
   await finish(t, clock);
 });
 

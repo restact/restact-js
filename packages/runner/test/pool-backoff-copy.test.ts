@@ -1,9 +1,10 @@
-// #376: a call the failed-start backoff refuses is refused before the pool copies its input or its artifact, in the real
-// thread pool. The worker class is patched for this file only (each test file is its own process): a new worker's first
+// #376: a call the failed-start backoff refuses is refused before the pool copies its input, in the real thread
+// pool. The worker class is patched for this file only (each test file is its own process): a new worker's first
 // message is a breach, which is a failed start.
 import assert from "node:assert/strict";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
+import type { Pool } from "../src/node/pool.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 
 const wt = createRequire(import.meta.url)(
@@ -54,6 +55,39 @@ test("pool: a call the backoff refuses is refused before its input is copied", a
     assert.equal(during.error?.code, "unavailable");
     assert.equal(typeof during.error?.retryAfterMs, "number", "not a backoff refusal");
     assert.equal(during.copies, 0, "the refused call's input was copied");
+  } finally {
+    await pool.close();
+  }
+});
+
+test("pool: calls the backoff refuses keep no bytes, and one over the byte ceiling still answers for capacity", async () => {
+  const MiB = 1024 * 1024;
+  const pool = await makePool({ size: 1, maxWorkers: 3, maxQueuedBytes: 16 * MiB });
+  const call = async (input: Uint8Array) => {
+    const o = await pool.invoke(verb("return 'x'"), input, { deadlineMs: 20_000 });
+    return (o as { error?: { message: string; retryAfterMs?: number } }).error;
+  };
+  try {
+    breaks = true;
+    await call(bytes("a"));
+    // The breach is answered before the worker's exit; 12 MiB of input is the most one call may carry.
+    const big = new Uint8Array(12 * MiB);
+    for (let i = 0; i < 3; i++)
+      assert.equal(
+        typeof (await call(big))?.retryAfterMs,
+        "number",
+        `call ${i} was not refused for the backoff: the bytes of the one before it are still held`,
+      );
+    // A wasm call waits on its cold load and holds its bytes, so the next call in the same turn is over the ceiling.
+    const { wasmVerbs } = pool as unknown as Pool;
+    const waiting = wasmVerbs.invoke(new Uint8Array(8), big, {
+      expectedSha256: "0".repeat(64),
+      fuel: 1_000,
+      memoryBytes: 32 * MiB,
+      deadlineMs: 20_000,
+    });
+    assert.match((await call(big))?.message ?? "", /the pool is at capacity/);
+    await waiting;
   } finally {
     await pool.close();
   }

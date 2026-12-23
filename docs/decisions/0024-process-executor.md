@@ -430,6 +430,11 @@ it, never an unconfined profile or the machine-wide sysctl. Where by reading the
 before 0.8.0 (Ubuntu 22.04, Debian 11, RHEL 9) or in default Docker, the line names the uid preset (with `--init`) or a
 newer distribution, never an `unconfined` security option.
 
+Amended 2026-12-22 (issue #502, ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup as `bwrap-setuid`,
+read from the file's mode before any probe, and `uncontained` with the preset does not waive it. The file is read once,
+when the pool starts. Where no child was reported and `max_user_namespaces` is 0, the refusal is `bwrap-userns`, whatever
+the AppArmor setting says or whether it can be read.
+
 A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's
 two attempts. The kernel grants `core_pattern` by uid alone, and bubblewrap keeps that uid and leaves `/proc/sys`
 uncovered: the child could set a pipe that runs as root outside every namespace, whatever the core limit. Where a

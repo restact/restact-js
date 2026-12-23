@@ -7,6 +7,13 @@
 //
 // A frame token may be reused once its frame has ended; it only has to be unique among the session's live frames.
 
+import {
+  type AdmitReason,
+  type ChildEnd,
+  type ChildTiming,
+  classifyEnd,
+  type RunRefusal,
+} from "./diagnostics.ts";
 import { createKillRate } from "./killrate.ts";
 
 export type ChildKind = "js" | "wr" | "cc";
@@ -113,9 +120,18 @@ export type ExecutorOptions = {
   now?: () => number;
 };
 
+// `child`, `reason` and `end` are fixed-vocabulary diagnostics (diagnostics.ts); the front reads them only when a test run
+// asks, and never passes them to a caller.
 export type RunResult =
-  | { kind: "result"; value: unknown }
-  | { kind: "error"; code: "unavailable" | "host-error"; message: string };
+  | { kind: "result"; value: unknown; child?: ChildTiming }
+  | {
+      kind: "error";
+      code: "unavailable" | "host-error";
+      message: string;
+      reason?: RunRefusal;
+      end?: ChildEnd;
+      child?: ChildTiming;
+    };
 
 export type AdmitResult =
   | { status: "admitted"; session: ExecutorSession }
@@ -123,7 +139,7 @@ export type AdmitResult =
   | { status: "backoff" };
 export type QueuedAdmitResult =
   | { status: "admitted"; session: ExecutorSession }
-  | { status: "unavailable"; message: string; reason?: "backoff" };
+  | { status: "unavailable"; message: string; reason?: "backoff" | AdmitReason };
 
 // Fixed: it names no slot, level or child text.
 export const BACKOFF_MESSAGE = "executor backing off after repeated child ends: nothing ran";
@@ -134,10 +150,12 @@ const BACKOFF_REFUSAL: QueuedAdmitResult = Object.freeze({
   message: BACKOFF_MESSAGE,
   reason: "backoff",
 });
-const unavailable = (why: string): RunResult => ({
+// The reason is sent only to a front that asked for diagnostics, so the default answer is unchanged.
+const unavailable = (why: string, reason: RunRefusal, diag: boolean): RunResult => ({
   kind: "error",
   code: "unavailable",
   message: `${why}: nothing ran`,
+  ...(diag ? { reason } : {}),
 });
 
 type QueuedFrame = {
@@ -149,6 +167,8 @@ type QueuedFrame = {
   kind: ChildKind;
   opts: unknown;
   token: string;
+  /** The front asked for diagnostics: the answer carries the fixed-vocabulary fields of RunResult. */
+  diag: boolean;
   /** Set while the frame's bytes count against the slot's cap. */
   held: boolean;
   resolve(r: RunResult): void;
@@ -177,6 +197,10 @@ type Host = {
   free(session: ExecutorSession): void;
   /** A child's run rejected: a CPU end, a memory end or a child that threw. */
   kill(): void;
+  /** The executor's clock, for the wall time of a child's run. */
+  now(): number;
+  /** Ids this executor object has started, so a first use can be told from a reuse. */
+  started: Set<string>;
   backingOff(): boolean;
 };
 
@@ -191,6 +215,7 @@ export class Executor {
   #session: ExecutorSession | undefined;
   #queuedFrames: () => number = () => 0;
   readonly #bytes = { held: 0 };
+  readonly #started = new Set<string>();
   readonly #kills = createKillRate();
   readonly #now: () => number;
 
@@ -227,20 +252,25 @@ export class Executor {
   /** Queues FIFO until the slot is free. The caller ends the wait with `signal`. */
   admit(opts: { signal?: AbortSignal } = {}): Promise<QueuedAdmitResult> {
     const { signal } = opts;
-    const refused: QueuedAdmitResult = { status: "unavailable", message: NOTHING_RAN };
+    const refused = (reason: AdmitReason): QueuedAdmitResult => ({
+      status: "unavailable",
+      message: NOTHING_RAN,
+      reason,
+    });
     if (this.#backingOff()) return Promise.resolve(BACKOFF_REFUSAL);
-    if (signal?.aborted) return Promise.resolve(refused);
+    if (signal?.aborted) return Promise.resolve(refused("aborted"));
     if (!this.#session && this.#waiters.length === 0) {
       return Promise.resolve({ status: "admitted", session: this.#open() });
     }
-    if (this.#waiters.length + this.#queuedFrames() >= MAX_WAITING) return Promise.resolve(refused);
+    if (this.#waiters.length + this.#queuedFrames() >= MAX_WAITING)
+      return Promise.resolve(refused("queue-full"));
     return new Promise((resolve) => {
       const w: Waiter = { resolve, signal };
       if (signal) {
         w.onAbort = () => {
           const i = this.#waiters.indexOf(w);
           if (i >= 0) this.#waiters.splice(i, 1);
-          resolve(refused);
+          resolve(refused("aborted"));
         };
         signal.addEventListener("abort", w.onAbort, { once: true });
       }
@@ -283,6 +313,8 @@ export class Executor {
       },
       free: (s) => this.#free(s),
       kill: () => this.#kills.kill(this.#now()),
+      now: () => this.#now(),
+      started: this.#started,
       backingOff: () => this.#backingOff(),
     };
     const s = new ExecutorSession(MINT, host);
@@ -317,26 +349,38 @@ export class ExecutorSession {
     kind: unknown,
     opts?: unknown,
   ): Promise<RunResult> {
-    if (this.#released) return Promise.resolve(unavailable("session released"));
-    if (this.#capped()) return Promise.resolve(unavailable("executor quarantine cap reached"));
-    if (this.#host.backingOff()) return Promise.resolve(unavailable("executor backing off"));
+    const diag =
+      typeof opts === "object" &&
+      opts !== null &&
+      (opts as { diagnose?: unknown }).diagnose === true;
+    if (this.#released) return Promise.resolve(unavailable("session released", "released", diag));
+    if (this.#capped())
+      return Promise.resolve(
+        unavailable("executor quarantine cap reached", "quarantine-cap", diag),
+      );
+    if (this.#host.backingOff())
+      return Promise.resolve(unavailable("executor backing off", "backing-off", diag));
     // The kind becomes part of an isolate id and picks the code, so only the three known values pass.
     if (typeof kind !== "string" || !KINDS.has(kind))
-      return Promise.resolve(unavailable("unknown child kind"));
+      return Promise.resolve(unavailable("unknown child kind", "bad-kind", diag));
     // A child without a CPU limit could burn unbounded, and a fraction may truncate to 0 on the platform.
     if (typeof cpuMs !== "number" || !Number.isSafeInteger(cpuMs) || cpuMs < 1) {
-      return Promise.resolve(unavailable("no usable cpuMs"));
+      return Promise.resolve(unavailable("no usable cpuMs", "bad-cpu", diag));
     }
     // The front names a frame by token because an object does not survive RPC identity.
     const token =
       typeof opts === "object" && opts !== null ? (opts as { token?: unknown }).token : undefined;
-    if (typeof token !== "string") return Promise.resolve(unavailable("no frame token"));
-    if (this.#tokens.has(token)) return Promise.resolve(unavailable("duplicate frame token"));
+    if (typeof token !== "string")
+      return Promise.resolve(unavailable("no frame token", "bad-token", diag));
+    if (this.#tokens.has(token))
+      return Promise.resolve(unavailable("duplicate frame token", "duplicate-token", diag));
     const k = kind as ChildKind;
     // The byte cap counts a byte array's length; any other value has no length the cap can trust.
-    if (!(frame instanceof Uint8Array)) return Promise.resolve(unavailable("frame is not bytes"));
+    if (!(frame instanceof Uint8Array))
+      return Promise.resolve(unavailable("frame is not bytes", "bad-frame", diag));
     const bytes = frame.byteLength;
-    if (bytes > MAX_HELD_BYTES) return Promise.resolve(unavailable("frame over the byte cap"));
+    if (bytes > MAX_HELD_BYTES)
+      return Promise.resolve(unavailable("frame over the byte cap", "frame-too-big", diag));
     return new Promise<RunResult>((resolve) => {
       const item: QueuedFrame = {
         frame,
@@ -346,6 +390,7 @@ export class ExecutorSession {
         kind: k,
         opts,
         token,
+        diag,
         held: false,
         resolve,
       };
@@ -353,10 +398,10 @@ export class ExecutorSession {
         this.#tokens.add(token);
         this.#start(item);
       } else if (this.#queue.length + this.#host.waiting() >= MAX_WAITING) {
-        resolve(unavailable("executor queue full"));
+        resolve(unavailable("executor queue full", "queue-full", diag));
       } else if (this.#host.bytes.held + bytes > MAX_HELD_BYTES) {
         // Queued frames sit in this isolate, which other objects share, so the slot's total is capped.
-        resolve(unavailable("executor byte cap reached"));
+        resolve(unavailable("executor byte cap reached", "byte-cap", diag));
       } else {
         this.#tokens.add(token);
         item.held = true;
@@ -377,7 +422,7 @@ export class ExecutorSession {
     if (!q) return;
     this.#unhold(q);
     this.#tokens.delete(q.token);
-    q.resolve(unavailable("frame cancelled"));
+    q.resolve(unavailable("frame cancelled", "cancelled", q.diag));
   }
 
   /** The front is done with the tree. The slot frees once every child has ended. */
@@ -387,7 +432,7 @@ export class ExecutorSession {
     for (const q of this.#queue.splice(0)) {
       this.#unhold(q);
       this.#tokens.delete(q.token);
-      q.resolve(unavailable("session released"));
+      q.resolve(unavailable("session released", "released", q.diag));
     }
     this.#maybeFree();
   }
@@ -438,7 +483,7 @@ export class ExecutorSession {
     // A quarantine can reach the cap while this frame waited in the queue.
     if (this.#capped()) {
       this.#tokens.delete(q.token);
-      q.resolve(unavailable("executor quarantine cap reached"));
+      q.resolve(unavailable("executor quarantine cap reached", "quarantine-cap", q.diag));
       this.#drain();
       this.#maybeFree();
       return;
@@ -446,7 +491,7 @@ export class ExecutorSession {
     // The slot can trip while this frame waited. Nothing started, so the frame is refused the same way.
     if (this.#host.backingOff()) {
       this.#tokens.delete(q.token);
-      q.resolve(unavailable("executor backing off"));
+      q.resolve(unavailable("executor backing off", "backing-off", q.diag));
       this.#drain();
       this.#maybeFree();
       return;
@@ -454,6 +499,14 @@ export class ExecutorSession {
     const o = this.#host.options;
     const k = this.#lease(q.kind);
     const id = `${q.kind}:${o.build}:${o.slot}:${k}`;
+    const diag = q.diag;
+    const cold = !this.#host.started.has(id);
+    this.#host.started.add(id);
+    const startedAt = this.#host.now();
+    const timing = (): ChildTiming => ({
+      wallMs: Math.max(0, this.#host.now() - startedAt),
+      cold,
+    });
     let stub: ChildStub;
     let entry: ChildEntrypoint;
     let started: Promise<unknown>;
@@ -467,7 +520,14 @@ export class ExecutorSession {
       entry = stub.getEntrypoint("Runner", { limits: { cpuMs: q.cpuMs } });
       // The token is the executor's own; the child gets a copy without it and the caller's object stays intact. The kind is the
       // checked one, set last so a caller's own `kind` in opts cannot name a different child.
-      const { token: _token, ...childOpts } = q.opts as { token?: unknown };
+      const {
+        token: _token,
+        diagnose: _diagnose,
+        ...childOpts
+      } = q.opts as {
+        token?: unknown;
+        diagnose?: unknown;
+      };
       started = Promise.resolve(entry.run(frame, fwd, { ...childOpts, kind: childKind }));
     } catch {
       // A synchronous throw means the call never reached a child, so the id is free and the caller may retry.
@@ -475,7 +535,7 @@ export class ExecutorSession {
       this.#gates.delete(token);
       this.#tokens.delete(token);
       this.#end(childKind, k);
-      resolve(unavailable("child did not start"));
+      resolve(unavailable("child did not start", "child-start-failed", diag));
       this.#drain();
       this.#maybeFree();
       return;
@@ -493,11 +553,17 @@ export class ExecutorSession {
       this.#maybeFree();
     };
     started.then(
-      (value) => finish({ kind: "result", value }),
-      () => {
+      (value) => finish({ kind: "result", value, ...(diag ? { child: timing() } : {}) }),
+      (e: unknown) => {
         // Counted before finish so the drain it runs already sees a slot this end has tripped.
         this.#host.kill();
-        finish({ kind: "error", code: "host-error", message: "executor child failed" });
+        // The rejection's text stays here; only its category crosses (diagnostics.ts).
+        finish({
+          kind: "error",
+          code: "host-error",
+          message: "executor child failed",
+          ...(diag ? { end: classifyEnd(e), child: timing() } : {}),
+        });
       },
     );
   }

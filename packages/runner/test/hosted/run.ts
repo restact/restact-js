@@ -21,6 +21,7 @@ type Rec = {
 type Step = { method: "POST"; path: string };
 
 export const MAX_REQUESTS = 120;
+const MAX_DETAIL = 24_000;
 export const REQUEST_MS = 180_000;
 export const RETRY_WAIT_MS = 70_000;
 const MEASURES = [
@@ -33,6 +34,7 @@ const MEASURES = [
   "measure/m7",
   "measure/m8",
   "measure/m9",
+  "measure/m10",
 ];
 
 export function planFor(phase: Phase, checkIds: readonly string[]): Step[] {
@@ -167,7 +169,14 @@ export async function runPlan(o: {
     if (ok200)
       rec.clock =
         a.clock === null || a.clock === "frozen" || a.clock === "advanced" ? a.clock : "invalid";
-    if (!gated) rec.detail = scrub(a.text).slice(0, 8000);
+    if (!gated) rec.detail = scrub(a.text).slice(0, MAX_DETAIL);
+    // A gate item keeps its events and the driver's call records when it failed and always for the core item (#621, #622), so an
+    // unavailable deploy shows which cause it was.
+    else if (rec.outcome !== "pass" || route.startsWith("core/")) {
+      const { events, calls } = a.body;
+      if (Array.isArray(calls) && calls.length > 0)
+        rec.detail = scrub(JSON.stringify({ events, calls })).slice(0, MAX_DETAIL);
+    }
     records.push(rec);
     flush();
     say(route + " attempt " + attempt + ": " + rec.outcome + (status ? " (" + status + ")" : ""));

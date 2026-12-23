@@ -9,7 +9,7 @@ import { adm, post as admitted, arig, MiB, okVerb } from "./admission.helpers.ts
 import { CALLER_FULL, FAILED, MAY_HAVE_WRITTEN, WEBHOOK_FULL } from "./clientTexts.helpers.ts";
 import { act, type CRig, composeRig, fn, prog, type Step } from "./compose.helpers.ts";
 import { isPrivate, type Rig, snapshot } from "./dataPlane.helpers.ts";
-import { answered, clock, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, until } from "./deadline.helpers.ts";
 import { deploy, MAX_INPUT, put, verbProblem } from "./invoke.helpers.ts";
 import { fn as nativeFn } from "./native.helpers.ts";
 import {
@@ -496,7 +496,7 @@ describe("preparation shares the verb's time (P11)", () => {
     const res = get(r);
     await until(() => started, "the hook");
     await c.advance(LIMIT);
-    await verbProblem(await answered(res), 504, "timeout", ":plan");
+    await verbProblem(await answeredAfter(res), 504, "timeout", ":plan");
     assert.equal(r.stub.calls.length, 0);
   });
 });

@@ -58,16 +58,10 @@ export async function until(cond: () => boolean, what: string, ms = 10_000): Pro
 }
 
 const PENDING: unique symbol = Symbol("pending");
-// What a promise gave after the queue drained, or "pending"; a request that never answers fails an assertion, not a hang.
-export async function settle<T>(p: Promise<T>): Promise<T | typeof PENDING> {
-  return Promise.race([p, flush().then((): typeof PENDING => PENDING)]);
-}
-export async function answered(p: Promise<Response>): Promise<Response> {
-  const out = await settle(p);
-  assert.notEqual(out, PENDING, "the request answered (it is still waiting)");
-  return out as Response;
-}
-export const isPending = async (p: Promise<unknown>) => (await settle(p)) === PENDING;
+// True when `p` has not settled within six turns. It shows only that an answer has not come yet; `answeredAfter` is
+// the check that one came.
+export const isPending = async (p: Promise<unknown>) =>
+  (await Promise.race([p, flush().then((): typeof PENDING => PENDING)])) === PENDING;
 
 export type Held = {
   release(): Promise<void>;
@@ -323,7 +317,8 @@ export async function deployed(
 export const callVerb = (r: Awaited<ReturnType<typeof deployed>>["r"]) =>
   r.call("POST", "/k:v", { as: "alice", body: "x" });
 
-// The answer of a request that must answer once the clock has moved: waits for it to settle instead of counting turns.
+// The answer of a request that must answer with no further step from the test. It waits in real time, not for a count of
+// turns, and a request that never answers fails an assertion instead of hanging.
 export async function answeredAfter<T>(p: Promise<T>): Promise<T> {
   let done = false;
   p.then(

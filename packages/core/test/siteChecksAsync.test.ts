@@ -629,7 +629,7 @@ describe("the admission slot stays taken while a result is judged (S13)", () => 
     const res = get(r);
     await until(() => calls === 1, "the check");
     await waits(res);
-    const b = await refusedRoot(await answered(get(r)), 429, "quota");
+    const b = await refusedRoot(await answered(get(r)), 429, "quota", ":pick");
     assert.equal(b.detail, detailOf(CALLER_FULL, NOTHING_RAN));
     first.resolve(true);
     assert.equal((await answeredAfter(res)).status, 200);

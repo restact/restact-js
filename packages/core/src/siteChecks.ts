@@ -35,6 +35,8 @@ export type SiteHook = {
   readonly scope: string;
   readonly hook: "check" | "prepare";
   readonly fn: (arg: never) => unknown;
+  // A check whose own `skip` names `errors`.
+  readonly skipsErrors: boolean;
 };
 export type Covering = {
   // Deepest path first; at one path `route` before `under`, then registration order (section 3).
@@ -107,6 +109,7 @@ export function checkSiteChecks(
       name = r.name;
     }
 
+    let skipsErrors = false;
     if (hook === "prepare") {
       if (name === undefined) throw fail("prepare", "needs a route, not under");
       if (skip !== undefined) throw fail("skip", "belongs to a check");
@@ -122,6 +125,7 @@ export function checkSiteChecks(
       if (!skipped.every((k) => (KINDS as readonly unknown[]).includes(k))) {
         throw fail("skip", `may name only ${KINDS.join(", ")}`);
       }
+      skipsErrors = skipped.includes("errors");
       for (const u of UNCHECKED) {
         if (u.reaches(name, httpVerbs) && !skipped.includes(u.kind)) {
           throw fail("skip", `must name "${u.kind}": this server cannot check them yet`);
@@ -133,6 +137,7 @@ export function checkSiteChecks(
       scope: `${route === undefined ? "under" : "route"} ${logSafe(key === "" ? "/" : key)}`,
       hook,
       fn: fn as SiteHook["fn"],
+      skipsErrors,
     });
     const at = map.get(key);
     if (at) at.push(entry);
@@ -237,10 +242,12 @@ function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
   return { value, strings: readable ? Object.freeze(strings) : null };
 }
 
-export type Judged = {
+export type Judged = (
+  | { kind: "function"; mediaType: string; output: Uint8Array }
+  // The code and detail the caller would get.
+  | { kind: "error"; code: string; message: string }
+) & {
   route: string;
-  mediaType: string;
-  output: Uint8Array;
   // The request's principal, whatever the frame runs as.
   caller: Principal;
   signal: AbortSignal;
@@ -251,34 +258,56 @@ export type Judged = {
   late: () => Response;
 };
 
-// The answer that replaces a function's output, or undefined where every check accepted it (sections 4 to 6, 10).
+const ERROR_TYPE = "text/plain; charset=utf-8";
+
+// The bytes, type and content the hooks share, or undefined for a JSON type whose bytes are not one strict value.
+function shown(a: Judged) {
+  if (a.kind === "function") {
+    return {
+      output: a.output,
+      mediaType: a.mediaType,
+      parse: () => contentOf(a.output, a.mediaType),
+    };
+  }
+  const { code, message } = a;
+  return {
+    output: new TextEncoder().encode(message),
+    mediaType: ERROR_TYPE,
+    parse: (): Content => ({ strings: Object.freeze([code, message]) }),
+  };
+}
+
+// The answer that replaces a result, or undefined where every check accepted it (sections 4 to 6, 10).
 export function judge(cov: Covering, a: Judged): Response | undefined {
-  if (cov.checks.length === 0) return undefined;
+  const checks = a.kind === "error" ? cov.checks.filter((h) => !h.skipsErrors) : cov.checks;
+  if (checks.length === 0) return undefined;
   const expired = () => a.signal.aborted || performance.now() >= a.end;
   try {
-    if (a.output.byteLength > a.cap) {
+    const { output, mediaType, parse } = shown(a);
+    if (output.byteLength > a.cap) {
       return problem(500, "internal", {}, { detail: NATIVE_TOO_LARGE });
     }
     // Read on both sides of the parse, so a late answer is 504 whatever its bytes (section 6).
     if (expired()) return a.late();
-    const content = contentOf(a.output, a.mediaType);
+    const content = parse();
     if (expired()) return a.late();
     if (!content) return resultRefused();
-    for (const h of cov.checks) {
+    for (const h of checks) {
       if (expired()) return a.late();
       let verdict: unknown;
       let failure: { e: unknown } | undefined;
       try {
         let bytes: Uint8Array | undefined;
         const result: SiteResult = Object.freeze({
-          kind: "function",
+          kind: a.kind,
           route: a.route,
-          mediaType: a.mediaType,
+          mediaType,
           ...content,
+          ...(a.kind === "error" ? { code: a.code, message: a.message } : {}),
           caller: frozenCopy(a.caller),
           signal: a.signal,
           get bytes() {
-            bytes ??= new Uint8Array(a.output);
+            bytes ??= new Uint8Array(output);
             return bytes;
           },
         });

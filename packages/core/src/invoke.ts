@@ -266,6 +266,7 @@ function composeImport(
     errors?: { detail: string }[],
     retryAfter?: number,
     failure?: Failure,
+    own?: boolean,
   ) => {
     record.set(JSON.stringify([code, message]), {
       status,
@@ -274,6 +275,7 @@ function composeImport(
       ...(errors === undefined ? {} : { errors }),
       ...(retryAfter === undefined ? {} : { retryAfter }),
       ...(failure === undefined ? {} : { failure }),
+      ...(own ? { own } : {}),
     });
     return { code, message };
   };
@@ -375,7 +377,8 @@ function composeImport(
         // A child's own 4xx is a refusal to its parent; its fields and type are dropped (ADR 0011 section 9).
         if (d.http && d.http.status >= 400) {
           const a = answered(d.http.status);
-          throw refuse(a.status, a.code, `the verb answered ${d.http.status}`);
+          const text = `the verb answered ${d.http.status}`;
+          throw refuse(a.status, a.code, text, undefined, undefined, undefined, true);
         }
         return d.output;
       }
@@ -403,6 +406,7 @@ function composeImport(
         dims,
         hints.get(d),
         failures.get(d),
+        verbCodes.has(d),
       );
     },
   };
@@ -419,6 +423,8 @@ const INCOMPLETE = "the verb could not complete";
 const hints = new WeakMap<Response, number>();
 // The failed verb behind an answer (ADR 0045 section 3), beside it as the hint is.
 const failures = new WeakMap<Response, Failure>();
+// An answer whose code a verb chose (ADR 0049 section 8): a composed parent cannot tell it from the host's refusal.
+const verbCodes = new WeakSet<Response>();
 
 // ADR 0045 section 4: the one place `restact_failure` is written, against the request's principal.
 async function disclose(ctx: VerbsCtx, p: Principal, d: Response, f: Failure): Promise<Response> {
@@ -1000,21 +1006,35 @@ async function frameBody(
     lent: at.lent || asOwner,
     ...(tenant === undefined ? {} : { tenant }),
   };
-  // A function's output is judged before any commit, on the frame's time (ADR 0049 sections 4 and 6). An action's is
-  // not, and an HTTP verb's answer is a response; no check covers either without naming it in `skip`.
+  // A result is judged before any commit, on the frame's time (ADR 0049 sections 4 and 6).
+  const judging = (end: number) => ({
+    route: key,
+    caller: at.by,
+    signal: ctx.dl.signal,
+    cap: MAX_INPUT,
+    end: Math.min(end, until),
+    late: () => treeTimeout(ctx),
+  });
+  // An action's output is not judged, and an HTTP verb's answer is a response; no check covers either without naming
+  // it in `skip`.
   const judged = (output: Uint8Array, end: number) =>
     covered && declaredKind !== "action"
       ? judge(covered, {
-          route: key,
+          ...judging(end),
+          kind: "function",
           mediaType: outputHeaders(contentTypeOf(rec))["content-type"] as string,
           output,
-          caller: at.by,
-          signal: ctx.dl.signal,
-          cap: MAX_INPUT,
-          end: Math.min(end, until),
-          late: () => treeTimeout(ctx),
         })
       : undefined;
+  // The answer that replaces an error the verb raised or let out, or a refused setter; undefined where it stands
+  // (section 8). A refusal in its place keeps the failure, and `disclose` decides who reads it.
+  const judgedError = (s: Settled, end: number) => {
+    const r =
+      covered &&
+      judge(covered, { ...judging(end), kind: "error", code: s.code, message: s.detail });
+    if (r?.status === 422 && s.failure) failures.set(r, s.failure);
+    return r;
+  };
   if (nat) {
     // A failed digest ends like a driver-side fault, before the cap is taken or the handler called.
     if (tenantFailed) {
@@ -1057,6 +1077,7 @@ async function frameBody(
       record,
       identity: ctx.identity !== undefined,
       webhooks: ctx.webhooks !== undefined,
+      checked: ctx.site !== undefined,
       own,
       until,
       root,
@@ -1110,7 +1131,10 @@ async function frameBody(
             at.writes.n,
           );
     }
-    if (r.kind === "settled") return settledAnswer(ctx, o, p, st, r.s, undefined, at.writes.n);
+    if (r.kind === "settled") {
+      const replaced = r.raised ? judgedError(r.s, end) : undefined;
+      return replaced ?? settledAnswer(ctx, o, p, st, r.s, undefined, at.writes.n);
+    }
     const rejected = judged(r.value, end);
     if (rejected) return rejected;
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
@@ -1266,13 +1290,15 @@ async function frameBody(
   if (fr.st.trap !== undefined) {
     return problem(500, "trap", {}, { detail: fr.st.trap });
   }
-  if (fr.st.refused !== undefined && !hard) {
-    return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
-  }
+  // A setter or response the host refused is an error like a raised one.
+  const unsendable = (detail: string) =>
+    judgedError({ status: 500, code: "invalid-verb-response", detail }, frameEnd) ??
+    problem(500, "invalid-verb-response", {}, { detail });
+  if (fr.st.refused !== undefined && !hard) return unsendable(fr.st.refused);
   if (out.ok) {
     // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
     const h = fr.isHttp ? fr.outcome(out.value.length) : undefined;
-    if (h instanceof Response) return h;
+    if (h !== undefined && "refused" in h) return unsendable(h.refused);
     if (h !== undefined && h.status >= 400)
       return {
         rec,
@@ -1311,9 +1337,13 @@ async function frameBody(
           { code: e.code as string, message: e.message as string, minted: e.minted === true },
           !wasm,
           ctx.webhooks !== undefined,
+          ctx.site !== undefined,
         )
       : settle({ code: "host-error", message: "", minted: true }, false));
   if (s.raised !== undefined) s.failure = failureOf(rec, s.raised, place.lent);
+  // `hard` is a failure of the frame itself, which skips the checks.
+  const replaced = hard ? undefined : judgedError(s, frameEnd);
+  if (replaced) return replaced;
   // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
   return settledAnswer(
     ctx,
@@ -1367,6 +1397,7 @@ function settledAnswer(
   );
   if (s.retryAfter !== undefined) hints.set(answer, s.retryAfter);
   if (s.failure) failures.set(answer, s.failure);
+  if (s.own) verbCodes.add(answer);
   return answer;
 }
 

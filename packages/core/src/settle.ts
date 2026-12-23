@@ -25,6 +25,10 @@ export type Settled = {
   raised?: string;
   // That message with the verb that failed, set by the frame and carried up a composed call.
   failure?: Failure;
+  // The verb chose the code: its own, unattested, in this frame or a called one (ADR 0049 section 8).
+  own?: true;
+  // The attested code this frame's verb returned, which `code` replaced.
+  replaced?: string;
 };
 
 export const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -87,10 +91,15 @@ export function settle(
   // Whether the frame is a script's: a component's or native handler's `script-error` is its own text.
   script: boolean,
   webhooks = false,
+  // True while the host has site checks, whose `result-refused` a verb may then not raise (ADR 0049 section 9).
+  checked = false,
 ): Settled {
   const { code, message } = e;
+  const own = e.minted ? {} : { own: true as const };
   // Minted or not, an undeployed verb is the caller's miss (l.1233-1235).
-  if (code === "verb-not-deployed") return { status: 404, code: "not-found", detail: message };
+  if (code === "verb-not-deployed") {
+    return { status: 404, code: "not-found", detail: message, ...own };
+  }
   if (e.minted) {
     const m = Object.hasOwn(MINTED, code) ? MINTED[code] : undefined;
     // A driver's message is never shown: two prefixes it mints select a fixed text (ADR 0023 section 5).
@@ -109,20 +118,26 @@ export function settle(
     return { status: 500, code: "internal", detail: "the verb failed" };
   }
   if (!TOKEN.test(code) || code.length > 64) {
-    return { status: 422, code: "invalid-input", detail: message };
+    return { status: 422, code: "invalid-input", detail: message, ...own };
   }
   if (Object.hasOwn(OWN, code)) {
-    return { status: OWN[code as keyof typeof OWN], code, detail: message };
+    return { status: OWN[code as keyof typeof OWN], code, detail: message, ...own };
   }
-  if (SERVER_ONLY.has(code) || (webhooks && WEBHOOK_ONLY.has(code))) {
+  const attested =
+    SERVER_ONLY.has(code) ||
+    (webhooks && WEBHOOK_ONLY.has(code)) ||
+    (checked && code === "result-refused");
+  if (attested) {
     return {
       status: 422,
       code: "invalid-input",
       detail: `the verb returned ${code}, a code only the server attests: ${message}`,
+      replaced: code,
+      ...own,
     };
   }
   if (script && code === "script-error") {
-    return { status: 422, code, detail: SCRIPT_FAILED, raised: message };
+    return { status: 422, code, detail: SCRIPT_FAILED, raised: message, ...own };
   }
-  return { status: 422, code, detail: message };
+  return { status: 422, code, detail: message, ...own };
 }

@@ -64,4 +64,4 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0046. A script verb without produces declares application/json](0046-script-produces-default.md) (accepted)
 - [0047. The MCP facet has six tools, split by kind](0047-mcp-six-tools.md) (accepted)
 - [0048. The CORS field lists and restactCors](0048-cors-lists.md) (accepted)
-- [0049. Site checks on functions and errors](0049-site-checks.md) (accepted)
+- [0049. Site checks](0049-site-checks.md) (accepted for step 1, proposed for steps 2 to 5)

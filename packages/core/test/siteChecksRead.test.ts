@@ -8,7 +8,15 @@ import { act, composeRig, fn } from "./compose.helpers.ts";
 import { seed, snapshot } from "./dataPlane.helpers.ts";
 import { answered, clock, noUnhandled, until } from "./deadline.helpers.ts";
 import { verbProblem } from "./invoke.helpers.ts";
-import { at, PLAN, refusedResult, type SitePrepareCall } from "./siteChecks.helpers.ts";
+import {
+  at,
+  atRoute,
+  CHECK_FAILED,
+  PLAN,
+  refusedResult,
+  type SitePrepareCall,
+  type SiteResult,
+} from "./siteChecks.helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -124,6 +132,12 @@ describe("the scoped read", () => {
     {
       label: "the path is under a secrets mount",
       ref: { path: "vault/list" },
+      record: games,
+      over: { secrets: { mounts: ["vault/{id}"], backend: memorySecrets() } },
+    },
+    {
+      label: "the path is below a secrets mount",
+      ref: { path: "vault/list/deeper" },
       record: games,
       over: { secrets: { mounts: ["vault/{id}"], backend: memorySecrets() } },
     },
@@ -257,6 +271,97 @@ describe("the scoped read", () => {
     assert.equal(w.r.stub.calls.length, 0);
   });
 
+  // A misuse decides the outcome as a failed read does, so a fallback cannot stand in for the rule's data.
+  const FALLBACK = ["ada"];
+  const own = (sub: string | null): Ref => ({ ...CATALOG, path: `lists/${sub}` });
+  // `eve` reads her own list well or badly by the case; `alice` has a list and `bob` has none.
+  const MISUSES: {
+    label: string;
+    subs: string[];
+    attempt: (c: SitePrepareCall, drop: (r: Promise<unknown>) => Promise<unknown>) => unknown;
+  }[] = [
+    {
+      label: "a malformed path from the caller's subject",
+      subs: ["a:b", "a//b"],
+      attempt: (c, drop) => drop(c.read(own(c.caller.sub))),
+    },
+    {
+      label: "a missing owner",
+      subs: ["eve"],
+      attempt: (c, drop) => {
+        if (c.caller.sub !== "eve") return drop(c.read(own(c.caller.sub)));
+        const { owner: _, ...ref } = own("alice");
+        return drop(c.read(ref as Ref));
+      },
+    },
+    {
+      label: "a second read",
+      subs: ["eve"],
+      attempt: async (c, drop) => {
+        const eve = c.caller.sub === "eve";
+        await drop(c.read(own(eve ? "alice" : c.caller.sub)));
+        if (eve) await drop(c.read(CATALOG));
+      },
+    },
+  ];
+  const WAYS = [
+    ["caught", (r: Promise<unknown>) => r.catch(() => FALLBACK)],
+    [
+      "never awaited",
+      async (r: Promise<unknown>) => {
+        void r;
+        return FALLBACK;
+      },
+    ],
+  ] as const;
+
+  for (const m of MISUSES) {
+    for (const [way, drop] of WAYS) {
+      for (const sub of m.subs) {
+        it(`R5: ${m.label} (${sub}), ${way}, is 500 before the guest`, async (t) => {
+          const log = t.mock.method(console, "error", () => {});
+          const unhandled = noUnhandled(t);
+          const w = await world(async (c) => {
+            await m.attempt(c, drop);
+            return { accept: () => true };
+          });
+          await seed(w.r.inner, "/lists/alice", {
+            owner: "admin",
+            members: { games: GAMES },
+            policy: READABLE,
+          });
+          const res = await get(w, JSON.stringify({ sub }));
+          const b = await verbProblem(res, 500, "internal", ":plan");
+          assert.equal(b.detail, CHECK_FAILED);
+          assert.equal(log.mock.callCount(), 1);
+          assert.equal(w.calls.length, 1, "the hook ran");
+          assert.equal(w.r.stub.calls.length, 0, "the guest did not run");
+          const good = await get(w);
+          assert.equal(good.status, 200, `control: ${await good.clone().text()}`);
+          await refusedResult(await get(w, "bob"), ":plan", "ada");
+          assert.equal(log.mock.callCount(), 1, "a missing list is no failed hook");
+          await unhandled.check();
+        });
+      }
+    }
+  }
+
+  it("R5: a failed read followed by a caught second read stays 422", async (t) => {
+    const log = t.mock.method(console, "error", () => {});
+    let second = false;
+    const w = await world(async (c) => {
+      await c.read(own("bob")).catch(() => {});
+      await c.read(CATALOG).catch(() => {
+        second = true;
+      });
+      return { accept: () => true };
+    });
+    await refusedResult(await get(w), ":plan", "ada");
+    assert.ok(second, "the second read rejected");
+    assert.equal(log.mock.callCount(), 0);
+    assert.equal(w.r.stub.calls.length, 0);
+  });
+
   it("R5: a read from the predicate, or after the call, rejects and reads nothing", async () => {
     let late: Promise<unknown> | undefined;
     let call: SitePrepareCall | undefined;
@@ -275,6 +380,49 @@ describe("the scoped read", () => {
     await assert.rejects(late);
     await assert.rejects(async () => call?.read(CATALOG));
     assert.equal(reads(w, "/lineup"), 0);
+  });
+});
+
+describe("the principal a preparation is handed", () => {
+  it("is a copy: a claim the hook adds reaches nothing after it", async () => {
+    const seen: boolean[] = [];
+    let added = false;
+    const prepare = (c: SitePrepareCall) => {
+      (c.caller.claims as Map<string, string>).set("added", "1");
+      added = c.caller.claims.has("added");
+      return { accept: () => true };
+    };
+    const check = (result: SiteResult) => {
+      seen.push(result.caller.claims.has("added"));
+      return true;
+    };
+    const r = composeRig({ siteChecks: [at(PLAN, prepare), atRoute(PLAN, check)] });
+    await fn(r, PLAN, [["out", '["ada"]']]);
+    const res = await r.call("GET", `/${PLAN}`, { as: "alice" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.ok(added, "control: the hook's own copy took the claim");
+    assert.deepEqual(seen, [false]);
+  });
+});
+
+describe("a preparation's signal", () => {
+  it("is aborted when the verb's limit passes", async (t) => {
+    let signal: AbortSignal | undefined;
+    const w = await world(
+      (c) => {
+        signal = c.signal;
+        return new Promise(() => {});
+      },
+      {},
+      "&wall_ms=1000",
+    );
+    const c = clock(t);
+    const res = get(w);
+    await until(() => signal !== undefined, "the hook");
+    assert.equal(signal?.aborted, false);
+    await c.advance(1000);
+    await verbProblem(await answered(res), 504, "timeout", ":plan");
+    assert.equal(signal?.aborted, true);
   });
 });
 

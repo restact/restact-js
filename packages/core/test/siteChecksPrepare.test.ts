@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { VerbError } from "../src/index.ts";
-import { type CRig, composeRig, fn, prog, type Step } from "./compose.helpers.ts";
+import { preparedError } from "../src/siteChecks.ts";
+import { TOO_LARGE } from "../src/texts.ts";
+import { adm, post as admitted, arig, MiB, okVerb } from "./admission.helpers.ts";
+import { CALLER_FULL, FAILED, MAY_HAVE_WRITTEN, WEBHOOK_FULL } from "./clientTexts.helpers.ts";
+import { act, type CRig, composeRig, fn, prog, type Step } from "./compose.helpers.ts";
 import { isPrivate, type Rig, snapshot } from "./dataPlane.helpers.ts";
 import { answered, clock, until } from "./deadline.helpers.ts";
 import { deploy, MAX_INPUT, put, verbProblem } from "./invoke.helpers.ts";
@@ -20,6 +24,7 @@ import {
   refusedResult,
   under,
 } from "./siteChecks.helpers.ts";
+import { deployWasm, wasmRig } from "./wasm.helpers.ts";
 import { failureOf, thrown } from "./withheld.helpers.ts";
 
 const VERB_RAISED = "the verb raised an error";
@@ -653,6 +658,146 @@ describe("an error on a prepare route (P12)", () => {
       assert.equal(rec.seen[0]?.code, "oops");
       assert.equal(rec.seen[0]?.message, MARKER);
     }
+  });
+});
+
+// The host's own words for a refusal or a lost run tell the caller whether to retry, so a `prepare` route keeps them.
+describe("the host's text passed up through a prepared function", () => {
+  const CHILD = "open:child";
+  // An action that calls a writing action and then the prepared function, which calls a child.
+  async function world(checked: boolean, child: Step, over: Parameters<typeof composeRig>[0] = {}) {
+    let prepared = 0;
+    const hook = () => {
+      prepared++;
+      return { accept: () => true };
+    };
+    const r = composeRig({ ...over, ...(checked ? { siteChecks: [at(PLAN, hook)] } : {}) });
+    await fn(r, CHILD, [child]);
+    await fn(r, PLAN, [["call", CHILD]], [CHILD]);
+    await act(r, "open:write", [["out", "saved"]]);
+    await act(
+      r,
+      "open:save",
+      [
+        ["call", "open:write"],
+        ["call", PLAN],
+      ],
+      ["open:write", PLAN],
+    );
+    const res = await post(r, "open:save");
+    assert.equal(prepared, checked ? 1 : 0);
+    return { res, ran: r.stub.calls.length };
+  }
+
+  for (const [label, child, over, status, code, detail, ran] of [
+    [
+      "admission's 429",
+      ["out", PICKED],
+      // The action and the function fill her share, so the function's child is refused.
+      { admission: adm({ calls: 2 }) },
+      429,
+      "quota",
+      `${CALLER_FULL}; ${MAY_HAVE_WRITTEN}`,
+      3,
+    ],
+    [
+      "the runner's failure",
+      ["err", "host-error", "lost", true],
+      {},
+      500,
+      "internal",
+      `${FAILED}; ${MAY_HAVE_WRITTEN}`,
+      4,
+    ],
+  ] as const) {
+    for (const checked of [false, true]) {
+      it(`${label} says the verb may have written, ${checked ? "with" : "without"} siteChecks`, async () => {
+        const w = await world(checked, child as unknown as Step, over);
+        const b = await verbProblem(w.res, status, code, ":save");
+        assert.equal(b.detail, detail);
+        assert.equal(w.ran, ran, "the writing action ran before the refusal");
+      });
+    }
+  }
+
+  // The text alone earns nothing: a verb that writes it itself is no host.
+  it("a verb that raises the host's text itself does not keep it", async () => {
+    const r = composeRig({ siteChecks: [at(PLAN, () => ({ accept: () => true }))] });
+    await fn(r, PLAN, [["err", "conflict", CALLER_FULL, false]]);
+    const b = await verbProblem(await get(r), 409, "conflict", ":plan");
+    assert.equal(b.detail, VERB_RAISED);
+  });
+
+  // Unit level: no cheap call reaches 413 or the webhook account through a function, and a function writes nothing, so
+  // no request gives a prepared frame a quota with `errors`.
+  for (const [status, code, detail] of [
+    [429, "quota", CALLER_FULL],
+    [429, "quota", WEBHOOK_FULL],
+    [413, "payload-too-large", TOO_LARGE],
+    [500, "internal", FAILED],
+  ] as const) {
+    it(`preparedError keeps "${detail}" from the host and not from a verb`, () => {
+      const s = { status, code, detail };
+      assert.deepEqual(preparedError(s), s);
+      assert.notEqual(preparedError({ ...s, own: true }).detail, detail);
+    });
+  }
+
+  it("preparedError keeps a quota's errors", () => {
+    const errors = [{ detail: "objects" }];
+    const s = preparedError({ status: 429, code: "quota", detail: "over", errors });
+    assert.deepEqual(s.errors, errors);
+  });
+});
+
+describe("what preparation leaves to the call", () => {
+  it("a component gets only the time preparation left", async (t) => {
+    let c: ReturnType<typeof clock> | undefined;
+    const prepare = async () => {
+      await c?.skew(600);
+      return { accept: () => true };
+    };
+    const r = wasmRig({ siteChecks: [at(PLAN, prepare)] });
+    const query = "produces=application%2Fjson&wall_ms=1000";
+    const res = await deployWasm(r, PLAN, { kind: "function", query });
+    assert.equal(res.status, 201, await res.clone().text());
+    r.wasm.run = () => ({ ok: true, value: enc(PICKED) });
+    c = clock(t);
+    const got = await get(r);
+    assert.equal(got.status, 200, await got.clone().text());
+    const left = r.wasm.invokes[0]?.opts.deadlineMs ?? Number.NaN;
+    assert.ok(left > 0 && left <= 400, `${left} ms`);
+  });
+
+  it("an output over the host's cap is 500, whatever maxBytes says", async (t) => {
+    logged(t);
+    const r = await planned(() => ({ maxBytes: 1, accept: () => true }));
+    r.stub.handler = () => ({ ok: true, value: new Uint8Array(MAX_INPUT + 1) });
+    await verbProblem(await get(r), 500, "internal", ":plan");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
+  it("a replacement input is charged to the caller's admission share", async () => {
+    const r = arig({
+      admission: adm({ maxBytes: 16 * MiB, bytes: 16 * MiB }),
+      siteChecks: [at(PLAN, () => ({ input: "x".repeat(9 * MiB), accept: () => true }))],
+    });
+    r.stub.h.release();
+    await fn(r as unknown as CRig, PLAN, [["out", PICKED]]);
+    await okVerb(r);
+    assert.equal((await get(r)).status, 200, "control: the input fits an empty share");
+    r.stub.h.hold();
+    const before = r.stub.h.entered;
+    r.stub.h.when = (_, i) => i.length === 8 * MiB;
+    const held = admitted(r, "k:v", "alice", new Uint8Array(8 * MiB));
+    try {
+      await until(() => r.stub.h.entered === before + 1, "alice's other call held");
+      await verbProblem(await get(r), 429, "quota", ":plan");
+      assert.equal(r.stub.h.entered, before + 1, "the guest did not run");
+    } finally {
+      r.stub.h.release();
+    }
+    assert.equal((await held).status, 200);
   });
 });
 

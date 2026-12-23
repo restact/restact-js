@@ -171,7 +171,7 @@ export function rig(
     grants?: unknown;
     // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
     accessors?: unknown;
-    // ADR 0049: the site checks; unknown so a test can pass a malformed one before CoreOptions names it.
+    // ADR 0049: the site checks; unknown so a test can pass a malformed one.
     siteChecks?: unknown;
   } = {},
 ) {

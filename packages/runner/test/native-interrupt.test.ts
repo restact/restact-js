@@ -16,6 +16,7 @@ const source = () => {
 };
 const LOW = 2000; // ticks; 0.8 to 4.7 s for every case below on the reference box, nightly-20261215
 const READS = 60_000; // far past the 4,008 reads that LOW ticks make
+const HANG_US = 60e6; // CPU time, about 15 times what the slowest case below spends
 
 const ARR = "var a = []; for (var i = 0; i < 100000; i++) a.push((i * 7919) % 100003);";
 const OBJ = "var o = []; for (var i = 0; i < 50000; i++) o.push({ k: i, s: 'abc' + i });";
@@ -56,12 +57,17 @@ const deadlineOnly: [string, string][] = [
 ];
 
 // The cap is a count of ticks, so each deadline here counts clock reads (the runner makes about two a tick), not time: only
-// the cap can end the call, whatever the load. A cap that never fires is found by the probe in one deadline, not ten.
+// the cap can end the call, whatever the load. A cap that never fires is found by the probe in one deadline, not ten. A
+// builtin the cap does not charge reads the clock slowly, so past HANG_US of CPU time the next read ends the deadline.
 describe("the tick cap", () => {
   // Warms the runner, then runs the body, each under its own deadline of clock reads.
   const capped = async (maxTicks: number, body: string) => {
     let now = performance.now();
-    const clock = mock.method(performance, "now", () => ++now);
+    const cpu = process.cpuUsage();
+    const clock = mock.method(performance, "now", () => {
+      if (process.cpuUsage(cpu).user > HANG_US) now += READS;
+      return ++now;
+    });
     try {
       const r = createRunner({ wasm: source(), maxTicks });
       await r.invoke(verb("return ''"), bytes(""), { deadlineMs: READS });

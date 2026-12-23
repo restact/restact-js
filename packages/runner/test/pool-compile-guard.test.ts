@@ -16,8 +16,7 @@ const LIMIT_MS = 1_500;
 const LOAD_MS = 3_000; // past the limit
 
 // The clock and timers of the pool's thread, moved by hand and never by the machine: a compile that waits for CPU spends
-// none of its limit. A timer armed with nothing left fires on the next turn, so a limit counted from the call ends the
-// compile whether it was armed before the load or after it.
+// none of its limit.
 function handClock(t: TestContext) {
   let now = performance.now();
   const due = new Map<object, { at: number; fn: () => void }>();
@@ -25,6 +24,7 @@ function handClock(t: TestContext) {
   t.mock.method(globalThis, "setTimeout", ((fn: () => void, ms = 0) => {
     const id = { ref: () => id, unref: () => id };
     due.set(id, { at: now + ms, fn });
+    // Nothing left: fires on the next turn, so a limit counted from the call ends the compile even if armed after the load.
     if (ms <= 1) setImmediate(() => due.delete(id) && fn());
     return id;
   }) as unknown as typeof setTimeout);

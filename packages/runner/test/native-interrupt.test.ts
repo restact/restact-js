@@ -16,7 +16,9 @@ const source = () => {
 };
 const LOW = 2000; // ticks; 0.8 to 4.7 s for every case below on the reference box, nightly-20261215
 const READS = 60_000; // far past the 4,008 reads that LOW ticks make
-const HANG_US = 60e6; // CPU time, about 15 times what the slowest case below spends
+// CPU time after which the next clock read ends the deadline, for a builtin the cap does not charge: it reads the clock
+// too slowly to reach READS. The slowest case spends about 5 s, and 15 s when memory is contended.
+const HANG_US = 180e6;
 
 const ARR = "var a = []; for (var i = 0; i < 100000; i++) a.push((i * 7919) % 100003);";
 const OBJ = "var o = []; for (var i = 0; i < 50000; i++) o.push({ k: i, s: 'abc' + i });";
@@ -56,9 +58,8 @@ const deadlineOnly: [string, string][] = [
   ],
 ];
 
-// The cap is a count of ticks, so each deadline here counts clock reads (the runner makes about two a tick), not time: only
-// the cap can end the call, whatever the load. A cap that never fires is found by the probe in one deadline, not ten. A
-// builtin the cap does not charge reads the clock slowly, so past HANG_US of CPU time the next read ends the deadline.
+// The cap is a count of ticks, so each deadline here counts clock reads (the runner makes about two a tick), not time:
+// load cannot end a call before the cap does. A cap that never fires is found by the probe in one deadline, not ten.
 describe("the tick cap", () => {
   // Warms the runner, then runs the body, each under its own deadline of clock reads.
   const capped = async (maxTicks: number, body: string) => {

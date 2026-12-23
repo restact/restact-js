@@ -175,7 +175,7 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
 test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   skip: BWRAP_LIVE,
   // A run takes an estimated 330 to 360 s on an 8-core machine. The bound stops a hang: under the local run line's timeout -k 10 900
-  // and inside the 30 minutes of CI's ci and test-node24 jobs.
+  // and inside the limits of CI's ci (60 minutes) and test-node24 (30 minutes) jobs.
   timeout: 840_000,
 }, async (t) => {
   const t0 = performance.now();

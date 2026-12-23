@@ -104,6 +104,8 @@ describe("a path, pattern, name or owner the store cannot key is refused before 
         ["putObject owner", () => objects.putObject?.("/ok", obj({ owner: bad }), null)],
         ["deleteObject", () => objects.deleteObject?.(`/${bad}`, "v")],
         ["children", () => objects.children?.(`/${bad}`)],
+        ["putBound path", () => verbs.putBound?.(verb(), null, { path: `/${bad}`, version: "v" })],
+        ["deleteBound path", () => verbs.deleteBound?.({ path: `/${bad}`, version: "v" })],
         ["verbs.put pattern", () => verbs.put?.(verb({ pattern: `/${bad}` }), null)],
         ["verbs.put name", () => verbs.put?.(verb({ name: bad }), null)],
         ["verbs.put owner", () => verbs.put?.(verb({ owner: bad }), null)],

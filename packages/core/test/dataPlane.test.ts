@@ -630,14 +630,14 @@ describe("DELETE", () => {
               member === "deleteObject"
                 ? undefined
                 : (real, a: { path: string; version: string }) => {
-                    seen.push(a.version);
+                    seen.push(`deleteBound ${a.version}`);
                     return real.deleteBound?.(a);
                   },
           }),
         objects: (i) => ({
           ...i,
           deleteObject: (p, v) => {
-            seen.push(v);
+            seen.push(`deleteObject ${v}`);
             return i.deleteObject?.(p, v) as boolean;
           },
         }),
@@ -646,7 +646,7 @@ describe("DELETE", () => {
       const del = await r.call("DELETE", PATH, { as: "alice" });
       assert.equal(del.status, 204);
       assert.equal(await del.text(), "");
-      assert.deepEqual(seen, [v]);
+      assert.deepEqual(seen, [`${member} ${v}`]);
       assert.equal(await r.inner.getObject(PATH), undefined);
       await assertProblem(await r.call("GET", PATH, { as: "alice" }), 404, "not-found");
     });

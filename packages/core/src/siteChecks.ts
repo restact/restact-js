@@ -48,6 +48,8 @@ export type SiteRegistry = {
 };
 
 const ESCAPE = /%[0-9a-f]{2}/i;
+// Spellings no canonical address holds, so a scope with one would start and cover nothing (section 1).
+const NEVER = /[\p{Cc}\\?#]|(?:^|[/:]) | (?:[/:]|$)/u;
 
 // An object path or `/` as its canonical key, "" for the root; undefined where it is neither.
 function underKey(under: string, maxPathBytes: number): string | undefined {
@@ -55,7 +57,7 @@ function underKey(under: string, maxPathBytes: number): string | undefined {
   const path = under.replace(/^\//, "");
   // A `*` or a brace reads as a pattern, and a registration that covers nothing would fail open.
   // A percent escape would start, and not cover, the decoded address (section 1).
-  if (path === "" || /[*{}]/.test(path) || ESCAPE.test(path)) return undefined;
+  if (path === "" || /[*{}]/.test(path) || ESCAPE.test(path) || NEVER.test(path)) return undefined;
   return splitObjectPath(`/${path}`, maxPathBytes).kind === "object" ? path : undefined;
 }
 
@@ -100,7 +102,10 @@ export function checkSiteChecks(
     } else {
       // Accessor names are routes here whatever `accessors` says: a `:get` rule holds with dispatch off.
       const r =
-        typeof route === "string" && !route.includes("*") && !ESCAPE.test(route)
+        typeof route === "string" &&
+        !route.includes("*") &&
+        !ESCAPE.test(route) &&
+        !NEVER.test(route)
           ? concreteRoute(route, maxPathBytes, true)
           : undefined;
       if (!r) throw fail("route", "is not a concrete verb route this server accepts");
@@ -217,14 +222,12 @@ function freeze(v: unknown, strings: string[]): void {
   Object.freeze(v);
 }
 
-// The media type cut at each `;` outside a quoted string.
-const PARAMETERS = /(?:[^;"]|"(?:\\.|[^"\\])*"?)+/g;
 const UTF8_CHARSET = /^[ \t]*charset=(?:utf-8|"utf-8")[ \t]*$/i;
 
-// Whether no client can read the type as naming another charset: every mention is a plain UTF-8 parameter. Stricter
-// than `utf8Only`, which reads the first one only.
+// Whether no client can read the type as naming another charset: every piece between semicolons that mentions one is
+// a plain UTF-8 parameter. Stricter than `utf8Only`, which reads the first one only.
 const onlyUtf8 = (mediaType: string) =>
-  (mediaType.match(PARAMETERS) ?? []).every((p) => !/charset/i.test(p) || UTF8_CHARSET.test(p));
+  mediaType.split(";").every((p) => !/charset/i.test(p) || UTF8_CHARSET.test(p));
 
 type Content = Pick<SiteResult, "strings" | "value">;
 // What the hooks share about the bytes, or undefined for a JSON type whose bytes are not one strict value.

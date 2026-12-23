@@ -108,8 +108,8 @@ export function settle(
     }
     if (m) {
       // Both texts come from the run itself; the runner's invalid-verb-response quotes a returned key.
-      const own = code === "trap" || code === "invalid-verb-response";
-      const raised = own ? { raised: message } : {};
+      const quotes = code === "trap" || code === "invalid-verb-response";
+      const raised = quotes ? { raised: message } : {};
       return { status: m[0], code, detail: m[1] ?? message, ...raised };
     }
     if (code === "host-error") {

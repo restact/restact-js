@@ -378,7 +378,7 @@ function composeImport(
         if (d.http && d.http.status >= 400) {
           const a = answered(d.http.status);
           const text = `the verb answered ${d.http.status}`;
-          throw refuse(a.status, a.code, text, undefined, undefined, undefined, true);
+          throw refuse(a.status, a.code, text);
         }
         return d.output;
       }
@@ -1341,8 +1341,15 @@ async function frameBody(
         )
       : settle({ code: "host-error", message: "", minted: true }, false));
   if (s.raised !== undefined) s.failure = failureOf(rec, s.raised, place.lent);
-  // `hard` is a failure of the frame itself, which skips the checks.
-  const replaced = hard ? undefined : judgedError(s, frameEnd);
+  // A failure of the frame itself skips the checks, as does any other code the driver minted and no import recorded,
+  // but for the two that name what the verb did (ADR 0049 section 8).
+  const ofFrame =
+    !shaped ||
+    (e.minted === true &&
+      !recorded &&
+      e.code !== "invalid-verb-response" &&
+      e.code !== "unsupported-feature");
+  const replaced = ofFrame ? undefined : judgedError(s, frameEnd);
   if (replaced) return replaced;
   // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
   return settledAnswer(

@@ -1,5 +1,5 @@
-// Imports a host has wrapped in a Proxy. The pool, the workerd and the external drivers judge a member by the target's
-// property descriptor and use what the `get` trap returns, so each shape here is one way a guard must hold.
+// Imports a host has wrapped in a Proxy. Every driver judges a member by the target's
+// property descriptor and uses what the `get` trap returns, so each shape here is one way a guard must hold.
 // `trail` records what ran; `self` is the `this` of the last call of a guarded function.
 
 export type Level = "interface object" | "imports";

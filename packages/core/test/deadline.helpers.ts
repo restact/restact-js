@@ -59,13 +59,8 @@ export async function until(cond: () => boolean, what: string, ms = 10_000): Pro
 
 const PENDING: unique symbol = Symbol("pending");
 // What a promise gave after the queue drained, or "pending"; a request that never answers fails an assertion, not a hang.
-export async function settle<T>(p: Promise<T>): Promise<T | typeof PENDING> {
+async function settle<T>(p: Promise<T>): Promise<T | typeof PENDING> {
   return Promise.race([p, flush().then((): typeof PENDING => PENDING)]);
-}
-export async function answered(p: Promise<Response>): Promise<Response> {
-  const out = await settle(p);
-  assert.notEqual(out, PENDING, "the request answered (it is still waiting)");
-  return out as Response;
 }
 export const isPending = async (p: Promise<unknown>) => (await settle(p)) === PENDING;
 

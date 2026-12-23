@@ -4,7 +4,15 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { RequestTimeout, startDeadline } from "../src/deadline.ts";
-import { answered, clock, flush, isPending, MS, slowStore, until } from "./deadline.helpers.ts";
+import {
+  answeredAfter,
+  clock,
+  flush,
+  isPending,
+  MS,
+  slowStore,
+  until,
+} from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { who } from "./invoke.helpers.ts";
 import { objectRig, seed } from "./object.helpers.ts";
@@ -111,7 +119,7 @@ async function orphaned(t: TestContext) {
 describe("an orphaned host import's store call", () => {
   it("is told to stop once the request has answered (fetch)", async (t) => {
     const { r, read, orphanSettled } = await orphaned(t);
-    const res = await answered(r.call("POST", "/a/b:v", { as: "alice", body: "x" }));
+    const res = await answeredAfter(r.call("POST", "/a/b:v", { as: "alice", body: "x" }));
     assert.equal(res.status, 200);
     const calls = read();
     assert.ok(calls.length >= 1, "the verb's read reached the store (the hold fired)");

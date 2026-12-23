@@ -3,7 +3,7 @@ import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { carriesRunsAs } from "./frame.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
-import { checkedHeaders, routeKey } from "./path.ts";
+import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
@@ -837,7 +837,21 @@ async function put(
   if (minted !== undefined) {
     return new Response(JSON.stringify({ version: minted }), { headers });
   }
-  return new Response(JSON.stringify(shown), { status: acc ? 200 : 201, headers });
+  const status = acc ? 200 : 201;
+  const covered = ctx.site?.covering(path.slice(1), "get");
+  if (!covered) return new Response(JSON.stringify(shown), { status, headers });
+  // The write stands whatever the hooks say, so anything but an acceptance drops the representation, never an error.
+  const bare = () => new Response(null, { status: acc ? 204 : 201 });
+  // A `prepare` on `:get` is how the site is set up, not an event, so it is not logged.
+  if (covered.prepares.length > 0) return bare();
+  const sent = new TextEncoder().encode(JSON.stringify(shown));
+  if (await judgeObject(ctx, covered, { path, caller: p, output: sent })) {
+    console.error(
+      `restact: siteChecks withheld the representation in a write's response: ${logSafe(path.slice(1))}`,
+    );
+    return bare();
+  }
+  return new Response(sent, { status, headers });
 }
 
 // The write behind `seal`: the authority, birth policy, quota and backend steps are a PUT's.

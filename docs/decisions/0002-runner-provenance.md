@@ -128,8 +128,9 @@ Revisit when:
 
 ## JCO_DEBUG
 
-The glue of jco 1.41.0, the version before 1.44.0 here, read `globalThis?.process?.env?.JCO_DEBUG` on every call and, when it was set, logged through
-`console.debug`, past the caps `onLog` applies to line length and count. Deno embedders needed `--allow-env=JCO_DEBUG`.
+The glue of jco 1.41.0, the version before 1.44.0 here, read `globalThis?.process?.env?.JCO_DEBUG` on every call and,
+when it was set, logged through `console.debug`, past the caps `onLog` applies to line length and count. Deno embedders
+needed `--allow-env=JCO_DEBUG`.
 
 Amended 2026-12-23 ([#799](https://github.com/restact/restact-js/issues/799)): the glue jco 1.44.0 generates has neither
 the read nor the logging, so the variable does nothing and Deno needs no access to the environment. The glue's one read

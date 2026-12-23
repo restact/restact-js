@@ -292,7 +292,7 @@ export function createWasmVerbs(
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           };
-          // The casts: w.plugin's type leaves its interfaces optional, and jco's typings show the async compose as synchronous.
+          // The casts: w.plugin's type names no interface, and jco's typings show the async compose as synchronous.
           const root = glue
             ? await glue.instantiate(get, {
                 ...stubs,

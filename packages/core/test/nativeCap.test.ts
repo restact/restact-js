@@ -237,10 +237,12 @@ describe("a call refused before its handler is called takes no place (maxConcurr
   it("admission's 429, held by a call to another verb", async () => {
     const g = gate();
     const m = modal();
+    let entered = false;
     const r = nrig(
       [
         act("k:v", m.handler, { maxConcurrent: 1 }),
         act("o:slow", async () => {
+          entered = true;
           await g.p;
           return enc("o");
         }),
@@ -248,7 +250,7 @@ describe("a call refused before its handler is called takes no place (maxConcurr
       { admission: adm({ calls: 1 }) },
     );
     const slow = post(r, "o:slow");
-    await flush(4);
+    await until(() => entered, "o:slow holds the admission slot");
     const refused = await post(r, "k:v", { body: "hang" });
     await verbProblem(refused, 429, "quota", ":v");
     assert.equal(m.entered, 0, "the refused call's handler was not called");

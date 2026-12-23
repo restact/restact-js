@@ -2700,9 +2700,9 @@ until each `check` names the other kinds its scope reaches in `skip`:
 | `objects`      | the scope is `under` or a `:get` `route` | A read of a stored object    |
 
 Whoever deploys a verb chooses its kind. **Anyone who can deploy at a covered address can return unchecked content
-through an action**, or through an HTTP verb where those are on. Limit who may deploy there, or use `prepare`, which
-refuses both. With `objects` skipped, anyone who can write an object under the scope can serve content through a plain
-read. A later version that can check a kind still honors your `skip`, so remove the name then.
+through an action**, or through an HTTP verb where those are on. Limit who may deploy there. A
+`prepare` route refuses both, but it covers one verb name and not the others at the same path. With `objects` skipped,
+anyone who can write an object under the scope can serve content through a plain read. A later version that can check a kind still honors your `skip`, so remove the name then.
 
 Errors are checked for every kind of verb. A `check` may name `errors` in `skip` to leave them alone.
 

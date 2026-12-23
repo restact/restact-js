@@ -325,7 +325,6 @@ describe("a check that fails (F10)", () => {
     ["returns undefined", () => undefined],
     ["returns 1", () => 1],
     ['returns "true"', () => "true"],
-    ["returns a resolved promise", () => Promise.resolve(true)],
     ["returns a rejected promise", () => Promise.reject(new Error(`${BOOM}\nforged`))],
   ];
   for (const [label, check] of failing) {
@@ -344,9 +343,17 @@ describe("a check that fails (F10)", () => {
       const line = log.mock.calls[0]?.arguments.map(String).join(" ") ?? "";
       // the exception is written as a JSON string, so its text cannot start a line of its own
       assert.ok(!line.includes("\n"), line);
-      if (label === "throws") assert.ok(line.includes(`${BOOM}\\nforged`), line);
+      if (/throws|rejected/.test(label)) assert.ok(line.includes(`${BOOM}\\nforged`), line);
     });
   }
+
+  it("a promise of true is accepted", async () => {
+    const { r, seen } = await world(() => Promise.resolve(true));
+    const res = await get(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), ANSWER);
+    assert.equal(seen.length, 1);
+  });
 });
 
 describe("the log line of a failed hook (F10)", () => {

@@ -202,7 +202,6 @@ describe("prepare runs before the guest", () => {
 
   for (const [label, verdict] of [
     ["returns 1", () => 1],
-    ["returns a promise", () => Promise.resolve(true)],
     ["returns a rejected promise", () => Promise.reject(new Error("later"))],
   ] as const) {
     it(`P6: a predicate that ${label} is 500`, async (t) => {
@@ -212,8 +211,18 @@ describe("prepare runs before the guest", () => {
       assert.equal(b.detail, CHECK_FAILED);
       assert.equal(log.mock.callCount(), 1);
       assert.equal(r.stub.calls.length, 1);
+      if (label.includes("rejected")) {
+        assert.match(String(log.mock.calls[0]?.arguments[0]), /later/);
+      }
     });
   }
+
+  it("P6: a predicate that returns a promise of true accepts", async () => {
+    const r = await planned(() => ({ accept: () => Promise.resolve(true) }));
+    const res = await get(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), PICKED);
+  });
 });
 
 describe("the target of a prepare (P7, P8)", () => {

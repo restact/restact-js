@@ -141,6 +141,11 @@ test("8.C03 the guard passes only on a GitHub-hosted runner of the image named",
     assert.doesNotMatch(r.stdout, /passed/, name);
   }
 
+  // Each image has its own pass, so a guard that knows or reads only one of them is caught.
+  const older = run({ args: ["ubuntu-24.04"], image: "ubuntu-24.04" });
+  assert.equal(older.status, 0, older.stderr);
+  assert.match(older.stdout, /passed for ubuntu-24\.04/);
+
   // The unchanged script, with everything a shell can export. Whether this machine is a hosted runner is read from
   // two facts that must agree: the image build's own file, and what the runner told this test process. If they do
   // not (a runner that lost the file, or lost the variables), the test fails instead of expecting a refusal.
@@ -174,7 +179,12 @@ interface Group {
   args?: string[];
 }
 
-test("8.C04 the limits check runs the command only under exactly the limits given", (t) => {
+// The check calls /usr/bin/sed and /usr/bin/cat, where Linux has them.
+const LINUX = process.platform === "linux" ? false : "the limits check runs on Linux only";
+
+test("8.C04 the limits check runs the command only under exactly the limits given", {
+  skip: LINUX,
+}, (t) => {
   const text = source("ci-own-limits.sh");
 
   const run = (group: Group) => {
@@ -241,7 +251,8 @@ test("8.C05 the wrapper starts nothing past a guard that refuses, and sets every
   const log = join(dir, "calls");
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  // PATH holds these alone besides dirname, so no sudo of this machine can be reached whatever the copy does.
+  // PATH holds these and dirname alone, so a sudo or id that the copy calls by name is the recording one. A call by
+  // full path, or through a PATH the copy sets itself, would reach this machine's.
   for (const name of ["sudo", "id"]) program(join(bin, name), `echo "${name} $*" >> ${log}`);
   symlinkSync("/usr/bin/dirname", join(bin, "dirname"));
   const copy = join(dir, "ci-bounded.sh");
@@ -253,16 +264,23 @@ test("8.C05 the wrapper starts nothing past a guard that refuses, and sets every
     `echo "$*" >> ${guardLog}\nsudo from-the-guard\nexit 1\n`,
   );
 
-  for (const who of ["user", "root"]) {
-    const r = sh(copy, [IMAGE, who, TASKS, "8192", "60", "echo", "ran"], {
-      PATH: bin,
-      HOME: dir,
-    });
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.equal(r.stdout, "");
-  }
-  assert.deepEqual(lines(guardLog), [IMAGE, IMAGE]);
-  assert.deepEqual(lines(log), ["sudo from-the-guard", "sudo from-the-guard"]);
+  // Both images, so the guard is asked about the one named and not about one the wrapper holds.
+  const images = [IMAGE, "ubuntu-24.04"];
+  for (const image of images)
+    for (const who of ["user", "root"]) {
+      const r = sh(copy, [image, who, TASKS, "8192", "60", "echo", "ran"], {
+        PATH: bin,
+        HOME: dir,
+      });
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.equal(r.stdout, "");
+    }
+  const asked = images.flatMap((image) => [image, image]);
+  assert.deepEqual(lines(guardLog), asked);
+  assert.deepEqual(
+    lines(log),
+    asked.map(() => "sudo from-the-guard"),
+  );
 
   // What the guard keeps from running here is read from the text, comments left out.
   const code = text
@@ -283,8 +301,22 @@ test("8.C05 the wrapper starts nothing past a guard that refuses, and sets every
     '/usr/bin/prlimit --fsize=67108864:67108864 "$@"',
   ])
     assert.ok(code.includes(part), `the wrapper does not hold: ${part}`);
-  // A signal ends the shell through exit, so the one cleanup on EXIT runs for all three.
-  assert.match(code, /^trap 'sudo systemctl stop "\$unit" [^']*' EXIT$/m);
-  assert.match(code, /^trap 'exit 130' INT$/m);
-  assert.match(code, /^trap 'exit 143' TERM$/m);
+  // A call that is not root's drops to the runner user, with that user's groups, before anything of the command runs.
+  assert.match(
+    code,
+    /^ *user\)\n(?:(?! *;;).*\n)* *set -- \/usr\/bin\/setpriv --reuid="\$uid" --regid="\$gid" --init-groups /m,
+  );
+  // The run is the last command and not an exec, so the shell is still there to clean up. A signal ends the shell
+  // through exit, so the one cleanup on EXIT runs for all three, and each trap is set before the run starts.
+  const commands = code.split("\n").filter((line) => line.trim() !== "");
+  const last = commands.at(-1) ?? "";
+  assert.ok(last.startsWith("sudo systemd-run "), `the last command is: ${last}`);
+  for (const trap of [
+    /^trap 'sudo systemctl stop "\$unit" [^']*' EXIT$/,
+    /^trap 'exit 130' INT$/,
+    /^trap 'exit 143' TERM$/,
+  ]) {
+    const at = commands.findIndex((line) => trap.test(line));
+    assert.ok(at >= 0 && at < commands.length - 1, `not set before the run: ${trap.source}`);
+  }
 });

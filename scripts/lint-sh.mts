@@ -1,5 +1,6 @@
-// Lints the root scripts, the limit shell and the shell fixtures of its tests with the pinned ShellCheck. The pin is mise.toml's, so the
-// local run, CI and the version that measured the shell's directives are one number.
+// Lints the root scripts, the limit shell and the shell fixtures of its tests with the pinned
+// ShellCheck. The pin is mise.toml's, so the local run, CI and the version that measured the
+// shell's directives are one number.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

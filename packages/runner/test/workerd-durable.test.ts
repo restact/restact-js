@@ -500,6 +500,7 @@ test("at most 16 tickets wait; the 17th is refused at once and a cancelled place
   for (const w of waits) assert.equal(await isSettled(w), false);
   const over = await waiting(stub, "w16");
   assert.equal(over.status, "unavailable", "a 17th waiting ticket was accepted");
+  assert.equal(over.reason, "queue-full");
   await stub.cancelAdmit("w3");
   assert.equal(((await waits[3]) as any).status, "unavailable");
   const late = waiting(stub, "w17");

@@ -33,9 +33,9 @@
 //   budget { childSecondsPerDay: 3600, namespace: env.BUDGET }, RpcTarget, an executor namespace and an onEvent. The
 //   object a check receives reports preempts true when the driver does or when its preemptsReason is exactly the closed
 //   gate's text; any other reason answers status "clock-advanced" and nothing runs.
-//   Answer. 200 with JSON { id, status, message, ms, reason, events }: status is the check's, or "clock-advanced"; reason
+//   Answer. 200 with JSON { id, status, message, ms, reason, events, calls }: status is the check's, or "clock-advanced"; reason
 //   is the driver's preemptsReason in that case and null otherwise; events is [{ kind, classification }] and nothing else
-//   of an event. No route calls ctx.waitUntil. No body or header carries W8_GATE, W8_TENANT_ROOT or an account id.
+//   of an event; calls is the driver diagnostics: fixed words and numbers, one record per call. No route calls ctx.waitUntil. No body or header carries W8_GATE, W8_TENANT_ROOT or an account id.
 import assert from "node:assert/strict";
 import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -480,9 +480,57 @@ test("the route builds an externally contained driver with the hosted options", 
   assert.equal(bud.childSecondsPerDay, 3600);
   assert.equal(bud.namespace, budget);
   assert.equal(typeof o.onEvent, "function");
+  assert.equal(
+    typeof o.diagnostics,
+    "function",
+    "the hosted front is the one caller that turns it on",
+  );
 });
 
-test("the answer is { id, status, message, ms, reason, events }, events as kinds and classifications only", async () => {
+test("calls past the cap are counted in truncated, and an answer that lost nothing has no truncated", async () => {
+  const { check } = stubCheck("c1");
+  const r0 = stubDriver();
+  const send = async (n: number) => {
+    const r = await rig({
+      checks: [check],
+      create: (opts) => {
+        for (let i = 0; i < n; i++)
+          (opts.diagnostics as (d: unknown) => void)({ cause: "answered" });
+        return r0.driver;
+      },
+    });
+    return (
+      await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env)
+    ).json();
+  };
+  const full = await send(150);
+  assert.equal((full.calls as unknown[]).length, 150);
+  assert.equal("truncated" in full, false);
+  const over = await send(157);
+  assert.equal((over.calls as unknown[]).length, 150);
+  assert.equal(over.truncated, 7);
+});
+
+test("the route answers the driver's call records in calls and nothing else of a call", async () => {
+  const { check } = stubCheck("c1");
+  const r0 = stubDriver();
+  const r = await rig({
+    checks: [check],
+    create: (opts) => {
+      (opts.diagnostics as (d: unknown) => void)({
+        cause: "child-ended",
+        end: { category: "cpu-limit" },
+      });
+      (opts.diagnostics as (d: unknown) => void)("not a record");
+      return r0.driver;
+    },
+  });
+  const res = await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env);
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.json().calls, [{ cause: "child-ended", end: { category: "cpu-limit" } }]);
+});
+
+test("the answer is { id, status, message, ms, reason, events, calls }, events as kinds and classifications only", async () => {
   const body: Body = async (_make) => {
     return { id: "c1", status: "fail", message: "stub says no", ms: 12 };
   };
@@ -508,7 +556,15 @@ test("the answer is { id, status, message, ms, reason, events }, events as kinds
   const res = await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env);
   assert.equal(res.status, 200, res.text);
   const j = res.json();
-  assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+  assert.deepEqual(Object.keys(j).sort(), [
+    "calls",
+    "events",
+    "id",
+    "message",
+    "ms",
+    "reason",
+    "status",
+  ]);
   assert.equal(j.id, "c1");
   assert.equal(j.status, "fail");
   assert.equal(j.message, "stub says no");
@@ -689,7 +745,15 @@ for (const check of contractChecks) {
     bodies.push(res.text);
     assert.equal(res.status, 200, res.text);
     const j = res.json();
-    assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+    assert.deepEqual(Object.keys(j).sort(), [
+      "calls",
+      "events",
+      "id",
+      "message",
+      "ms",
+      "reason",
+      "status",
+    ]);
     assert.equal(j.id, check.id);
     assert.equal(j.status, "pass", String(j.message));
     assert.ok(Array.isArray(j.events));
@@ -731,7 +795,15 @@ for (const name of COMPOSE) {
     bodies.push(res.text);
     assert.equal(res.status, 200, res.text);
     const j = res.json();
-    assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+    assert.deepEqual(Object.keys(j).sort(), [
+      "calls",
+      "events",
+      "id",
+      "message",
+      "ms",
+      "reason",
+      "status",
+    ]);
     assert.equal(j.status, "pass", String(j.message));
     assert.equal(realKeys[before], await keyOf("compose/" + name, 1));
     assert.equal(r.waits.length, 0);
@@ -748,8 +820,31 @@ test("core route: depth 8 answers 200 with the leaf at eight frames and 508 at a
   bodies.push(res.text);
   assert.equal(res.status, 200, res.text);
   const j = res.json();
-  assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+  assert.deepEqual(Object.keys(j).sort(), [
+    "calls",
+    "events",
+    "id",
+    "message",
+    "ms",
+    "reason",
+    "status",
+  ]);
   assert.equal(j.status, "pass", String(j.message));
+  // #622: each deploy is noted and the driver's records sit between the notes.
+  const calls = j.calls as Json[];
+  const notes = calls.filter((c) => typeof c.note === "string").map((c) => c.note);
+  assert.ok(notes.includes("deploy e0:v answered 201"), JSON.stringify(notes));
+  assert.ok(notes.includes("call n0:v answered 508"), JSON.stringify(notes));
+  const records = calls.filter((c) => typeof c.note !== "string");
+  assert.ok(records.length > 0, "the driver made no call record");
+  for (const c of records) {
+    assert.equal(typeof c.cause, "string");
+    assert.equal(typeof c.totalMs, "number");
+  }
+  assert.ok(
+    records.some((c) => c.deploy === true && c.cause === "answered" && c.code === "ok"),
+    "no deploy record",
+  );
   assert.equal(realKeys[before], await keyOf("core/depth8", 1));
   assert.equal(r.waits.length, 0);
 });

@@ -7,7 +7,7 @@ import { verbProblem } from "./invoke.helpers.ts";
 export const RESULT_REFUSED = "the site's rules refused this result";
 export const CHECK_FAILED = "the server could not check this result";
 
-// The kinds a check under a scope must name while the core cannot show them to it.
+// The kinds a check names where its rows do not judge stored objects, actions or responses.
 export const SKIP = ["objects", "actions"];
 export const SKIP_HTTP = [...SKIP, "responses"];
 

@@ -496,7 +496,6 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
     "src/signal.ts",
     "src/stubs.ts",
     "src/suspend.ts",
-    "src/syncGlue.ts",
     "src/tree.ts",
     "src/wasm.ts",
     "src/wasmCodes.ts",

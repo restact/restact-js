@@ -426,10 +426,13 @@ jco's glue for the synchronous builds calls `WebAssembly.promising` twice at eve
 result. Without JSPI (Node 22, and Node 24 before 24.20.0) each call throws, at about 5 ms a throw. `src/syncGlue.ts` now
 passes that glue a `promising` that returns its argument, through jco's own `options.shim.globals.WebAssembly`. The files in
 `gen/` stay as jco writes them, and the JSPI builds get the engine's function. jco 1.44.0 has the fix
-(bytecodealliance/jco#2631), so the bump to it can drop `syncGlue.ts`.
+(bytecodealliance/jco#2631): its glue calls `promising` only where the engine has it. The bump to it on 2026-12-23
+([#799](https://github.com/restact/restact-js/issues/799)) removed `syncGlue.ts`.
 
 - Measured 2026-12-22 on x86-64 Linux, Node 22.23.4, by `pnpm --filter @restact/runner bench`: a median of 13.02 ms and a p99 of
   18.56 ms before; a median of 0.86 ms and a p99 of 5.26 ms after (the middle of three runs). The bench now meets its mark.
+- Measured 2026-12-23 on the same machine with jco 1.44.0 and no `syncGlue.ts`, one run each: a median of 0.47 ms and a p99 of
+  3.03 ms on Node 22.23.4, 0.52 ms and 3.54 ms on Node 24.24.0.
 - `createPool` at its defaults, warm medians over two rounds: a single invoke 13.5 and 15.6 ms before, 2.4 and 2.0 ms after; a depth-8
   chain 1182 and 1151 ms before, 1026 and 901 ms after. The rest of the chain is worker starts ([#619](https://github.com/restact/restact-js/issues/619)).
 - The spare instance stays. Its reason above was a median at or over the mark, which no longer holds on this machine;

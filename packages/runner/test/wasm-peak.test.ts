@@ -64,8 +64,15 @@ test("the worst corner, D12 growth at the 16 MiB ceiling and a 12 MiB echo in on
   const c = await v.compile(fixture("probe"), { recompile: false });
   assert.ok(c.ok);
   const artifact = c.value.artifact;
+  // V8 frees a collection's dead buffers in the background, so one gc() can still count the compile's own, which would hide
+  // the frame. The second finishes the first one's sweep.
+  gc();
   gc();
   const base = process.memoryUsage().arrayBuffers;
+  assert.ok(
+    base < MiB,
+    `${base} bytes of buffers are alive before the call, which would hide the frame`,
+  );
   const from = instances.length;
   // The input exists only as this call's argument, as a request body does once the core has read it.
   const make = () => new Uint8Array(MAX_INPUT_BYTES).fill(1, 1).fill(11, 0, 1);

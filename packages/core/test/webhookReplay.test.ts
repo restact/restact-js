@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { replayScope } from "../src/webhook.ts";
+import { clock, MS, until } from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { text } from "./object.helpers.ts";
@@ -242,6 +243,23 @@ describe("the replay guard", () => {
     assert.equal(r.runs.length, 1);
   });
 
+  it("a claim that never settles is 504 with the verb's restact_verb, and nothing ran", async (t) => {
+    const c = clock(t);
+    const r = pipeRig({
+      ledger: { claim: () => new Promise<never>(() => {}) },
+      requestTimeoutMs: MS,
+    });
+    await ready(r);
+    const answer = send(r);
+    await until(() => r.rec.claims.length === 1, "the claim");
+    await c.advance(MS);
+    await until(() => r.rec.releases.length === 1, "the release");
+    await c.advance(5_000); // the bound on the release
+    const body = await assertProblem(await answer, 504, "timeout");
+    assert.equal(body.restact_verb, ":v");
+    assert.equal(r.runs.length, 0);
+  });
+
   it("Idempotency-Key is never read: two deliveries with different keys are one delivery", async () => {
     const idem = recordingLedger();
     const r = pipeRig({ idempotency: { ledger: idem.ledger } });
@@ -260,14 +278,3 @@ describe("the replay guard", () => {
 });
 
 const sigOf = (t: number) => signed("github", KEY, BODY, { t });
-
-it("a claim that never settles is 504 with the verb's restact_verb, and nothing ran", async () => {
-  const r = pipeRig({
-    ledger: { claim: () => new Promise<never>(() => {}) },
-    requestTimeoutMs: 300,
-  });
-  await ready(r);
-  const body = await assertProblem(await send(r), 504, "timeout");
-  assert.equal(body.restact_verb, ":v");
-  assert.equal(r.runs.length, 0);
-});

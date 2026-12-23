@@ -859,6 +859,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         try {
           return await serveVerb(vctx, request, auth, route);
         } catch (e) {
+          // A ledger call that outlasts the deadline throws past serveVerb's own tagging.
           if (e instanceof RequestTimeout) return tagged(requestTimeout(), verbTag(route));
           throw e;
         }

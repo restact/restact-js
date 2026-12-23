@@ -1384,7 +1384,7 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
     want = { k: "absent" };
   }
   assert.deepEqual(readSetprivBinary(), want);
-  const file = { isFile: () => true };
+  const file = { isFile: () => true, mode: 0o100755 };
   assert.deepEqual(
     readSetprivBinary({
       path: SETPRIV,

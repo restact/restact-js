@@ -240,6 +240,56 @@ test("6b.H02 without a preset, a host at pid 1 and a low MemAvailable give what 
   assert.deepEqual(evaluateStatic(pid1(), { ...INPUT, preset: undefined } as StaticInput), []);
 });
 
+// ---- a set-uid bubblewrap (8.S01, 8.S02; ruling of 2026-12-15 on issue 502) ----------------------------------------
+
+test("8.S01 a set-uid reading is exactly bwrap-setuid, contained or not, and needs no option probe", async () => {
+  const { readBwrapBinary } = await loadHost();
+  // The reading comes from the reader over an injected stat, so this test does not fix how the mode travels in it.
+  const setUid = { isFile: () => true, mode: 0o104755 };
+  const binary = readBwrapBinary({ path: BWRAP_BIN, stat: () => setUid, access: () => {} });
+  assert.equal(binary.k === "ok" ? String(binary.v) : binary.k, "set-uid");
+  // reach "skip" is what `uncontained: true` with the preset gives. No probe is passed: a set-uid program is never run.
+  for (const reach of ["test", "skip"] as const) {
+    const input = { ...INPUT, reach, preset: { binary, layout: GOOD } } as StaticInput;
+    assert.deepEqual(
+      evaluateStatic(host(), input),
+      [{ code: "bwrap-setuid", values: { path: BWRAP_BIN, mode: "4755" } }],
+      reach,
+    );
+  }
+});
+
+// Nothing here is ever started: each scratch file is plain text owned by this user, and only its mode is read.
+test("8.S02 B0 a mode with the set-uid bit reads set-uid, through a link too and before the execute bit", async () => {
+  const { readBwrapBinary } = await loadHost();
+  const dir = mkdtempSync(join(tmpdir(), "restact-setuid-"));
+  const real = { stat: statSync, access: accessSync };
+  const made = (name: string, mode: number): string => {
+    const path = join(dir, name);
+    writeFileSync(path, "plain text\n");
+    chmodSync(path, mode);
+    assert.equal(statSync(path).mode & 0o7777, mode, "the file system kept the mode of " + name);
+    return path;
+  };
+  const read = (path: string) => {
+    const r = readBwrapBinary({ path, ...real });
+    return r.k === "ok" ? String(r.v) : r.k;
+  };
+  try {
+    const suid = made("suid", 0o4755);
+    const link = join(dir, "link");
+    symlinkSync(suid, link);
+    assert.equal(read(suid), "set-uid");
+    assert.equal(read(link), "set-uid");
+    assert.equal(read(made("suid-not-executable", 0o4644)), "set-uid");
+    // Controls: only the set-uid bit is refused.
+    assert.equal(read(made("plain", 0o755)), "executable");
+    assert.equal(read(made("sgid", 0o2755)), "executable");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---- readSystemLayout (6b.H03, 6b.H04) ----------------------------------------------------------------------------
 
 type Call = { op: "lstat" | "readlink"; path: string };
@@ -1240,7 +1290,9 @@ test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and ac
   const { readBwrapBinary } = await loadHost();
   let want: Reading<"executable" | "not-regular" | "not-executable">;
   try {
-    if (!statSync(BWRAP_BIN).isFile()) want = ok("not-regular");
+    const st = statSync(BWRAP_BIN);
+    if (!st.isFile()) want = ok("not-regular");
+    else if ((st.mode & 0o4000) !== 0) want = ok("set-uid" as "executable");
     else {
       try {
         accessSync(BWRAP_BIN, 1);
@@ -1258,7 +1310,7 @@ test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and ac
 
 test("6b.S2 B0 a stat that fails other than ENOENT is unreadable with its errno, and an access EACCES is not-executable", async () => {
   const { readBwrapBinary } = await loadHost();
-  const file = { isFile: () => true };
+  const file = { isFile: () => true, mode: 0o100755 };
   const path = "/opt/restact-test/bwrap";
   assert.deepEqual(
     readBwrapBinary({

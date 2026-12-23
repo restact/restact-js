@@ -26,6 +26,7 @@ const CATALOGUE: readonly string[] = [
   "cgroup-pids",
   "cgroup-oom-group",
   "bwrap-absent",
+  "bwrap-setuid",
   "bwrap-options",
   "bwrap-layout",
   "uid-capabilities",
@@ -164,7 +165,10 @@ const SLICE_6B_LAUNCHER = [
   "bwrap-init",
   "proof-reap",
 ];
+// Slice 8 (issue 502): the preset refuses a set-uid bwrap, and `uncontained` does not waive it.
+const SETUID_CODES = ["bwrap-setuid"];
 const NO_WRAPPER = [
+  ...SETUID_CODES,
   "cgroup-pids",
   "task-limit",
   ...SLICE_6B_LAUNCHER,
@@ -232,6 +236,7 @@ const FIX: Record<string, string[]> = {
   "task-limit": ["taskLimit", "1024"],
   "host-pid-one": ["init"],
   "bwrap-absent": ["bubblewrap", "0.8.0", "uid preset"],
+  "bwrap-setuid": ["uid preset", "bubblewrap 0.8.0 or later", "set-uid", "user namespaces"],
   "bwrap-options": ["0.8.0", "uid preset", "Ubuntu 22.04", "Debian 11", "RHEL 9"],
   "bwrap-layout": ["/usr"],
   "bwrap-userns": ["uid preset", "--init", "Docker"],
@@ -303,7 +308,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 72);
+  assert.equal(CATALOGUE.length, 73);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -432,8 +437,8 @@ describe("6a.O13 the opt-outs", () => {
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
     // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
-    // the two of 6c task 8 and preset-check-failed: 47.
-    assert.equal(OFFERS_UNCONTAINED.length, 47);
+    // the two of 6c task 8, preset-check-failed and bwrap-setuid: 48.
+    assert.equal(OFFERS_UNCONTAINED.length, 48);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -458,7 +463,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 72 codes less the 47 that offer uncontained
+    assert.equal(rest.length, 25); // 73 codes less the 48 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -1399,12 +1404,16 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 72 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 73 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 72);
+    assert.equal(REFUSAL_CODES.length, 73);
     assert.equal(
-      REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      REFUSAL_CODES.length -
+        UID_LAUNCHER.length -
+        IDS_CODES.length -
+        EXECUTOR_CODES.length -
+        SETUID_CODES.length,
       60,
     );
     // Reach codes stay 24: none of the nine is one.
@@ -1479,7 +1488,11 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; the 25 that
     // offer none are unchanged.
     assert.equal(
-      OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      OFFERS_UNCONTAINED.length -
+        UID_LAUNCHER.length -
+        IDS_CODES.length -
+        EXECUTOR_CODES.length -
+        SETUID_CODES.length,
       35,
     );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);

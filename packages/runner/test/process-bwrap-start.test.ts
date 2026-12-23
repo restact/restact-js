@@ -81,6 +81,7 @@ import {
   BWRAP,
   type BwrapStatus,
   bwrapArgv,
+  classifyPresetStart,
   type HostUserns,
   INSIDE,
   insidePath,
@@ -160,6 +161,42 @@ const FAKE_HOST: HostFacts = {
   packageFiles: ["/srv/pkg/gen/integrity.js", "/srv/pkg/package.json", "/srv/pkg/src/a.ts"],
   userNamespace: false,
 };
+// ---- 8.S03: user namespaces off is named before AppArmor ----------------------------------------------------------
+
+test("8.S03 pure: max_user_namespaces 0 is bwrap-userns whatever AppArmor reads; any other reading stays bwrap-apparmor", () => {
+  const start = (
+    apparmorRestrict: HostUserns["apparmorRestrict"],
+    maxUserNamespaces: HostUserns["maxUserNamespaces"],
+    status: BwrapStatus = { k: "ok" },
+  ) =>
+    classifyPresetStart(
+      status,
+      { apparmorRestrict, maxUserNamespaces, release: "ubuntu 24.04" },
+      "bwrap: No permissions to create new namespace",
+    );
+  for (const apparmor of [1, "unreadable"] as const) {
+    assert.deepEqual(
+      start(apparmor, 0),
+      { code: "bwrap-userns", values: { status: "no child-pid", maxUserNamespaces: 0 } },
+      String(apparmor),
+    );
+    assert.deepEqual(
+      start(apparmor, 0, { k: "malformed" }),
+      { code: "bwrap-userns", values: { status: "malformed status", maxUserNamespaces: 0 } },
+      String(apparmor),
+    );
+    for (const max of [1, 15000, "absent", "unreadable"] as const) {
+      assert.deepEqual(
+        start(apparmor, max),
+        { code: "bwrap-apparmor", values: { sysctl: apparmor, release: "ubuntu 24.04" } },
+        String(apparmor) + " " + String(max),
+      );
+    }
+  }
+  // A command that exited ran, whatever the host's files say now.
+  assert.equal(start(1, 0, { k: "ok", childPid: 4243, exitCode: 0 }), "ran");
+});
+
 // ---- 6b.C01: launcherFor and the argv a preset spawn gives its launcher -----------------------------------------
 
 test(

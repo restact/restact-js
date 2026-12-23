@@ -2716,6 +2716,9 @@ call asks again. If `askModel` throws or rejects, the caller gets `500` and the 
 outside limits, such as a rate limit in front of the server. The server limits how many verb calls a caller holds at
 once ([Admission](#admission)), not how often your check runs or what it spends.
 
+The text comes from whoever uploaded the verb, and it may tell the model to answer "allow". Send it as data, apart from
+your instructions, and put rules that must always hold in a plain check beside this one.
+
 - **Time.** The hooks share the verb's time limit. `siteCheckTimeMs`, from 0 (the default) to 30000, lets a `check` or
   a predicate run that much past it. It gives the verb and `prepare` nothing more. It never passes the request deadline
   or the time a parent has left. Whoever uploads a parent verb sets the parent's limit, so a composed call can be late

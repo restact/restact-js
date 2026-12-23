@@ -1104,8 +1104,8 @@ the scheduler:
   answers at once. No timer bounds the hold, because a release before the import returns could resume the composer
   beside a descendant on another pool or below a native frame, which this scheduler cannot see. `close()` waits for each
   job to end, not for a held outcome: a nested outcome whose compose import is still running when the pool closes stays
-  held, and is delivered if the import returns. A store call in flight for such an orphaned import is bounded only by
-  the store's own timeouts ([#657](https://github.com/restact/restact-js/issues/657)).
+  held, and is delivered if the import returns. A store call in flight for such an orphaned import ends with the
+  request, whose end aborts its signal (ADR 0022, amendment 2026-12-15).
 
 `validate` and `compile` jobs are exempt: they carry no tree record. The end of a descendant is issued, not awaited:
 the scheduler does not wait for a killed executor's end before it delivers the ancestor's outcome (the slot's end is

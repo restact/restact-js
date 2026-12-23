@@ -76,7 +76,12 @@ describe("a slow lookup ends the request at the deadline", () => {
     await assertProblem(await answered(p), 503, "unavailable");
     const sig = slow.calls.find((x) => x.method === "candidates")?.signal;
     assert.ok(sig instanceof AbortSignal, "the store call got opts.signal");
-    assert.equal(sig.aborted, false);
+    // Ended by the answer, not by the deadline.
+    assert.equal(
+      (sig.reason as Error | undefined)?.name,
+      "AbortError",
+      "the signal was live until the answer",
+    );
   });
 
   it("no store call is made once the deadline has passed", async (t) => {
@@ -119,14 +124,13 @@ describe("the signal the stores get", () => {
     await timeout(p);
   });
 
-  it("a request that has finished leaves its timer cleared: the signal never aborts afterwards", async (t) => {
-    const { c, slow, r } = await deployed(t, { keepSync: true });
+  it("a request that has finished ends its signal with an AbortError, not the deadline's TimeoutError", async (t) => {
+    const { slow, r } = await deployed(t, { keepSync: true });
     const res = await r.call("GET", "/k:v", { as: "alice" });
     assert.ok(res.status < 500);
     const sig = slow.calls.find((x) => x.method === "candidates")?.signal;
     assert.ok(sig instanceof AbortSignal, "a sync-path store call still got the signal");
-    await c.advance(MS * 2);
-    assert.equal(sig.aborted, false);
+    assert.equal((sig.reason as Error | undefined)?.name, "AbortError", "the answer ended it");
   });
 });
 

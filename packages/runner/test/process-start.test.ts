@@ -485,6 +485,7 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
     "src/load.ts",
     "src/node/process/child.ts",
     "src/node/process/integrity.ts",
+    "src/own.ts",
     "src/plugin.ts",
     "src/process/channel.ts",
     "src/process/frames.ts",

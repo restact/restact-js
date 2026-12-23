@@ -41,6 +41,9 @@ Amended 2026-12-22 for slice 7 as built, issue #247: the pool's options (section
 uid preset's second helper, the loss times and the event words (section 8), the Evidence, the as-built paragraph under
 Slices, the Consequences and the Proposals.
 
+Amended 2026-12-22 for issue #502 (ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup, and a namespace
+limit of 0 is named before AppArmor (section 7).
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
@@ -432,7 +435,7 @@ newer distribution, never an `unconfined` security option.
 
 Amended 2026-12-22 (issue #502, ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup as `bwrap-setuid`,
 read from the file's mode before any probe, and `uncontained` with the preset does not waive it. The file is read once,
-when the pool starts. Where no child was reported and `max_user_namespaces` is 0, the refusal is `bwrap-userns`, whatever
+when the pool starts: a later change to it is not seen, and only root can make it. Where no child was reported and `max_user_namespaces` is 0, the refusal is `bwrap-userns`, whatever
 the AppArmor setting says or whether it can be read.
 
 A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's

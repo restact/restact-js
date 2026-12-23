@@ -113,6 +113,8 @@ export type ProofInput = Readonly<{
 // The seams of the proof's host work. Under the uid preset prove starts its own helper (step 1) and ends it on every path.
 export type ProveIo = Readonly<{
   readStatic(): StaticReadings;
+  readBwrapBinary(): ReturnType<typeof readBwrapBinary>;
+  probeBubblewrap(prefix: readonly string[]): ReturnType<typeof probeBubblewrap>;
   readUidStatics(range: { uidBase: number; slots: number }): UidStatics;
   readSetprivBinary(): ReturnType<typeof readSetprivBinary>;
   readSetprivChain(): ReturnType<typeof readSetprivChain>;
@@ -134,6 +136,8 @@ export type ProveIo = Readonly<{
 
 const REAL_IO: ProveIo = {
   readStatic: () => readStatic(),
+  readBwrapBinary: () => readBwrapBinary(),
+  probeBubblewrap: (prefix) => probeBubblewrap(prefix),
   readUidStatics: (range) => readUidStatics(range),
   readSetprivBinary: () => readSetprivBinary(),
   readSetprivChain: () => readSetprivChain(),
@@ -813,13 +817,14 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   // account, map and tmp readings under the uid preset) and the option probe, run once before any canary. A binary that is
   // not there or not executable makes the probe's run meaningless, so it is left to bwrap-absent or setpriv-absent. The probe
   // is the only process the static phase starts: nothing else starts until every static refusal is known and none is left.
+  // A set-uid file is never run, not even to probe it.
   let presetInput: StaticInput["preset"];
   let version: string | undefined;
   if (preset !== undefined) {
-    const binary = readBwrapBinary();
+    const binary = io.readBwrapBinary();
     let probe: NonNullable<StaticInput["preset"]>["probe"];
     if (binary.k === "ok" && binary.v === "executable") {
-      probe = await probeBubblewrap(i.launcher.prefix);
+      probe = await io.probeBubblewrap(i.launcher.prefix);
       if ("ok" in probe) version = probe.version;
     }
     presetInput = { binary, layout: preset.layout, ...(probe === undefined ? {} : { probe }) };

@@ -96,6 +96,13 @@ async function failedCheck(res: Response, verb = ":pick") {
   assert.equal(body.detail, CHECK_FAILED);
 }
 
+// The one line of a check still pending when judging ended.
+function unfinished(log: ReturnType<typeof logged>) {
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(lineOf(log), /siteChecks\[0\] \(under \/, check\) did not finish in time/);
+  assert.ok(!lineOf(log).includes(MARKER), lineOf(log));
+}
+
 // One verb at PICK under one slow check, on the mocked clock.
 async function world(t: TestContext, over: Parameters<typeof checkedRig>[2] = {}) {
   const s = slow();
@@ -126,6 +133,22 @@ describe("a check that answers with a promise (S1)", () => {
       await refusedResult(await get(r), ":pick");
     });
   }
+});
+
+describe("the then of a thenable (S1)", () => {
+  it("is read once", async () => {
+    let reads = 0;
+    // biome-ignore lint/suspicious/noThenProperty: a getter then is the case
+    const answer = Object.defineProperty({}, "then", {
+      get() {
+        reads++;
+        return (ok: (v: boolean) => void) => ok(true);
+      },
+    });
+    const r = await checkedRig([under("/", () => answer)]);
+    assert.equal((await get(r)).status, 200);
+    assert.equal(reads, 1);
+  });
 });
 
 describe("hooks run one after another (S2)", () => {
@@ -239,7 +262,7 @@ describe("a promise still pending when judging ends (S4, Q9)", () => {
   }
 
   it("an acceptance that no timer has cut off is still 504 (S5)", async (t) => {
-    logged(t);
+    const log = logged(t);
     const w = await world(t);
     const res = get(w.r);
     const call = await w.called();
@@ -247,6 +270,76 @@ describe("a promise still pending when judging ends (S4, Q9)", () => {
     await w.c.skew(LIMIT);
     call.resolve(true);
     await late(await answeredAfter(res));
+    unfinished(log);
+  });
+
+  const early: [string, (signal: AbortSignal) => Promise<unknown>][] = [
+    ["never settles", () => new Promise(() => {})],
+    [
+      "rejects when its signal aborts",
+      (signal) =>
+        new Promise((_, no) => signal.addEventListener("abort", () => no(new Error(MARKER)))),
+    ],
+    [
+      "refuses when its signal aborts",
+      (signal) => new Promise((ok) => signal.addEventListener("abort", () => ok(false))),
+    ],
+  ];
+  for (const [label, answer] of early) {
+    it(`a check that ${label} is 504 when the timer fires before the clock reads the end`, async (t) => {
+      const log = logged(t);
+      const unhandled = noUnhandled(t);
+      let calls = 0;
+      const r = await checkedRig([
+        under("/", (result: { signal: AbortSignal }) => {
+          calls++;
+          return answer(result.signal);
+        }),
+      ]);
+      const c = clock(t);
+      const res = get(r);
+      await until(() => calls === 1, "the check");
+      await waits(res);
+      await c.skew(LIMIT - 0.3);
+      t.mock.timers.tick(LIMIT);
+      await late(await answeredAfter(res));
+      await unhandled.check();
+      unfinished(log);
+    });
+  }
+
+  for (const reads of [0, 1, 2, 3, 4]) {
+    it(`the end passes ${reads} clock reads after the check returned its promise`, async (t) => {
+      const log = logged(t);
+      let left = Number.POSITIVE_INFINITY;
+      const r = await checkedRig([
+        under("/", () => {
+          left = reads;
+          return Promise.resolve(true);
+        }),
+      ]);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      t.mock.method(performance, "now", () => (left-- > 0 ? 1000 : 1000 + LIMIT));
+      await late(await answeredAfter(get(r)));
+      unfinished(log);
+    });
+  }
+
+  it("a check that blocks past the end and rejects is 504, with nothing unhandled", async (t) => {
+    const log = logged(t);
+    const unhandled = noUnhandled(t);
+    let block = () => {};
+    const r = await checkedRig([
+      under("/", () => {
+        block();
+        return Promise.reject(new Error(MARKER));
+      }),
+    ]);
+    const c = clock(t);
+    block = () => void c.skew(LIMIT);
+    await late(await answeredAfter(get(r)));
+    await unhandled.check();
+    unfinished(log);
   });
 });
 
@@ -274,6 +367,33 @@ describe("the signal of a check (S6)", () => {
     await w.c.advance(1);
     assert.equal(signal.aborted, true);
     await late(await answered(res));
+  });
+});
+
+describe("a signal first read after the end (S6)", () => {
+  it("starts no timer with a negative delay", async (t) => {
+    logged(t);
+    let block = () => {};
+    const r = await checkedRig([
+      under("/", (result: { signal: AbortSignal }) => {
+        block();
+        return result.signal instanceof AbortSignal;
+      }),
+    ]);
+    const c = clock(t);
+    const spy = t.mock.method(globalThis, "setTimeout");
+    let before = 0;
+    block = () => {
+      void c.skew(LIMIT + 20);
+      before = spy.mock.callCount();
+    };
+    await late(await answeredAfter(get(r)));
+    const delays = spy.mock.calls.slice(before).map((call) => Number(call.arguments[1] ?? 0));
+    assert.ok(delays.length > 0, "the signal's timer is counted");
+    assert.ok(
+      delays.every((ms) => ms >= 0),
+      delays.join(),
+    );
   });
 });
 

@@ -512,8 +512,8 @@ function judgingDeadline(end: number, request: AbortSignal) {
   let over = false;
   const start = () => {
     if (!own) {
-      // Rounded up, so the timer does not fire before the end it stands for.
-      own = startDeadline(Math.ceil(end - performance.now()));
+      // Rounded up, since a timer drops the fraction and would fire before the end it stands for.
+      own = startDeadline(Math.max(0, Math.ceil(end - performance.now())));
       // The request's end stops a hook that is still running.
       request.addEventListener("abort", own.done, { once: true });
     }
@@ -521,6 +521,8 @@ function judgingDeadline(end: number, request: AbortSignal) {
   };
   return {
     start,
+    // A timer can still fire a hair before the clock reads the end, so its abort counts as the end.
+    passed: () => own?.dl.expired() ?? false,
     signal(): AbortSignal {
       if (!over || own) return start().signal;
       spent ??= AbortSignal.abort(new DOMException("the request ended", "AbortError"));
@@ -548,8 +550,8 @@ export function judge(
     (h) => a.kind === "function" || (h.hook === "check" && !h.skipsErrors),
   );
   if (hooks.length === 0) return undefined;
-  const expired = () => a.signal.aborted || performance.now() >= a.end;
   const judging = judgingDeadline(a.end, a.signal);
+  const expired = () => a.signal.aborted || judging.passed() || performance.now() >= a.end;
   const broken = (e: unknown) => {
     console.error(`restact: siteChecks could not judge a result: ${quoted(e)}`);
     return checkFailed();
@@ -644,14 +646,14 @@ export function judge(
           failure = { e };
         }
         if (pending && !failure) {
-          if (expired()) return unfinished(h);
           const later = (v: unknown, f?: { e: unknown }) => {
             // The clock first: what a late promise gave, its own rejection included, is not looked at.
             if (expired()) return unfinished(h);
             return ruling(h, v, f) ?? from(i + 1);
           };
           const wait = pending;
-          return Promise.resolve(judging.start().gate(() => wait)).then(
+          // The gate throws where the end has passed since the last look; as a rejection it reaches `later` too.
+          return new Promise((ok) => ok(judging.start().gate(() => wait))).then(
             (v) => later(v),
             (e: unknown) => later(undefined, { e }),
           );

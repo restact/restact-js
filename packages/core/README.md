@@ -2825,7 +2825,8 @@ A `check` judges the response of an [HTTP verb](#http-verbs), whether the verb i
   `content-disposition`. The content type is in `mediaType`, not here. `cache-control` holds the verb's directives without
   the ones the server adds.
 - `strings` holds the body's text, then the header values, then the decoded name of an encoded file name (`filename*`). A
-  percent-encoded `Location` is not decoded.
+  percent-encoded `Location` is not decoded. Text in a parameter of the type a verb sets, such as
+  `text/html; note=word`, is only in `mediaType`, so a word check should search that too.
 - An answer with no body has no `value`.
 
 For a body that is not UTF-8 text, `strings` is `null`, so the header text is only in `headers`. A check that lets such

@@ -1770,8 +1770,8 @@ async function answerInner(
 const sentDisposition = (asked: string, attach: boolean) =>
   attach ? `attachment${asked.slice(asked.search(/;|$/))}` : asked;
 
-// The verb's own fields as a check sees them, in the order set, each with the value that is sent. `server` is what
-// `outputHeaders` gives for the answer's type.
+// The verb's own fields as a check sees them, in the order set: its values as the server's rules left them, `attachment`
+// where the server forces it. `server` is what `outputHeaders` gives for the answer's type.
 function verbHeaders(o: HttpOutcome, server: Record<string, string>) {
   const attach = server["content-disposition"] !== undefined;
   return Object.freeze(

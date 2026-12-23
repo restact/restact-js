@@ -252,13 +252,15 @@ export type SiteResult = {
   // This hook's own copy.
   readonly bytes: Uint8Array;
   readonly mediaType: string;
-  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text.
+  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text. A response's header
+  // values and decoded file name follow. Where this is null they are only in `headers`.
   readonly strings: readonly string[] | null;
   // Frozen; present for a JSON type.
   readonly value?: unknown;
   readonly code?: string;
   readonly message?: string;
-  // A response's alone. Frozen, lower-case names to the values sent; the content type is in `mediaType`.
+  // A response's alone. Frozen, lower-case names to the verb's values as the server's rules left them, `attachment` where
+  // the server forces it; the content type is in `mediaType`.
   readonly status?: number;
   readonly headers?: Readonly<Record<string, string>>;
 };

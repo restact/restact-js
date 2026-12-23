@@ -198,6 +198,48 @@ describe("an accepted HTTP answer (H1, Q13)", () => {
     ]);
   });
 
+  it("the decoded name of an inline filename* is there too", async () => {
+    const s = watch();
+    const r = site(s.check);
+    await put(r, "a/b:h", {
+      body: '"x"',
+      fields: [["Content-Disposition", "inline; filename*=UTF-8''%C3%A9.txt"]],
+    });
+    assert.equal((await post(r)).status, 200);
+    assert.equal(s.seen[0]?.strings?.at(-1), "é.txt");
+  });
+
+  it("the type is the one the verb set, not the one it was deployed with", async () => {
+    const s = watch();
+    const r = site(s.check);
+    await put(
+      r,
+      "a/b:h",
+      { type: "text/html", body: "<p>x</p>" },
+      { produces: "text/plain", query: "http_produces=text%2Fhtml" },
+    );
+    const res = await post(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    const sent = res.headers.get("content-type");
+    assert.match(sent ?? "", /^text\/html/);
+    assert.equal(s.seen[0]?.mediaType, sent);
+    assert.ok(!("value" in (s.seen[0] as object)), "no value");
+  });
+
+  it("a forced attachment is shown as it is sent", async () => {
+    const s = watch();
+    const r = site(s.check);
+    await put(
+      r,
+      "a/b:h",
+      { body: "<svg/>", fields: [["Content-Disposition", 'inline; filename="a.svg"']] },
+      { produces: "image/svg+xml" },
+    );
+    const sent = (await post(r)).headers.get("content-disposition");
+    assert.equal(sent, 'attachment; filename="a.svg"');
+    assert.equal(s.seen[0]?.headers?.["content-disposition"], sent);
+  });
+
   it("a field set twice is judged with the value that is sent", async () => {
     const s = watch();
     const r = site(s.check);
@@ -723,6 +765,35 @@ describe("the responses kind in skip (H15)", () => {
     const answer = { status: 404, body: JSON.stringify(MARKER), fields: [LANG] };
     for (const x of [r, plain]) await put(x, "a/b:h", answer);
     assert.deepEqual(await wire(await post(r)), await wire(await post(plain)));
+    assert.equal(s.seen.length, 0);
+  });
+
+  it("an answer that every check skips gets no extra time for its commit", async (t) => {
+    // The verb's answer comes 500 ms after its own limit.
+    const late = async (over: Over) => {
+      const r = siteRig({ siteCheckTimeMs: 5000, ...over });
+      await seedWritten(r);
+      let pass = async () => {};
+      const verb: Verb = async (x) => {
+        const a = await writing(WRITER)(x);
+        await pass();
+        return a;
+      };
+      await put(r, "a/b:h", verb, { query: "wall_ms=1000" });
+      return { r, use: (f: () => Promise<void>) => (pass = f) };
+    };
+    const s = watch(() => false);
+    const skipping = await late({ siteChecks: [under("a", s.check, SKIP_HTTP)] });
+    const plain = await late({});
+    const c = clock(t);
+    const ends = [];
+    for (const { r, use } of [skipping, plain]) {
+      use(() => c.skew(1500));
+      const res = await answeredAfter(post(r));
+      ends.push({ status: res.status, stored: await stored(r) });
+    }
+    assert.equal(ends[1]?.status, 504, "the control: a server with no check");
+    assert.deepEqual(ends[0], ends[1]);
     assert.equal(s.seen.length, 0);
   });
 

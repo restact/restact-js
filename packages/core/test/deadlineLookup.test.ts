@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  answered,
+  answeredAfter,
   callVerb,
   clock,
   DETAIL,
@@ -18,7 +18,7 @@ import {
 import { ANON, assertProblem, BASE, DISCOVERY, fakeProvider, makeCore } from "./helpers.ts";
 
 const timeout = async (p: Promise<Response>) => {
-  const body = await assertProblem(await answered(p), 504, "timeout");
+  const body = await assertProblem(await answeredAfter(p), 504, "timeout");
   assert.equal(body.detail, DETAIL, "the fixed detail");
 };
 
@@ -73,7 +73,7 @@ describe("a slow lookup ends the request at the deadline", () => {
     await slow.reached("verbs.candidates");
     await c.advance(MS - 1);
     await h.fail(new Error("db down"));
-    await assertProblem(await answered(p), 503, "unavailable");
+    await assertProblem(await answeredAfter(p), 503, "unavailable");
     const sig = slow.calls.find((x) => x.method === "candidates")?.signal;
     assert.ok(sig instanceof AbortSignal, "the store call got opts.signal");
     // Ended by the answer, not by the deadline.

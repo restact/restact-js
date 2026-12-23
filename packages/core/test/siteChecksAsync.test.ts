@@ -13,15 +13,7 @@ import {
 } from "./clientTexts.helpers.ts";
 import { type CRig, composeRig, fn, type Step } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
-import {
-  answered,
-  answeredAfter,
-  clock,
-  DETAIL,
-  isPending,
-  noUnhandled,
-  until,
-} from "./deadline.helpers.ts";
+import { answeredAfter, clock, DETAIL, isPending, noUnhandled, until } from "./deadline.helpers.ts";
 import { BASE } from "./helpers.ts";
 import { verbProblem, who } from "./invoke.helpers.ts";
 import { fn as nativeFn } from "./native.helpers.ts";
@@ -250,7 +242,7 @@ describe("a promise still pending when judging ends (S4, Q9)", () => {
       await w.c.advance(LIMIT - 1);
       await waits(res);
       await w.c.advance(1);
-      await late(await answered(res));
+      await late(await answeredAfter(res));
       end?.(call);
       await unhandled.check();
       assert.equal(log.mock.callCount(), 1);
@@ -366,7 +358,7 @@ describe("the signal of a check (S6)", () => {
     assert.equal(signal.aborted, false);
     await w.c.advance(1);
     assert.equal(signal.aborted, true);
-    await late(await answered(res));
+    await late(await answeredAfter(res));
   });
 });
 
@@ -524,7 +516,7 @@ describe("a predicate that answers with a promise (S8, Q10)", () => {
     assert.equal(w.signal.aborted, false);
     await w.c.advance(1);
     assert.equal(w.signal.aborted, true);
-    await late(await answered(w.res), LATE_DETAIL, ":plan");
+    await late(await answeredAfter(w.res), LATE_DETAIL, ":plan");
     assert.equal(log.mock.callCount(), 1);
     assert.match(lineOf(log), /siteChecks\[0\].*did not finish in time/);
   });
@@ -581,7 +573,7 @@ describe("siteCheckTimeMs gives judging more time (S10, C3)", () => {
     await w.c.advance(LIMIT + EXTRA - 1);
     await waits(res);
     await w.c.advance(1);
-    await late(await answered(res));
+    await late(await answeredAfter(res));
     call.resolve(true);
   });
 });
@@ -595,7 +587,7 @@ describe("the extra time stays within the tree (S11, Q9)", () => {
     await w.c.advance(2999);
     await waits(res);
     await w.c.advance(1);
-    await late(await answered(res), DETAIL);
+    await late(await answeredAfter(res), DETAIL);
   });
 
   it("a child gets no more than its parent has left", async (t) => {
@@ -610,7 +602,7 @@ describe("the extra time stays within the tree (S11, Q9)", () => {
     await c.advance(999);
     await waits(res);
     await c.advance(1);
-    await late(await answered(res), detailOf("timeout", MAY_HAVE_WRITTEN), ":outer");
+    await late(await answeredAfter(res), detailOf("timeout", MAY_HAVE_WRITTEN), ":outer");
   });
 });
 
@@ -749,7 +741,7 @@ describe("the admission slot stays taken while a result is judged (S13)", () => 
     const res = get(r);
     await until(() => calls === 1, "the check");
     await waits(res);
-    const b = await refusedRoot(await answered(get(r)), 429, "quota", ":pick");
+    const b = await refusedRoot(await answeredAfter(get(r)), 429, "quota", ":pick");
     assert.equal(b.detail, detailOf(CALLER_FULL, NOTHING_RAN));
     first.resolve(true);
     assert.equal((await answeredAfter(res)).status, 200);

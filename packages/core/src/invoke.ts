@@ -384,8 +384,7 @@ function composeImport(
         // A child's own 4xx is a refusal to its parent; its fields and type are dropped (ADR 0011 section 9).
         if (d.http && d.http.status >= 400) {
           const a = answered(d.http.status);
-          const text = `the verb answered ${d.http.status}`;
-          throw refuse(a.status, a.code, text);
+          throw refuse(a.status, a.code, `the verb answered ${d.http.status}`);
         }
         return d.output;
       }

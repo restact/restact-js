@@ -9,11 +9,15 @@ import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
 import {
+  CALLER_FULL,
   CHECK_FAILED,
+  FAILED,
   NATIVE_TOO_LARGE,
   RESERVED_CODE,
   RESULT_REFUSED,
+  TOO_LARGE,
   VERB_RAISED,
+  WEBHOOK_FULL,
 } from "./texts.ts";
 import type { Principal, SiteCheckKind, SitePrepareCall, SiteResult } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
@@ -291,18 +295,28 @@ function scopedRead(ctx: VerbsCtx, p: Principal, dl: Deadline) {
   let used = false;
   let ended = false;
   let lost: Response | undefined;
+  let misuse: string | undefined;
   let pending: Promise<void> | undefined;
   // Marked handled, so a hook that never awaits the read leaves no unhandled rejection.
   const handled = (r: Promise<unknown>) => {
     r.catch(() => {});
     return r;
   };
-  const mistake = (why: string) => handled(Promise.reject(new TypeError(why)));
+  // Kept like a lost read while preparation lasts, so a hook that swallows the rejection does not go on.
+  const mistake = (why: string) => {
+    if (!ended) misuse ??= why;
+    return handled(Promise.reject(new TypeError(why)));
+  };
   const read: SitePrepareCall["read"] = (ref) => {
     if (ended) return mistake("read: preparation has ended");
     if (used) return mistake("read may be called once");
     used = true;
-    const target = refOf(ref, ctx.maxPathBytes);
+    let target: Ref | undefined;
+    try {
+      target = refOf(ref, ctx.maxPathBytes);
+    } catch {
+      // A member that throws when read is a malformed argument.
+    }
     if (!target) return mistake("read needs an object path, a member name and an owner");
     const got = readMember(ctx, p, dl, target);
     pending = got.then((x) => {
@@ -317,11 +331,11 @@ function scopedRead(ctx: VerbsCtx, p: Principal, dl: Deadline) {
   };
   return {
     read,
-    // Ends the read, waits for one left pending and returns its failure.
+    // Ends the read, waits for one left pending and returns what went wrong with it.
     async end() {
       ended = true;
       await pending;
-      return lost;
+      return { lost, misuse };
     },
   };
 }
@@ -375,10 +389,11 @@ export async function prepare(
       } catch (e) {
         failure = { e };
       }
-      const lost = await scoped.end();
-      // The deadline first, then a failed read, which outranks whatever the hook did.
+      const { lost, misuse } = await scoped.end();
+      // The deadline first, then a failed or misused read, which outranks whatever the hook did.
       if (dl.expired()) return a.late();
       if (lost) return lost;
+      if (misuse !== undefined) return failed(h, misuse);
       if (failure) return failed(h, failure.e);
       if (made === null) return resultRefused();
       try {
@@ -425,12 +440,15 @@ export async function prepare(
 // text would otherwise be a way to answer anything.
 export function preparedError(s: Settled): Settled {
   if (s.replaced !== undefined) return { ...s, detail: RESERVED_CODE(s.replaced) };
+  if (!s.own && RETRY_TEXTS.has(s.detail)) return s;
   if (s.own && !KEPT.has(s.code)) {
     return { ...s, status: 422, code: "invalid-input", detail: VERB_RAISED };
   }
   return { ...s, detail: s.code === "result-refused" ? RESULT_REFUSED : VERB_RAISED };
 }
 const KEPT = new Set(["invalid-input", "forbidden", "not-found", "conflict"]);
+// Fixed host texts that a root's answer extends with whether the verb may have written (`clientAnswer`).
+const RETRY_TEXTS = new Set([CALLER_FULL, WEBHOOK_FULL, TOO_LARGE, FAILED]);
 
 type Content = Pick<SiteResult, "strings" | "value">;
 // What the hooks share about the bytes, or undefined for a JSON type whose bytes are not one strict value.

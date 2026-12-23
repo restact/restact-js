@@ -39,7 +39,6 @@ export function childCommand(cfg: ChildConfig, script: string = entry()): [strin
           "--no-lock",
           "--no-remote",
           `--allow-read=${root()}`,
-          "--allow-env=JCO_DEBUG",
           script,
           arg,
         ],
@@ -99,7 +98,7 @@ const utf8 = new TextEncoder();
 const noop = () => {};
 
 // node:child_process on Deno reads NODE_V8_COVERAGE from the host's environment on every spawn, which the least
-// permissions (--allow-env=JCO_DEBUG) refuse, so Deno spawns through its own API with a cleared environment.
+// permissions refuse, so Deno spawns through its own API with a cleared environment.
 function spawnDeno(file: string, args: string[]): Proc {
   const deno = (globalThis as unknown as { Deno: DenoNamespace }).Deno;
   const p = new deno.Command(file, {

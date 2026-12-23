@@ -89,7 +89,9 @@ test("the JSPI build's async imports are exactly the plugin functions and fuel#c
   const out = pristineGen().gen;
   assert.ok(existsSync(join(out, DIR, `${DIR}.js`)), "no JSPI glue for the wasm runner");
   const sync = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
-  const named = [...new Set([...sync.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string))];
+  const named = [
+    ...new Set([...sync.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string)),
+  ];
   const plugin = named.filter((n) => n.startsWith("rest-act:plugin/"));
   // jco matches the WIT name (kebab-case); the glue's fnName is camelCase.
   const wit = (n: string) =>

@@ -898,7 +898,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle is about 2.5 MB
   and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; The hosted run measured
   the executor script at 13,486.66 KiB, 3,550.37 KiB gzip, and the platform accepted it (2026-12-14, #360). No new npm
-  dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
+  dependency; jco is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back

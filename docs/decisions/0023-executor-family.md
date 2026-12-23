@@ -667,7 +667,7 @@ template, and the change claims only the pool's row in the Runtimes table.
 - **Deno permissions.** The host needs `--allow-run=<the Deno binary>`, and with the permission denied `createPool` throws
   an error naming that flag. That grant lets the host's own code run `deno run -A`, so the host's Deno sandbox no longer
   confines it. The child runs with `--no-prompt`, `--no-config`, `--no-lock`, `--no-remote`, read access to the runner
-  package only, `--allow-env=JCO_DEBUG` and an empty environment; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
+  package only and an empty environment that it may not read; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
   `node:child_process` reads `NODE_V8_COVERAGE` on every spawn. Bun has no flags.
 - **Default size.** `maxWorkers` is 9 on Deno and Bun, as on Node (never below `size`), so depth 8 fits. A slot is 54 to
   70 MB idle and 140 to 380 MB used, and a process starts only for a call that needs one. A composition tree `n` frames

@@ -123,7 +123,7 @@ const requireSuspending = (glue: string, listed: readonly string[]) => {
 const syncGlue = readFileSync(join(out, "js_runner.js"), "utf8");
 const asyncImports = [
   ...new Set(
-    [...syncGlue.matchAll(/fnName = '([^']+)'/g)]
+    [...syncGlue.matchAll(/fnName = ["']([^"']+)["']/g)]
       .map((m) => m[1] as string)
       .filter(
         (n) => n.startsWith("rest-act:plugin/") || n === "wasi:clocks/monotonic-clock@0.2.12#now",
@@ -156,7 +156,7 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
 const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
 const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
 const wrNamed = [
-  ...new Set([...wrGlue.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string)),
+  ...new Set([...wrGlue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string)),
 ];
 const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE]
   .map(witName)

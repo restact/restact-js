@@ -1,5 +1,5 @@
 // jco's glue for the synchronous builds asks WebAssembly.promising for results it never reads. Where the engine has no
-// JSPI each call throws, which is most of an instantiation's cost (#796).
+// JSPI it must not call it: each such call throws, at about 5 ms a throw (#796).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
@@ -31,6 +31,26 @@ async function countingPromising(fn: (calls: () => number) => Promise<void>): Pr
   }
 }
 
+// Makes the engine one without WebAssembly.promising and counts the reads of it. The glue's typeof check is one read per
+// instantiation; a call on top of it, which would throw, is another.
+async function withoutPromising(fn: (reads: () => number) => Promise<void>): Promise<void> {
+  const original = Object.getOwnPropertyDescriptor(WebAssembly, "promising");
+  let reads = 0;
+  Object.defineProperty(WebAssembly, "promising", {
+    configurable: true,
+    get: () => {
+      reads++;
+      return undefined;
+    },
+  });
+  try {
+    await fn(() => reads);
+  } finally {
+    if (original) Object.defineProperty(WebAssembly, "promising", original);
+    else delete wasmGlobal.promising;
+  }
+}
+
 const echo = () => encodeFrame(FRAME_RUN, enc("function invoke(i){return i}"), enc("hi"));
 
 const wasmCall = (name: string) => ({
@@ -51,31 +71,31 @@ const ownProperties = () =>
   );
 
 for (const mode of ["instantiate", "instantiateSync"] as const) {
-  test(`${mode} of the synchronous js build never reaches the engine's promising`, async () => {
+  test(`${mode} of the synchronous js build does not call an absent promising`, async () => {
     const runner = await loadRunner(source().wasm);
-    await countingPromising(async (calls) => {
+    await withoutPromising(async (reads) => {
       const inst = await runner[mode]();
-      assert.equal(calls(), 0, "calls to WebAssembly.promising");
+      assert.ok(reads() <= 1, `${reads()} reads of WebAssembly.promising`);
       assert.deepEqual(inst.invoke(echo()), enc("hi"));
     });
   });
 }
 
-test("a wasm compile and invoke on the synchronous builds never reach the engine's promising", async () => {
-  await countingPromising(async (calls) => {
+test("a wasm compile and invoke on the synchronous builds do not call an absent promising", async () => {
+  await withoutPromising(async (reads) => {
     const runner = await makeJ({ asyncImports: false });
     try {
       const compiled = await runner.wasmVerbs.compile(fixture("probe"), { recompile: false });
       assert.ok(compiled.ok, JSON.stringify(!compiled.ok && compiled.error));
-      const compileCalls = calls();
+      const compileReads = reads();
       // Byte 0 of the probe echoes the rest of the input.
       const input = Uint8Array.of(0, ...enc("hi"));
       const out = await runner.wasmVerbs.invoke(compiled.value.artifact, input, wasmCall("probe"));
       assert.equal(okV(out), "hi");
-      assert.deepEqual(
-        { compile: compileCalls, invoke: calls() - compileCalls },
-        { compile: 0, invoke: 0 },
-        "calls to WebAssembly.promising",
+      const invokeReads = reads() - compileReads;
+      assert.ok(
+        compileReads <= 1 && invokeReads <= 1,
+        `reads of WebAssembly.promising: ${compileReads} in compile, ${invokeReads} in invoke`,
       );
     } finally {
       await runner.close();

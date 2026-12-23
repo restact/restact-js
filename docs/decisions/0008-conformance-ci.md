@@ -616,6 +616,15 @@ before the first npm publish, requires the pin to move. Drafts and nightlies do 
 schedules nightlies weekly, and a job that is always red is not read. The pin is still bumped by hand and nothing bumps
 it automatically; the job reports a stale one.
 
+Amendment line, 2026-12-22 (#696): the pin is unchanged at `v0.1.0-rc.1`. That binary seeds its webhook key with a
+`PUT` of `value`, which a secrets mount refuses in favour of `seal` ([ADR 0030](0030-secrets-mount.md)), so
+`OPT/WEBHOOK-GITHUB`, `-STRIPE`, `-SLACK`, `-STANDARD` and `-METHOD` are skipped. Nathan Byrd ruled on 2026-12-22 that
+they are expected skips, each with its exact cause, `the secrets mount refused the key (status 400)` and the refusal's
+text, until [#761](https://github.com/restact/restact-js/issues/761) moves the pin. An expected entry may name `SKIP`;
+another cause, a pass or a missing line fails the run. The second pass is 19 PASS, 2 FAIL (the two MCP checks above), 0
+WARN and 7 SKIP; `HTTPV_PASSES` is 19 and `HTTPV_SKIPS` is 7. No black-box check of webhook deliveries runs until the pin
+moves; the core's [delivery tests over HTTP](../../packages/core/test/webhookHttp.suite.ts) cover them.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

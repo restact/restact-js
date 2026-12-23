@@ -42,6 +42,10 @@ section 4. A native verb's handler can run past its frame's end and past the lea
 past it" holds for the core's frames and not for host code. The core README tells handler authors to make host writes
 idempotent across runs of one request that overlap (ADR 0040 section 12, item 10).
 
+Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): the `seal` verb of a secrets mount
+refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger ([ADR 0030](0030-secrets-mount.md),
+amendment of 2026-12-22).
+
 ## Context
 
 What the draft requires of a server that honors `Idempotency-Key`:

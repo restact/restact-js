@@ -70,10 +70,12 @@ describe("what discovery and list_verbs show of a gated verb", () => {
     });
   }
 
-  it("list_verbs equals discovery's verbs, gated entry included", async () => {
+  it("list_verbs equals discovery's verbs but for the mount's seal, gated entry included", async () => {
     const r = pipeRig({ mcp: true });
     await ready(r);
-    const want = (await doc(r)).verbs;
+    const verbs = (await doc(r)).verbs ?? [];
+    const want = verbs.filter((e) => !e.route.endsWith(":seal"));
+    assert.equal(verbs.length - want.length, 1, "discovery lists one seal, for the one mount");
     const res = await r.core.fetch(
       new Request(`http://localhost${BASE}/mcp`, {
         method: "POST",

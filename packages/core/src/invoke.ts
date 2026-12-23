@@ -33,9 +33,17 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { ACCESSOR_KIND, bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
+import {
+  ACCESSOR_KIND,
+  bestHead,
+  checkedHeaders,
+  concreteRoute,
+  logSafe,
+  routeKey,
+} from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { SEAL } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
   clientAnswer,
@@ -76,15 +84,6 @@ import { WRONG_ROUTE } from "./webhookDelivery.ts";
 import { ANONYMOUS, storedVerify } from "./webhookDeploy.ts";
 import { admitDelivery, type Hook } from "./webhookRun.ts";
 import { applyScope, WRITE_SCOPE_HEADER } from "./writeScope.ts";
-
-// The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
-// outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
-const logSafe = (s: string): string =>
-  Array.from(new TextEncoder().encode(s), (b) =>
-    b > 0x20 && b < 0x7f && b !== 0x25
-      ? String.fromCharCode(b)
-      : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
-  ).join("");
 
 // The runner's MAX_INPUT_BYTES, and restactd's default wall limit and ceiling (ADR 0009 section 4): the core
 // imports nothing from the runner, so it keeps the numbers.
@@ -166,6 +165,8 @@ export async function resolveHead(
   pattern: string,
   name: string,
 ): Promise<VerbHeader | undefined | Response> {
+  // Reserved by a secrets mount, so no stored or native verb of the name is run or read by any route to it.
+  if (ctx.secrets && name === SEAL) return undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.

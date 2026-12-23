@@ -1,9 +1,14 @@
 // Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.1 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
-// `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
+// `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
 // failure of the same check is unexpected.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string; detail?: string };
+export type Expected = {
+  id: string;
+  outcome: "FAIL" | "WARN" | "SKIP";
+  issue: string;
+  detail?: string;
+};
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -80,17 +85,32 @@ export const REQUIRED_FEATURES: string[] = [
 // core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
 
+// The pinned binary writes its webhook key with a PUT of `value`, which a secrets mount refuses in favour of `seal`. It
+// skips each webhook check and prints the first 160 bytes of the refusal. #761 moves the pin.
+const KEY_REFUSED = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
+
 // The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have. #761 moves the pin.
-export const HTTPV_EXPECTED: Expected[] = ["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
-  (id) => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
-);
+export const HTTPV_EXPECTED: Expected[] = [
+  ...["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
+    (id): Expected => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
+  ),
+  ...["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map(
+    (c): Expected => ({
+      id: `OPT/WEBHOOK-${c}`,
+      outcome: "SKIP",
+      issue: "#761",
+      detail: KEY_REFUSED,
+    }),
+  ),
+];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 24;
+export const HTTPV_PASSES = 19;
 
-// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`, and
-// OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the core does not serve (restact-js#186).
-export const HTTPV_SKIPS = 2;
+// SKIP lines of the second pass: the five OPT/WEBHOOK- checks above; OPT/HTTPV-ABSENT, which only runs against a server
+// without `verb-http-handler`; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
+// core does not serve (restact-js#186).
+export const HTTPV_SKIPS = 7;
 
 // The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [

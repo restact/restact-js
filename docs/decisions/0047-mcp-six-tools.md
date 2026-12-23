@@ -5,6 +5,10 @@
 Status: Accepted, 2026-12-22, for [#701](https://github.com/restact/restact-js/issues/701) and
 [#702](https://github.com/restact/restact-js/issues/702). It amends ADR 0017 and ADR 0035.
 
+Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): the facet neither lists nor calls the
+`seal` verb of a secrets mount. `list_verbs` has no entry for it, and `call_function` and `call_action` answer its route
+`404` `not-found` ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
+
 References: Nathan Byrd's ruling of 2026-12-17 on [restact/restact#305](https://github.com/restact/restact/issues/305)
 and [restact/restact#307](https://github.com/restact/restact/issues/307), Chris Byrd's ruling of 2026-12-21 on the
 argument of `get_operation` ([restact/restact#347](https://github.com/restact/restact/pull/347)), the "Write scope",

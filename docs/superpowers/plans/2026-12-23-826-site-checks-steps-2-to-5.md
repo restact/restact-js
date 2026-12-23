@@ -153,7 +153,7 @@ These send none: `DELETE`, `OPTIONS`, a policy-only `PUT` (`204`), `:seal` (a mi
 
 1. The registry moves to `ObjectsCtx`, so it is built before `objectsCtx` (core.ts l.477). `siteChecks.ts` and `objects.ts` import functions from each other, and neither may call the other while loading.
 2. In `get`, after `represent` and before the tag, look up `<path>:get` and judge the bytes that would be sent as kind `object`. `value` is parsed from those bytes, so a hook never holds the store's object. `404` and `503` come first. Refused, failed and late replace the answer, so none of them can be a `304` or a `412`.
-3. Judging a read or a write's response ends at `min(start + 2,000 ms + siteCheckTimeMs, request deadline)` (C4).
+3. Judging a read or a write's response ends at `min(start + 2,000 ms + siteCheckTimeMs, request deadline)` (C4). A late read is the `504` that a read past the request deadline gets.
 4. `put` judges after the write has landed, only where the response would carry members. If a hook refuses, fails or is late, the write stands. The answer is `201` or `204` with no body, `Content-Type` or `ETag`, and one log line names the path through `logSafe` and no content.
 5. `prepare` on a `:get` route starts. After authorization, a read that storage would answer is refused and the hook is not called. A `:get` accessor that is eligible, or a `:list` one that answers a bare read, is prepared like any function. A write's response leaves its representation out.
 6. In the object branch of core.ts (l.871) an answer on a covered path without `Cache-Control` gets `private` and `Vary`, also where the site skips `objects`.
@@ -183,11 +183,11 @@ An attacker who may write an object can make it unreadable by storing refused co
 | G16       | startup: a check that does not name `objects`                                                                                              | starts, if it names the other two where asked                                                                                                                                                            |
 | G17 (C5)  | nine reads by anonymous callers, all held by a pending check                                                                               | all nine reach the check                                                                                                                                                                                 |
 
-- [ ] Change O8 and O9. Write the file and run it. G4 and G13 pass before the change.
+- [ ] Change O8 and O9. Write the file and run it. The rows that need a check to judge objects fail at startup before the change, G4 and G13 among them.
 
 ### Task 5: stored reads
 
-- [ ] Behavior 1 to 3, 5 for reads, and 7. Run the site check files, `objects`, `accessors` and `mcp` tests, then the package.
+- [ ] Behavior 1 to 3, 5 for reads, 6 and 7. Run the site check files, `objects`, `accessors` and `mcp` tests, then the package.
 
 ### Task 6: failing tests for write responses and caching
 
@@ -204,11 +204,11 @@ An attacker who may write an object can make it unreadable by storing refused co
 | W9 (Q15) | `PUT` where `prepare` covers `:get`                                                                                   | `201` and `204` without a representation; hook not called                                                               |
 | W10      | `Cache-Control` and `Vary` on a covered path: `200`, `304`, `404`, `405`, `412`, `PUT`, `DELETE`; on an uncovered one | set; header for header as without the option                                                                            |
 
-- [ ] Write the file and add object rows (`GET`, `HEAD`, conditional `GET`, `PUT`) to the HTTP suite. W6 to W8 pass before the change.
+- [ ] Write the file and add object rows (`GET`, `HEAD`, conditional `GET`, `PUT`) to the HTTP suite. W6 to W8 and W10 pass before the change.
 
 ### Task 7: write responses, caching and docs
 
-- [ ] ts-engineer: behavior 4, 5 for writes, and 6. Run the same files, then the package.
+- [ ] ts-engineer: behavior 4, and 5 for writes. Run the same files, then the package.
 - [ ] docs-keeper: README skip table, result table, the time of a read, a write's response, `prepare` on `:get`, hooks that pay per call. Reads of stored objects take no admission slot, so repeat there that such a hook remembers its verdicts and limits its own model calls, and that the owner can add outside limits. CHANGELOG, with the note that public objects under a check leave shared caches. Lines in ADR 0005 and ADR 0039.
 
 ## Step 4: HTTP responses

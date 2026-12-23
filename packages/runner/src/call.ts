@@ -2,6 +2,7 @@
 // can ship it without the runner's glue. runner.ts re-exports it. No node: imports.
 
 import { PayloadTooLargeError } from "./frame.ts";
+import { isObj, member } from "./own.ts";
 import type { AsyncImports, Outcome, RunnerError } from "./runner.ts";
 import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
@@ -147,8 +148,9 @@ export class Call {
     // After a recorded failure nothing may reach the embedder, whatever the verb does next.
     if (this.failure) throw new HostAbort(this.failure.message);
     this.check();
-    const target = this.imports[iface];
-    const f = target?.[fn];
+    // Every driver's rule: the interface object and the function are own data properties.
+    const target = member(this.imports, iface);
+    const f = isObj(target) ? member(target, fn) : undefined;
     if (typeof f !== "function")
       throw this.hand("unsupported-feature", `${iface}.${fn} is not supplied`);
     if (iface === "compose") {

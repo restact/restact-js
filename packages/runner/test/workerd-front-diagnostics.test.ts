@@ -2,7 +2,7 @@
 // words and numbers. It is off by default, nothing in it reaches a caller, and an executor's answer is read as hostile
 // input: a category, a refusal or a number off the vocabulary is dropped.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { budgetCause } from "../src/workerd/diagnostics.ts";
 import { pollutedAsync } from "./pollute.ts";
 import {
@@ -10,9 +10,11 @@ import {
   BUSY,
   type BudgetBehaviour,
   fakeBudgetNamespace,
+  GRANT,
   IN,
   isErr,
   mk,
+  okRun,
   SRC,
 } from "./workerd-front-helpers.ts";
 
@@ -29,6 +31,16 @@ type Diag = {
   child: { wallMs: number; cold: boolean } | null;
   end: { category: string; detail: string; errorName?: string; textChars: number } | null;
   refusal: string | null;
+  rejection: {
+    category: string;
+    detail: string;
+    errorName?: string;
+    remote?: boolean;
+    retryable?: boolean;
+    overloaded?: boolean;
+    durableObjectReset?: boolean;
+    textChars: number;
+  } | null;
 };
 const SECRET = "EXECUTOR-OR-CHILD-SECRET";
 const opts = () => ({ deadlineMs: 5000 });
@@ -331,4 +343,283 @@ test("an entry check that already knows the day is spent records its cause befor
   assert.equal(seen[1]?.totalMs, 0);
   assert.equal(fake.ops("tryAdmit").length, 1, "the second call reached the executor");
   assert.ok(fake.sessions.every((s) => s.runs.length === 0));
+});
+
+// ---- #621, change B: why the run RPC itself rejected ----
+// The executor never answered, so the reason is all there is. Memory resets are suspected, not confirmed.
+
+const rejecting = (e: unknown): Behaviour => ({
+  run: () => {
+    throw e;
+  },
+});
+async function rejected(e: unknown) {
+  let runs = 0;
+  const { driver, seen } = await rig({
+    run: () => {
+      runs++;
+      throw e;
+    },
+  });
+  const o = await driver.invoke(SRC, IN, opts());
+  assert.equal(runs, 1, "the rejecting run was never reached");
+  assert.equal(seen.length, 1);
+  const d = seen[0] as Diag;
+  assert.equal(d.cause, "run-rejected");
+  assert.equal(d.end, null, "end is the executor's report, and there is none");
+  assert.ok(d.rejection, "the record says nothing about why the run rejected");
+  return { o, d, r: d.rejection };
+}
+const err = (message: string, more: Record<string, unknown> = {}) =>
+  Object.assign(new Error(message), more);
+
+// Messages that name two categories pin the order: the earlier one wins.
+const CASES: [category: string, what: string, error: unknown][] = [
+  ["memory-limit", "a memory reset", err("Isolate exceeded its MEMORY limit and was reset.")],
+  ["memory-limit", "memory before cpu", err("cpu and memory")],
+  ["cpu-limit", "a CPU reset", err("Object exceeded its CPU time limit and was reset.")],
+  ["cpu-limit", "cpu before a code update", err("cpu: code was updated")],
+  ["code-updated", "a new deploy", err("Durable Object reset because its code was updated.")],
+  ["code-updated", "a code update before overloaded", err("code was updated; overloaded")],
+  ["overloaded", "the overloaded flag", err("Network connection lost.", { overloaded: true })],
+  ["overloaded", "the word", err("Durable Object is overloaded; connection queued.")],
+  ["connection-lost", "a lost connection", err("Network connection lost.")],
+  ["connection-lost", "a disconnect", err("peer disconnected")],
+  ["connection-lost", "a connection before a reset", err("connection reset")],
+  ["connection-lost", "a false overloaded flag", err("connection", { overloaded: false })],
+  ["reset", "a reset", err("the object was reset")],
+  ["reset", "a broken object", err("broken.inputGateBroken")],
+  ["exception", "an Error the vocabulary misses", err("internal fault")],
+  ["other", "not an Error", { message: "internal fault" }],
+];
+for (const [category, what, error] of CASES)
+  test(`a rejected run is recorded as ${category}: ${what}`, async () => {
+    const { r } = await rejected(error);
+    assert.equal(r.category, category);
+  });
+
+test("each category has one fixed sentence of its own", async () => {
+  const details = new Map<string, Set<string>>();
+  for (const [category, , error] of CASES) {
+    const { r } = await rejected(error);
+    assert.ok(typeof r.detail === "string" && r.detail.length > 0, category);
+    details.set(category, (details.get(category) ?? new Set()).add(r.detail));
+  }
+  for (const [category, set] of details) assert.equal(set.size, 1, `${category} varies`);
+  assert.equal(new Set([...details.values()].map((s) => [...s][0])).size, details.size);
+});
+
+test("nothing of the error's text reaches the record or the caller", async () => {
+  const e = err(`${SECRET} memory ${SECRET}`, {
+    name: SECRET,
+    stack: SECRET,
+    cause: SECRET,
+    code: SECRET,
+    remote: SECRET,
+  });
+  const { o, d, r } = await rejected(e);
+  assert.equal(r.category, "memory-limit");
+  assert.equal(r.textChars, e.message.length);
+  assert.ok(!JSON.stringify(d).includes(SECRET), "the error's text reached the record");
+  assert.ok(!JSON.stringify(o).includes(SECRET), "the error's text reached the caller");
+  const allowed = [
+    "category",
+    "detail",
+    "errorName",
+    "remote",
+    "retryable",
+    "overloaded",
+    "durableObjectReset",
+    "textChars",
+  ];
+  assert.deepEqual(
+    Object.keys(r).filter((k) => !allowed.includes(k)),
+    [],
+  );
+  assert.ok(!("errorName" in r), "a name off the list was recorded");
+});
+
+test("a rejection keeps the language's own error name, and caps the message length", async () => {
+  const { r } = await rejected(new TypeError("x".repeat(50_000)));
+  assert.equal(r.errorName, "TypeError");
+  assert.equal(r.textChars, 10_000);
+});
+
+test("the platform's flags are recorded only when they are booleans", async () => {
+  const flags = ["remote", "retryable", "overloaded", "durableObjectReset"] as const;
+  for (const v of [true, false]) {
+    const { r } = await rejected(err("x", Object.fromEntries(flags.map((k) => [k, v]))));
+    for (const k of flags) assert.equal(r[k], v, k);
+  }
+  for (const v of ["true", 1, null, {}, undefined]) {
+    const { r } = await rejected(err("x", Object.fromEntries(flags.map((k) => [k, v]))));
+    for (const k of flags) assert.ok(!(k in r), `${k} = ${String(v)} was recorded`);
+  }
+});
+
+const boom = () => {
+  throw new Error(SECRET);
+};
+function throwingGetters() {
+  const e = new Error("x");
+  for (const k of ["message", "name", "remote", "retryable", "overloaded", "durableObjectReset"])
+    Object.defineProperty(e, k, { get: boom });
+  return e;
+}
+const HOSTILE: [string, () => unknown][] = [
+  ["throwing getters", throwingGetters],
+  [
+    "a Proxy whose traps throw",
+    () =>
+      new Proxy(new Error("x"), {
+        get: boom,
+        has: boom,
+        getPrototypeOf: boom,
+        getOwnPropertyDescriptor: boom,
+        ownKeys: boom,
+      }),
+  ],
+  [
+    "a revoked Proxy",
+    () => {
+      const p = Proxy.revocable(new Error("x"), {});
+      p.revoke();
+      return p.proxy;
+    },
+  ],
+  ["null", () => null],
+  ["undefined", () => undefined],
+  ["a string", () => `${SECRET} memory`],
+  ["a symbol", () => Symbol(SECRET)],
+];
+const hostError = async () => (await mk(rejecting(new Error("x")))).driver.invoke(SRC, IN, opts());
+
+for (const [what, make] of HOSTILE)
+  test(`a hostile rejection (${what}) is recorded and leaves the call's outcome alone`, async () => {
+    const { o, d, r } = await rejected(make());
+    assert.deepEqual(o, await hostError());
+    assert.ok(
+      CASES.some(([c]) => c === r.category),
+      r.category,
+    );
+    assert.ok(!JSON.stringify(d).includes(SECRET));
+  });
+
+for (const [what, make] of HOSTILE)
+  test(`guard: a hostile rejection (${what}) without the option is a plain host-error`, async () => {
+    const { driver } = await mk(rejecting(make()));
+    const o = await driver.invoke(SRC, IN, opts());
+    assert.ok(isErr(o, "host-error"), JSON.stringify(o));
+    assert.ok(!JSON.stringify(o).includes(SECRET));
+  });
+
+test("guard: without the option the rejection is never read", async () => {
+  let reads = 0;
+  const e = new Proxy(new Error("x"), {
+    get(t, k) {
+      // The promise machinery's look for "then" is not the front reading the error.
+      if (k !== "then") reads++;
+      return Reflect.get(t, k);
+    },
+  });
+  const { driver } = await mk(rejecting(e));
+  assert.ok(isErr(await driver.invoke(SRC, IN, opts()), "host-error"));
+  assert.equal(reads, 0);
+});
+
+test("a run that throws synchronously is recorded the same way", async () => {
+  let runs = 0;
+  const session = {
+    run() {
+      runs++;
+      throw err("Network connection lost.", { retryable: true });
+    },
+    cancel() {},
+    release() {},
+  };
+  const seen: Diag[] = [];
+  const { driver } = await mk(
+    {},
+    {
+      diagnostics: (d: Diag) => seen.push(d),
+      executor: {
+        idFromName: (name: string) => name,
+        get: () => ({ tryAdmit: async () => ({ status: "admitted", session }) }),
+      },
+    },
+  );
+  assert.ok(isErr(await driver.invoke(SRC, IN, opts()), "host-error"));
+  assert.equal(runs, 1, "the throwing run was never reached");
+  assert.equal(seen[0]?.cause, "run-rejected");
+  assert.equal(seen[0]?.rejection?.category, "connection-lost");
+  assert.equal(seen[0]?.rejection?.retryable, true);
+});
+
+test("every other cause records rejection: null", async () => {
+  const calls: [cause: string, b: Behaviour, extra?: Record<string, unknown>][] = [
+    ["answered", { run: () => okRun() }],
+    ["child-ended", { run: () => childEnd({ category: "memory-limit", textChars: 3 }) }],
+    ["executor-refused", { run: () => ({ kind: "error", code: "unavailable", message: SECRET }) }],
+    ["all-backing-off", { tryAdmit: () => BACKOFF }],
+    [
+      "admit-rpc-failed",
+      {
+        tryAdmit: () => {
+          throw new Error("memory");
+        },
+      },
+    ],
+    [
+      "budget-spent",
+      {},
+      {
+        budget: {
+          childSecondsPerDay: 10_000,
+          namespace: fakeBudgetNamespace({ lease: spent }).ns,
+        },
+      },
+    ],
+    ["front-ended", { tryAdmit: () => new Promise(() => {}) }],
+  ];
+  for (const [cause, b, extra] of calls) {
+    const { driver, seen } = await rig(b, extra);
+    // The second budget call is refused at entry, which builds its record on a separate path.
+    for (let i = 0; i < (cause === "budget-spent" ? 2 : 1); i++)
+      await driver.invoke(SRC, IN, { deadlineMs: cause === "front-ended" ? 50 : 5000 });
+    assert.ok(seen.length > 0, cause);
+    for (const d of seen) {
+      assert.equal(d.cause, cause);
+      assert.ok(Object.hasOwn(d, "rejection"), `${cause}: the record has no rejection field`);
+      assert.equal(d.rejection, null, cause);
+    }
+  }
+});
+
+// The clocks are frozen so the charge is exact (the arithmetic of workerd-front-budget.test.ts).
+test("guard: with diagnostics, a hostile rejection is still charged cpuMs + 3,000", async () => {
+  let now = 1_000_000;
+  const clock = mock.method(performance, "now", () => now);
+  try {
+    const bud = fakeBudgetNamespace();
+    let runs = 0;
+    const { driver } = await rig(
+      {
+        tryAdmit: () => {
+          now += 500;
+          return GRANT;
+        },
+        run: () => {
+          if (runs++ === 0) throw throwingGetters();
+          return okRun();
+        },
+      },
+      { budget: { childSecondsPerDay: 10_000, namespace: bud.ns } },
+    );
+    assert.equal((await driver.invoke(SRC, IN, { deadlineMs: 2000 })).ok, false);
+    assert.equal((await driver.invoke(SRC, IN, { deadlineMs: 7501 })).ok, true);
+    assert.equal(bud.leases.length, 2);
+    assert.equal(bud.leases[1]?.needMs, 1);
+  } finally {
+    clock.mock.restore();
+  }
 });

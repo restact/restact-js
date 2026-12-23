@@ -63,11 +63,15 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bwrapArgv, type SystemLayout } from "../src/process/bubblewrap.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 import type { Reading, StaticInput, StaticReadings } from "../src/process/preconditions.ts";
 import { evaluateStatic } from "../src/process/preconditions.ts";
 import type { Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
-import { refuse } from "../src/process/refusals.ts";
+import { ProcessPoolRefusedError, refuse } from "../src/process/refusals.ts";
+import { loadLaunchers, loadProof } from "./process-bwrap-helpers.ts";
+import { hostFacts, LINUX } from "./process-proof-helpers.ts";
+import { stubSpawn } from "./process-uid-proof-helpers.ts";
 
 // Loaded in each test: a missing module fails the tests that need it, and the pure tests of the evaluator still run.
 const loadHost = () => import("../src/node/process/bubblewrap.ts");
@@ -257,6 +261,81 @@ test("8.S01 a set-uid reading is exactly bwrap-setuid, contained or not, and nee
       reach,
     );
   }
+});
+
+// The evaluator alone cannot show this: prove must not run the file to learn its options. Both seams are injected, and the
+// launcher's program is a path that does not exist, so a prove that ignores them still starts nothing.
+const proveWithBinary = async (mode: number, reach: "test" | "skip") => {
+  const { readBwrapBinary } = await loadHost();
+  const { prove } = await loadProof();
+  const { launcherFor } = await loadLaunchers();
+  const host_ = await hostFacts();
+  const real = launcherFor(checkProcessOptions({}), host_, GOOD);
+  const launcher = { ...real, prefix: ["/nonexistent/restact-bwrap", ...real.prefix.slice(1)] };
+  const reads = { statics: 0, binary: 0 };
+  const probes: (readonly string[])[] = [];
+  const io = {
+    readStatic: () => {
+      reads.statics++;
+      return host();
+    },
+    readBwrapBinary: () => {
+      reads.binary++;
+      const st = { isFile: () => true, mode };
+      return readBwrapBinary({ path: BWRAP_BIN, stat: () => st, access: () => {} });
+    },
+    // A refusal ends the proof at its statics, so the control starts no canary either.
+    probeBubblewrap: async (prefix: readonly string[]): Promise<Refusal> => {
+      probes.push(prefix);
+      return { code: "bwrap-options", values: { status: "exit 1", version: "bubblewrap 0.6.1" } };
+    },
+  };
+  const stub = stubSpawn({ log: [] });
+  let err: unknown;
+  try {
+    await prove({
+      memoryLimitBytes: INPUT.memoryLimitBytes,
+      maxProcesses: INPUT.maxProcesses,
+      taskLimit: 32,
+      maxQueuedBytes: INPUT.maxQueuedBytes,
+      size: 2,
+      reach,
+      launcher,
+      io,
+    });
+  } catch (e) {
+    err = e;
+  } finally {
+    stub.restore();
+  }
+  assert.ok(err instanceof ProcessPoolRefusedError, "prove rejects: " + String(err));
+  return { refusals: err.refusals, reads, probes, spawns: stub.calls, launcher };
+};
+
+for (const reach of ["test", "skip"] as const) {
+  test(`8.S04 prove, reach ${reach}: a set-uid bwrap is never probed or spawned, and is exactly bwrap-setuid`, {
+    skip: LINUX,
+    timeout: 20_000,
+  }, async () => {
+    const d = await proveWithBinary(0o104755, reach);
+    assert.deepEqual(d.probes, [], "a set-uid program is never run");
+    assert.deepEqual(d.spawns, [], "no spawn");
+    assert.deepEqual(d.refusals, [
+      { code: "bwrap-setuid", values: { path: BWRAP_BIN, mode: "4755" } },
+    ]);
+    assert.deepEqual(d.reads, { statics: 1, binary: 1 }, "the injected readers were used");
+  });
+}
+
+test("8.S05 prove, control: an executable bwrap is probed once with the launcher's prefix", {
+  skip: LINUX,
+  timeout: 20_000,
+}, async () => {
+  const d = await proveWithBinary(0o100755, "test");
+  assert.deepEqual(d.reads, { statics: 1, binary: 1 }, "the injected readers were used");
+  assert.deepEqual(d.probes, [d.launcher.prefix]);
+  assert.deepEqual(codes(d.refusals), ["bwrap-options"]);
+  assert.deepEqual(d.spawns, [], "no spawn");
 });
 
 // Nothing here is ever started: each scratch file is plain text owned by this user, and only its mode is read.

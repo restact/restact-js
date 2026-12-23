@@ -1395,6 +1395,15 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
     }),
     ok("not-executable"),
   );
+  // The set-uid refusal is bubblewrap's alone.
+  assert.deepEqual(
+    readSetprivBinary({
+      path: SETPRIV,
+      stat: () => ({ isFile: () => true, mode: 0o104755 }),
+      access: () => {},
+    }),
+    ok("executable"),
+  );
 });
 
 // ---- readSetprivChain (6c.N08, 6c.N09) --------------------------------------------------------------------------------

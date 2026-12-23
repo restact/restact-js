@@ -193,6 +193,11 @@ test("8.S03 pure: max_user_namespaces 0 is bwrap-userns whatever AppArmor reads;
       );
     }
   }
+  // A child-pid means a namespace was made, so a limit of 0 read afterwards is not the cause.
+  assert.deepEqual(start(1, 0, { k: "ok", childPid: 4243 }), {
+    code: "bwrap-apparmor",
+    values: { sysctl: 1, release: "ubuntu 24.04" },
+  });
   // A command that exited ran, whatever the host's files say now.
   assert.equal(start(1, 0, { k: "ok", childPid: 4243, exitCode: 0 }), "ran");
 });

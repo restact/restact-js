@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { type ARig, acc, accRig } from "./accessor.helpers.ts";
 import { composeRig, fn } from "./compose.helpers.ts";
 import { isPrivate, rig, seed, snapshot } from "./dataPlane.helpers.ts";
-import { answered, clock, DETAIL, flush, isPending, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, DETAIL, flush, isPending, until } from "./deadline.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putFn } from "./invoke.helpers.ts";
 import { objectRig } from "./object.helpers.ts";
@@ -361,7 +361,7 @@ describe("a hook that fails or is late (G6, C4)", () => {
       await c.advance(ms - 1);
       assert.ok(await isPending(res), `still judging at ${ms - 1} ms`);
       await c.advance(1);
-      const got = await answered(res);
+      const got = await answeredAfter(res);
       await clean(got);
       assert.equal(got.headers.get("etag"), null);
       const body = await assertProblem(got, 504, "timeout");

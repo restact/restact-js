@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { VerbError } from "../src/index.ts";
-import { type CRig, composeRig, fn, type Step } from "./compose.helpers.ts";
+import { type CRig, composeRig, fn, prog, type Step } from "./compose.helpers.ts";
 import { isPrivate, type Rig, snapshot } from "./dataPlane.helpers.ts";
 import { answered, clock, until } from "./deadline.helpers.ts";
-import { MAX_INPUT, put, verbProblem } from "./invoke.helpers.ts";
+import { deploy, MAX_INPUT, put, verbProblem } from "./invoke.helpers.ts";
 import { fn as nativeFn } from "./native.helpers.ts";
 import {
   at,
@@ -670,7 +670,12 @@ describe("the rule follows the address (P13, P14)", () => {
       assert.equal(res.status, ran === "ada" ? 200 : 422, `${step}: ${await res.clone().text()}`);
       assert.equal(p.calls.length, n + 1, step);
     };
-    const answer = (route: string, word: string) => fn(r, route, [["out", JSON.stringify([word])]]);
+    // The first deploy at an address is 201 and a later one 200.
+    const answer = async (route: string, word: string) => {
+      const src = prog(["out", JSON.stringify([word])]);
+      const res = await deploy(r, route, { as: "alice", kind: "function", src });
+      assert.ok(res.ok, `deploying ${route}: ${await res.clone().text()}`);
+    };
 
     await answer(PLAN, "ada");
     await holds("deployed", PLAN, "ada");

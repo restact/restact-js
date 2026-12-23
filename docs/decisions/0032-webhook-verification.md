@@ -365,7 +365,9 @@ The wire answers are those of sections 5 to 7. The audit record is `{ route, sch
 H l.1105-1123, never the signature, the key, the key's length or the content (H l.1101-1103). `webhooks.audit`
 receives it; absent, the core prints it with `console.warn` and the `restact:` prefix, coalesced to one line per
 route and reason per second with a count of those dropped, as ADR 0023's sink coalesces, so a flood of forged
-deliveries cannot flood the log. Accepted deliveries are not audited.
+deliveries cannot flood the log. Accepted deliveries are not audited. The console line percent-encodes the route
+(`logSafe`), since a stored pattern may hold control and format characters; the record given to the sink holds it as
+stored.
 
 A sink that throws, or returns a promise that rejects, is caught, and the record goes to the console line as if no sink
 were set. The core does not wait for a promise the sink returns, and a console that throws is ignored, so the sink

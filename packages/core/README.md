@@ -2384,12 +2384,14 @@ signature, the key's length or a body, and neither does a response or a console 
 
 With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
 is caught and the record goes to the console as if there were no function. The core calls the function synchronously, so
-a slow synchronous one delays the answer; it does not wait for a returned promise.
+a slow synchronous one delays the answer; it does not wait for a returned promise. `route` is the stored text, unescaped:
+a pattern may hold control and format characters, so escape it before you print it.
 
 Without `audit`, the core prints `restact: webhook delivery refused: route=<route> scheme=<scheme> reason=<reason>` with
 `console.warn`. The first line for a route and reason goes out at once. Later ones in the same second are held, and the
 newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
-deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
+deliveries cannot flood the log. In the line, each byte of the route outside visible ASCII, and `%`, is
+percent-encoded. A console that throws is ignored. A held line does not keep the process alive.
 
 ## Native verbs
 

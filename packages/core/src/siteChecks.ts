@@ -2,7 +2,7 @@
 // registration check, the coverage lookup and the judging of a result.
 import { parseJson } from "./json.ts";
 import { frozenCopy, plain } from "./native.ts";
-import { essence, utf8Only } from "./objects.ts";
+import { essence } from "./objects.ts";
 import { concreteRoute, logSafe, routeKey, splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import { CHECK_FAILED, NATIVE_TOO_LARGE, RESULT_REFUSED } from "./texts.ts";
@@ -45,12 +45,15 @@ export type SiteRegistry = {
   covering(pattern: string, name: string, accessor?: string): Covering | undefined;
 };
 
+const ESCAPE = /%[0-9a-f]{2}/i;
+
 // An object path or `/` as its canonical key, "" for the root; undefined where it is neither.
 function underKey(under: string, maxPathBytes: number): string | undefined {
   if (under === "/") return "";
   const path = under.replace(/^\//, "");
   // A `*` or a brace reads as a pattern, and a registration that covers nothing would fail open.
-  if (path === "" || /[*{}]/.test(path)) return undefined;
+  // A percent escape would start, and not cover, the decoded address (section 1).
+  if (path === "" || /[*{}]/.test(path) || ESCAPE.test(path)) return undefined;
   return splitObjectPath(`/${path}`, maxPathBytes).kind === "object" ? path : undefined;
 }
 
@@ -95,7 +98,7 @@ export function checkSiteChecks(
     } else {
       // Accessor names are routes here whatever `accessors` says: a `:get` rule holds with dispatch off.
       const r =
-        typeof route === "string" && !route.includes("*")
+        typeof route === "string" && !route.includes("*") && !ESCAPE.test(route)
           ? concreteRoute(route, maxPathBytes, true)
           : undefined;
       if (!r) throw fail("route", "is not a concrete verb route this server accepts");
@@ -209,12 +212,21 @@ function freeze(v: unknown, strings: string[]): void {
   Object.freeze(v);
 }
 
+// The media type cut at each `;` outside a quoted string.
+const PARAMETERS = /(?:[^;"]|"(?:\\.|[^"\\])*"?)+/g;
+const UTF8_CHARSET = /^[ \t]*charset=(?:utf-8|"utf-8")[ \t]*$/i;
+
+// Whether no client can read the type as naming another charset: every mention is a plain UTF-8 parameter. Stricter
+// than `utf8Only`, which reads the first one only.
+const onlyUtf8 = (mediaType: string) =>
+  (mediaType.match(PARAMETERS) ?? []).every((p) => !/charset/i.test(p) || UTF8_CHARSET.test(p));
+
 type Content = Pick<SiteResult, "strings" | "value">;
 // What the hooks share about the bytes, or undefined for a JSON type whose bytes are not one strict value.
 function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
   const text = decode(bytes);
   const t = essence(mediaType);
-  const readable = text !== undefined && utf8Only(mediaType);
+  const readable = text !== undefined && onlyUtf8(mediaType);
   if (t !== "application/json" && t !== "text/json" && !t.endsWith("+json")) {
     return { strings: readable ? Object.freeze([text]) : null };
   }
@@ -247,7 +259,10 @@ export function judge(cov: Covering, a: Judged): Response | undefined {
     if (a.output.byteLength > a.cap) {
       return problem(500, "internal", {}, { detail: NATIVE_TOO_LARGE });
     }
+    // Read on both sides of the parse, so a late answer is 504 whatever its bytes (section 6).
+    if (expired()) return a.late();
     const content = contentOf(a.output, a.mediaType);
+    if (expired()) return a.late();
     if (!content) return resultRefused();
     for (const h of cov.checks) {
       if (expired()) return a.late();

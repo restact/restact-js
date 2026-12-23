@@ -50,9 +50,6 @@ type Compose = { invoke(route: string, input: Uint8Array, call: { remainingMs: n
 type Imports = { response: ResponseImport; object: ObjectImport; compose: Compose };
 const imports = (c: StubCall) => c.opts.imports as unknown as Imports;
 
-// SiteResult does not yet declare the two members a response adds, so they are cast here, once.
-type Judged = SiteResult & { status?: number; headers?: Readonly<Record<string, string>> };
-
 // A core with HTTP verbs whose stub runner looks the verb up by its source, so a test writes it as a function.
 function siteRig(over: Over = {}) {
   const verbs = new Map<string, Verb>();
@@ -109,9 +106,9 @@ const get = (r: Rigged, route = "a/b:h", headers: Record<string, string> = {}) =
   r.call("GET", `/${route}`, { as: "alice", headers });
 
 // A check that keeps what it was given, copied, and answers `verdict`.
-function watch(verdict: (r: Judged) => unknown = () => true) {
-  const seen: (Judged & { headersFrozen: boolean })[] = [];
-  const check = (result: Judged) => {
+function watch(verdict: (r: SiteResult) => unknown = () => true) {
+  const seen: (SiteResult & { headersFrozen: boolean })[] = [];
+  const check = (result: SiteResult) => {
     seen.push({
       ...result,
       strings: result.strings === null ? null : [...result.strings],

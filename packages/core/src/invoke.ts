@@ -46,6 +46,7 @@ import { problem } from "./problem.ts";
 import { SEAL } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
+  hooksFor,
   judge,
   type Prepared,
   preparable,
@@ -1061,21 +1062,18 @@ async function frameBody(
       late: () => treeTimeout(ctx),
     };
   };
-  // An action's output is not judged, and an HTTP verb's answer is a response; no check covers either without naming
-  // it in `skip`.
-  const judged = (output: Uint8Array, end: number) =>
-    covered && declaredKind !== "action"
-      ? judge(
-          covered,
-          {
-            ...judging(end),
-            kind: "function",
-            mediaType: outputHeaders(contentTypeOf(rec))["content-type"] as string,
-            output,
-          },
-          prepared,
-        )
-      : undefined;
+  // An HTTP verb's answer is a response, whatever the verb's kind. An action's plain output is not judged, and no
+  // check covers it without naming `actions` in `skip`.
+  const judged = (output: Uint8Array, end: number, h?: HttpOutcome) => {
+    if (!covered || (h ? hooksFor(covered, "response").length === 0 : declaredKind === "action"))
+      return undefined;
+    const sent = outputHeaders(h?.contentType ?? contentTypeOf(rec));
+    const kind = h
+      ? { kind: "response" as const, status: h.status, headers: verbHeaders(h, sent) }
+      : { kind: "function" as const };
+    const mediaType = sent["content-type"] as string;
+    return judge(covered, { ...judging(end), ...kind, mediaType, output }, prepared);
+  };
   // What an error the verb raised or let out, or a refused setter, is answered as: a check's answer in its place, else
   // the error itself, with fixed text on a `prepare` route (section 8). A refusal in its place keeps the failure, and
   // `disclose` decides who reads it.
@@ -1358,6 +1356,9 @@ async function frameBody(
     // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
     const h = fr.isHttp ? fr.outcome(out.value.length) : undefined;
     if (h !== undefined && "refused" in h) return unsendable(h.refused);
+    // Judged once, before the return at 400 or more and before the commit (ADR 0049 sections 4 and 12).
+    const rejected = covered ? await judged(out.value, frameEnd, h) : undefined;
+    if (rejected) return rejected;
     if (h !== undefined && h.status >= 400)
       return {
         rec,
@@ -1365,8 +1366,6 @@ async function frameBody(
         http: h,
         requestHeaders: eff.httpVerb?.requestHeaders ?? [],
       };
-    const rejected = covered && !fr.isHttp ? await judged(out.value, frameEnd) : undefined;
-    if (rejected) return rejected;
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240).
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
@@ -1767,6 +1766,24 @@ async function answerInner(
     : new Response(new Uint8Array(d.output), { headers: fields });
 }
 
+// A script-capable type is an attachment whatever the verb asked, with the file name it chose.
+const sentDisposition = (asked: string, attach: boolean) =>
+  attach ? `attachment${asked.slice(asked.search(/;|$/))}` : asked;
+
+// The verb's own fields as a check sees them, in the order set, each with the value that is sent. `server` is what
+// `outputHeaders` gives for the answer's type.
+function verbHeaders(o: HttpOutcome, server: Record<string, string>) {
+  const attach = server["content-disposition"] !== undefined;
+  return Object.freeze(
+    Object.fromEntries(
+      o.fields.map(([n, v]) => {
+        const name = n.toLowerCase();
+        return [name, name === "content-disposition" ? sentDisposition(v, attach) : v];
+      }),
+    ),
+  );
+}
+
 // ADR 0011 section 7: the root's answer to an HTTP verb. The verb's body goes out at every status, with the server's
 // hardening after the verb's own fields.
 async function httpAnswer(
@@ -1783,12 +1800,8 @@ async function httpAnswer(
   for (const [n, v] of o.fields)
     if (n !== "Cache-Control" && n !== "Content-Disposition") h.set(n, v);
   const disp = own.get("content-disposition");
-  // A script-capable type is an attachment whatever the verb asked, with the file name it chose.
   if (disp !== undefined) {
-    h.set(
-      "content-disposition",
-      h.has("content-disposition") ? `attachment${disp.slice(disp.search(/;|$/))}` : disp,
-    );
+    h.set("content-disposition", sentDisposition(disp, h.has("content-disposition")));
   }
   const send = (status: number, headers: Headers) => {
     const res = new Response(status === 204 ? null : new Uint8Array(body), { status, headers });

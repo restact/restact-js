@@ -61,6 +61,11 @@ describe("a body that never finishes ends the request at the deadline", () => {
     assert.equal(res.status, 200);
     const sig = optsOf(s.r.stub).signal;
     assert.ok(sig instanceof AbortSignal, "the runner call got the signal");
-    assert.equal(sig.aborted, false);
+    // Ended by the answer, not by the deadline.
+    assert.equal(
+      (sig.reason as Error | undefined)?.name,
+      "AbortError",
+      "the signal was live until the answer",
+    );
   });
 });

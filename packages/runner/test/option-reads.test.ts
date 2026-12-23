@@ -289,6 +289,7 @@ const FRONT = ["executor", "RpcTarget", "externallyContained", "uncontained", "b
   "maxTicks",
   "wasmMaxMemoryBytes",
   "onEvent",
+  "diagnostics",
   "tenantKey",
   "slots",
 );
@@ -322,6 +323,7 @@ test("createWorkerdDriver takes class instances with getters and reads each opti
     maxTicks: 1000,
     wasmMaxMemoryBytes: 2 ** 20,
     onEvent: noop,
+    diagnostics: noop,
     tenantKey: TENANT_KEY,
     slots: slots.options,
   });

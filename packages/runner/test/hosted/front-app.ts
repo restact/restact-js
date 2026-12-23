@@ -58,6 +58,9 @@ export type FrontDeps = {
 const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
+// One record per driver call, in order, with the core scenario's notes between them.
+const MAX_CALLS = 150;
+const MAX_NOTE = 240;
 const SLOTS = 2;
 // One object for every probe call: the heavy-call count is per object.
 const PROBE_OBJECT = "w8-probe";
@@ -208,6 +211,18 @@ export function createFrontApp(deps: FrontDeps) {
     ]);
 
     const events: { kind: unknown; classification: unknown }[] = [];
+    // The driver's scrubbed call records (the diagnostics option, #621 and #622): fixed words and numbers, so they go out as they are.
+    const calls: Json[] = [];
+    // A record or note past the cap is counted, not kept, and the answer says so.
+    let dropped = 0;
+    const record = (d: unknown) => {
+      if (typeof d !== "object" || d === null) return;
+      if (calls.length < MAX_CALLS) calls.push(d as Json);
+      else dropped++;
+    };
+    // The core scenario says which deploy answered what, so a call record can be matched to it.
+    const note = (text: string) => record({ note: text.slice(0, MAX_NOTE) });
+    const truncation = () => (dropped > 0 ? { truncated: dropped } : {});
     let n = 0;
     const token = () => `w8-${++n}`;
     let advanced: { reason: string | null } | undefined;
@@ -226,6 +241,7 @@ export function createFrontApp(deps: FrontDeps) {
           if (events.length < MAX_EVENTS)
             events.push({ kind: ev?.kind, classification: ev?.classification });
         },
+        diagnostics: record,
       });
       built++;
       const frozen = d.preempts === true || d.preemptsReason === GATE_TEXT;
@@ -245,14 +261,17 @@ export function createFrontApp(deps: FrontDeps) {
       const ms = () => Math.round(performance.now() - started);
       const answer = (status: string, message: string, data: unknown) => {
         const clock = clockHeader();
-        return new Response(JSON.stringify({ id: route, status, message, ms: ms(), data }), {
-          status: 200,
-          headers: {
-            "content-type": "application/json",
-            "cache-control": "no-store",
-            ...(clock === undefined ? {} : { "x-w8-clock": clock }),
+        return new Response(
+          JSON.stringify({ id: route, status, message, ms: ms(), data, calls, ...truncation() }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+              ...(clock === undefined ? {} : { "x-w8-clock": clock }),
+            },
           },
-        });
+        );
       };
       // A thrown message can carry a binding's text, so a failure answers a fixed line and no data.
       try {
@@ -313,7 +332,7 @@ export function createFrontApp(deps: FrontDeps) {
                   d as unknown as Runner,
                   token,
                 )
-              : await coreDepth8(d, deps.core);
+              : await coreDepth8(d, deps.core, note);
           verdict = { id: route, ...v, ms: Math.round(performance.now() - started) };
         } finally {
           await Promise.resolve(d.close()).catch(() => {});
@@ -347,6 +366,8 @@ export function createFrontApp(deps: FrontDeps) {
         ms: out.ms,
         reason: out.reason,
         events,
+        calls,
+        ...truncation(),
       }),
       {
         status: 200,

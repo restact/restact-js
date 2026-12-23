@@ -110,7 +110,7 @@ store call. It does not use `represent`, which would fall back to an ancestor wi
 A hook may call `read` once, during preparation. A failed read rejects, and the frame keeps the failure whether the hook catches
 it, ignores it or never awaits it. A misuse, which is a second call or an argument that is not an object path, a member name and
 an owner, rejects, reads nothing and is kept the same way. It answers `500 internal` with one log line, after the deadline and
-after a failed store read. A malformed argument uses up the one read. A call after preparation has ended rejects and changes
+after a failed read. A malformed argument uses up the one read. A call after preparation has ended rejects and changes
 nothing.
 
 ### 8. Raised errors

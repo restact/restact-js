@@ -2579,8 +2579,8 @@ caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` wit
 ## Site checks
 
 A site check is a rule your application registers when it creates the core. It decides which answers leave an address,
-whoever uploaded the verb there. No deploy, code edit or policy change alters it. This one refuses a word anywhere on
-the site.
+whoever uploaded the verb there. No deploy, code edit or policy change alters it. This one refuses a word in
+any function answer or raised error on the site. Actions and stored objects are [not checked](#what-a-check-does-not-see).
 
 ```ts
 import { createCore, type SiteResult } from "@restact/core";
@@ -2755,11 +2755,11 @@ the smallest `maxBytes` applies.
 | A `check` or `accept` returns `false`, a JSON answer is not strict JSON, or it is over `maxBytes` | `422` `result-refused`    |
 | The target cannot be prepared, `prepare` returns `null`, or `read` finds nothing it may return    | `422` `result-refused`    |
 | A hook throws or returns the wrong type, `read` is misused, or `input` is not JSON                | `500` `internal`          |
-| A covered answer is over 12 MiB                                                                   | `500` `internal`          |
+| A covered function's answer is over 12 MiB                                                        | `500` `internal`          |
 | `input` is larger than the server's input limit                                                   | `413` `payload-too-large` |
 | The store fails during `read`                                                                     | `503` `unavailable`       |
 | Preparation, the verb and the checks pass the verb's time limit                                   | `504` `timeout`           |
-| The server refuses or ends the call itself (authorization, a limit, a trap)                       | Unchanged; no hook runs   |
+| The server refuses or ends the call itself (authorization, a limit, a trap)                       | Unchanged, and unjudged   |
 
 A verb's raised error keeps its status and code if the checks accept it. On a `prepare` route it also gets fixed text:
 `invalid-input`, `forbidden`, `not-found` and `conflict` keep their code, and any other code the verb chose becomes `422`
@@ -2775,7 +2775,7 @@ that code itself gets `422` `invalid-input`.
 2. Keep the work bounded. A hook that blocks cannot be interrupted, and it stops every request on the thread.
 3. Preparation, the verb and the checks share the verb's time limit, so a slow read leaves the verb less.
 4. The uploaded verb reads the replacement input. Keep the caller's subject and claims out of it.
-5. A covered answer is held to 12 MiB. Parsing a large JSON answer blocks the thread: 12 MiB of small objects took
+5. A covered function's answer is held to 12 MiB. Parsing a large JSON answer blocks the thread: 12 MiB of small objects took
    1.4 s on a laptop. Set `maxBytes` where you expect small answers.
 
 ## Verbs: resolution and invocation

@@ -295,6 +295,24 @@ describe("the scoped read", () => {
       },
     },
     {
+      label: "an argument that throws when it is read",
+      subs: ["eve"],
+      attempt: (c, drop) => {
+        if (c.caller.sub !== "eve") return drop(c.read(own(c.caller.sub)));
+        const ref = {
+          ...CATALOG,
+          get path(): string {
+            throw new Error("no path");
+          },
+        };
+        try {
+          return drop(c.read(ref));
+        } catch {
+          return FALLBACK;
+        }
+      },
+    },
+    {
       label: "a second read",
       subs: ["eve"],
       attempt: async (c, drop) => {

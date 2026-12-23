@@ -59,6 +59,7 @@ export function objectRig(
     mcp?: true;
     admission?: unknown;
     requestTimeoutMs?: number;
+    siteCheckTimeMs?: number; // ADR 0049
     // ADR 0040: native verbs, passed through to rig.
     nativeVerbs?: unknown;
   } = {},

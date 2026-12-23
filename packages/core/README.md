@@ -2710,11 +2710,16 @@ const moderated = createCore({
 ```
 
 An unknown answer, a text too long to send or a fifth call at once is refused with `422` and not remembered, so a later
-call asks again. If `askModel` throws or rejects, the caller gets `500` and the log gets the exception.
+call asks again. If `askModel` throws or rejects before the time limit, the caller gets `500` and the log gets the
+exception. After the limit it is `504`.
 
 **A check that pays per call should remember its verdicts and limit its own model calls.** A site owner can also add
 outside limits, such as a rate limit in front of the server. The server limits how many verb calls a caller holds at
 once ([Admission](#admission)), not how often your check runs or what it spends.
+
+The four places here are shared, so one busy caller can fill them and everyone else's new answers are refused until one
+is free. Count per `caller` as well if that matters on your site. A model call that ignores `signal` and never ends
+keeps its place until the process restarts.
 
 The text comes from whoever uploaded the verb, and it may tell the model to answer "allow". Send it as data, apart from
 your instructions, and put rules that must always hold in a plain check beside this one.

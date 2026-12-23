@@ -58,7 +58,7 @@ export type FrontDeps = {
 const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
-// One record per driver call, in order, with the core scenario's notes between them.
+// One record per driver call, in order, with the core scenario's notes and those of rejected runs between them.
 const MAX_CALLS = 150;
 const MAX_NOTE = 240;
 const SLOTS = 2;
@@ -244,7 +244,8 @@ export function createFrontApp(deps: FrontDeps) {
     ]);
 
     const events: { kind: unknown; classification: unknown }[] = [];
-    // The driver's scrubbed call records (the diagnostics option, #621 and #622): fixed words and numbers, so they go out as they are.
+    // The driver's scrubbed call records (the diagnostics option, #621 and #622), fixed words and numbers, and the kit's
+    // notes. Only the note of a rejected run carries error text; notedNamespace says why it may.
     const calls: Json[] = [];
     // A record or note past the cap is counted, not kept, and the answer says so.
     let dropped = 0;

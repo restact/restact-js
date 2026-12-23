@@ -67,7 +67,7 @@ export type MRig = Rig & {
   seen: string[];
   // Every record written to the object store, as JSON.
   writes: string[];
-  // "backend.delete" and "store.delete" in the order they happened.
+  // "backend.delete" and "store.delete" in the order they happened, and what trackVerbs adds.
   order: string[];
 };
 
@@ -84,8 +84,10 @@ export function mounted(
     idempotency?: unknown;
     configured?: boolean;
     log?: CoreOptions["log"];
-    // Records "verb.delete" in `order`, so a test can pin the cascade before the backend delete.
+    // Records "verb.delete" and "store.deleteBound" in `order`, so a test can pin them against the backend delete.
     trackVerbs?: true;
+    // Replaces verb-store members, as `over` does: `{ deleteBound: undefined }` is a store without it.
+    verbs?: Parameters<typeof over<VerbStore>>[1];
   } = {},
 ): MRig {
   const order: string[] = [];
@@ -104,14 +106,23 @@ export function mounted(
   });
   const r = rig({
     objects: (i) => (o.objects ? o.objects(record(i)) : record(i)),
-    ...(o.trackVerbs
+    ...(o.trackVerbs || o.verbs
       ? {
           verbs: (i: VerbStore) =>
             over(i, {
-              delete: (real, ...a: never[]) => {
-                order.push("verb.delete");
-                return (real.delete as (...x: unknown[]) => unknown)(...a);
-              },
+              ...(o.trackVerbs
+                ? {
+                    delete: (real, ...a: never[]) => {
+                      order.push("verb.delete");
+                      return (real.delete as (...x: unknown[]) => unknown)(...a);
+                    },
+                    deleteBound: (real, ...a: never[]) => {
+                      order.push("store.deleteBound");
+                      return (real.deleteBound as (...x: unknown[]) => unknown)(...a);
+                    },
+                  }
+                : {}),
+              ...o.verbs,
             }),
         }
       : {}),

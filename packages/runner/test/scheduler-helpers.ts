@@ -294,6 +294,10 @@ export async function makeSched(o: MakeOpts) {
         s as unknown as { reserve(n: number, w: boolean, t?: Tree): Reservation | undefined }
       ).reserve(n, waits, tree),
     wouldWait: (tree?: Tree) => (s as unknown as { wouldWait(t?: Tree): boolean }).wouldWait(tree),
+    backoffRefusal: (tree?: Tree) =>
+      (s as unknown as { backoffRefusal(t?: Tree): Outcome<never> | undefined }).backoffRefusal(
+        tree,
+      ),
     events,
     counts: () => ({ ...s.executors }) as Counts,
     close: () => s.close(),

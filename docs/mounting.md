@@ -442,7 +442,7 @@ since that app could launch a process with broader permissions. See
 
 ```sh
 deno run --allow-net=127.0.0.1 --allow-read=../../../packages/runner \
-  --allow-env=JCO_DEBUG --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
+  --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
 ```
 
 ### Bun

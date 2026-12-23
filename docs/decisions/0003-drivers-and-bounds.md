@@ -20,7 +20,10 @@ Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677):
 2026-12-16 (#677).
 
 Amended 2026-12-22 for [#796](https://github.com/restact/restact-js/issues/796): the cost of an instantiation on an engine
-without JSPI; see the last section.
+without JSPI; see Amendment, 2026-12-22 (#796).
+
+Amended 2026-12-22 for [#820](https://github.com/restact/restact-js/issues/820): a pool worker's young generation is
+capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820).
 
 ## Context
 
@@ -423,10 +426,13 @@ jco's glue for the synchronous builds calls `WebAssembly.promising` twice at eve
 result. Without JSPI (Node 22, and Node 24 before 24.20.0) each call throws, at about 5 ms a throw. `src/syncGlue.ts` now
 passes that glue a `promising` that returns its argument, through jco's own `options.shim.globals.WebAssembly`. The files in
 `gen/` stay as jco writes them, and the JSPI builds get the engine's function. jco 1.44.0 has the fix
-(bytecodealliance/jco#2631), so the bump to it can drop `syncGlue.ts`.
+(bytecodealliance/jco#2631): its glue calls `promising` only where the engine has it. The bump to it on 2026-12-23
+([#799](https://github.com/restact/restact-js/issues/799)) removed `syncGlue.ts`.
 
 - Measured 2026-12-22 on x86-64 Linux, Node 22.23.4, by `pnpm --filter @restact/runner bench`: a median of 13.02 ms and a p99 of
   18.56 ms before; a median of 0.86 ms and a p99 of 5.26 ms after (the middle of three runs). The bench now meets its mark.
+- Measured 2026-12-23 on the same machine with jco 1.44.0 and no `syncGlue.ts`, one run each: a median of 0.47 ms and a p99 of
+  3.03 ms on Node 22.23.4, 0.52 ms and 3.54 ms on Node 24.24.0.
 - `createPool` at its defaults, warm medians over two rounds: a single invoke 13.5 and 15.6 ms before, 2.4 and 2.0 ms after; a depth-8
   chain 1182 and 1151 ms before, 1026 and 901 ms after. The rest of the chain is worker starts ([#619](https://github.com/restact/restact-js/issues/619)).
 - The spare instance stays. Its reason above was a median at or over the mark, which no longer holds on this machine;
@@ -439,3 +445,37 @@ deep tree started stay up idle and are reaped on a timer, and the compile limit 
 executor. ADR 0023, Amendment, 2026-12-22, has the mechanism, the reap time and its memory cost. For the thread pool, at
 the default `maxWorkers` of 9 and a `size` of 2, at most 7 workers of 12 to 14 MiB are kept, 84 to 98 MiB. The peak
 is unchanged.
+
+## Amendment, 2026-12-22 (#820)
+
+On a host with more than 1 GiB of memory a pool worker thread starts with `resourceLimits: { maxYoungGenerationSizeMb: 16 }`,
+which V8 rounds up to 24 MB. A fresh instance per call leaves about 550 KB of short-lived objects in the worker, most of them
+from jco's glue (sampled on Node 24.22.3), and V8 lets the young generation grow on them up to its limit. The default follows
+the host's memory and the Node version, in MB:
+
+| Memory               | 22.23.4 | 24.22.3 and 24.24.0 | 26.13.1 |
+| -------------------- | ------- | ------------------- | ------- |
+| 512 MiB              | 3       | 3                   | 12      |
+| 1 GiB                | 12      | 48                  | 24      |
+| over 1 GiB, to 2 GiB | 24      | 96                  | 48      |
+| over 2 GiB           | 48      | 192                 | 96      |
+
+The host's memory is `process.constrainedMemory()` or `os.totalmem()`, whichever is lower. At 1 GiB or less the worker keeps
+V8's default, because the option would raise it on some versions; Node 24 gives up a gain at 1 GiB for one rule on every
+version. Above 1 GiB the option never raises it. Eight workers in 512 MB are at the edge either way: on Node 24.24.0, over
+3,000 calls, one harness ended at 468 to 488 MB with the option and 394 to 399 MB without it, and in a second the kernel's
+OOM killer ended 8 runs of 8 with the option and 3 of 16 without it.
+
+The old-space limit, the stack size and the code range keep Node's defaults (`test/pool-young-gen.test.ts`). The option bounds
+V8's heap only; wasm linear memory has its own maximum (Memory, above).
+
+- Measured 2026-12-22 on one x86-64 Linux machine, busy at the time: resident memory one second after 10,000 echo calls on 8
+  workers, median of 3 interleaved runs, at the default and with the option: 739 and 615 MB on Node 22.23.4, 1019 and 615 MB on
+  24.22.3, 1016 and 628 MB on 24.24.0, 554 and 487 MB on 26.13.1. One run with the option on 26.13.1 ended at 618 MB, so the
+  gain there is not certain. A second harness ended between 667 and 762 MB with the option, against 787 to 1154 MB.
+- Under a 1966 MB limit, about what a 2 GB virtual machine reports, on Node 24.24.0: 585 to 639 MB with the option, 960 to
+  988 MB without it (8 workers, 5,000 calls, three pairs). Node 26.13.1 showed no clear gain there.
+- CPU time a call: within 2% in the first set of runs, 2% to 5% more with the option in five pairs of the second.
+- 4 MB held less memory and cost about 14% more CPU time a call in one run on Node 24.22.3. Lost.
+- Not covered: the in-process runner, whose garbage lands in the host's own isolate, and the child-process slots on Deno and
+  Bun, which were not measured.

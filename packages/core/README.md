@@ -10,14 +10,14 @@ adapter. The core has no Node imports and also runs on Deno, Bun and workerd.
 New here? [Try the shelf example](../../README.md#try-it) or [build a core for your app](../../docs/mounting.md#build-the-core).
 This page is the reference for the pre-release API.
 
-| Task                   | Where to look                                                                                                                                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)               |
-| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                |
-| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)              |
-| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                  |
-| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Webhooks](#webhook-verification) · [Secrets](#secrets-mount)               |
-| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key) |
+| Task                   | Where to look                                                                                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)                               |
+| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                                |
+| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)                              |
+| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                                  |
+| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Site checks](#site-checks) · [Webhooks](#webhook-verification) · [Secrets](#secrets-mount) |
+| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key)                 |
 
 ## Discovery document
 
@@ -142,8 +142,10 @@ The default is the 30 s `wall_ms` ceiling, the 10 s a build may run on the pool 
 and the commit, so a verb at the ceiling keeps its whole wall after a build that did not wait for a worker.
 [ADR 0022](../../docs/decisions/0022-request-deadline.md) gives the reasoning.
 
-The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`. It hands the
-signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
+The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`, or when the
+request answers first with an `AbortError`, which ends a store call that an import a verb did not wait for still has in
+flight. A store or driver that listens for the abort removes its listener when its call settles, so a request's end does
+not reach the next call on a shared connection. The core hands the signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
 `invoke`, `validate` and `compile` of a deploy, so a store or driver can stop early. One that ignores the signal stays
 correct: its call finishes, the core has stopped waiting, and the result is dropped. The core decides by its own clock,
 never by the signal. The principal provider's `authenticate` gets no signal; the core stops waiting for it at the
@@ -945,6 +947,7 @@ of the anchor, and a code delete at a `{id}`-first pattern skips the binding ste
 | Anchor the caller may read but may not bind or remove | `403` `forbidden`, naming the anchor and the right needed  |
 | Anchor the caller may not read                        | the absent answer: `409` `object-binding`, identical       |
 | Create above another principal's objects              | `409` `ancestor-claim`                                     |
+| Object `DELETE` while a verb there runs as its owner  | `409` `object-binding`, with `restact_blocking_verbs`      |
 | A read of the anchor, the cascade or the guard fails  | `503` `unavailable`, `504` past the deadline; never a pass |
 
 A caller who holds `delete` on an object but may not read it gets the absent body after the cascade's listing reads,
@@ -958,8 +961,23 @@ source that does not parse, a body over the cap) and before every check on store
 
 Under `strict`, an object `DELETE` also removes every definition anchored at the object. The caller must own each of
 them and the object's `write` rule must admit the caller; otherwise the answer is `403` to a reader and `404` to a
-non-reader, and nothing is removed. Verbs go first, then the object, and a deploy that lands in between makes the
-cascade start again. Under `implicit` a `DELETE` removes data only.
+non-reader, and nothing is removed. The verbs and the object go in one step, and a deploy that lands before it makes the
+cascade start again with everything still in place. On a store without [`deleteBound`](#store-members) the verbs go one
+by one, then the object. Under `implicit` a `DELETE` removes data only.
+
+A verb that [runs as its owner](#runs-as-owner) never goes with the object. While one is anchored there, the `DELETE` is
+`409` `object-binding` and removes nothing:
+
+```json
+{ "status": 409, "restact_code": "object-binding", "restact_blocking_verbs": ["pets/fido:guard"] }
+```
+
+`restact_blocking_verbs` names at most 16 of them, in the form discovery uses for `route`. Delete each listed verb with
+`DELETE …:verb/code`, then the object, and repeat if the answer lists more. The refusal comes after `403`, `404` and
+`412`, so only a caller who may remove every one of the verbs sees the list. A stored record that carries `runsAs` counts
+on a host without the option too, where discovery omits it. If such a verb is deployed while the `DELETE` runs, the
+answer is the same `409` and nothing is removed, with two exceptions. At a [secrets mount](#secrets-mount) the stored
+value may already be gone. On a store without [`deleteBound`](#store-members), ordinary verbs may be gone too.
 
 ### The ancestor-creation guard
 
@@ -975,14 +993,19 @@ exemption. The core's own `/@shared` records are outside it.
 Under `strict` a writable store pair needs four optional members, and `createCore` throws a `TypeError` that names the
 missing one and the opt-out `objectBinding: "implicit"`:
 
-| Member                                    | On            | Used for                                                                    |
-| ----------------------------------------- | ------------- | --------------------------------------------------------------------------- |
-| `putBound(rec, ifVersion, anchor, opts?)` | `VerbStore`   | one atomic write of a verb and the anchor's new version; `false` on a loss  |
-| `anchors`                                 | `VerbStore`   | the `ObjectStore` `putBound` versions; it must be the `objects` store given |
-| `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                   |
-| `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
+| Member                                    | On            | Used for                                                                                                   |
+| ----------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `putBound(rec, ifVersion, anchor, opts?)` | `VerbStore`   | one atomic write of a verb and the anchor's new version; `false` on a loss                                 |
+| `anchors`                                 | `VerbStore`   | the `ObjectStore` `putBound` versions and `deleteBound` deletes from; it must be the `objects` store given |
+| `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                                                  |
+| `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records                                      |
 
-`memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
+A `VerbStore` may also have `deleteBound(anchor, opts?)`: one atomic delete of the object at `anchor.path`, only at
+`anchor.version`, with every verb anchored there. It answers `false` on a loss and then removes nothing. Under `strict` the
+core calls it for an object `DELETE` in place of `deleteObject` and `VerbStore.delete`, so a store pair that wraps either of
+those wraps `deleteBound` too, or leaves it out.
+
+`memoryStore()` and `@restact/store-sql` implement all five; `@restact/core/contract` tests them. On `memoryStore` the
 guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment
 ancestor. The index behind this takes up to a few KiB for each object, which `usage` does not count. The store-sql costs are in its [README](../store-sql/README.md#object-binding).
 
@@ -2168,7 +2191,7 @@ its caller has no `runsAs` member.
 Without the option, a stored record that carries `runsAs` is held. A caller that `execute` admits gets `501`
 `unsupported-feature` with the detail "the stored verb needs runs-as-owner, which this server does not run", and one
 it refuses gets `403`. Discovery omits the record, and a replacement or `PUT …:verb/code` is `501`, except that a
-delegated `PUT …:verb/policy` is `403` `delegation-bound`. `DELETE` still removes it.
+delegated `PUT …:verb/policy` is `403` `delegation-bound`. `DELETE …:verb/code` still removes it.
 
 ### What a call of such a verb does
 
@@ -2384,12 +2407,14 @@ signature, the key's length or a body, and neither does a response or a console 
 
 With `audit` set, the function gets every record, uncoalesced. A function that throws or returns a promise that rejects
 is caught and the record goes to the console as if there were no function. The core calls the function synchronously, so
-a slow synchronous one delays the answer; it does not wait for a returned promise.
+a slow synchronous one delays the answer; it does not wait for a returned promise. `route` is the stored text, unescaped:
+a pattern may hold control and format characters, so escape it before you print it.
 
 Without `audit`, the core prints `restact: webhook delivery refused: route=<route> scheme=<scheme> reason=<reason>` with
 `console.warn`. The first line for a route and reason goes out at once. Later ones in the same second are held, and the
 newest prints when the second ends, with ` dropped=<n>` added when n, the number left out, is above 0, so forged
-deliveries cannot flood the log. A console that throws is ignored. A held line does not keep the process alive.
+deliveries cannot flood the log. In the line, each byte of the route outside visible ASCII, and `%`, is
+percent-encoded. A console that throws is ignored. A held line does not keep the process alive.
 
 ## Native verbs
 
@@ -2573,6 +2598,316 @@ the tree's principal, with input it chose. Uploaded verbs still need a preemptin
 ([Trusted verbs](#trusted-verbs)). A core whose verbs are all native still needs a `runner`. The in-process runner with
 `trustedVerbs: true` is safe beside a verb store with no write methods only. A native frame is never owned by the
 caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` without the caller's consent.
+
+## Site checks
+
+A site check is a rule your application registers when it creates the core. It decides which answers leave an address,
+whoever uploaded the verb or wrote the object there. No deploy, code edit or policy change alters it. This one refuses a
+word in any function answer, raised error or [stored object](#stored-objects) the site sends. Actions are
+[not checked](#what-a-check-does-not-see).
+
+```ts
+import { createCore, type SiteResult } from "@restact/core";
+
+const banned = /\b(?:casino|jackpot)\b/i;
+
+function noBannedWords({ strings }: SiteResult) {
+  // No text to search (not UTF-8, or another charset): this site refuses it.
+  return strings !== null && !strings.some((text) => banned.test(text.normalize("NFKC")));
+}
+
+const core = createCore({
+  // runner, objects, verbs, principal: as above
+  siteChecks: [{ under: "/", check: noBannedWords, skip: ["actions"] }],
+});
+```
+
+The next two use `prepare`, which returns the rule for one call's answer. Here `club/rules:pick` may answer only up to
+five distinct IDs from a fixed list.
+
+```ts
+const shelf = new Set(["kites", "red-moon", "night-ferry"]);
+
+const fixedList = () => ({
+  accept: (ids: unknown) =>
+    Array.isArray(ids) &&
+    ids.length <= 5 &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => shelf.has(id)),
+});
+```
+
+`clubEvening` reads tonight's games from the object `lineup`, which only `admin` writes, hands them to the verb as its
+input and accepts an answer that fits two hours.
+
+```ts
+import type { SitePrepareCall } from "@restact/core";
+
+type Game = { id: string; minutes: number };
+
+// IDs and durations only; null for a malformed row or a repeated ID.
+function gameRows(value: unknown): Game[] | null {
+  if (!Array.isArray(value)) return null;
+  const games = new Map<string, Game>();
+  for (const row of value) {
+    const { id, minutes } = row ?? {};
+    if (typeof id !== "string" || !Number.isInteger(minutes) || games.has(id)) return null;
+    games.set(id, { id, minutes });
+  }
+  return [...games.values()];
+}
+
+async function clubEvening({ read }: SitePrepareCall) {
+  const games = gameRows(await read({ path: "lineup", member: "games", owner: "admin" }));
+  if (games === null) return null;
+  const minutes = new Map(games.map((g) => [g.id, g.minutes]));
+  return {
+    maxBytes: 512,
+    input: games,
+    accept(ids: unknown) {
+      return (
+        Array.isArray(ids) &&
+        ids.length <= 5 &&
+        new Set(ids).size === ids.length &&
+        ids.every((id) => minutes.has(id)) &&
+        ids.reduce((sum, id) => sum + (minutes.get(id) ?? 0), 0) <= 120
+      );
+    },
+  };
+}
+
+const club = createCore({
+  // runner, objects, verbs, principal: as above
+  siteChecks: [
+    { route: "club/rules:pick", prepare: fixedList },
+    { route: "club/rules:plan", prepare: clubEvening },
+  ],
+});
+```
+
+The rules shared with other REST:ACT servers are in the
+[usage constraints contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications):
+what each hook is for, the order they run in and what counts as a result. The choices this host makes are in
+[ADR 0049](../../docs/decisions/0049-site-checks.md). This version has `check` and `prepare`. It has no `filter`.
+
+### A check that asks a model
+
+A `check` or a predicate may answer with a promise. This check asks a model about the text of an answer or a stored
+object.
+
+```ts
+import type { SiteResult } from "@restact/core";
+
+// Your call to the model. It answers "allow" or "block" and stops when `signal` aborts.
+declare function askModel(text: string, signal: AbortSignal): Promise<string>;
+
+const verdicts = new Map<string, boolean>(); // by content, oldest first
+let asking = 0;
+
+async function modelCheck({ strings, signal }: SiteResult) {
+  if (strings === null) return false;
+  const text = JSON.stringify(strings);
+  if (text.length > 16_000) return false;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const key = new Uint8Array(digest).join(".");
+  const known = verdicts.get(key);
+  if (known !== undefined) return known;
+  if (asking >= 4) return false; // too many calls open: refuse
+  asking++;
+  try {
+    const answer = await askModel(text, signal);
+    if (answer !== "allow" && answer !== "block") return false;
+    verdicts.set(key, answer === "allow");
+    if (verdicts.size > 10_000) verdicts.delete(verdicts.keys().next().value as string);
+    return answer === "allow";
+  } finally {
+    asking--;
+  }
+}
+
+const moderated = createCore({
+  // runner, objects, verbs, principal: as above
+  siteCheckTimeMs: 10_000,
+  siteChecks: [{ under: "/", check: modelCheck, skip: ["actions"] }],
+});
+```
+
+An unknown answer, a text too long to send or a fifth call at once is refused with `422` and not remembered, so a later
+call asks again. If `askModel` throws or rejects before the time limit, the caller gets `500` and the log gets the
+exception. After the limit it is `504`.
+
+**A read or write of a stored object takes no [admission](#admission) slot, so nothing in the server limits how many checks
+run at once.** A check that pays per call must remember its verdicts and limit its own model calls. A site owner can add outside
+limits, such as a rate limit in front of the server.
+
+At its limit a check should refuse at once, as this one does, and not queue. A waiting check keeps the parsed answer in
+memory, about 19 MB for a 1 MiB object of small members, so a few hundred queued reads or writes can end the process. If
+your check has to wait, limit in front of the server how many requests for objects it serves at once.
+
+The four places here are shared, so one busy caller can fill them and everyone else's new answers are refused until one
+is free. Count per `caller` as well if that matters on your site. A model call that ignores `signal` and never ends
+keeps its place until the process restarts.
+
+The text comes from whoever uploaded the verb or wrote the object, and it may tell the model to answer "allow". Send it
+as data, apart from your instructions, and put rules that must always hold in a plain check beside this one.
+
+- **Time.** The hooks share the verb's time limit. `siteCheckTimeMs`, from 0 (the default) to 30000, lets a `check` or
+  a predicate run that much past it. It gives the verb and `prepare` nothing more. It never passes the request deadline
+  or the time a parent has left. A [stored object](#stored-objects) has no verb limit. Whoever uploads a parent verb
+  sets the parent's limit, so a composed call can be late although the same check is quick enough when the address is
+  called directly.
+- **`signal`.** A check's `signal` aborts when judging reaches its time limit, and also once the answer is judged, so pass
+  it to whatever the check calls. The `signal` given to `prepare` ends with preparation. A predicate gets its own as the
+  second argument, `accept(value, { signal })`.
+- **A check that hangs.** The caller gets `504` and the log gets one line that names the entry. A verb call keeps its
+  [admission](#admission) slot until then, and by default all anonymous callers together share 8.
+
+### What a scope covers
+
+Each entry has one scope and one hook.
+
+- `route: "club/rules:pick"` covers `:pick` at `club/rules` and at every address below it, whether or not a verb is stored
+  there. A `:get` route also covers the plain reads of those objects, including one that a `:list` accessor answers.
+- `under: "club/rules"` covers every verb and object at `club/rules` and below, native verbs included. `under: "/"` is the
+  whole site.
+
+The address that counts is the one called, so inherited code and calls through composition, MCP and `core.invoke` are
+covered too. An answer from a covered verb route or object path carries `Cache-Control: private` unless it sets its own, so
+shared caches no longer keep a public object there. This holds for a path whose check skips `objects` too. An answer given
+before the address is served, such as a `401`, and the version that `:seal` answers are not marked.
+
+`createCore` throws a `TypeError` for a scope it cannot honor:
+
+- `{id}` or `*`, since a scope is one path and never a pattern.
+- A percent escape, such as `club/%72ules`.
+- A control character, a backslash, `?` or `#`.
+- A space at the start or end of a path segment or verb name.
+- A `route` that is not a concrete verb route, or an `under` that is not `/` or an object path.
+
+It also throws for `filter`, for `prepare` with `under` or with `skip`, and for a second `prepare` on one route.
+
+### Stored objects
+
+A `check` also judges reads of the stored objects in its scope. Anyone who may write one member of an object can therefore
+make the whole object unreadable by storing refused content in it. They gain no read and no write. This check lets the
+subject `admin` read such an object so that it can be repaired.
+
+```ts
+const repairable = (result: SiteResult) =>
+  (result.kind === "object" && result.caller.sub === "admin") || noBannedWords(result);
+```
+
+- A plain read, `HEAD`, MCP `get_object` and the response to a write are judged. The result has kind `"object"` and route
+  `<path>:get`, and holds the whole representation this caller would get, after authorization. For a writer who may not
+  read the object, that is the members they sent.
+- A function that reads an object through the host is not checked for that read. Its own answer is.
+- A refused read is `422` with no `ETag`, never a `304`.
+- A write is judged after it has landed. If the judgement refuses, fails or is late, the write stands: `201` for a new
+  object or `204` for an existing one, no body and no `ETag`, and a log line with the path. **A client must accept a `PUT`
+  answer without a body.**
+- Judging has 2 seconds plus `siteCheckTimeMs`, within the request deadline.
+- Reads and writes take no admission slot. See [A check that asks a model](#a-check-that-asks-a-model) if your check pays per call.
+- A stored value that is not strict JSON for a hook cannot be read at a checked path: one with more than 64 levels,
+  counting the object itself, or with a lone surrogate.
+
+### What a check does not see
+
+**In this version a check sees function answers, raised errors and reads of stored objects, and nothing else.**
+`createCore` refuses to start until each `check` names the other kinds its scope reaches in `skip`:
+
+| Name in `skip` | When               | What goes out unchecked      |
+| -------------- | ------------------ | ---------------------------- |
+| `actions`      | always             | The answer of an action      |
+| `responses`    | `httpVerbs` is set | The response of an HTTP verb |
+
+Whoever deploys a verb chooses its kind. **Anyone who can deploy at a covered address can return unchecked content
+through an action**, or through an HTTP verb where those are on. Limit who may deploy there. A
+`prepare` route refuses both, but it covers one verb name and not the others at the same path. A public site that takes
+uploads is not protected until actions, and HTTP responses where those are on, are checked too.
+
+A later version that can check a kind still honors your `skip`, so remove the name then. This applies to `objects` now:
+while a `skip` names it, anyone who can write an object under the scope can serve content through a plain read.
+
+Errors are checked for every kind of verb. A `check` may name `errors` in `skip` to leave them alone.
+
+### What a check receives
+
+A `check` returns `true` or `false`, or a promise of one. Its argument is frozen.
+
+| Member               | What it holds                                                                                       |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `kind`               | `"function"`, `"object"` or `"error"`.                                                              |
+| `route`              | The called route, or `<path>:get` for a stored object.                                              |
+| `caller`             | A copy of the request's principal, with the real subject, whatever the verb or a parent runs as.    |
+| `bytes`, `mediaType` | The hook's own copy of the answer, and the type it is sent with. For an error, its message as text. |
+| `value`              | The parsed answer, for a JSON type.                                                                 |
+| `strings`            | The decoded JSON strings and member names, or the text. An error gives its code and message.        |
+| `code`, `message`    | For an error.                                                                                       |
+| `signal`             | Aborts at the time limit of judging, and once the answer is judged.                                 |
+
+`strings` is `null` when the answer is not UTF-8 text or names another charset. Decide what your hook does then: a
+word check that returns `true` lets those bytes through. `value` and `strings` are frozen, so copy before you sort
+(`[...value].sort()`).
+
+### Preparation
+
+A `prepare` hook receives `route`, `caller`, `signal` and `read`, and may be `async`. It returns `null` to refuse the
+call, or `{ accept, input?, maxBytes? }`. `accept(value, { signal })` returns `true` or `false`, or a promise of one,
+for the parsed answer and never sees an error.
+
+The target must be an uploaded function that is not an HTTP verb, does not run as its owner and declares
+`application/json` with no charset but UTF-8. Anything else at the address, a native verb included, answers `422`
+before the input is read.
+
+A `:get` route can be prepared too. A read that storage would answer is then `422` and the hook is not called. An eligible
+`:get` accessor, or an eligible `:list` one that answers a bare read, is prepared like any function. A write's response
+leaves its representation out, and nothing is logged.
+
+`read({ path, member, owner })` returns a copy of one stored member of one object. It may be called once, while the
+hook is preparing. It uses the **original caller's** permissions, not those of the verb or a parent. The object must be
+owned by `owner`, and the member must be stored on that object and readable by the caller. Inherited values, defaults,
+shared properties and anything under a [secrets mount](#secrets-mount) count as missing.
+
+A failed read decides the answer, even if the hook catches the rejection or never awaits it. All such refusals look the
+same, so a mistyped `owner` is a `422` that names nothing and logs nothing. Check it first when every call is refused.
+A second call to `read`, or a malformed argument, is a mistake in the hook and answers `500` with a line in the log.
+
+`input` replaces the caller's input, as JSON. Without it the verb gets what the caller sent. `maxBytes` refuses a larger
+answer before it is parsed. When several `prepare` hooks cover a call, the closest one that gives an input wins and
+the smallest `maxBytes` applies.
+
+### Outcomes
+
+| When                                                                                              | Status and code           |
+| ------------------------------------------------------------------------------------------------- | ------------------------- |
+| A `check` or `accept` returns `false`, a JSON answer is not strict JSON, or it is over `maxBytes` | `422` `result-refused`    |
+| The target cannot be prepared, `prepare` returns `null`, or `read` finds nothing it may return    | `422` `result-refused`    |
+| A read from storage where a `prepare` covers `:get`                                               | `422` `result-refused`    |
+| A hook throws, rejects or gives the wrong type, `read` is misused, or `input` is not JSON         | `500` `internal`          |
+| A covered function's answer is over 12 MiB                                                        | `500` `internal`          |
+| `input` is larger than the server's input limit                                                   | `413` `payload-too-large` |
+| The store fails during `read`                                                                     | `503` `unavailable`       |
+| Preparation or the verb passes the verb's time limit, or judging is not done in time              | `504` `timeout`           |
+| The server refuses or ends the call itself (authorization, a limit, a trap)                       | Unchanged, and unjudged   |
+
+For the response to a write, see [Stored objects](#stored-objects).
+
+A verb's raised error keeps its status and code if the checks accept it. On a `prepare` route it also gets fixed text:
+`invalid-input`, `forbidden`, `not-found` and `conflict` keep their code, and any other code the verb chose becomes `422`
+`invalid-input`. A refusal the server raised and the verb passed on keeps its status and code
+([ADR 0049 section 8](../../docs/decisions/0049-site-checks.md#8-raised-errors)).
+
+A `result-refused` answer names neither the rule nor the value. While any site check is registered, a verb that raises
+that code itself gets `422` `invalid-input`.
+
+### Rules for hook authors
+
+1. Only `true` accepts. Hooks run one after another and their times add up, and the first refusal ends the step.
+2. Keep synchronous work bounded. A hook that blocks cannot be interrupted, and it stops every request on the thread.
+3. Preparation, the verb and the checks share the verb's time limit, so a slow read leaves the verb less.
+4. The uploaded verb reads the replacement input. Keep the caller's subject and claims out of it.
+5. A covered function's answer is held to 12 MiB. Parsing a large JSON answer blocks the thread: 12 MiB of small objects took
+   1.4 s on a laptop. Set `maxBytes` where you expect small answers.
 
 ## Verbs: resolution and invocation
 

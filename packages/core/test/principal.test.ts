@@ -117,6 +117,40 @@ describe("principal provider", () => {
     });
   }
 
+  describe("a provider refusal names the verb on a verb path, and only there", () => {
+    const answers: [string, number, string, () => unknown][] = [
+      ["refuses the credential", 401, "unauthorized", () => ({ refuse: "unauthorized" })],
+      ["gives a malformed answer", 500, "internal", () => ({})],
+      ["rejects", 503, "unavailable", () => Promise.reject(new Error("backend down"))],
+      ["outlasts requestTimeoutMs", 504, "timeout", () => new Promise(() => {})],
+    ];
+    const paths: [string, string | undefined][] = [
+      ["/act/a:v", ":v"],
+      ["/act/a:v/code", ":v/code"],
+      ["/act/a:v/meta", ":v/meta"],
+      ["/act/a:v/policy", ":v/policy"],
+      ["/act/a", undefined],
+      ["/.well-known/restact", undefined],
+    ];
+    for (const [name, code, restactCode, answer] of answers) {
+      for (const [path, tag] of paths) {
+        it(`a provider that ${name}, on ${path}`, async () => {
+          const core = makeCore({
+            principal: fakeProvider(answer as never),
+            ...(code === 504 ? { requestTimeoutMs: 20 } : {}),
+          });
+          const res = await core.fetch(get(`${BASE}${path}`), {}, null);
+          const body = await assertProblem(res, code, restactCode);
+          assert.equal(body.restact_verb, tag);
+          assert.equal("restact_verb" in body, tag !== undefined);
+          assert.equal(res.headers.get("vary"), "authorization", "the refusal's fields are kept");
+          if (code === 401)
+            assert.equal(res.headers.get("www-authenticate"), 'Bearer realm="restact"');
+        });
+      }
+    }
+  });
+
   it("refuse is 401 with the refusal's own challenge", async () => {
     const { res } = await status(() => ({
       refuse: "unauthorized",

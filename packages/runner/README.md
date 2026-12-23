@@ -322,13 +322,12 @@ the interface's function names (`identity.subject`, `object.get`, `event.publish
 catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
 invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
-On the pool, and on the workerd and external drivers, each interface object and each of its functions must be own data
-properties: an inherited function (a class's prototype method) or a getter is refused with `unsupported-feature`, like
-one you did not supply. Each interface object must be an object that is not an array: a function, a class with static
-methods or an array is refused. A Proxy must report each member as an own data property, so one that
-supplies functions only through a `get` trap is refused. Where it does, the function its `get` trap returns is the one
-called. To pass a class instance, wrap its methods in a plain object, such as
-`object: { get: (path) => store.get(path) }`. The in-process runner reads `imports` by plain property access.
+On every driver, each interface object and each of its functions must be own data properties: an inherited function (a
+class's prototype method) or a getter is refused with `unsupported-feature`, like one you did not supply. Each
+interface object must be an object that is not an array: a function, a class with static methods or an array is
+refused. A Proxy must report each member as an own data property, so one that supplies functions only through a `get`
+trap is refused. Where it does, the function its `get` trap returns is the one called. To pass a class instance, wrap
+its methods in a plain object, such as `object: { get: (path) => store.get(path) }`.
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
@@ -361,7 +360,8 @@ length. The bytes are reserved before the pool copies anything. The queue is che
 call is submitted, so a call whose executor was taken between its reservation and its submit (a blocked parent's
 import returned, or a call that waited on a cold load submitted first) waits in the queue, or, when the queue is full,
 is refused "the pool is at capacity" after its copy, within `maxQueuedBytes`; one that meets a backoff begun in
-between is refused for the backoff. The bytes are released when the call is handed to a worker or ends
+between is refused for the backoff. On a loaded pool a call made while a backoff is in force and no worker is
+idle is refused before the pool copies anything. The bytes are released when the call is handed to a worker or ends
 first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
 an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
 bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves
@@ -746,10 +746,8 @@ requires `trustedVerbs: true` for an in-process runner. See [untrusted verbs on 
 for the hosted and self-hosted plans. Across a composition tree in
 process the overrun is a native builtin call per frame (ADR 0003).
 
-Deno needs two permissions:
+Deno needs one permission, and none on the environment:
 
-- `--allow-env=JCO_DEBUG`: jco's glue reads that variable on every call, and without the permission every call
-  resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
 - `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
   call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files. The pool on Deno also reads the runner package's
   own directory (`src` or `dist`), so grant `--allow-read` there too.
@@ -798,7 +796,7 @@ What differs from the thread pool:
   whose own code you trust. The host also needs `--allow-read` on the runner package's directory (`src` or `dist`), where `createPool` looks for the
   child's entry and the child reads its files. The child is started with
   `--no-prompt`, `--no-config` (a `deno.json` above the package does not apply), `--no-lock`, `--no-remote`, read access to
-  the package's own directory, `--allow-env=JCO_DEBUG` and an empty environment, so it has no network, write, run or ffi
+  the package's own directory, no access to the environment and an empty one, so it has no network, write, run or ffi
   access and sees none of the host's variables. It does inherit the host's open file descriptors (Deno passes them on;
   Node and Bun close them), which is no more than the in-process runner has. Bun has no permission flags.
 - **A compiled executable is not supported.** Under `deno compile` or `bun build --compile`, `process.execPath` is the
@@ -1024,6 +1022,10 @@ What refuses a wrong setup:
   98 MiB. A composition tree holds at
   most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
   spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
+- Under steady load a worker also holds garbage that V8 has not collected yet. On Node, with more than 1 GiB of memory, the
+  pool caps each worker's young generation (`maxYoungGenerationSizeMb: 16`); at 1 GiB or less V8's own default stays, which
+  can be lower. With the cap, 8 workers held about 600 to 760 MB in total after 10,000 small calls on Node 22
+  and 24, measured on one x86-64 Linux machine ([ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md)).
 - On the pool, a `deadlineMs` over about 24.8 days ends at the timer clamp.
 
 ## Provenance

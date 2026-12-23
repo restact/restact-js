@@ -22,8 +22,13 @@ test("every plugin function the runtime build imports is wired", () => {
 
 test("the runtime build imports fuel and not compose", () => {
   const d = gen("wasm_runner.d.ts");
-  assert.match(d, /"restactd:wasm-runner\/fuel@0\.1\.0":/);
-  assert.doesNotMatch(d, /"rest-act:plugin\/compose@0\.1\.0":/);
+  // The ImportObject's keys, with or without a version: the pattern for the absent one must match how a present one is written.
+  const keys = [...d.matchAll(/^\s*["']([a-z-]+:[a-z-]+\/[a-z-]+)(?:@[\d.]+)?["']:/gm)].map(
+    (m) => m[1],
+  );
+  assert.ok(keys.includes("rest-act:plugin/object"), "control: the import keys were not found");
+  assert.ok(keys.includes("restactd:wasm-runner/fuel"));
+  assert.ok(!keys.includes("rest-act:plugin/compose"));
   assert.deepEqual(exported(gen("interfaces", "restactd-wasm-runner-fuel.d.ts")).sort(), [
     "compose",
     "settle",

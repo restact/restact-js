@@ -42,7 +42,7 @@
 //    error: " and names the slot; no process starts, no descriptor stays open, and slotPrefix is not called. The other
 //    internal errors of spawn.ts are plain Errors, so the test does not require a TypeError.
 //  - Under uid spawn gives the child stdio ["pipe", "pipe", "pipe"] and, when extraDescriptor is set, the proof's
-//    descriptor 3 as a number; nothing sits at index 4 or above. Spawned.status() and statusNow() read {k: "ok"} with no
+//    descriptor 100 as a number; nothing else sits above index 2. Spawned.status() and statusNow() read {k: "ok"} with no
 //    child-pid or exit-code, as for no preset.
 //  - The canary is found as in 6a (command line, NSpid) with the hello's pid. The slot's ids and capability sets are read
 //    from the host's /proc/<pid>/status and judged by judgeIdState with caps 0 and ppid the host's pid: setpriv, the
@@ -52,7 +52,7 @@
 //    records each outcome in a t.diagnostic line, and checks that no process of the range is left.
 //  - Not checked here: NSS sources beyond files (issue 557) and setpriv's file chain (issue 558).
 //  - 6a.C04's uid half ("a canary under the uid preset reaches ready with the report's descriptors and environment
-//    matching /proc") is 6c.C04, which takes descriptor 3 and the environment from the canary's own report, and 6c.R08
+//    matching /proc") is 6c.C04, which takes descriptor 100 and the environment from the canary's own report, and 6c.R08
 //    (the host's reads made as the slot, task 6c.6), in process-uid-proof.test.ts.
 //  - The proof's kind checks in src/node/process/proof.ts (no init, no endBubblewrap under uid) are observed by task
 //    6c.6's tests (6c.R11 in process-proof.test.ts), which drive prove() under the preset; here 6c.C03 covers the spawn side of the same rule.
@@ -246,17 +246,13 @@ test(
       }
       assert.ok(sp.argv.includes(FAKE_HOST.entry), "the child runs the host's entry path");
       assert.equal(sp.argv[0], FAKE_HOST.node, "and the host's Node");
-      assert.deepEqual(call.options.stdio, [
-        "pipe",
-        "pipe",
-        "pipe",
-        (call.options.stdio as unknown[])[3],
+      const stdio = call.options.stdio as unknown[];
+      assert.deepEqual(stdio, [
+        ...["pipe", "pipe", "pipe"],
+        ...Array.from({ length: 97 }, () => "ignore"),
+        stdio[100],
       ]);
-      assert.equal(
-        typeof (call.options.stdio as unknown[])[3],
-        "number",
-        "descriptor 3 is the proof's",
-      );
+      assert.equal(typeof stdio[100], "number", "descriptor 100 is the proof's");
       assert.equal(call.options.detached, true, "a process group of its own");
       assert.equal(call.options.cwd, "/");
       assert.deepEqual(
@@ -469,14 +465,15 @@ test(
       const a = (i.calls[0] as Call).options.stdio as unknown[];
       const b = (i.calls[1] as Call).options.stdio as unknown[];
       // The status stream is descriptor 4 under bubblewrap; nothing sits there or above under uid.
-      assert.ok(a.length <= 4 && typeof a[3] === "number", "descriptor 3 only: " + show(a));
+      assert.ok(a.length === 101 && typeof a[100] === "number", "descriptor 100: " + show(a));
       assert.ok(
-        b.length === 3 || (b.length === 4 && b[3] === "ignore"),
-        "no descriptor 3 by the proof: " + show(b),
+        a.slice(3, 100).every((s) => s === "ignore"),
+        "and no other: " + show(a),
       );
+      assert.equal(b.length, 3, "no descriptor by the proof: " + show(b));
       for (const s of [a, b]) {
         assert.deepEqual(s.slice(0, 3), ["pipe", "pipe", "pipe"]);
-        assert.equal(s[4], undefined, "no status descriptor");
+        assert.notEqual(s[4], "pipe", "no status descriptor");
       }
       // insidePath: every package file and the entry stay host paths on the command line.
       const args = (i.calls[0] as Call).args;
@@ -517,7 +514,7 @@ function idState(c: Live & { slot: number }, base: number, pid: number) {
 // ---- 6c.C04 -----------------------------------------------------------------------------------------------------------
 
 test(
-  "6c.C04 K3, 1 canary in slot 0, reach mode, the helper's pid passed: ready, judgeIdState passes, descriptor 3 closed, the environment empty, limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
+  "6c.C04 K3, 1 canary in slot 0, reach mode, the helper's pid passed: ready, judgeIdState passes, descriptor 100 closed, the environment empty, limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
   K3,
   async () => {
     await inRange(async (r) => {
@@ -535,18 +532,18 @@ test(
       assert.deepEqual(limits?.data, { soft: BigInt(CANARY_DATA), hard: BigInt(CANARY_DATA) });
       // A host without CAP_SYS_PTRACE (bit 19) is refused both reads with EACCES. A host with it (CI's job runs as
       // full root) gets ENOENT for the descriptor link and an empty environ, as the canary has neither. The canary's
-      // own report below is the evidence for descriptor 3 and the environment either way.
+      // own report below is the evidence for descriptor 100 and the environment either way.
       const ptrace = (ownCapEff() & (1n << 19n)) !== 0n;
       if (ptrace) {
         assert.throws(
-          () => readlinkSync(p + "/fd/3"),
+          () => readlinkSync(p + "/fd/100"),
           { code: "ENOENT" },
-          "descriptor 3 is not open",
+          "descriptor 100 is not open",
         );
         assert.equal(readFileSync(p + "/environ", "latin1"), "", "the environment is empty");
       } else {
         assert.throws(
-          () => readlinkSync(p + "/fd/3"),
+          () => readlinkSync(p + "/fd/100"),
           { code: "EACCES" },
           "the host cannot read a slot's descriptors",
         );
@@ -561,11 +558,11 @@ test(
         node.startTime,
         "the reads are of the process that was found",
       );
-      const rep = await ask(c, { k: "report", fds: [3] });
+      const rep = await ask(c, { k: "report", fds: [100] });
       assert.equal(rep.k, "state");
       if (rep.k !== "state") return;
       assert.deepEqual(rep.env, []);
-      assert.deepEqual(plain(rep.fds), [{ fd: 3, open: false }]);
+      assert.deepEqual(plain(rep.fds), [{ fd: 100, open: false }]);
     });
   },
 );

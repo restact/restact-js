@@ -8,7 +8,6 @@ import { instantiate, type Root } from "../gen/js_runner.js";
 import { RunnerIntegrityError } from "./integrityError.ts";
 import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
-import { syncGlue } from "./syncGlue.ts";
 import { readOptions } from "./tree.ts";
 
 export { RunnerIntegrityError };
@@ -162,7 +161,7 @@ export async function loadJspiRunner(
           if (!m) throw new Error(`missing core module ${name}`);
           return m;
         },
-        { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
+        { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never,
       );
       return Object.assign(root, { end: stubs.end });
     },
@@ -182,9 +181,8 @@ export async function loadRunner(source?: RunnerSource, digest?: Digest): Promis
         if (!m) throw new Error(`missing core module ${name}`);
         return m;
       },
-      { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
+      { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never,
       sync ? (m, imp) => new WebAssembly.Instance(m, imp) : undefined,
-      syncGlue(),
     ) as Root | Promise<Root>;
     return { root, end: stubs.end };
   };

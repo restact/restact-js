@@ -5,7 +5,7 @@
 // Names and shapes these tests fix (all exported from src/process/proof.ts):
 //   judgeLoopEnd({ buffered, after })            bytes still buffered on a looping canary's channel, events after it
 //   judgeHeld(vm | undefined, reported, limit | "unlimited", stop)   the host's VmData read against the canary's figure
-//   judgeHostState({ pid, fd3, environ })        fd3: "open" | "closed" | "gone" | { denied: errno };
+//   judgeHostState({ pid, extraFd, environ })        extraFd: "open" | "closed" | "gone" | { denied: errno };
 //                                                 environ: text | { denied: errno }
 //   judgeCanaryState(report, ctx, host)          judgeState with hostLimits: host.limits, then judgeHostState(host)
 //   judgeGrowRoom(limit, stop, v0)               no room for the band: proof-memory-start before the grow
@@ -96,17 +96,21 @@ describe("6a.R21 judgeHeld: the host's VmData read against the canary's report",
   });
 });
 
-describe("6a.R22 judgeHostState: the host's own reads of descriptor 3 and the environment", () => {
+describe("6a.R22 judgeHostState: the host's own reads of descriptor 100 and the environment", () => {
   const pid = 4242;
-  test("descriptor 3 closed and an empty environment pass", () => {
-    passes(judgeHostState({ pid, fd3: "closed", environ: "" }));
+  test("descriptor 100 closed and an empty environment pass", () => {
+    passes(judgeHostState({ pid, extraFd: "closed", environ: "" }));
   });
-  test("descriptor 3 open is proof-descriptors naming 3", () => {
-    const v = refusesWith(judgeHostState({ pid, fd3: "open", environ: "" }), "proof-descriptors");
-    assert.equal(String(v["descriptor"]), "3");
+  test("descriptor 100 open is proof-descriptors naming 100 and the host's read", () => {
+    const v = refusesWith(
+      judgeHostState({ pid, extraFd: "open", environ: "" }),
+      "proof-descriptors",
+    );
+    assert.equal(String(v["descriptor"]), "100");
+    assert.equal(v["read"], "host");
   });
   test("an environment with entries is proof-environment: names only, never a value", () => {
-    const r = judgeHostState({ pid, fd3: "closed", environ: "API_KEY=hunter2\0HOME=/root\0" });
+    const r = judgeHostState({ pid, extraFd: "closed", environ: "API_KEY=hunter2\0HOME=/root\0" });
     const v = refusesWith(r, "proof-environment");
     assert.equal(String(v["count"]), "2");
     assert.equal(v["names"], "API_KEY,HOME");
@@ -119,18 +123,18 @@ describe("6a.R22 judgeHostState: the host's own reads of descriptor 3 and the en
     ["EPERM", "permission"],
     ["EIO", "io-error"],
   ] as const) {
-    test(`a denied read of descriptor 3 (${errno}) is host-file-unreadable naming the file, ${reason}`, () => {
+    test(`a denied read of descriptor 100 (${errno}) is host-file-unreadable naming the file, ${reason}`, () => {
       const v = refusesWith(
-        judgeHostState({ pid, fd3: { denied: errno }, environ: "" }),
+        judgeHostState({ pid, extraFd: { denied: errno }, environ: "" }),
         "host-file-unreadable",
       );
-      assert.equal(v["path"], "/proc/4242/fd/3");
+      assert.equal(v["path"], "/proc/4242/fd/100");
       assert.equal(v["reason"], reason);
       assert.equal(v["errno"], errno);
     });
     test(`a denied read of the environment (${errno}) is host-file-unreadable naming the file, ${reason}`, () => {
       const v = refusesWith(
-        judgeHostState({ pid, fd3: "closed", environ: { denied: errno } }),
+        judgeHostState({ pid, extraFd: "closed", environ: { denied: errno } }),
         "host-file-unreadable",
       );
       assert.equal(v["path"], "/proc/4242/environ");
@@ -139,14 +143,14 @@ describe("6a.R22 judgeHostState: the host's own reads of descriptor 3 and the en
     });
   }
   test("a refusal for a denied read renders: the catalogue's text takes the values built here", () => {
-    const r = judgeHostState({ pid, fd3: { denied: "EACCES" }, environ: "" });
-    assert.ok(refusalText(r as Refusal).includes("/proc/4242/fd/3"));
+    const r = judgeHostState({ pid, extraFd: { denied: "EACCES" }, environ: "" });
+    assert.ok(refusalText(r as Refusal).includes("/proc/4242/fd/100"));
   });
   test("a process that is gone is proof-canary-lost, not a closed descriptor", () => {
-    refusesWith(judgeHostState({ pid, fd3: "gone", environ: "" }), "proof-canary-lost");
+    refusesWith(judgeHostState({ pid, extraFd: "gone", environ: "" }), "proof-canary-lost");
   });
   test("an open descriptor is reported before an environment entry", () => {
-    const r = judgeHostState({ pid, fd3: "open", environ: "A=1\0" });
+    const r = judgeHostState({ pid, extraFd: "open", environ: "A=1\0" });
     assert.equal(r?.code, "proof-descriptors");
   });
 });
@@ -172,14 +176,14 @@ describe("6a.R28 judgeCanaryState: the report against the host's own limits, the
   const report = {
     k: "state" as const,
     env: [],
-    fds: [{ fd: 3, open: false }],
+    fds: [{ fd: 100, open: false }],
     limits: table(DATA),
   };
-  const ctx = { fds: [3], dataLimit: DATA };
+  const ctx = { fds: [100], dataLimit: DATA };
   const host = (o: Partial<HostState> = {}): HostState => ({
     pid: 4242,
     limits: limitsOf(DATA),
-    fd3: "closed",
+    extraFd: "closed",
     environ: "",
     ...o,
   });
@@ -197,23 +201,23 @@ describe("6a.R28 judgeCanaryState: the report against the host's own limits, the
   test("host limits that could not be read refuse even beside a clean report", () => {
     refusesWith(judgeCanaryState(report, ctx, host({ limits: "unreadable" })), "proof-limits");
   });
-  test("a clean report beside a denied descriptor 3 refuses as an unreadable host file", () => {
+  test("a clean report beside a denied descriptor 100 refuses as an unreadable host file", () => {
     const v = refusesWith(
-      judgeCanaryState(report, ctx, host({ fd3: { denied: "EACCES" } })),
+      judgeCanaryState(report, ctx, host({ extraFd: { denied: "EACCES" } })),
       "host-file-unreadable",
     );
     assert.equal(v["errno"], "EACCES");
   });
   test("a report that is itself wrong refuses before the host's reads are judged", () => {
-    const bad = { ...report, fds: [{ fd: 3, open: true }] };
+    const bad = { ...report, fds: [{ fd: 100, open: true }] };
     refusesWith(
-      judgeCanaryState(bad, ctx, host({ fd3: { denied: "EACCES" } })),
+      judgeCanaryState(bad, ctx, host({ extraFd: { denied: "EACCES" } })),
       "proof-descriptors",
     );
   });
   test("a process that is gone is proof-canary-lost, whatever its limits read says", () => {
     refusesWith(
-      judgeCanaryState(report, ctx, host({ fd3: "gone", limits: "unreadable" })),
+      judgeCanaryState(report, ctx, host({ extraFd: "gone", limits: "unreadable" })),
       "proof-canary-lost",
     );
   });
@@ -384,7 +388,7 @@ describe("6a.R27 the proof's steps call each decision", () => {
   test("state() hands readHostState(f) to judgeCanaryState unchanged", () => {
     assert.match(
       source,
-      /check\(\s*judgeCanaryState\([^;]*?\},\s*readHostState\(f\),?\s*\),?\s*\)/,
+      /check\(\s*judgeCanaryState\(\s*r,\s*want,\s*readHostState\(f\),?\s*\),?\s*\)/,
     );
   });
 });

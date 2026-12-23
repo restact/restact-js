@@ -54,13 +54,13 @@ export const objectExists = async (r: Rig, path: string) =>
   (await r.inner.getObject(path)) !== undefined;
 
 // A verb landing at the store the way a concurrent deploy does: bound to the anchor at the version it has now.
-export async function lateDeploy(r: Rig, anchor: string, name: string) {
+export async function lateDeploy(r: Rig, anchor: string, name: string, runsAs: object = {}) {
   const acc = (await r.inner.getAccess?.(anchor)) as Access;
   const v = await (r.innerVerbs as VerbStore).putBound?.(
     {
       pattern: anchor.slice(1),
       name,
-      declarations: { kind: "action" },
+      declarations: { kind: "action", ...runsAs },
       owner: "alice",
       lang: "text/javascript",
       code: enc.encode("export default () => 1"),

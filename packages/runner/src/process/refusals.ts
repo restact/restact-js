@@ -193,7 +193,7 @@ type ValuesByCode = {
   "uid-state": { process: Scalar; pid: Scalar; check: Scalar; want: Scalar; got: Scalar };
   "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
   "proof-reap": { pid: Scalar; waitMs: Scalar };
-  "proof-descriptors": { descriptor: Scalar };
+  "proof-descriptors": { descriptor: Scalar; read: "child" | "host" };
   "proof-environment": { count: Scalar; names: Scalar };
   "proof-limits": { limit: Scalar; wanted: Scalar; soft: Scalar; hard: Scalar };
   "preset-check-failed": Record<string, never>;
@@ -1073,7 +1073,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "proof-descriptors": {
     cause: (v) =>
-      "the child reports descriptor " +
+      (scalar(v, "read") === "host"
+        ? "the host's own read of /proc finds the child's descriptor "
+        : "the child reports descriptor ") +
       val(v, "descriptor") +
       " open, where only descriptors 0 to 2 may be open",
     fix: () =>

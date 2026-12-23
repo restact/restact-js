@@ -318,8 +318,8 @@ Three rules hold for each tree token, so that a frame never runs beside a frame 
 - A nested frame's outcome is delivered to its caller only once its own compose imports have returned, so the caller
   stays suspended while anything the frame started could still run. A frame that opens a tree answers at once. No timer
   bounds the hold, because a release before the import returns could resume the composer beside a descendant the front
-  cannot see. A store call in flight for an orphaned import is bounded only by the store's own timeouts
-  ([#657](https://github.com/restact/restact-js/issues/657)).
+  cannot see. A store call in flight for an orphaned import ends with the request, whose end aborts its signal
+  (ADR 0022, amendment 2026-12-15).
 
 Object writes a child holds for the commit are dropped when its parent's frame ends; writes that committed at their
 call stay (ADR 0023 section 5).
@@ -575,6 +575,8 @@ ancestor keeps its hold, so a tree of depth d can hold d reservations. The guard
 each evicted isolate strands about one call's limit plus 3 s plus one lease unit, and one tenant that keeps its S slots
 busy all day can spend S x 86,400 child-seconds. This is breaking for a host with `budget: { childSecondsPerDay }`, which
 now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
+
+Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. The option and its exported types are experimental: the record's shape may change in any release. The function receives one record for each call that opens a frame or that the budget refuses first, made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's run answers are unchanged. A queued admit refused by a full queue or an aborted wait now always carries `reason` `queue-full` or `aborted`, which a front that does not know the field ignores.
 
 ### 10. Spend guards
 
@@ -898,7 +900,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle is about 2.5 MB
   and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; The hosted run measured
   the executor script at 13,486.66 KiB, 3,550.37 KiB gzip, and the platform accepted it (2026-12-14, #360). No new npm
-  dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
+  dependency; jco is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back

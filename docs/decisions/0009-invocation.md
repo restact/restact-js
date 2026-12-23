@@ -219,6 +219,8 @@ builds on a verb path carries `restact_verb`, the path from the colon onward: `:
 `:v/policy` on a property path (l.1658-1660). A verb's own `application/problem+json` output is its result and is
 never tagged.
 
+Since 2026-12-23 a site check judges a frame's settled result, and `result-refused` is a code only the server attests while one is registered ([ADR 0049](0049-site-checks.md)).
+
 ### 6. Feature tokens
 
 - `query-input`, always (l.699-700).

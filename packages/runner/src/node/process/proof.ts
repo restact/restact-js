@@ -1342,6 +1342,11 @@ async function steps(
     const r = await ask(l, { k: "report", fds: [EXTRA_FD] }, ANSWER_MS);
     if ("died" in r) return lost(l, r.died);
     if (r.k !== "state") return mismatch("report");
+    const want = {
+      fds: [EXTRA_FD],
+      dataLimit: l.plan.dataBytes,
+      ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
+    };
     if (uid !== undefined) {
       if (l.slot === undefined) {
         throw new Error(
@@ -1350,30 +1355,10 @@ async function steps(
       }
       // The host's reads of the extra descriptor and the environment are made by a short process run as the slot's uid.
       const host = await readHostStateAsSlot(f, { launcher: i.launcher, slot: l.slot, io });
-      check(
-        judgeCanaryState(
-          r,
-          {
-            fds: [EXTRA_FD],
-            dataLimit: l.plan.dataBytes,
-            ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
-          },
-          host,
-        ),
-      );
+      check(judgeCanaryState(r, want, host));
       return;
     }
-    check(
-      judgeCanaryState(
-        r,
-        {
-          fds: [EXTRA_FD],
-          dataLimit: l.plan.dataBytes,
-          ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
-        },
-        readHostState(f),
-      ),
-    );
+    check(judgeCanaryState(r, want, readHostState(f)));
     if (preset) {
       if (l.init === undefined) {
         throw new Error(

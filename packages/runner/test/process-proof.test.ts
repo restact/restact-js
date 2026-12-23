@@ -2310,7 +2310,8 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
       );
       // The proof plants descriptor 100, asks for it and judges it: a report on it alone leaves only the limits, which
       // this canary's empty text fails.
-      assert.equal(typeof (d.calls[0]?.options.stdio as unknown[])[100], "number", "planted");
+      const stdio = d.calls[0]?.options.stdio as unknown[] | undefined;
+      assert.equal(typeof stdio?.[100], "number", "planted");
       const probe = encodeProbe({ k: "report", fds: [100] });
       assert.ok(probe.ok);
       assert.deepEqual(d.sent, [Buffer.from(probe.bytes)], "the one probe asks for 100 alone");
@@ -2322,6 +2323,23 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
       );
       // identifyInit polls a status stream for 2 s before it refuses; a uid canary has none to wait for.
       assert.ok(took < 1_500, "the rejection came after " + String(took) + " ms");
+    },
+  );
+
+  test(
+    "a canary that reports descriptor 100 open is refused by the child's read",
+    UNGATED_6C,
+    async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const d = await driveProve({
+        canary: true,
+        stateReport: { k: "state", env: [], fds: [{ fd: 100, open: true }], limits: "" },
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "the proof rejects: " + String(d.err));
+      assert.deepEqual(
+        d.err.refusals.filter((r) => r.code === "proof-descriptors").map((r) => r.values),
+        [{ descriptor: 100, read: "child" }],
+      );
     },
   );
 });

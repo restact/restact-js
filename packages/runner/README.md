@@ -747,10 +747,8 @@ requires `trustedVerbs: true` for an in-process runner. See [untrusted verbs on 
 for the hosted and self-hosted plans. Across a composition tree in
 process the overrun is a native builtin call per frame (ADR 0003).
 
-Deno needs two permissions:
+Deno needs one permission, and none on the environment:
 
-- `--allow-env=JCO_DEBUG`: jco's glue reads that variable on every call, and without the permission every call
-  resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
 - `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
   call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files. The pool on Deno also reads the runner package's
   own directory (`src` or `dist`), so grant `--allow-read` there too.
@@ -799,7 +797,7 @@ What differs from the thread pool:
   whose own code you trust. The host also needs `--allow-read` on the runner package's directory (`src` or `dist`), where `createPool` looks for the
   child's entry and the child reads its files. The child is started with
   `--no-prompt`, `--no-config` (a `deno.json` above the package does not apply), `--no-lock`, `--no-remote`, read access to
-  the package's own directory, `--allow-env=JCO_DEBUG` and an empty environment, so it has no network, write, run or ffi
+  the package's own directory, no access to the environment and an empty one, so it has no network, write, run or ffi
   access and sees none of the host's variables. It does inherit the host's open file descriptors (Deno passes them on;
   Node and Bun close them), which is no more than the in-process runner has. Bun has no permission flags.
 - **A compiled executable is not supported.** Under `deno compile` or `bun build --compile`, `process.execPath` is the

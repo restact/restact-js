@@ -31,7 +31,6 @@ import {
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
-import { syncGlue } from "./syncGlue.ts";
 import { checkTree, readOptions, type Tree } from "./tree.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
@@ -52,7 +51,7 @@ export type Envelope = {
   artifact: Uint8Array;
 };
 
-type FuelImport = ImportObject["restactd:wasm-runner/fuel@0.1.0"];
+type FuelImport = ImportObject["restactd:wasm-runner/fuel"];
 
 // The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
 // the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
@@ -293,7 +292,7 @@ export function createWasmVerbs(
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           };
-          // jco's ImportObject keys carry @version suffixes it does not read
+          // The casts: w.plugin's type names no interface, and jco's typings show the async compose as synchronous.
           const root = glue
             ? await glue.instantiate(get, {
                 ...stubs,
@@ -302,16 +301,11 @@ export function createWasmVerbs(
                   compose as (v: string, i: Uint8Array) => Promise<unknown>,
                 ),
               } as never)
-            : await instantiateRunner(
-                get,
-                {
-                  ...stubs,
-                  ...w.plugin,
-                  [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
-                } as never,
-                undefined,
-                syncGlue(),
-              );
+            : await instantiateRunner(get, {
+                ...stubs,
+                ...w.plugin,
+                [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
+              } as never);
           if (isClosed()) return closed();
           if (jspi) {
             return await jspi.runOn(
@@ -371,16 +365,11 @@ export function createWasmVerbs(
       const stubs = createWasiStubs({ capture: true });
       hook?.(stubs);
       try {
-        const root = await instantiate(
-          (name) => {
-            const m = mods[`wasm_compiler/${name}`];
-            if (!m) throw new Error(`missing core module ${name}`);
-            return m;
-          },
-          stubs as never,
-          undefined,
-          syncGlue(),
-        ); // jco's ImportObject keys carry @version suffixes it does not read
+        const root = await instantiate((name) => {
+          const m = mods[`wasm_compiler/${name}`];
+          if (!m) throw new Error(`missing core module ${name}`);
+          return m;
+        }, stubs as never);
         if (isClosed()) return closed();
         if (isAborted(signal)) return aborted();
         const env = decodeEnvelope(root.invoke(frame));

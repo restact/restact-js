@@ -96,7 +96,7 @@ const pkg = fileURLToPath(new URL("../..", import.meta.url));
 export const smokeFile = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
 // Starts a smoke script on this runtime in its own process. On Deno the permissions are one of:
-//   "least"   what a host that uses the pool needs and nothing more: the pool's files, JCO_DEBUG, the Deno binary to run;
+//   "least"   what a host that uses the pool needs and nothing more: the pool's files and the Deno binary to run;
 //   "none"    the same without --allow-run, for the check that the missing flag is named;
 //   "observe" what a script that also counts processes needs: all of env and ps beside the binary.
 export type Grant = "least" | "none" | "observe";
@@ -108,7 +108,7 @@ export function startScript(script: string, args: string[] = [], grant: Grant = 
         "run",
         "--no-prompt",
         `--allow-read=${reads}`,
-        grant === "observe" ? "--allow-env" : "--allow-env=JCO_DEBUG",
+        ...(grant === "observe" ? ["--allow-env"] : []),
         ...(grant === "none" ? [] : [`--allow-run=${exe}${grant === "observe" ? ",ps" : ""}`]),
         smokeFile(script),
         ...args,

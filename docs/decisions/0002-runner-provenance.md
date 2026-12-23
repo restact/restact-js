@@ -128,7 +128,11 @@ Revisit when:
 
 ## JCO_DEBUG
 
-jco's glue, the js runner's and the wasm compiler's each, reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is
-set, logs through `console.debug`, which bypasses the caps `onLog` applies to line length and count. We leave the
-generated glue as it is. `JCO_DEBUG` must stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or
-the reads prompt or throw. The entry test allowlists these two reads of a Node global and fails on any other.
+The glue of jco 1.41.0, the version before 1.44.0 here, read `globalThis?.process?.env?.JCO_DEBUG` on every call and,
+when it was set, logged through `console.debug`, past the caps `onLog` applies to line length and count. Deno embedders
+needed `--allow-env=JCO_DEBUG`.
+
+Amended 2026-12-23 ([#799](https://github.com/restact/restact-js/issues/799)): the glue jco 1.44.0 generates has neither
+the read nor the logging, so the variable does nothing and Deno needs no access to the environment. The glue's one read
+of a Node global is `globalThis.process?.versions?.node`, behind the `nodejsCompat` flag that `--no-nodejs-compat`
+turns off. The entry test allows that read and fails on any other.

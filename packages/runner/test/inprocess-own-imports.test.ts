@@ -259,6 +259,33 @@ for (const { label, skip, opts, call } of modes) {
     );
   }
 
+  test(
+    `own imports, ${label}: a trap that aborts the call's signal and throws ends it as timeout`,
+    {
+      skip,
+    },
+    () =>
+      withRunner(async (r) => {
+        const ctl = new AbortController();
+        const identity = new Proxy(
+          { subject: () => "raw" },
+          {
+            get: () => {
+              ctl.abort();
+              throw { code: "forbidden", message: "not yours" };
+            },
+          },
+        );
+        const o = {
+          deadlineMs: D,
+          signal: ctl.signal,
+          imports: { identity } as unknown as JImports,
+        };
+        const run = label === "invokeSync" ? r.invokeSync : r.invoke;
+        assert.equal(err(await run(SUBJECT, enc(""), o)).code, "timeout");
+      }),
+  );
+
   test(`own imports, ${label}: frozen imports are served`, { skip }, () =>
     withRunner(async (r) => {
       const identity = Object.freeze({ subject: () => "alice" });

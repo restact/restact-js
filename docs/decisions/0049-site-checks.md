@@ -2,7 +2,7 @@
 
 [Decision records](README.md) · [Shared contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications)
 
-Status: Proposed, 2026-12-23, for step 1 of [#826](https://github.com/restact/restact-js/issues/826).
+Status: Accepted, 2026-12-23, for step 1 of [#826](https://github.com/restact/restact-js/issues/826).
 
 References: the shared contract and its
 [test map](https://github.com/restact/restact/blob/main/interop/usage-constraints/README.md#how-to-test-an-implementation)
@@ -32,6 +32,9 @@ without the option.
   and the canonical key decides whether two `prepare` hooks share a route.
 - `{id}` and `*` are refused in either scope. A `*` is legal in an object name, but a site that writes one means a pattern, and
   a registration that covers nothing would fail open. An object whose name holds `*` is covered through an ancestor.
+- A percent escape, a control character, a backslash, `?`, `#` and a space at the start or end of a path segment or verb name
+  are refused in either scope. No canonical address holds them, or the decoded address differs, so the registration would cover
+  nothing.
 - `filter` is refused with a message that it is not available yet. So is a `check` declared as an `async` function.
 - `prepare` on a `:get` route is refused. The contract requires refusing the reads that storage answers there, and stored
   objects are step 3.
@@ -90,6 +93,9 @@ Preparation, the guest and the checks share the frame's wall limit, within the t
 the time preparation took. A component's build stays outside the limit, as it is without checks. Preparation races the limit through
 `startDeadline`, so a store that hangs does not hold the answer. A check is synchronous, so the clock is read before and after it.
 
+The `signal` of a `prepare` hook is preparation's own and aborts at the frame's wall limit. The `signal` of a check is the
+request deadline's.
+
 ### 7. Preparation
 
 A target is eligible when it is an uploaded function that is not an HTTP verb, does not run as its owner and declares
@@ -97,22 +103,35 @@ A target is eligible when it is an uploaded function that is not an HTTP verb, d
 
 `read({ path, member, owner })` makes one `getObject` call and decides on that record alone: the owner equals `owner`, the object's
 policy admits the original caller, the member is stored on the record, and a declaration of that member admits the caller. A
-value from an ancestor, a default, a shared property and any path under a secrets mount count as missing. It does not use
-`represent`, which would fall back to an ancestor with another owner.
+value from an ancestor, a default, a shared property and any path under a secrets mount count as missing, the last without a
+store call. It does not use `represent`, which would fall back to an ancestor with another owner. A store failure is
+`503 unavailable`.
 
-A failed read rejects, and the frame keeps the failure whether the hook catches it, ignores it or never awaits it. A second call
-rejects and reads nothing. So does a call after preparation has ended.
+A hook may call `read` once, during preparation. A failed read rejects, and the frame keeps the failure whether the hook catches
+it, ignores it or never awaits it. A misuse, which is a second call or an argument that is not an object path, a member name and
+an owner, rejects, reads nothing and is kept the same way. It answers `500 internal` with one log line, after the deadline and
+after a failed store read. A malformed argument uses up the one read. A call after preparation has ended rejects and changes
+nothing.
 
 ### 8. Raised errors
 
 A frame's error reaches the checks when a verb raised it or let out a refusal it was handed. `settle` runs first, so a hook sees
 the code and the text that the caller would. A script's uncaught error shows the fixed text of ADR 0045, never the runtime's
 message, which stays beside the answer for a caller who may replace the code. A failure that the host found in the frame itself
-(a limit, a trap, a lost store read) skips the hooks.
+(a limit, a trap, a lost store read) skips the hooks. Two codes the driver mints do reach them with no import having recorded
+them, `invalid-verb-response` and `unsupported-feature`, since both name what the verb did.
 
 A `prepare` route needs to know whether a refusal came from the host or from the code of a called verb. The composition import
 hands the parent both in one form, so the core marks an answer whose code a verb chose, beside the `Response`, as it carries the
 failure and the retry hint.
+
+On a `prepare` route an error keeps its detail where the verb did not raise it and the detail is one of four fixed host texts:
+the caller's admission limit, a webhook owner's admission limit, a call too large to hold, and a failed runner. The answer at
+the root adds "the verb may have written" to those, and a caller needs that warning before retrying.
+
+Refusals that children pass up share one record entry per code and text. A script that catches a refusal of child a, then one of
+child b, and rethrows a's, gets b's entry, so the owner of a gets no `restact_failure`. Nothing of b's source reaches anyone who
+may not read it.
 
 ### 9. The code
 

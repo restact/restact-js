@@ -67,7 +67,10 @@ Read the clock before the first hook and after each one. Past the frame's end th
 | `verb-not-deployed`, raised                                              | `404 not-found`     | `VERB_RAISED`    |
 | any other code, raised here or by a called verb, `script-error` included | `422 invalid-input` | `VERB_RAISED`    |
 | `result-refused`, passed on                                              | unchanged           | `RESULT_REFUSED` |
+| one of the four host texts below, passed on                              | unchanged           | unchanged        |
 | any other refusal the host raised, passed on                             | unchanged           | `VERB_RAISED`    |
+
+The four texts are `CALLER_FULL`, `WEBHOOK_FULL`, `TOO_LARGE` and `FAILED`: the root adds "the verb may have written" to them.
 
 `restact_failure`, a retry hint and the quota's `errors` stay, since only the host writes them.
 

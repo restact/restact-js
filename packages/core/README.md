@@ -10,14 +10,14 @@ adapter. The core has no Node imports and also runs on Deno, Bun and workerd.
 New here? [Try the shelf example](../../README.md#try-it) or [build a core for your app](../../docs/mounting.md#build-the-core).
 This page is the reference for the pre-release API.
 
-| Task                   | Where to look                                                                                                                                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)               |
-| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                |
-| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)              |
-| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                  |
-| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Webhooks](#webhook-verification) · [Secrets](#secrets-mount)               |
-| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key) |
+| Task                   | Where to look                                                                                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)                               |
+| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                                |
+| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)                              |
+| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                                  |
+| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Site checks](#site-checks) · [Webhooks](#webhook-verification) · [Secrets](#secrets-mount) |
+| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key)                 |
 
 ## Discovery document
 
@@ -2575,6 +2575,208 @@ the tree's principal, with input it chose. Uploaded verbs still need a preemptin
 ([Trusted verbs](#trusted-verbs)). A core whose verbs are all native still needs a `runner`. The in-process runner with
 `trustedVerbs: true` is safe beside a verb store with no write methods only. A native frame is never owned by the
 caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` without the caller's consent.
+
+## Site checks
+
+A site check is a rule your application registers when it creates the core. It decides which answers leave an address,
+whoever uploaded the verb there. No deploy, code edit or policy change alters it. This one refuses a word anywhere on
+the site.
+
+```ts
+import { createCore, type SiteResult } from "@restact/core";
+
+const banned = /\b(?:casino|jackpot)\b/i;
+
+function noBannedWords({ strings }: SiteResult) {
+  // No text to search (not UTF-8, or another charset): this site refuses it.
+  return strings !== null && !strings.some((text) => banned.test(text.normalize("NFKC")));
+}
+
+const core = createCore({
+  // runner, objects, verbs, principal: as above
+  siteChecks: [{ under: "/", check: noBannedWords, skip: ["actions", "objects"] }],
+});
+```
+
+The next two use `prepare`, which returns the rule for one call's answer. Here `club/rules:pick` may answer only up to
+five distinct IDs from a fixed list.
+
+```ts
+const shelf = new Set(["kites", "red-moon", "night-ferry"]);
+
+const fixedList = () => ({
+  accept: (ids: unknown) =>
+    Array.isArray(ids) &&
+    ids.length <= 5 &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => shelf.has(id)),
+});
+```
+
+`clubEvening` reads tonight's games from the object `lineup`, which only `admin` writes, hands them to the verb as its
+input and accepts an answer that fits two hours.
+
+```ts
+import type { SitePrepareCall } from "@restact/core";
+
+type Game = { id: string; minutes: number };
+
+// IDs and durations only; null for a malformed row or a repeated ID.
+function gameRows(value: unknown): Game[] | null {
+  if (!Array.isArray(value)) return null;
+  const games = new Map<string, Game>();
+  for (const row of value) {
+    const { id, minutes } = row ?? {};
+    if (typeof id !== "string" || !Number.isInteger(minutes) || games.has(id)) return null;
+    games.set(id, { id, minutes });
+  }
+  return [...games.values()];
+}
+
+async function clubEvening({ read }: SitePrepareCall) {
+  const games = gameRows(await read({ path: "lineup", member: "games", owner: "admin" }));
+  if (games === null) return null;
+  const minutes = new Map(games.map((g) => [g.id, g.minutes]));
+  return {
+    maxBytes: 512,
+    input: games,
+    accept(ids: unknown) {
+      return (
+        Array.isArray(ids) &&
+        ids.length <= 5 &&
+        new Set(ids).size === ids.length &&
+        ids.every((id) => minutes.has(id)) &&
+        ids.reduce((sum, id) => sum + (minutes.get(id) ?? 0), 0) <= 120
+      );
+    },
+  };
+}
+
+const club = createCore({
+  // runner, objects, verbs, principal: as above
+  siteChecks: [
+    { route: "club/rules:pick", prepare: fixedList },
+    { route: "club/rules:plan", prepare: clubEvening },
+  ],
+});
+```
+
+The rules shared with other REST:ACT servers are in the
+[usage constraints contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications):
+what each hook is for, the order they run in and what counts as a result. The choices this host makes are in
+[ADR 0049](../../docs/decisions/0049-site-checks.md). This version has `check` and `prepare`. It has no `filter`.
+
+### What a scope covers
+
+Each entry has one scope and one hook.
+
+- `route: "club/rules:pick"` covers `:pick` at `club/rules` and at every address below it, whether or not a verb is stored
+  there. A `:get` route also covers a bare read that a `:list` accessor answers.
+- `under: "club/rules"` covers every verb at `club/rules` and below, native verbs included. `under: "/"` is the whole site.
+
+The address that counts is the one called, so inherited code and calls through composition, MCP and `core.invoke` are
+covered too. An answer from a covered verb route carries `Cache-Control: private` unless it sets its own.
+
+`createCore` throws a `TypeError` for a scope it cannot honor:
+
+- `{id}` or `*`, since a scope is one path and never a pattern.
+- A percent escape, such as `club/%72ules`.
+- A control character, a backslash, `?` or `#`.
+- A space at the start or end of a path segment or verb name.
+- A `route` that is not a concrete verb route, or an `under` that is not `/` or an object path.
+
+It also throws for `filter`, for an `async` `check`, for `prepare` with `under`, with `skip` or on a `:get` route, and for a
+second `prepare` on one route.
+
+### What a check does not see
+
+**In this version a check sees function answers and raised errors, and nothing else.** `createCore` refuses to start
+until each `check` names the other kinds its scope reaches in `skip`:
+
+| Name in `skip` | When                                     | What goes out unchecked      |
+| -------------- | ---------------------------------------- | ---------------------------- |
+| `actions`      | always                                   | The answer of an action      |
+| `responses`    | `httpVerbs` is set                       | The response of an HTTP verb |
+| `objects`      | the scope is `under` or a `:get` `route` | A read of a stored object    |
+
+Whoever deploys a verb chooses its kind. **Anyone who can deploy at a covered address can return unchecked content
+through an action**, or through an HTTP verb where those are on. Limit who may deploy there, or use `prepare`, which
+refuses both. With `objects` skipped, anyone who can write an object under the scope can serve content through a plain
+read. A later version that can check a kind still honors your `skip`, so remove the name then.
+
+Errors are checked for every kind of verb. A `check` may name `errors` in `skip` to leave them alone.
+
+### What a check receives
+
+A `check` returns `true` or `false`. Its argument is frozen.
+
+| Member               | What it holds                                                                                       |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `kind`               | `"function"` or `"error"`.                                                                          |
+| `route`              | The called route.                                                                                   |
+| `caller`             | A copy of the request's principal, with the real subject, whatever the verb or a parent runs as.    |
+| `bytes`, `mediaType` | The hook's own copy of the answer, and the type it is sent with. For an error, its message as text. |
+| `value`              | The parsed answer, for a JSON type.                                                                 |
+| `strings`            | The decoded JSON strings and member names, or the text. An error gives its code and message.        |
+| `code`, `message`    | For an error.                                                                                       |
+| `signal`             | The request deadline's signal.                                                                      |
+
+`strings` is `null` when the answer is not UTF-8 text or names another charset. Decide what your hook does then: a
+word check that returns `true` lets those bytes through. `value` and `strings` are frozen, so copy before you sort
+(`[...value].sort()`).
+
+### Preparation
+
+A `prepare` hook receives `route`, `caller`, `signal` and `read`, and may be `async`. It returns `null` to refuse the
+call, or `{ accept, input?, maxBytes? }`. `accept(value)` returns `true` or `false` for the parsed answer and never sees
+an error.
+
+The target must be an uploaded function that is not an HTTP verb, does not run as its owner and declares
+`application/json` with no charset but UTF-8. Anything else at the address, a native verb included, answers `422`
+before the input is read.
+
+`read({ path, member, owner })` returns a copy of one stored member of one object. It may be called once, while the
+hook is preparing. It uses the **original caller's** permissions, not those of the verb or a parent. The object must be
+owned by `owner`, and the member must be stored on that object and readable by the caller. Inherited values, defaults,
+shared properties and anything under a [secrets mount](#secrets-mount) count as missing.
+
+A failed read decides the answer, even if the hook catches the rejection or never awaits it. All such refusals look the
+same, so a mistyped `owner` is a `422` that names nothing and logs nothing. Check it first when every call is refused.
+A second call to `read`, or a malformed argument, is a mistake in the hook and answers `500` with a line in the log.
+
+`input` replaces the caller's input, as JSON. Without it the verb gets what the caller sent. `maxBytes` refuses a larger
+answer before it is parsed. When several `prepare` hooks cover a call, the closest one that gives an input wins and
+the smallest `maxBytes` applies.
+
+### Outcomes
+
+| When                                                                                              | Status and code           |
+| ------------------------------------------------------------------------------------------------- | ------------------------- |
+| A `check` or `accept` returns `false`, a JSON answer is not strict JSON, or it is over `maxBytes` | `422` `result-refused`    |
+| The target cannot be prepared, `prepare` returns `null`, or `read` finds nothing it may return    | `422` `result-refused`    |
+| A hook throws or returns the wrong type, `read` is misused, or `input` is not JSON                | `500` `internal`          |
+| A covered answer is over 12 MiB                                                                   | `500` `internal`          |
+| `input` is larger than the server's input limit                                                   | `413` `payload-too-large` |
+| The store fails during `read`                                                                     | `503` `unavailable`       |
+| Preparation, the verb and the checks pass the verb's time limit                                   | `504` `timeout`           |
+| The server refuses or ends the call itself (authorization, a limit, a trap)                       | Unchanged; no hook runs   |
+
+A verb's raised error keeps its status and code if the checks accept it. On a `prepare` route it also gets fixed text:
+`invalid-input`, `forbidden`, `not-found` and `conflict` keep their code, and any other code the verb chose becomes `422`
+`invalid-input`. A refusal the server raised and the verb passed on keeps its status and code
+([ADR 0049 section 8](../../docs/decisions/0049-site-checks.md#8-raised-errors)).
+
+A `result-refused` answer names neither the rule nor the value. While any site check is registered, a verb that raises
+that code itself gets `422` `invalid-input`.
+
+### Rules for hook authors
+
+1. A `check` and `accept` are synchronous for now. A returned promise is `500`.
+2. Keep the work bounded. A hook that blocks cannot be interrupted, and it stops every request on the thread.
+3. Preparation, the verb and the checks share the verb's time limit, so a slow read leaves the verb less.
+4. The uploaded verb reads the replacement input. Keep the caller's subject and claims out of it.
+5. A covered answer is held to 12 MiB. Parsing a large JSON answer blocks the thread: 12 MiB of small objects took
+   1.4 s on a laptop. Set `maxBytes` where you expect small answers.
 
 ## Verbs: resolution and invocation
 

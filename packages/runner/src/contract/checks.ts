@@ -21,16 +21,16 @@ const LIMIT_MS = 500; // the deadline of a timed call; the silence and signal ch
 export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
 export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
 // A wait on a call gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, the silence call 11 s, a signal check's
-// invoke 11.5 s (12.5 s during the run), validate and compile 16 s, warm-up 36 s. make gives up at 30 s, close at 5 s.
+// invoke 11.5 s (12.5 s during the run), validate and compile 16 s (a queued one its own limit + 6 s), warm-up 36 s. make gives up at 30 s, close at 5 s.
 export const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
 const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
 export const SILENCE_BACKSTOP_MS = SILENCE_DEADLINE_MS + BACKSTOP_SLACK_MS;
 const WARM_MS = 30_000; // generous: a warm-up call is not under test
 const WARM_BACKSTOP_MS = WARM_MS + BACKSTOP_SLACK_MS;
-const VALIDATE_LIMIT_MS = 10_000; // the driver's validate and compile limit
+const VALIDATE_LIMIT_MS = 10_000; // a validate or compile that does not queue; the default of queuedLimitMs
 const VALIDATE_BOUND_MS = VALIDATE_LIMIT_MS + GRACE_MS;
 const VALIDATE_BACKSTOP_MS = VALIDATE_LIMIT_MS + BACKSTOP_SLACK_MS;
-const FILLER_MS = 13_000; // outlasts the validate limit, so the queue stays full while the limit runs
+const FILLER_SLACK_MS = 3_000; // a filler outlasts the queued limit by this, so the queue stays full while it runs
 export const CLOSE_BACKSTOP_MS = 5_000;
 export const MAKE_BACKSTOP_MS = 30_000;
 const SILENCE_MS = 1_500; // how long a settled call is watched for stray activity
@@ -140,7 +140,12 @@ type Verdict =
 const pass = (note: string, ms?: number): Verdict => ({ ok: true, note, ms });
 const fail = (observed: unknown, ms?: number): Verdict => ({ ok: false, observed, ms });
 
-type Ctx = { driver: ContractDriver; concurrency: number; opts?: ContractOptions };
+type Ctx = {
+  driver: ContractDriver;
+  concurrency: number;
+  queuedLimitMs: number;
+  opts?: ContractOptions;
+};
 type Spec = {
   id: string;
   promises: readonly (1 | 2 | 3 | 4 | 5)[];
@@ -390,13 +395,14 @@ async function validateSettles(c: Ctx): Promise<Verdict> {
 }
 
 /**
- * The 10 s limit is reached only by queueing: concurrency busy loops hold every executor, then the subject
- * call waits behind them. The fillers are aborted at the end.
+ * The limit is reached only by queueing: concurrency busy loops hold every executor, then the subject call waits
+ * behind them. The fillers are aborted at the end.
  */
 async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict> {
   const fill = await fillExecutors(c);
   try {
-    return timedOut(await observe(subject, VALIDATE_BACKSTOP_MS), VALIDATE_BOUND_MS);
+    const s = await observe(subject, c.queuedLimitMs + BACKSTOP_SLACK_MS);
+    return timedOut(s, c.queuedLimitMs + GRACE_MS);
   } finally {
     await fill.release();
   }
@@ -405,10 +411,11 @@ async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict>
 /** Starts concurrency busy loops and waits for them to reach their executors; release() aborts and awaits them. */
 async function fillExecutors(c: Ctx): Promise<{ release(): Promise<void> }> {
   const stop = new AbortController();
+  const deadlineMs = c.queuedLimitMs + FILLER_SLACK_MS;
   const fillers = Array.from({ length: c.concurrency }, () =>
     observe(
-      () => c.driver.invoke(LOOP, EMPTY, { deadlineMs: FILLER_MS, signal: stop.signal }),
-      FILLER_MS + GRACE_MS + 5_000,
+      () => c.driver.invoke(LOOP, EMPTY, { deadlineMs, signal: stop.signal }),
+      deadlineMs + BACKSTOP_SLACK_MS,
     ),
   );
   await sleep(300);
@@ -852,7 +859,7 @@ const SPECS: readonly Spec[] = [
     id: "p1-validate-queued",
     promises: [1],
     rule: R1,
-    title: "a validate that queues behind busy executors ends as a timeout at the validate limit",
+    title: "a validate that queues behind busy executors ends as a timeout at the driver's limit",
     slow: true,
     body: async (c) => (await warm(c)) ?? queued(c, () => c.driver.validate(WARM)),
   },
@@ -884,7 +891,7 @@ const SPECS: readonly Spec[] = [
     id: "p1-compile-queued",
     promises: [1],
     rule: R1,
-    title: "a compile that queues behind busy executors ends as a timeout at the validate limit",
+    title: "a compile that queues behind busy executors ends as a timeout at the driver's limit",
     slow: true,
     needs: ["wasm"],
     body: compileQueued,
@@ -934,6 +941,16 @@ export function concurrencyOf(v: unknown): number | string {
   return "concurrency must be an integer from 1 to 9";
 }
 
+/**
+ * The queued limit to use, or a message saying why the value is not one. The floor is SUBJECT_MS for its reason: a lower
+ * limit could end a call before a late abort, or inside its window and pass for an honoured one.
+ */
+export function queuedLimitOf(v: unknown): number | string {
+  if (v === undefined) return VALIDATE_LIMIT_MS;
+  if (typeof v === "number" && Number.isInteger(v) && v >= SUBJECT_MS && v <= 300_000) return v;
+  return `queuedLimitMs must be an integer from ${SUBJECT_MS} to 300000`;
+}
+
 function toCheck(spec: Spec): ContractCheck {
   const failure = (observed: unknown, ms: number): CheckResult => ({
     id: spec.id,
@@ -960,6 +977,8 @@ function toCheck(spec: Spec): ContractCheck {
       try {
         const concurrency = concurrencyOf(opts?.concurrency);
         if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
+        const queuedLimitMs = queuedLimitOf(opts?.queuedLimitMs);
+        if (typeof queuedLimitMs === "string") return failure({ options: queuedLimitMs }, 0);
         if (spec.cold && !opts?.makeGated) {
           return other(
             "skipped",
@@ -967,10 +986,7 @@ function toCheck(spec: Spec): ContractCheck {
           );
         }
         if (spec.slow && opts?.slow === false) {
-          return other(
-            "skipped",
-            "slow: false leaves out the checks that wait out the validate limit",
-          );
+          return other("skipped", "slow: false leaves out the checks that wait out queuedLimitMs");
         }
         const made = await observe(make, MAKE_BACKSTOP_MS, closeQuietly);
         if (made.kind !== "value") return failure({ make: view(made) }, elapsed());
@@ -989,7 +1005,7 @@ function toCheck(spec: Spec): ContractCheck {
           if (why) result = other("not-applicable", why);
           else {
             const v = await spec
-              .body({ driver, concurrency, opts })
+              .body({ driver, concurrency, queuedLimitMs, opts })
               .catch((e: unknown): Verdict => fail({ threw: message(e) }));
             const ms = v.ms ?? elapsed();
             result = v.ok

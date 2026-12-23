@@ -6,6 +6,7 @@
 import type { Deadline } from "./deadline.ts";
 import { requestTimeout } from "./deadline.ts";
 import { FAIL, guard, readBytes } from "./objects.ts";
+import { logSafe } from "./path.ts";
 import { admitsSubjectOnly, parseStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Secrets } from "./secrets.ts";
@@ -126,7 +127,7 @@ export function createDeliveryVerifier(o: {
     const tail = dropped > 0 ? ` dropped=${dropped}` : "";
     try {
       console.warn(
-        `restact: webhook delivery refused: route=${held.route} scheme=${held.scheme} reason=${held.reason}${tail}`,
+        `restact: webhook delivery refused: route=${logSafe(held.route)} scheme=${held.scheme} reason=${held.reason}${tail}`,
       );
     } catch {
       // a console that throws must not touch a delivery

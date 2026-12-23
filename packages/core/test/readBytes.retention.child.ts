@@ -29,7 +29,8 @@ async function held(size: number) {
     },
   });
   const before = await settle();
-  const out = await readBytes(req, TOTAL, dl);
+  // A cap far above the body, so room reserved for the cap would show.
+  const out = await readBytes(req, 64 * TOTAL, dl);
   done();
   if (!(out instanceof Uint8Array) || out.length !== TOTAL)
     throw new Error("the body was not read");

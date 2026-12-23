@@ -17,7 +17,9 @@ const dense = (size: number) => `[${"{},".repeat(Math.floor(size / 3))}{}]`;
 const message = (params: string, extra = "") =>
   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":${params}${extra}}`;
 const call = (rest: string) => `{"name":"call_action","arguments":{"route":"a:v"${rest}}}`;
-const read = '"name":"get_object","arguments":{"path":"/pets/fido"}';
+// A string id and a path both past 13 characters: V8 copies a shorter slice, and a longer one keeps its whole source.
+const PATH = "/pets/fido-the-golden-retriever";
+const read = `"name":"get_object","arguments":{"path":"${PATH}"}`;
 const input = (n: number) => message(call(`,"input":{"x":${dense(n)}}`));
 
 // `holds` names the step the call is stopped at.
@@ -35,7 +37,11 @@ const CASES = {
   },
   object: {
     holds: "objects",
-    body: (n: number) => message(`{${read},"_meta":{"x":${dense(n)}}}`),
+    body: (n: number) =>
+      message(`{${read},"_meta":{"x":${dense(n)}}}`).replace(
+        '"id":1',
+        '"id":"request-0000000000001"',
+      ),
   },
 } as const;
 
@@ -97,7 +103,7 @@ async function held(size: number) {
     objects: (inner: ObjectStore) => slow(inner, "getObject", "objects"),
   });
   await put(r, "a:v");
-  const seeded = await r.call("PUT", "/pets/fido", { as: "alice", body: { n: 1 } });
+  const seeded = await r.call("PUT", PATH, { as: "alice", body: { n: 1 } });
   if (!seeded.ok) throw new Error(`seeding answered ${seeded.status}`);
 
   const before = await settled();

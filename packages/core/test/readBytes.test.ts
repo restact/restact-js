@@ -239,6 +239,17 @@ describe("readBytes and the deadline", () => {
     assert.equal(s.seen.cancelled, true);
     assert.equal(listeners(dl), 0);
   });
+
+  // No abort event is left to fire, so the read itself has to give up on the source.
+  it("an already expired deadline answers the body timeout when the source stalls", async (t) => {
+    const c = clock(t);
+    const dl = deadline(t, MS);
+    await c.advance(MS);
+    const s = source(() => undefined, { atEnd: hang, cancel: hang });
+    await timedOut(await settle(readBytes(s.req, 100, dl)));
+    assert.equal(s.seen.cancelled, true);
+    assert.equal(listeners(dl), 0);
+  });
 });
 
 describe("readBytes memory", () => {
@@ -260,5 +271,7 @@ describe("readBytes memory", () => {
       tiny <= 5 * base,
       `${total} bytes held ${large} in large chunks and ${tiny} in one-byte chunks: ${(tiny / base).toFixed(1)}x`,
     );
+    // The ratio misses a cost both pay, such as room reserved for the cap.
+    assert.ok(large <= 5 * total, `${total} bytes in large chunks held ${large}`);
   });
 });

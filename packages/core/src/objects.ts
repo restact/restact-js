@@ -477,7 +477,8 @@ export async function readBytes(
   refuse?: (chunk: Uint8Array) => Response | undefined,
 ): Promise<Uint8Array | Response | null> {
   // One buffer, grown as bytes arrive and never past `cap`: what is held follows the bytes read, not the number of
-  // chunks, and a small body never reserves a large one (#828).
+  // chunks, and a small body never reserves a large one. The reserve can be up to twice the bytes read, within `cap`
+  // (#828).
   let buf = new Uint8Array(0);
   let size = 0;
   const reader = req.body?.getReader();

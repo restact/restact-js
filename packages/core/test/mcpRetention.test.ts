@@ -6,17 +6,24 @@ import { fileURLToPath } from "node:url";
 
 const child = fileURLToPath(new URL("./mcpRetention.child.ts", import.meta.url));
 
-// A parsed tree of this shape is over 20 times its body. The encoded input a call keeps is at most the body's length, so
-// the bound leaves room for it and for collector noise.
+// A parsed tree of this shape is over 20 times its body. A call keeps its encoded input, which number forms such as
+// 1e15 can make about 3.4 times the body, so the bound leaves room for that and for collector noise.
 const BOUND = 5;
+// A call with no input keeps only short strings. A string still viewing the body's text would hold 1 times the body.
+const NO_INPUT_BOUND = 0.5;
 
 describe("mcp: what a waiting tool call holds of its request body", () => {
-  for (const [name, which, ran] of [
-    ["call_action with a dense input, while the runner holds it", "run", 1],
-    ["call_action with a dense input, while the verb lookup holds it", "lookup", 0],
-    ["a dense params._meta the call does not need, while the runner holds it", "meta", 1],
-    ["a dense unknown member of the message, while the runner holds it", "member", 1],
-    ["get_object, while its store read is held", "object", 0],
+  for (const [name, which, ran, bound] of [
+    ["call_action with a dense input, while the runner holds it", "run", 1, BOUND],
+    ["call_action with a dense input, while the verb lookup holds it", "lookup", 0, BOUND],
+    ["a dense params._meta the call does not need, while the runner holds it", "meta", 1, BOUND],
+    ["a dense unknown member of the message, while the runner holds it", "member", 1, BOUND],
+    [
+      "get_object with a string id and a long path, while its store read is held",
+      "object",
+      0,
+      NO_INPUT_BOUND,
+    ],
   ] as const) {
     it(`${name} (#829)`, () => {
       const flags = ["--expose-gc", "--max-old-space-size=1024"];
@@ -29,7 +36,7 @@ describe("mcp: what a waiting tool call holds of its request body", () => {
       assert.equal(got.ranAtSample, ran, "the call was sampled at the step the case names");
       assert.ok(got.length > 1_000_000, `the body was ${got.length} bytes`);
       assert.ok(
-        got.held <= BOUND * got.length,
+        got.held <= bound * got.length,
         `a ${got.length} byte body left ${got.held} held: ${(got.held / got.length).toFixed(1)}x`,
       );
     });

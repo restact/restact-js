@@ -160,7 +160,8 @@ export function defineExecutor(
       const ticket = (a as { ticket?: unknown }).ticket;
       if (typeof ticket !== "string" || ticket === "") return refuse("no admit ticket");
       if (this.#tickets.has(ticket)) return refuse("admit ticket in use");
-      if (this.#tickets.size >= MAX_TICKETS) return refuse("too many waiting admits");
+      if (this.#tickets.size >= MAX_TICKETS)
+        return { ...refuse("too many waiting admits"), reason: "queue-full" };
       const x = this.#executor(c.slot, c.level);
       if (!(x instanceof Executor)) return x;
       // No AbortSignal crosses RPC, so the front ends a waiting admit with cancelAdmit(ticket).

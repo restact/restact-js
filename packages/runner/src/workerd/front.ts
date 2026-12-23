@@ -469,7 +469,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     });
   };
 
-  // One record per call, only when a test run asked for it; a throwing sink touches no call.
+  // At most one record per call, only when a test run asked for it; a throwing sink touches no call.
   const emitDiag = (d: CallDiagnostic): void => {
     if (diagnostics !== undefined) quietly(() => diagnostics(Object.freeze(d)));
   };

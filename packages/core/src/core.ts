@@ -27,6 +27,7 @@ import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { sealEntries } from "./seal.ts";
 import { checkSecrets, SEAL } from "./secrets.ts";
+import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
@@ -513,6 +514,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     }
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
+  // After `http`: a check's `skip` must name `responses` only where HTTP verbs are served (ADR 0049 section 2).
+  const site = checkSiteChecks(opts.siteChecks, maxPathBytes, http !== undefined);
 
   const webhookConfig =
     opts.webhooks === undefined
@@ -640,6 +643,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     ...(http ? { http } : {}),
+    ...(site ? { site } : {}),
     ...(webhooks ? { webhooks } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,

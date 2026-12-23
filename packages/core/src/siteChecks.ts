@@ -1,12 +1,22 @@
 // Site checks (ADR 0049): rules the embedding site registers at startup and no verb can change. This file holds the
-// registration check, the coverage lookup and the judging of a result.
+// registration check, the coverage lookup, preparation with its scoped read, and the judging of a result.
+import { type Deadline, startDeadline } from "./deadline.ts";
 import { parseJson } from "./json.ts";
 import { frozenCopy, plain } from "./native.ts";
-import { essence } from "./objects.ts";
+import { decide, essence, unavailable } from "./objects.ts";
 import { concreteRoute, logSafe, routeKey, splitObjectPath } from "./path.ts";
+import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
-import { CHECK_FAILED, NATIVE_TOO_LARGE, RESULT_REFUSED } from "./texts.ts";
-import type { Principal, SiteCheckKind, SiteResult } from "./types.ts";
+import type { Settled } from "./settle.ts";
+import {
+  CHECK_FAILED,
+  NATIVE_TOO_LARGE,
+  RESERVED_CODE,
+  RESULT_REFUSED,
+  VERB_RAISED,
+} from "./texts.ts";
+import type { Principal, SiteCheckKind, SitePrepareCall, SiteResult } from "./types.ts";
+import type { VerbsCtx } from "./verbs.ts";
 
 const MEMBERS = ["route", "under", "check", "prepare", "filter", "skip"];
 const KINDS: readonly SiteCheckKind[] = [
@@ -39,8 +49,9 @@ export type SiteHook = {
   readonly skipsErrors: boolean;
 };
 export type Covering = {
-  // Deepest path first; at one path `route` before `under`, then registration order (section 3).
-  readonly checks: readonly SiteHook[];
+  // Deepest path first; at one path `route` before `under`, then registration order (section 3). A `prepare` stands
+  // for its predicate here.
+  readonly hooks: readonly SiteHook[];
   readonly prepares: readonly SiteHook[];
 };
 export type SiteRegistry = {
@@ -163,10 +174,7 @@ export function checkSiteChecks(
         found.push(...routes.sort((a, b) => a.index - b.index), ...(byPath.get(path) ?? []));
       }
       if (found.length === 0) return undefined;
-      return {
-        checks: found.filter((h) => h.hook === "check"),
-        prepares: found.filter((h) => h.hook === "prepare"),
-      };
+      return { hooks: found, prepares: found.filter((h) => h.hook === "prepare") };
     },
   });
 }
@@ -229,6 +237,201 @@ const UTF8_CHARSET = /^[ \t]*charset=(?:utf-8|"utf-8")[ \t]*$/i;
 const onlyUtf8 = (mediaType: string) =>
   mediaType.split(";").every((p) => !/charset/i.test(p) || UTF8_CHARSET.test(p));
 
+// Whether a function of this media type can be prepared (section 7).
+export const preparable = (mediaType: string) =>
+  essence(mediaType) === "application/json" && onlyUtf8(mediaType);
+
+const failed = (h: SiteHook, e: unknown) => {
+  console.error(`restact: siteChecks[${h.index}] (${h.scope}, ${h.hook}) failed: ${quoted(e)}`);
+  return checkFailed();
+};
+
+type Ref = { path: string; member: string; owner: string };
+
+// The read's argument as a canonical object path, a member name and an owner; each member is read once.
+function refOf(ref: unknown, maxPathBytes: number): Ref | undefined {
+  const { path, member, owner } = (ref ?? {}) as Partial<Record<keyof Ref, unknown>>;
+  if (typeof path !== "string" || typeof member !== "string" || typeof owner !== "string") return;
+  if (member === "" || /^[$@]/.test(member) || owner === "") return;
+  const at = splitObjectPath(`/${path.replace(/^\//, "")}`, maxPathBytes);
+  return at.kind === "object" ? { path: at.path, member, owner } : undefined;
+}
+
+// Decides on the one stored record, with the original caller's permissions: nothing is inherited, defaulted or shared
+// (section 7). Every refusal is the same answer. Never rejects.
+async function readMember(
+  ctx: VerbsCtx,
+  p: Principal,
+  dl: Deadline,
+  { path, member, owner }: Ref,
+): Promise<{ value: unknown } | Response> {
+  try {
+    const segs = path.split("/");
+    for (let n = segs.length; n > 1; n--) {
+      if (ctx.secrets?.isMount(segs.slice(0, n).join("/"))) return resultRefused();
+    }
+    const o = await dl.gate((s) => ctx.store.getObject(path, s));
+    if (!o) return resultRefused();
+    const d = decide(o, p);
+    if (!d) return unavailable(ctx.dl);
+    if (o.owner !== owner || !d.canRead || !Object.hasOwn(o.members, member)) {
+      return resultRefused();
+    }
+    const g = ctx.props.at(path).get(member);
+    if (g && (g.scope === "shared" || !admits(g.read, p, o.owner))) return resultRefused();
+    // The hook gets its own copy.
+    return { value: JSON.parse(JSON.stringify(o.members[member])) };
+  } catch {
+    return unavailable(ctx.dl);
+  }
+}
+
+// One hook's read. A failure is kept here, whether or not the hook looks at the rejection.
+function scopedRead(ctx: VerbsCtx, p: Principal, dl: Deadline) {
+  let used = false;
+  let ended = false;
+  let lost: Response | undefined;
+  let pending: Promise<void> | undefined;
+  // Marked handled, so a hook that never awaits the read leaves no unhandled rejection.
+  const handled = (r: Promise<unknown>) => {
+    r.catch(() => {});
+    return r;
+  };
+  const mistake = (why: string) => handled(Promise.reject(new TypeError(why)));
+  const read: SitePrepareCall["read"] = (ref) => {
+    if (ended) return mistake("read: preparation has ended");
+    if (used) return mistake("read may be called once");
+    used = true;
+    const target = refOf(ref, ctx.maxPathBytes);
+    if (!target) return mistake("read needs an object path, a member name and an owner");
+    const got = readMember(ctx, p, dl, target);
+    pending = got.then((x) => {
+      if (x instanceof Response) lost = x;
+    });
+    return handled(
+      got.then((x) => {
+        if (x instanceof Response) throw new Error("the read failed");
+        return x.value;
+      }),
+    );
+  };
+  return {
+    read,
+    // Ends the read, waits for one left pending and returns its failure.
+    async end() {
+      ended = true;
+      await pending;
+      return lost;
+    },
+  };
+}
+
+export type Prepared = {
+  // The replacement input as the guest's own bytes; absent leaves the caller's.
+  input?: Uint8Array;
+  maxBytes?: number;
+  accept: ReadonlyMap<SiteHook, (value: unknown) => unknown>;
+};
+
+export type Preparing = {
+  route: string;
+  // The request's principal, whatever the frame runs as.
+  caller: Principal;
+  // What preparation may take, of the frame's wall limit.
+  ms: number;
+  // The input cap.
+  cap: number;
+  late: () => Response;
+};
+
+// Runs the `prepare` hooks, deepest path first. The first that refuses or fails ends the step (section 7).
+export async function prepare(
+  ctx: VerbsCtx,
+  cov: Covering,
+  a: Preparing,
+): Promise<Prepared | Response> {
+  const { dl, done } = startDeadline(a.ms);
+  const accept = new Map<SiteHook, (value: unknown) => unknown>();
+  let input: Uint8Array | undefined;
+  let maxBytes: number | undefined;
+  try {
+    for (const h of cov.prepares) {
+      if (dl.expired()) return a.late();
+      const scoped = scopedRead(ctx, a.caller, dl);
+      let made: unknown;
+      let failure: { e: unknown } | undefined;
+      try {
+        const hook = h.fn as (c: SitePrepareCall) => unknown;
+        made = await dl.gate(() =>
+          hook(
+            Object.freeze({
+              route: a.route,
+              caller: frozenCopy(a.caller),
+              signal: dl.signal,
+              read: scoped.read,
+            }),
+          ),
+        );
+      } catch (e) {
+        failure = { e };
+      }
+      const lost = await scoped.end();
+      // The deadline first, then a failed read, which outranks whatever the hook did.
+      if (dl.expired()) return a.late();
+      if (lost) return lost;
+      if (failure) return failed(h, failure.e);
+      if (made === null) return resultRefused();
+      try {
+        if (typeof made !== "object" || Array.isArray(made)) {
+          return failed(h, "did not return a preparation or null");
+        }
+        const {
+          accept: predicate,
+          input: replacement,
+          maxBytes: max,
+        } = made as { accept?: unknown; input?: unknown; maxBytes?: unknown };
+        if (typeof predicate !== "function") return failed(h, "returned no accept function");
+        if (max !== undefined) {
+          if (typeof max !== "number" || !Number.isInteger(max) || max < 1) {
+            return failed(h, "returned a maxBytes that is not a positive integer");
+          }
+          maxBytes = Math.min(max, maxBytes ?? max);
+        }
+        const self = made;
+        accept.set(h, (value) => Reflect.apply(predicate, self, [value]));
+        // The closest hook that gave one wins. Serialized now, apart from what the predicate kept.
+        if (input === undefined && replacement !== undefined) {
+          const text = JSON.stringify(replacement) as string | undefined;
+          if (text === undefined) return failed(h, "returned an input that is not JSON");
+          input = new TextEncoder().encode(text);
+          if (input.length > a.cap) return problem(413, "payload-too-large");
+        }
+      } catch (e) {
+        return failed(h, e);
+      }
+      if (dl.expired()) return a.late();
+    }
+    return {
+      accept,
+      ...(input === undefined ? {} : { input }),
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    };
+  } finally {
+    done();
+  }
+}
+
+// What a settled error on a `prepare` route becomes once the checks accepted it (section 8): the verb's own code and
+// text would otherwise be a way to answer anything.
+export function preparedError(s: Settled): Settled {
+  if (s.replaced !== undefined) return { ...s, detail: RESERVED_CODE(s.replaced) };
+  if (s.own && !KEPT.has(s.code)) {
+    return { ...s, status: 422, code: "invalid-input", detail: VERB_RAISED };
+  }
+  return { ...s, detail: s.code === "result-refused" ? RESULT_REFUSED : VERB_RAISED };
+}
+const KEPT = new Set(["invalid-input", "forbidden", "not-found", "conflict"]);
+
 type Content = Pick<SiteResult, "strings" | "value">;
 // What the hooks share about the bytes, or undefined for a JSON type whose bytes are not one strict value.
 function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
@@ -280,10 +483,13 @@ function shown(a: Judged) {
   };
 }
 
-// The answer that replaces a result, or undefined where every check accepted it (sections 4 to 6, 10).
-export function judge(cov: Covering, a: Judged): Response | undefined {
-  const checks = a.kind === "error" ? cov.checks.filter((h) => !h.skipsErrors) : cov.checks;
-  if (checks.length === 0) return undefined;
+// The answer that replaces a result, or undefined where every check and predicate accepted it (sections 4 to 6, 10).
+export function judge(cov: Covering, a: Judged, prepared?: Prepared): Response | undefined {
+  // A predicate judges an answer, never an error.
+  const hooks = cov.hooks.filter(
+    (h) => a.kind === "function" || (h.hook === "check" && !h.skipsErrors),
+  );
+  if (hooks.length === 0) return undefined;
   const expired = () => a.signal.aborted || performance.now() >= a.end;
   try {
     const { output, mediaType, parse } = shown(a);
@@ -292,30 +498,39 @@ export function judge(cov: Covering, a: Judged): Response | undefined {
     }
     // Read on both sides of the parse, so a late answer is 504 whatever its bytes (section 6).
     if (expired()) return a.late();
+    if (prepared?.maxBytes !== undefined && output.byteLength > prepared.maxBytes) {
+      return resultRefused();
+    }
     const content = parse();
     if (expired()) return a.late();
     if (!content) return resultRefused();
-    for (const h of checks) {
+    for (const h of hooks) {
       if (expired()) return a.late();
       let verdict: unknown;
       let failure: { e: unknown } | undefined;
       try {
-        let bytes: Uint8Array | undefined;
-        const result: SiteResult = Object.freeze({
-          kind: a.kind,
-          route: a.route,
-          mediaType,
-          ...content,
-          ...(a.kind === "error" ? { code: a.code, message: a.message } : {}),
-          caller: frozenCopy(a.caller),
-          signal: a.signal,
-          get bytes() {
-            bytes ??= new Uint8Array(output);
-            return bytes;
-          },
-        });
-        const check = h.fn as (r: SiteResult) => unknown;
-        verdict = check(result);
+        if (h.hook === "prepare") {
+          const accept = prepared?.accept.get(h);
+          if (!accept) throw new Error("no preparation ran for this answer");
+          verdict = accept(content.value);
+        } else {
+          let bytes: Uint8Array | undefined;
+          const result: SiteResult = Object.freeze({
+            kind: a.kind,
+            route: a.route,
+            mediaType,
+            ...content,
+            ...(a.kind === "error" ? { code: a.code, message: a.message } : {}),
+            caller: frozenCopy(a.caller),
+            signal: a.signal,
+            get bytes() {
+              bytes ??= new Uint8Array(output);
+              return bytes;
+            },
+          });
+          const check = h.fn as (r: SiteResult) => unknown;
+          verdict = check(result);
+        }
         if (typeof verdict !== "boolean") {
           const then = (verdict as { then?: unknown } | null | undefined)?.then;
           if (typeof then === "function") {
@@ -331,14 +546,11 @@ export function judge(cov: Covering, a: Judged): Response | undefined {
       } catch (e) {
         failure = { e };
       }
-      if (failure) {
-        console.error(
-          `restact: siteChecks[${h.index}] (${h.scope}, ${h.hook}) failed: ${quoted(failure.e)}`,
-        );
-      }
+      // Logged before the clock is read, so a late failure is not lost.
+      const broke = failure && failed(h, failure.e);
       // Read after the hook too: a late acceptance passes nothing on.
       if (expired()) return a.late();
-      if (failure) return checkFailed();
+      if (broke) return broke;
       if (verdict === false) return resultRefused();
     }
     return undefined;

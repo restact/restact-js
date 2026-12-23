@@ -45,7 +45,14 @@ import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { SEAL } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
-import { judge, resultRefused } from "./siteChecks.ts";
+import {
+  judge,
+  type Prepared,
+  preparable,
+  prepare,
+  preparedError,
+  resultRefused,
+} from "./siteChecks.ts";
 import {
   clientAnswer,
   LENT_CHILD_DELEGATED,
@@ -841,8 +848,18 @@ async function frameBody(
       : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
-  // Preparation is not built, so a call a `prepare` covers is refused before any guest code (ADR 0049 section 7).
-  if (covered?.prepares.length) return resultRefused();
+  // The target of a `prepare`, after every refusal that runs nothing and before the body is read (ADR 0049 section 7).
+  const preparing = covered !== undefined && covered.prepares.length > 0;
+  if (
+    preparing &&
+    (nat ||
+      declaredKind !== "function" ||
+      isHttpVerb(rec) ||
+      optedIn ||
+      !preparable(outputHeaders(contentTypeOf(rec))["content-type"] as string))
+  ) {
+    return resultRefused();
+  }
   // After every refusal that runs nothing and before the body is read (ADR 0036 R8).
   if (o.declared !== undefined && o.declared > MAX_INPUT) return problem(413, "payload-too-large");
   if (!slot && cell) {
@@ -971,6 +988,30 @@ async function frameBody(
       }
     }
   }
+  // Preparation takes from the same wall limit as the guest and the checks (ADR 0049 section 6).
+  let prepared: Prepared | undefined;
+  let limit = own;
+  if (preparing) {
+    const began = performance.now();
+    const made = await prepare(ctx, covered, {
+      route: key,
+      caller: at.by,
+      ms: Math.min(own, until - began),
+      cap: MAX_INPUT,
+      late: () => treeTimeout(ctx),
+    });
+    if (made instanceof Response) return made;
+    prepared = made;
+    if (made.input) {
+      const r = slot?.need(made.input.length);
+      if (r) {
+        if (root) st.done = true;
+        return refusalResponse(r, root, slot?.cell);
+      }
+      input = made.input;
+    }
+    limit = own - (performance.now() - began);
+  }
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
   // A root's tenant, before the deadline is measured: its digest may await, and the deadline must be the last thing taken.
@@ -994,7 +1035,7 @@ async function frameBody(
     }
   }
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
-  const deadlineMs = Math.min(own, until - performance.now());
+  const deadlineMs = Math.min(limit, until - performance.now());
   if (deadlineMs <= 0) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
@@ -1019,20 +1060,25 @@ async function frameBody(
   // it in `skip`.
   const judged = (output: Uint8Array, end: number) =>
     covered && declaredKind !== "action"
-      ? judge(covered, {
-          ...judging(end),
-          kind: "function",
-          mediaType: outputHeaders(contentTypeOf(rec))["content-type"] as string,
-          output,
-        })
+      ? judge(
+          covered,
+          {
+            ...judging(end),
+            kind: "function",
+            mediaType: outputHeaders(contentTypeOf(rec))["content-type"] as string,
+            output,
+          },
+          prepared,
+        )
       : undefined;
-  // The answer that replaces an error the verb raised or let out, or a refused setter; undefined where it stands
-  // (section 8). A refusal in its place keeps the failure, and `disclose` decides who reads it.
-  const judgedError = (s: Settled, end: number) => {
-    const r =
-      covered &&
-      judge(covered, { ...judging(end), kind: "error", code: s.code, message: s.detail });
-    if (r?.status === 422 && s.failure) failures.set(r, s.failure);
+  // What an error the verb raised or let out, or a refused setter, is answered as: a check's answer in its place, else
+  // the error itself, with fixed text on a `prepare` route (section 8). A refusal in its place keeps the failure, and
+  // `disclose` decides who reads it.
+  const judgedError = (s: Settled, end: number): Settled | Response => {
+    if (!covered) return s;
+    const r = judge(covered, { ...judging(end), kind: "error", code: s.code, message: s.detail });
+    if (!r) return preparing ? preparedError(s) : s;
+    if (r.status === 422 && s.failure) failures.set(r, s.failure);
     return r;
   };
   if (nat) {
@@ -1132,8 +1178,8 @@ async function frameBody(
           );
     }
     if (r.kind === "settled") {
-      const replaced = r.raised ? judgedError(r.s, end) : undefined;
-      return replaced ?? settledAnswer(ctx, o, p, st, r.s, undefined, at.writes.n);
+      const s = r.raised ? judgedError(r.s, end) : r.s;
+      return s instanceof Response ? s : settledAnswer(ctx, o, p, st, s, undefined, at.writes.n);
     }
     const rejected = judged(r.value, end);
     if (rejected) return rejected;
@@ -1215,7 +1261,7 @@ async function frameBody(
       }
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
-      const left = Math.min(own, until - performance.now());
+      const left = Math.min(limit, until - performance.now());
       if (left <= 0) return treeTimeout(ctx);
       frameEnd = performance.now() + left;
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
@@ -1291,9 +1337,12 @@ async function frameBody(
     return problem(500, "trap", {}, { detail: fr.st.trap });
   }
   // A setter or response the host refused is an error like a raised one.
-  const unsendable = (detail: string) =>
-    judgedError({ status: 500, code: "invalid-verb-response", detail }, frameEnd) ??
-    problem(500, "invalid-verb-response", {}, { detail });
+  const unsendable = (detail: string) => {
+    const x = judgedError({ status: 500, code: "invalid-verb-response", detail }, frameEnd);
+    return x instanceof Response
+      ? x
+      : problem(500, "invalid-verb-response", {}, { detail: x.detail });
+  };
   if (fr.st.refused !== undefined && !hard) return unsendable(fr.st.refused);
   if (out.ok) {
     // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
@@ -1349,15 +1398,15 @@ async function frameBody(
       !recorded &&
       e.code !== "invalid-verb-response" &&
       e.code !== "unsupported-feature");
-  const replaced = ofFrame ? undefined : judgedError(s, frameEnd);
-  if (replaced) return replaced;
+  const answerAs = ofFrame ? s : judgedError(s, frameEnd);
+  if (answerAs instanceof Response) return answerAs;
   // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
   return settledAnswer(
     ctx,
     o,
     p,
     st,
-    s,
+    answerAs,
     shaped && e.minted === true && !recorded ? e : undefined,
     at.writes.n,
   );

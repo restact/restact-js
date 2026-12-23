@@ -7,6 +7,7 @@ import {
   isIntegrity,
   isOperator,
   OPERATOR,
+  RESERVED_CODE,
   SCRIPT_FAILED,
   TRAPPED,
   UNAVAILABLE,
@@ -131,7 +132,7 @@ export function settle(
     return {
       status: 422,
       code: "invalid-input",
-      detail: `the verb returned ${code}, a code only the server attests: ${message}`,
+      detail: `${RESERVED_CODE(code)}: ${message}`,
       replaced: code,
       ...own,
     };

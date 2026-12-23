@@ -69,6 +69,9 @@ export const NATIVE_FULL = "the verb is running as many calls as the server allo
 // ADR 0049: fixed, so a refusal or a failed hook says nothing of the rule or the value.
 export const RESULT_REFUSED = "the site's rules refused this result";
 export const CHECK_FAILED = "the server could not check this result";
+export const VERB_RAISED = "the verb raised an error";
+export const RESERVED_CODE = (code: string) =>
+  `the verb returned ${code}, a code only the server attests`;
 
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 

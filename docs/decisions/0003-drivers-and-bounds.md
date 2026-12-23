@@ -455,7 +455,7 @@ the host's memory and the Node version, in MB:
 | 512 MiB              | 3       | 3                   | 12      |
 | 1 GiB                | 12      | 48                  | 24      |
 | over 1 GiB, to 2 GiB | 24      | 96                  | 48      |
-| over 2 GiB, to 4 GiB | 48      | 192                 | 96      |
+| over 2 GiB           | 48      | 192                 | 96      |
 
 The host's memory is `process.constrainedMemory()` or `os.totalmem()`, whichever is lower. At 1 GiB or less the worker keeps
 V8's default, because the option would raise it on some versions; Node 24 gives up a gain at 1 GiB for one rule on every
@@ -470,7 +470,7 @@ V8's heap only; wasm linear memory has its own maximum (Memory, above).
   workers, median of 3 interleaved runs, at the default and with the option: 739 and 615 MB on Node 22.23.4, 1019 and 615 MB on
   24.22.3, 1016 and 628 MB on 24.24.0, 554 and 487 MB on 26.13.1. One run with the option on 26.13.1 ended at 618 MB, so the
   gain there is not certain. A second harness ended between 667 and 762 MB with the option, against 787 to 1154 MB.
-- Under a 1966 MB limit, which is what a 2 GB virtual machine reports, on Node 24.24.0: 585 to 639 MB with the option, 960 to
+- Under a 1966 MB limit, about what a 2 GB virtual machine reports, on Node 24.24.0: 585 to 639 MB with the option, 960 to
   988 MB without it (8 workers, 5,000 calls, three pairs). Node 26.13.1 showed no clear gain there.
 - CPU time a call: within 2% in the first set of runs, 2% to 5% more with the option in five pairs of the second.
 - 4 MB held less memory and cost about 14% more CPU time a call in one run on Node 24.22.3. Lost.

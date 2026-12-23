@@ -36,6 +36,12 @@ Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and 
 `verb-object-query` is advertised there. Without `scan`, `query` under `full` stays unsupplied and ends the invocation
 `501`, and under `read` it answers a page with no rows.
 
+Amended 2026-12-22 (ruled by Nathan), for #743: section 4. A path a verb names may have a segment holding `{` or `}`, in
+every call that takes one. This replaces "no `{` or `}`" in the path rule, the consequence that a verb never names such a
+path, and "braces" in the held-write list of paths that do not parse. An object path is not a pattern, and the data plane
+stores and serves these paths, so a verb can now read and write each row `query` gives it. The brace is a literal
+character, and the object's policy decides as for any path. A verb's route is not affected.
+
 ## Context
 
 A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every

@@ -80,10 +80,11 @@ describe("verb-owned-by-caller: creation", () => {
     assert.equal(await owned(r, null), false);
   });
 
-  it("PUT code to a new route: the owner reads true", async () => {
+  it("PUT code over an inherited verb: the new owner reads true", async () => {
     const r = rig();
+    await putRaw(r, "animals:noise", { owner: "bob", codeBy: "bob" });
     const res = await putCode(r, VERB, { as: "alice" });
-    assert.ok(res.status === 201 || res.status === 200, `PUT created: ${res.status}`);
+    assert.equal(res.status, 201);
     assert.equal(await owned(r, "alice"), true);
     assert.equal(await owned(r, "bob"), false);
   });

@@ -1595,7 +1595,7 @@ test("7e.42 a preset that kills the group at once and never exits leaves the slo
         c.spawned.killGroup();
         return {
           counted: false,
-          why: n === 0 ? "no checked init" : "a\nb",
+          why: n === 0 ? "two words" : "a\nb",
           fallbackAt: t.clk.now(),
         };
       },
@@ -1851,6 +1851,7 @@ async function bwrapSetup() {
     kill(pid: number): void {
       world.signals.push(pid);
     },
+    now: () => t.clk.now(), // the executor's clock, which the fallback's stamp must share
   } as never);
   const attempts: number[] = [];
   let t!: Setup;
@@ -1893,6 +1894,10 @@ test("7e.51 a refused init under the real bubblewrap end settles ended in bounde
   t.fake.exit(null, "SIGKILL");
   await pump(t, 40_000);
   assert.equal(t.ended.done, false, "the outer exited but Node still runs");
+  // The operator is told why no end counted: the preset's own word, not the executor's end-not-counted.
+  const classes = rerunEvents(t).map((e) => e.classification);
+  assert.ok(classes.length >= 1);
+  assert.deepEqual([...new Set(classes)], ["init-unchecked"]);
   world.nodeAlive = false;
   await pump(t, 31_000);
   assert.equal(t.ended.done, true, "ended within one rerun gap (30 s) of Node leaving");

@@ -28,8 +28,10 @@ async function plant(r: ORig, how: Plant) {
     });
     return;
   }
-  const res = await r.call("PUT", REF, { as: "alice", body: { value: VALUE, label: "db" } });
-  assert.equal(res.status, 201, "the secret was put through the mount");
+  const made = await r.call("PUT", REF, { as: "alice", body: { label: "db" } });
+  assert.equal(made.status, 201);
+  const res = await r.call("POST", `${REF}:seal`, { as: "alice", body: { value: VALUE } });
+  assert.equal(res.status, 200, "the secret was sealed through the mount");
 }
 
 // Runs fn as the verb and returns what it answered; the verb must have run (the intercept fired).

@@ -35,7 +35,7 @@
     "prepack": "node scripts/ensure-gen.ts && tsc -p tsconfig.build.json && node scripts/copy-assets.ts"
   },
   "devDependencies": {
-    "@bytecodealliance/jco": "1.41.0",
+    "@bytecodealliance/jco": "1.44.0",
     "workerd": "1.20261029.1"
   },
   "files": [

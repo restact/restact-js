@@ -25,8 +25,10 @@ import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
-import { checkSecrets } from "./secrets.ts";
-import { RUNS_AS_TOKEN } from "./texts.ts";
+import { sealEntries } from "./seal.ts";
+import { checkSecrets, SEAL } from "./secrets.ts";
+import { checkSiteChecks } from "./siteChecks.ts";
+import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import { mayReplaceCode, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -437,6 +439,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  // A silent shadow would drop a verb the embedder wrote.
+  if (secrets && native && native.named(SEAL).length > 0) {
+    throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
+  }
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
@@ -508,6 +514,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     }
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
+  // After `http`: a check's `skip` must name `responses` only where HTTP verbs are served (ADR 0049 section 2).
+  const site = checkSiteChecks(opts.siteChecks, maxPathBytes, http !== undefined);
 
   const webhookConfig =
     opts.webhooks === undefined
@@ -635,6 +643,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     ...(http ? { http } : {}),
+    ...(site ? { site } : {}),
     ...(webhooks ? { webhooks } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
@@ -780,8 +789,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = {
-          // The facet reads the field itself: only a tools/call of invoke_verb takes it, and it sets the scope on a
-          // copy of this context, so the verbs here run unscoped until then.
+          // The facet reads the field itself: only a tools/call of call_function or call_action takes it, and it sets
+          // the scope on a copy of this context, so the verbs here run unscoped until then.
           verbs: contexts(undefined).vctx,
           scopeField: request.headers.get(WRITE_SCOPE_HEADER),
           applied,
@@ -790,7 +799,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           publicOrigin: publicOrigin ?? url.origin,
         };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary, dl, note),
+          authenticate(provider, request, host, objectsCtx.vary, dl, note, true),
         );
       }
 
@@ -824,8 +833,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note);
-      if (auth instanceof Response) return auth;
+      const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
+      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
+      if (auth instanceof Response)
+        return route?.kind === "verb" ? tagged(auth, verbTag(route)) : auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
       const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
@@ -838,6 +849,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
+          verbs.push(...sealEntries(vctx, auth));
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });
@@ -847,7 +859,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (route?.kind === "object" && route.path === "/modules") {
         return serveModules(vctx, request, auth);
       }
-      if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
+      if (route?.kind === "verb") {
+        try {
+          return await serveVerb(vctx, request, auth, route);
+        } catch (e) {
+          // A ledger call that outlasts the deadline throws past serveVerb's own tagging.
+          if (e instanceof RequestTimeout) return tagged(requestTimeout(), verbTag(route));
+          throw e;
+        }
+      }
       if (route?.kind === "object") {
         // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
         if (accessors && !octx.secrets?.isMount(route.path)) {
@@ -876,6 +896,7 @@ async function authenticate<H>(
   vary: string,
   dl: Deadline,
   note: (line: string) => void,
+  invokes: boolean,
 ): Promise<Principal | Response> {
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
@@ -885,10 +906,17 @@ async function authenticate<H>(
     // Raced only: the provider is not handed the signal.
     out = await dl.gate(() => provider.authenticate(request, host));
   } catch {
-    // No detail: a provider's error text can carry backend internals.
     if (dl.expired()) return requestTimeout({ vary });
     note(UNAVAILABLE);
-    return refusal(503, "unavailable");
+    // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
+    // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
+    if (!invokes) return refusal(503, "unavailable");
+    return problem(
+      503,
+      "unavailable",
+      { "retry-after": retryAfterSeconds(undefined), vary },
+      { detail: withClause(NOT_STARTED, NOTHING_RAN) },
+    );
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch. `stage`
   // names what was under way if one throws; the lines hold no value from the answer.

@@ -5,10 +5,11 @@ import { aborted, checkCallOptions, failed, frameFailure, isU8, type Outcome } f
 import type { SchedulerImports } from "./scheduler.ts";
 import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
-import { badTree, parseTree, type Tree } from "./tree.ts";
+import { badTree, parseTree, readOptions, type Tree } from "./tree.ts";
 import { checkRun, checkValidate } from "./wasmFrame.ts";
 
-export const VALIDATE_MS = 10_000;
+export const VALIDATE_MS = 10_000; // the run of a validate or a compile, from the moment it is on an executor that is up
+export const VALIDATE_CEILING_MS = 45_000; // the same call from submit: the cold load, the queue, a start and the run
 export const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 const utf8 = new TextEncoder();
 const CORRELATION = /^[\x21-\x7e]{1,128}$/;
@@ -46,17 +47,21 @@ export function checkCaps(
 }
 
 type CallOpts = Record<string, unknown> | undefined;
+type ValidateOpts = { signal?: AbortSignal; correlationId?: string; tree?: unknown };
 
-export function checkValidateCall(
-  o: { signal?: AbortSignal; correlationId?: string; tree?: unknown } | undefined,
-): Verdict<{
+export function checkValidateCall(o: ValidateOpts | undefined): Verdict<{
   signal: AbortSignal | undefined;
   correlationId: string | undefined;
   tree: Tree | undefined;
 }> {
-  const signal = o?.signal; // read once
-  const correlationId = o?.correlationId;
-  const tree = parseTree(o?.tree);
+  const read = readOptions<ValidateOpts, keyof ValidateOpts>(
+    o ?? {},
+    "signal",
+    "correlationId",
+    "tree",
+  );
+  const { signal, correlationId } = read;
+  const tree = parseTree(read.tree);
   if (notSignal(signal)) return stop(failed("host-error", "signal must be an AbortSignal"));
   const bad = badCorrelation(correlationId);
   if (bad) return stop(bad);
@@ -76,19 +81,30 @@ type InvokeCall = {
 };
 
 export function checkInvokeCall(input: unknown, o: CallOpts | undefined): Verdict<InvokeCall> {
-  const ms = o?.deadlineMs as number; // read once
-  const imports = o?.imports as SchedulerImports | undefined;
-  const onLog = o?.onLog as InvokeCall["onLog"];
-  const http = o?.http === true;
-  const signal = o?.signal as AbortSignal | undefined;
-  const correlationId = o?.correlationId as string | undefined;
-  const tree = parseTree(o?.tree);
+  const read = readOptions(
+    (o ?? {}) as Partial<Omit<InvokeCall, "ms" | "http" | "tree">> & {
+      deadlineMs: number;
+      http?: unknown;
+      tree?: unknown;
+    },
+    "deadlineMs",
+    "imports",
+    "onLog",
+    "http",
+    "signal",
+    "correlationId",
+    "tree",
+    "heapBytes",
+  );
+  // heapBytes is checked with the size caps, as in process.
+  const { deadlineMs: ms, imports, onLog, signal, correlationId, heapBytes } = read;
+  const http = read.http === true;
+  const tree = parseTree(read.tree);
   const badCall = checkCallOptions(input as Uint8Array, ms, onLog, signal);
   if (badCall) return stop(badCall);
   const bad = badCorrelation(correlationId);
   if (bad) return stop(bad);
   if (tree === null) return stop(badTree());
-  const heapBytes = o?.heapBytes as number | undefined; // read once; checked with the size caps, as in process
   return { v: { ms, imports, onLog, http, signal, correlationId, tree, heapBytes } };
 }
 
@@ -104,15 +120,14 @@ export function checkCompileCall(
 }> {
   if (typeof o !== "object" || o === null)
     return stop(failed("host-error", "compile needs an options object"));
-  const r = o as {
-    signal?: AbortSignal;
-    correlationId?: string;
-    recompile?: boolean;
-    tree?: unknown;
-  };
-  const signal = r.signal; // read once
-  const correlationId = r.correlationId;
-  const recompile = r.recompile;
+  const r = readOptions(
+    o as ValidateOpts & { recompile?: boolean },
+    "signal",
+    "correlationId",
+    "recompile",
+    "tree",
+  );
+  const { signal, correlationId, recompile } = r;
   if (notSignal(signal)) return stop(failed("host-error", "signal must be an AbortSignal"));
   const bad = badCorrelation(correlationId);
   if (bad) return stop(bad);
@@ -147,7 +162,6 @@ export function checkWasmInvokeCall(
   input: unknown,
   o: Record<string, unknown>,
 ): Verdict<WasmInvokeCall> {
-  // Options are read once: a getter must not change between the check and the use.
   const {
     deadlineMs: ms,
     onLog,
@@ -158,18 +172,32 @@ export function checkWasmInvokeCall(
     http,
     signal,
     correlationId,
-  } = o as {
-    deadlineMs: number;
-    onLog?: InvokeCall["onLog"];
-    imports?: SchedulerImports;
-    expectedSha256: string;
-    fuel: number;
-    memoryBytes: number;
-    http?: unknown;
-    signal?: AbortSignal;
-    correlationId?: string;
-  };
-  const tree = parseTree(o.tree);
+    tree: treeIn,
+  } = readOptions(
+    o as {
+      deadlineMs: number;
+      onLog?: InvokeCall["onLog"];
+      imports?: SchedulerImports;
+      expectedSha256: string;
+      fuel: number;
+      memoryBytes: number;
+      http?: unknown;
+      signal?: AbortSignal;
+      correlationId?: string;
+      tree?: unknown;
+    },
+    "deadlineMs",
+    "onLog",
+    "imports",
+    "expectedSha256",
+    "fuel",
+    "memoryBytes",
+    "http",
+    "signal",
+    "correlationId",
+    "tree",
+  );
+  const tree = parseTree(treeIn);
   const badCall = checkCallOptions(input as Uint8Array, ms, onLog, signal);
   if (badCall) return stop(badCall);
   const bad = badCorrelation(correlationId);

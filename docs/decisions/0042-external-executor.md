@@ -193,7 +193,8 @@ random values (measured, research A6).
 
 Any change to a frame's bytes, a record, an enum's cases, a reason, a tag, a check, their meaning, or the WIT tables
 bumps `wire`; an additive change to `rest-act:plugin@0.1.0` changes the WIT tables and bumps it too. X1's golden digest
-of the WIT tables and the tag map fails on a change made without a bump. `pin` and `integrityDigest` do not change with
+of the WIT tables, the tag map, the records, the caps and check limits, and the layouts of the reused `call`, `log`,
+`done` and `result` frames fails on a change made without a bump. `pin` and `integrityDigest` do not change with
 the TypeScript of either half, and `runnerVersion` catches the semantic drift between two releases whose `gen/` is
 identical.
 
@@ -1199,6 +1200,18 @@ ADR 0002 entry took effect with X1c on 2026-12-15.
 - ADR 0026 (X7): section 11's "Self-hosted" paragraph and the Consequences line on #319 point here.
 - ADR 0019 (X7): its Consequences say that on self-hosted workerd the external driver preempts.
 - ADR 0002 (X1): the new export of `gen/integrity.js`.
+
+Amended 2026-12-22 (issue #247; rulings by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482) and
+[2026-12-18](https://github.com/restact/restact-js/issues/247#issuecomment-7849821152)):
+
+- R9: ADR 0024 slice 7 is built, with the pool's forwarding mode, so X4b and X5 can start. The pool refuses a non-empty
+  list of extra reach targets until X5 is built, so a test of the server on a real pool that passes one needs X5.
+- A job's `correlationId` is 1 to 128 printable ASCII characters, matching the pool. This replaces the 256 bytes in
+  sections 2 and 10 and in Proposals. `src/external/wire.ts` still allows 256, and X4b brings the check to 128.
+- A frame composed after its parent ended is refused `parent-ended`, answered as `closed` is: nothing ran, retry after
+  1 s.
+- The wire stays at version 1 and changes in place until a release ships it.
 
 ## Consequences
 

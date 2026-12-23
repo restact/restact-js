@@ -19,6 +19,10 @@ const TITLES: Record<string, string> = {
   "unsupported-language": "Unsupported language",
 };
 
+// A refusal that names the request parameter at fault.
+export const badParam = (param: string, detail: string, status = 400, code = "invalid-input") =>
+  problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
+
 export function problem(
   status: number,
   code: string,

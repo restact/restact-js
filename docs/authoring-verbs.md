@@ -142,8 +142,8 @@ A promise that fails fails the call, as a throw does (see [Errors](#errors)):
 
 The response type is the verb's `produces` type. A script verb deployed without `produces` declares
 `application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` declares
-`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and declares
-`application/json` when it creates the verb.
+`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and one that
+[overrides an inherited verb](../packages/core/README.md#verb-properties) keeps the inherited type.
 
 A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
 that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
@@ -251,10 +251,9 @@ advertises `verb-object-query`. All options are optional:
 | `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
 
 Write `"notes/"`, not `"notes"`. A prefix that does not end in `/`, or that no object path can begin with, ends the
-call with `422` `invalid-input`, and catching the error does not change the answer. A prefix longer than the server's
-path limit (`maxPathBytes`) is refused the same way. A verb that builds a prefix from a row's path
-(`row.path + "/"`) gets the refusal for a path at the limit, and any principal who may create an object in that
-collection can make such a path, so check the length before the call.
+call with `422` `invalid-input`, and catching the error does not change the answer. A row's path with `/` added
+(`row.path + "/"`) is always a valid prefix, however long the path is; when nothing can be stored under it, the page is
+empty.
 
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
 A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call
@@ -405,6 +404,12 @@ function invoke(title) {
 ```
 
 That text is sent to whoever called the verb, so put nothing in it that the caller may not read.
+
+A site can also refuse what your verb answers or raises, by a rule it registers on its own server
+([site checks](../packages/core/README.md#site-checks)). The caller then gets `422` `result-refused`, with a `detail` that
+names neither the rule nor the value. The call's buffered writes are dropped, as for a throw. Writes that already went to
+the store, to other paths or through `setAtIf`, stay. A script that returns plain text must be deployed with
+`produces=text/plain`. The default type is JSON, and a checked address refuses an answer that is not JSON.
 
 ### Telling host errors apart
 

@@ -1,4 +1,5 @@
-// ADR 0030 sections 4 and 5: a PUT at a mount path over the data plane, with the backend and the store both observed.
+// ADR 0030 sections 4 and 5: what a PUT at a mount path refuses and keeps, and what the seal verb writes through the
+// same steps, with the backend and the store both observed.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
@@ -15,7 +16,10 @@ import {
   mounted,
   OWNER_ONLY,
   PUT,
+  PUT_VALUE_DETAIL,
   REF,
+  SEAL,
+  sealed,
   send,
   VALUE,
   VERSION,
@@ -27,9 +31,7 @@ const stored = (r: MRig, path = REF) => r.inner.getObject(path);
 const versionOf = async (r: MRig) => (await members(r))?.version as string;
 // An object at the mount path that the owner created with a value, then cleared from the recorders.
 async function withValue(r: MRig, value = VALUE) {
-  const res = await PUT(r, "alice", { value });
-  assert.equal(res.status, 201);
-  const v = await versionOf(r);
+  const v = await sealed(r, "alice", value);
   r.b.ops.length = 0;
   r.writes.length = 0;
   r.order.length = 0;
@@ -37,13 +39,40 @@ async function withValue(r: MRig, value = VALUE) {
   return v;
 }
 
+describe("a PUT naming value at a mount path is refused and names seal", () => {
+  const cases: [string, unknown][] = [
+    ["a string", { value: VALUE }],
+    ["null", { value: null }],
+    ["a number", { value: 5 }],
+    ["a boolean", { value: true }],
+    ["an array", { value: ["a"] }],
+    ["an object", { value: { k: 1 } }],
+    ["beside another member", { value: VALUE, label: "db" }],
+    ["beside a null member", { value: VALUE, a: null }],
+    ["beside version", { value: VALUE, version: "mine" }],
+    ["beside a null $policy", { value: VALUE, $policy: null }],
+    ["beside a $policy", { value: VALUE, $policy: OWNER_ONLY }],
+    ["beside a $policy the birth rule refuses", { value: VALUE, $policy: { read: ["public"] } }],
+  ];
+  for (const [name, body] of cases) {
+    for (const existing of [false, true]) {
+      it(`value as ${name}: 400 at a ${existing ? "present" : "free"} path, with no store or backend call`, async () => {
+        const r = mounted();
+        if (existing) await seed(r.inner, REF, { policy: OWNER_ONLY, members: { label: "keep" } });
+        r.spy.calls.length = 0;
+        const p = await assertProblem(await PUT(r, "alice", body), 400, "invalid-input");
+        assert.equal(p.detail, PUT_VALUE_DETAIL);
+        assert.deepEqual(r.spy.calls, [], "no store call");
+        assert.deepEqual(r.b.ops, [], "no backend call");
+        assert.deepEqual((await stored(r))?.members, existing ? { label: "keep" } : undefined);
+      });
+    }
+  }
+});
+
 describe("refusals that depend on nothing stored (section 4 step 1)", () => {
   const cases: [string, unknown, number][] = [
-    ["a null value", { value: null }, 400],
-    ["a value with a null member", { value: VALUE, a: null }, 400],
-    ["a value with a null $policy", { value: VALUE, $policy: null }, 400],
     ["a client version", { version: "mine" }, 400],
-    ["a client version with a value", { value: VALUE, version: "mine" }, 400],
     ["a null version", { version: null }, 400],
     ["a null $policy alone (put-null-removes would remove it)", { $policy: null }, 422],
   ];
@@ -78,28 +107,20 @@ describe("refusals that depend on nothing stored (section 4 step 1)", () => {
     assert.ok((await PUT(r, "alice", { $policy: null }, PATH)).status < 300);
     assert.deepEqual(r.b.ops, []);
   });
-
-  // A string only (Nathan, 2026-11-29; restactd's behaviour; proposed to the draft as restact/restact#234).
-  it("a value that is not a string is 400 invalid-input", async () => {
-    const r = mounted();
-    for (const v of [5, true, ["a"], { k: 1 }]) {
-      await assertProblem(await PUT(r, "alice", { value: v }), 400, "invalid-input");
-    }
-    assert.deepEqual(r.b.ops, []);
-  });
 });
 
-describe("a value write (section 4)", () => {
+describe("a seal writes (section 4)", () => {
   it("creates the metadata, keeps the value out of the store and the answer, and mints a version", async () => {
     const r = mounted();
-    const res = await PUT(r, "alice", { value: VALUE, label: "db password" });
-    assert.equal(res.status, 201);
+    const res = await SEAL(r, "alice", { value: VALUE });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("etag"), null, "seal answers with no entity tag");
     const body = (await res.json()) as Record<string, unknown>;
-    assert.equal(body.value, undefined);
-    assert.equal(body.label, "db password");
+    assert.deepEqual(Object.keys(body), ["version"]);
     assert.match(String(body.version), VERSION);
     const s = await stored(r);
-    assert.deepEqual(s?.members, { label: "db password", version: body.version });
+    assert.deepEqual(s?.members, { version: body.version });
     assert.equal(s?.owner, "alice");
     assert.equal(puts(r).length, 1);
     assert.deepEqual(
@@ -110,28 +131,29 @@ describe("a value write (section 4)", () => {
 
   it("hands the backend the request's AbortSignal", async () => {
     const r = mounted();
-    await PUT(r, "alice", { value: VALUE });
+    await sealed(r);
     assert.ok(puts(r)[0]?.signal instanceof AbortSignal);
   });
 
-  it("answers with an entity tag over the metadata that GET gives back unchanged", async () => {
+  it("keeps the other members the object already has", async () => {
     const r = mounted();
-    const put = await PUT(r, "alice", { value: VALUE });
-    const tag = put.headers.get("etag");
-    assert.ok(tag, "an entity tag");
-    assert.equal((await send(r, "GET", REF, "alice")).headers.get("etag"), tag);
+    assert.equal((await PUT(r, "alice", { label: "db" })).status, 201);
+    const v = await sealed(r);
+    assert.deepEqual((await stored(r))?.members, { label: "db", version: v });
   });
 
   it("a rotation mints a new version, moves the tag and deletes the old ref after the metadata lands", async () => {
     const r = mounted();
     const first = await withValue(r);
     const tag = (await send(r, "GET", REF, "alice")).headers.get("etag");
-    const res = await PUT(r, "alice", { value: `${VALUE}-2` });
-    assert.equal(res.status, 200);
-    const next = await versionOf(r);
-    assert.match(next, VERSION);
+    const next = await sealed(r, "alice", `${VALUE}-2`);
     assert.notEqual(next, first);
-    assert.notEqual(res.headers.get("etag"), tag, "a rotation shows in the tag");
+    assert.equal(await versionOf(r), next);
+    assert.notEqual(
+      (await send(r, "GET", REF, "alice")).headers.get("etag"),
+      tag,
+      "a rotation shows in the tag",
+    );
     assert.deepEqual(
       dels(r).map((o) => o.version),
       [first],
@@ -143,10 +165,13 @@ describe("a value write (section 4)", () => {
     const r = mounted();
     const first = await withValue(r);
     r.b.opts.failDelete = true;
-    const res = await PUT(r, "alice", { value: `${VALUE}-2` });
-    assert.equal(res.status, 200);
-    assert.notEqual(await versionOf(r), first);
-    assert.ok(!(await res.clone().text()).includes(LEAK));
+    const next = await sealed(r, "alice", `${VALUE}-2`);
+    assert.notEqual(next, first);
+    assert.deepEqual(
+      dels(r).map((o) => o.version),
+      [first],
+      "the delete was tried",
+    );
   });
 
   it("a PUT without value writes the other members and leaves version and backend unchanged", async () => {
@@ -158,7 +183,7 @@ describe("a value write (section 4)", () => {
     assert.deepEqual(r.b.ops, []);
   });
 
-  it("a value stored before the mount existed is dropped by the next write there", async () => {
+  it("a value stored before the mount existed is dropped by the next PUT there", async () => {
     const r = mounted();
     await seed(r.inner, REF, {
       policy: OWNER_ONLY,
@@ -168,10 +193,17 @@ describe("a value write (section 4)", () => {
     assert.deepEqual((await stored(r))?.members, { label: "b" });
   });
 
-  it("a stale member named version in the store is replaced, never trusted, by a value write", async () => {
+  it("a value stored before the mount existed is dropped by a seal", async () => {
+    const r = mounted();
+    await seed(r.inner, REF, { policy: OWNER_ONLY, members: { value: "legacy-planted-9" } });
+    const v = await sealed(r);
+    assert.deepEqual((await stored(r))?.members, { version: v });
+  });
+
+  it("a stale member named version in the store is replaced, never trusted, by a seal", async () => {
     const r = mounted();
     await seed(r.inner, REF, { policy: OWNER_ONLY, members: { version: "planted" } });
-    assert.equal((await PUT(r, "alice", { value: VALUE })).status, 200);
+    await sealed(r);
     assert.match(await versionOf(r), VERSION);
   });
 });
@@ -180,7 +212,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
   it("a backend that throws is 503 unavailable with nothing written, and its text is dropped", async (t) => {
     const logs = captureLogs(t);
     const r = mounted({ backend: { failPut: true } });
-    const res = await PUT(r, "alice", { value: VALUE });
+    const res = await SEAL(r, "alice", { value: VALUE });
     const body = await assertProblem(res, 503, "unavailable");
     assert.ok(!JSON.stringify(body).includes(LEAK));
     assert.equal(puts(r).length, 1, "the backend was asked");
@@ -194,7 +226,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     const r = mounted();
     const v = await withValue(r);
     r.b.opts.failPut = true;
-    await assertProblem(await PUT(r, "alice", { value: `${VALUE}-2` }), 503, "unavailable");
+    await assertProblem(await SEAL(r, "alice", { value: `${VALUE}-2` }), 503, "unavailable");
     assert.equal(await versionOf(r), v);
     assert.deepEqual(r.writes, []);
     assert.deepEqual(dels(r), [], "the live value is not deleted");
@@ -203,7 +235,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
   it("a backend that hangs past the request deadline is 504 and writes nothing", async (t) => {
     const c = clock(t);
     const r = mounted({ backend: { holdPut: true }, requestTimeoutMs: MS });
-    const p = PUT(r, "alice", { value: VALUE });
+    const p = SEAL(r, "alice", { value: VALUE });
     await until(() => puts(r).length === 1, "the backend put was called");
     await c.advance(MS);
     const body = await assertProblem(await answeredAfter(p), 504, "timeout");
@@ -229,7 +261,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     const v1 = await withValue(r);
     fail = true;
     const body = await assertProblem(
-      await PUT(r, "alice", { value: `${VALUE}-2` }),
+      await SEAL(r, "alice", { value: `${VALUE}-2` }),
       503,
       "unavailable",
     );
@@ -255,7 +287,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     await withValue(r);
     fail = true;
     const body = await assertProblem(
-      await PUT(r, "alice", { value: `${VALUE}-2` }),
+      await SEAL(r, "alice", { value: `${VALUE}-2` }),
       503,
       "unavailable",
     );
@@ -286,7 +318,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     const v1 = await withValue(r);
     const c = clock(t);
     hold = true;
-    const p = PUT(r, "alice", { value: `${VALUE}-2` });
+    const p = SEAL(r, "alice", { value: `${VALUE}-2` });
     await until(() => puts(r).length === 1, "the backend put was called");
     await c.advance(MS);
     await assertProblem(await answeredAfter(p), 504, "timeout");
@@ -303,7 +335,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
   it("a lost compare-and-set retries with a fresh version and deletes the loser's ref", async () => {
     const r = mounted({ objects: losing(1) });
     await seed(r.inner, REF, { policy: OWNER_ONLY, members: { label: "x" } });
-    const res = await PUT(r, "alice", { value: VALUE });
+    const res = await SEAL(r, "alice", { value: VALUE });
     assert.equal(res.status, 200);
     const [a, b] = puts(r);
     assert.ok(a && b, "two backend puts");
@@ -317,15 +349,15 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
   });
 });
 
-describe("the size cap on a value write (section 4)", () => {
+describe("the size cap on a seal (section 4)", () => {
   it("a cap equal to the stored size accepts and one byte less is 413 with no backend call", async () => {
     const big = mounted();
-    assert.equal((await PUT(big, "alice", { value: "v" })).status, 201);
+    await sealed(big, "alice", "v");
     const size = new TextEncoder().encode(JSON.stringify(await members(big))).length;
     const fits = mounted({ maxObjectBytes: size });
-    assert.equal((await PUT(fits, "alice", { value: "v" })).status, 201);
+    await sealed(fits, "alice", "v");
     const over = mounted({ maxObjectBytes: size - 1 });
-    await assertProblem(await PUT(over, "alice", { value: "v" }), 413, "object-too-large");
+    await assertProblem(await SEAL(over, "alice", { value: "v" }), 413, "object-too-large");
     assert.deepEqual(over.b.ops, [], "no backend call");
     assert.deepEqual(over.writes, []);
     assert.equal(await stored(over), undefined);
@@ -333,11 +365,14 @@ describe("the size cap on a value write (section 4)", () => {
 });
 
 describe("owner-only birth (section 5)", () => {
-  for (const withValue of [true, false]) {
-    it(`a creating write ${withValue ? "with" : "without"} value and no $policy is stamped owner-only in the same write`, async () => {
+  const creations: [string, (r: MRig) => Promise<Response>, number][] = [
+    ["a seal", (r) => SEAL(r, "alice", { value: VALUE }), 200],
+    ["a PUT with no value and no $policy", (r) => PUT(r, "alice", { label: "x" }), 201],
+  ];
+  for (const [name, create, status] of creations) {
+    it(`${name} stamps owner-only in the same write`, async () => {
       const r = mounted();
-      const res = await PUT(r, "alice", withValue ? { value: VALUE } : { label: "x" });
-      assert.equal(res.status, 201);
+      assert.equal((await create(r)).status, status);
       assert.deepEqual((await stored(r))?.policy, OWNER_ONLY);
       assert.equal(
         r.writes.length,
@@ -347,16 +382,16 @@ describe("owner-only birth (section 5)", () => {
       assert.deepEqual(JSON.parse(r.writes[0] ?? "{}").policy, OWNER_ONLY);
     });
 
-    it(`the object born ${withValue ? "with" : "without"} value is not readable by another caller`, async () => {
+    it(`the object born by ${name} is not readable by another caller`, async () => {
       const r = mounted();
-      await PUT(r, "alice", withValue ? { value: VALUE } : { label: "x" });
+      assert.equal((await create(r)).status, status);
       assert.equal((await send(r, "GET", REF, "bob")).status, 404);
     });
   }
 
   it("an explicit owner-only $policy is accepted and stored as written", async () => {
     const r = mounted();
-    assert.equal((await PUT(r, "alice", { value: VALUE, $policy: OWNER_ONLY })).status, 201);
+    assert.equal((await PUT(r, "alice", { label: "x", $policy: OWNER_ONLY })).status, 201);
     assert.deepEqual((await stored(r))?.policy, OWNER_ONLY);
   });
 
@@ -373,24 +408,23 @@ describe("owner-only birth (section 5)", () => {
     ["public delete", { read: ["owner"], write: ["owner"], delete: ["public"] }],
   ];
   for (const [name, policy] of broader) {
-    for (const withValue of [true, false]) {
-      it(`a creating $policy with ${name} is 400 invalid-input (${withValue ? "with" : "without"} value), nothing stored`, async () => {
-        const r = mounted();
-        const body = withValue
-          ? { value: VALUE, $policy: policy }
-          : { label: "x", $policy: policy };
-        await assertProblem(await PUT(r, "alice", body), 400, "invalid-input");
-        assert.equal(await stored(r), undefined);
-        assert.deepEqual(r.b.ops, [], "no backend put for a refused birth");
-      });
-    }
+    it(`a creating $policy with ${name} is 400 invalid-input, nothing stored`, async () => {
+      const r = mounted();
+      await assertProblem(
+        await PUT(r, "alice", { label: "x", $policy: policy }),
+        400,
+        "invalid-input",
+      );
+      assert.equal(await stored(r), undefined);
+      assert.deepEqual(r.b.ops, []);
+    });
   }
 
-  it("a value write by the owner onto an object with no policy of its own stamps owner-only in the same write", async () => {
+  it("a seal by the owner onto an object with no policy of its own stamps owner-only in the same write", async () => {
     const r = mounted();
     await seed(r.inner, REF, { members: { label: "planted" } }); // predates the mount: no $policy
     r.writes.length = 0;
-    assert.equal((await PUT(r, "alice", { value: VALUE })).status, 200);
+    await sealed(r);
     assert.deepEqual((await stored(r))?.policy, OWNER_ONLY);
     assert.equal(r.writes.length, 1);
   });
@@ -398,7 +432,7 @@ describe("owner-only birth (section 5)", () => {
   it("the same write by another caller is refused and nothing reaches the backend", async () => {
     const r = mounted();
     await seed(r.inner, REF, { members: { label: "planted" } });
-    await assertProblem(await PUT(r, "bob", { value: VALUE }), 403, "forbidden");
+    await assertProblem(await SEAL(r, "bob", { value: VALUE }), 403, "forbidden");
     assert.deepEqual(r.b.ops, []);
     assert.equal((await stored(r))?.policy, undefined);
   });
@@ -406,9 +440,9 @@ describe("owner-only birth (section 5)", () => {
   it("a caller who may not write another's reference cannot substitute its value", async () => {
     const r = mounted();
     await withValue(r);
-    const res = await PUT(r, "bob", { value: "bob's own" });
-    // bob may not read alice's owner-only reference. A value write succeeds at a free path, so bob gets 404, never 403.
-    assert.equal(res.status, 404);
+    const res = await SEAL(r, "bob", { value: "bob's own" });
+    // bob may not read alice's owner-only reference. A seal succeeds at a free path, so bob gets 404, never 403.
+    await assertProblem(res, 404, "not-found");
     assert.deepEqual(r.b.ops, []);
     assert.deepEqual(r.writes, []);
   });
@@ -425,14 +459,14 @@ describe("owner-only birth (section 5)", () => {
   });
 });
 
-describe("a value written together with $policy goes through the write gate (section 4 step 2)", () => {
+describe("a seal goes through the object's write gate (section 4 step 2)", () => {
   // The owner may read and delete but not write: each policy refuses every rotation.
   const noWrite: [string, unknown][] = [
     ["an empty write list", { read: ["owner"], write: [], delete: ["owner"] }],
     ["another principal's write", { read: ["owner"], write: ["sub:rotator"], delete: ["owner"] }],
   ];
   for (const [name, freeze] of noWrite) {
-    it(`the owner whose policy has ${name} is 403 and nothing changes, even when the body repeats the policy`, async () => {
+    it(`the owner whose policy has ${name} is 403 and nothing changes`, async () => {
       const r = mounted();
       await withValue(r);
       assert.ok((await PUT(r, "alice", { $policy: freeze })).status < 300, "the policy lands");
@@ -440,33 +474,13 @@ describe("a value written together with $policy goes through the write gate (sec
       const policy = (await stored(r))?.policy;
       r.b.ops.length = 0;
       r.writes.length = 0;
-      await assertProblem(
-        await PUT(r, "alice", { value: "rotated", $policy: freeze }),
-        403,
-        "forbidden",
-      );
+      await assertProblem(await SEAL(r, "alice", { value: "rotated" }), 403, "forbidden");
       assert.deepEqual(r.b.ops, [], "the refusal comes before any backend call");
       assert.deepEqual(r.writes, [], "nothing is written to the store");
       assert.equal(await versionOf(r), v);
       assert.deepEqual((await stored(r))?.policy, policy);
     });
   }
-
-  it("with write granted it answers as a value write does: metadata, a new version and an entity tag", async () => {
-    const r = mounted();
-    const v1 = await withValue(r);
-    const res = await PUT(r, "alice", { value: "rotated", $policy: OWNER_ONLY });
-    assert.equal(res.status, 200);
-    const body = (await res.json()) as Record<string, unknown>;
-    assert.equal(body.value, undefined);
-    assert.match(String(body.version), VERSION);
-    assert.notEqual(body.version, v1);
-    const tag = res.headers.get("etag");
-    assert.ok(tag, "an entity tag");
-    assert.equal((await send(r, "GET", REF, "alice")).headers.get("etag"), tag);
-    assert.equal(await versionOf(r), body.version);
-    assert.equal(puts(r).length, 1);
-  });
 });
 
 describe("a creating $policy that grants nothing explicit is refused (section 5)", () => {
@@ -476,16 +490,15 @@ describe("a creating $policy that grants nothing explicit is refused (section 5)
     ["an empty object", {}],
   ];
   for (const [name, policy] of bodies) {
-    for (const withValue of [true, false]) {
-      it(`${name} (${withValue ? "with" : "without"} value) is 400 invalid-input with nothing stored`, async () => {
-        const r = mounted();
-        const body = withValue
-          ? { value: VALUE, $policy: policy }
-          : { label: "x", $policy: policy };
-        await assertProblem(await PUT(r, "alice", body), 400, "invalid-input");
-        assert.equal(await stored(r), undefined);
-        assert.deepEqual(r.b.ops, []);
-      });
-    }
+    it(`${name} is 400 invalid-input with nothing stored`, async () => {
+      const r = mounted();
+      await assertProblem(
+        await PUT(r, "alice", { label: "x", $policy: policy }),
+        400,
+        "invalid-input",
+      );
+      assert.equal(await stored(r), undefined);
+      assert.deepEqual(r.b.ops, []);
+    });
   }
 });

@@ -219,6 +219,8 @@ builds on a verb path carries `restact_verb`, the path from the colon onward: `:
 `:v/policy` on a property path (l.1658-1660). A verb's own `application/problem+json` output is its result and is
 never tagged.
 
+Since 2026-12-23 a site check judges a frame's settled result, and `result-refused` is a code only the server attests while one is registered ([ADR 0049](0049-site-checks.md)).
+
 ### 6. Feature tokens
 
 - `query-input`, always (l.699-700).
@@ -376,7 +378,8 @@ Resolution:
 - stub: an unresolved route is `404` `not-found`; a throwing `list` or `get` is `503`.
 - stub: `GET /a/b:v/code`, `/meta` and `/policy` with `v` on `a` answer the ancestor's, with `Content-Location`
   naming `<base>/act/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
-- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790).
+- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790); with no `v` inherited it is `404`
+  (#785).
 
 Methods and input:
 
@@ -480,3 +483,18 @@ Response:
 - stub: `GET …:v/code` carries `nosniff` and the policy (l.2022-2023).
 - runner: a JavaScript echo action and word-count function answer through `core.fetch` on `createRunner` and on the
   pool.
+
+## Amendment, 2026-12-22: the process pool
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)), as ADR 0023's Amendments list has it.
+The process pool is built and not exported. On it, sections 4 and 5 read as on the pool, with these differences:
+
+- Wall clock: the pool preempts at the deadline by ending the child. A child serves one call, so a call can wait for a
+  child to start, and that wait counts against its `deadlineMs`.
+- Memory: a script's `mem_mb` is its heap, as above. Each child also has a data limit, `memoryLimitBytes`. A run whose
+  child ends with V8's out-of-memory line is `memory-limit` (`507`, minted), "the executor ran out of memory during the
+  call".
+- Output: a result that does not fit the channel's 64 MiB frame is `memory-limit` (`507`). The largest output is
+  67,108,850 bytes.
+- `unavailable` (`503`) also covers a child that failed to start, the uid preset's helper being down and every slot
+  lost. A child that dies in `validate`, out of memory included, is `host-error`, which section 4 answers `503` at deploy.

@@ -54,7 +54,7 @@ const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, 
 // The third pass's table as the binary printed it against the core: twelve PASS.
 const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
-// The exit of a run with no FAIL line, as the second and third pinned runs are.
+// The exit of a run with no FAIL line, as the third pinned run is.
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
@@ -379,14 +379,30 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 });
 
+// The second pass's listed reds and skips (#761): the pinned binary's MCP checks call `invoke_verb`, and its webhook
+// checks write the key with a PUT that the secrets mount refuses.
+const MCP_REDS = ["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"];
+const MCP_CAUSE = '"message":"Unknown tool"';
+const WEBHOOKS = ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map((c) => `OPT/WEBHOOK-${c}`);
+// What the binary prints for each: the refusal's status and the start of its body, cut at 160 bytes.
+const KEY_CAUSE = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
+const mcpLine = (id: string) => new RegExp(`^  FAIL ${id} .*\\n`, "m");
+// The pinned second run with one part changed; a pattern that no longer matches must not pass quietly.
+const rewrite = (part: RegExp, to: string) => {
+  assert.match(pinnedHttp, part);
+  return pinnedHttp.replace(part, to);
+};
+const judgeHttp = (text: string) =>
+  judge(parseOutput(text), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS);
+
 describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11-21)", () => {
   test("the pinned second run parses to its OPT/HTTPV- results", () => {
     const p = parseOutput(pinnedHttp);
-    assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
+    assert.equal(p.results.length, MCP_REDS.length + HTTPV_PASSES + HTTPV_SKIPS);
     assert.ok(p.results.every((r) => /^(OPT\/(HTTPV|WEBHOOK)-|OBJ\/READ-TIER-GET$)/.test(r.id)));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
-      failed: HTTPV_EXPECTED.length,
+      failed: 2,
       warned: 0,
       skipped: HTTPV_SKIPS,
     });
@@ -399,18 +415,27 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       p.results.find((r) => r.id === "OBJ/READ-TIER-GET")?.reason ?? "",
       /does not expose props/,
     );
-    // The MCP facet's checks are inside the prefix and deploy a verb; they pass under strict binding.
-    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
-    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
+    // The MCP facet's checks are inside the prefix. The pinned binary calls a tool this server does not list.
+    assert.deepEqual(
+      p.results.filter((r) => r.outcome === "FAIL").map((r) => r.id),
+      MCP_REDS,
+    );
+    for (const r of p.results.filter((x) => x.outcome === "FAIL")) {
+      assert.ok(r.reason.includes(MCP_CAUSE), r.reason);
+    }
   });
 
-  test("the second pass has no FAIL lines, with its own counts", () => {
+  test("the second pass lists the two MCP reds and the five webhook skips, with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
-      [],
+      HTTPV_EXPECTED.toSorted((a, b) => a.id.localeCompare(b.id)),
+      [
+        ...MCP_REDS.map((id) => ({ id, outcome: "FAIL", issue: "#761", detail: MCP_CAUSE })),
+        ...WEBHOOKS.map((id) => ({ id, outcome: "SKIP", issue: "#761", detail: KEY_CAUSE })),
+      ].sort((a, b) => a.id.localeCompare(b.id)),
     );
-    assert.equal(HTTPV_PASSES, 26);
-    assert.equal(HTTPV_SKIPS, 2);
+    assert.equal(HTTPV_PASSES, 19);
+    assert.equal(HTTPV_SKIPS, 7);
+    assert.deepEqual(judgeHttp(pinnedHttp), []);
   });
 
   test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
@@ -418,40 +443,81 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
   });
 
-  test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
-    // A synthetic entry stands in for a listed check that starts to pass.
-    const listed: Expected[] = [
-      { id: "OPT/HTTPV-DISCOVERY-SERVICE", outcome: "FAIL", issue: "restact/restact-js#1" },
-    ];
-    const out = judge(parseOutput(pinnedHttp), pass, listed, HTTPV_PASSES - 1, HTTPV_SKIPS).join(
-      "\n",
-    );
-    assert.match(out, /OPT\/HTTPV-DISCOVERY-SERVICE is expected FAIL but came out PASS/);
-    assert.match(out, new RegExp(`${HTTPV_PASSES} checks passed, expected ${HTTPV_PASSES - 1}`));
-  });
+  // Negative: a red is tolerated only as listed, so a pin that starts to pass, or moves, is noticed.
+  for (const id of MCP_REDS) {
+    test(`${id} passing is a problem, and the counts move with it`, () => {
+      const text = rewrite(mcpLine(id), `  PASS ${id} http-verbs §Other entries [1 ms]\n`).replace(
+        "19 passed, 2 failed",
+        "20 passed, 1 failed",
+      );
+      const out = judgeHttp(text);
+      assert.ok(out.includes(`${id} is expected FAIL but came out PASS`), out.join("\n"));
+      assert.match(out.join("\n"), /20 checks passed, expected 19/);
+    });
 
-  test("the second pass expects no reds and selects the webhook checks", () => {
-    assert.deepEqual(HTTPV_EXPECTED, []);
-    const by = new Map(parseOutput(pinnedHttp).results.map((r) => [r.id, r.outcome]));
-    for (const c of ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"]) {
-      assert.equal(by.get(`OPT/WEBHOOK-${c}`), "PASS", c);
+    test(`${id} failing for another cause is a problem`, () => {
+      const why = "http-verbs §Other entries — status 500 (wanted 200)";
+      const out = judgeHttp(rewrite(mcpLine(id), `  FAIL ${id} ${why} [1 ms]\n`));
+      assert.deepEqual(out, [`${id} is FAIL and not on the expected list as that: ${why}`]);
+    });
+
+    test(`${id} vanishing is a problem`, () => {
+      const text = rewrite(mcpLine(id), "").replace("2 failed", "1 failed");
+      assert.deepEqual(judgeHttp(text), [`${id} is expected FAIL but is absent`]);
+    });
+  }
+
+  test("the second pass selects the webhook checks, which skip for the refused key", () => {
+    const by = new Map(parseOutput(pinnedHttp).results.map((r) => [r.id, r]));
+    for (const id of WEBHOOKS) {
+      assert.equal(by.get(id)?.outcome, "SKIP", id);
+      assert.ok(by.get(id)?.reason.includes(KEY_CAUSE), by.get(id)?.reason);
     }
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"]);
   });
 
-  test("a webhook check that turns FAIL or SKIP in the pinned second run is a problem", () => {
-    const failed = pinnedHttp.replace(/PASS (OPT\/WEBHOOK-GITHUB) /, "FAIL $1 ");
-    const skipped = pinnedHttp.replace(/PASS (OPT\/WEBHOOK-GITHUB) /, "SKIP $1 ");
-    assert.notEqual(failed, pinnedHttp);
-    assert.notEqual(skipped, pinnedHttp);
-    const f = judge(parseOutput(failed), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join("\n");
-    assert.match(f, /OPT\/WEBHOOK-GITHUB is FAIL and not on the expected list/);
-    const s = judge(parseOutput(skipped), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
-      "\n",
-    );
-    assert.match(s, /\b3 checks skipped, expected 2\b/);
-    assert.match(s, /\b25 checks passed, expected 26\b/);
+  // The guard on the listed skips, over a table of its own: a skip is tolerated only as listed.
+  const listed = HTTPV_EXPECTED.filter((e) => e.outcome === "SKIP");
+  const skipLine = (id: string, why = KEY_CAUSE) =>
+    `  SKIP ${id} http-verbs §Scheme rules (${why}…) [1 ms]`;
+  const judgeSkips = (lines: string[]) => {
+    const n = (o: string) => lines.filter((l) => l.startsWith(`  ${o} `)).length;
+    const table = `${lines.join("\n")}\n\n${n("PASS")} passed, ${n("FAIL")} failed, 0 warned, ${n("SKIP")} skipped\n`;
+    const exit = { code: n("FAIL") > 0 ? 1 : 0, signal: null };
+    return judge(parseOutput(table), exit, listed, 0, listed.length);
+  };
+  const asListed = () => WEBHOOKS.map((id) => skipLine(id));
+
+  test("a listed skip with its cause is not a problem", () => {
+    assert.equal(listed.length, 5);
+    assert.deepEqual(judgeSkips(asListed()), []);
   });
+
+  for (const [i, id] of WEBHOOKS.entries()) {
+    const swap = (to: string[]) => asListed().toSpliced(i, 1, ...to);
+
+    test(`${id} skipping for another cause is a problem`, () => {
+      const why = "the secrets mount refused the key (status 403): forbidden";
+      const out = judgeSkips(swap([skipLine(id, why)])).join("\n");
+      assert.match(out, new RegExp(`${id} is SKIP and not on the expected list as that`));
+    });
+
+    test(`${id} passing is a problem`, () => {
+      const out = judgeSkips(swap([`  PASS ${id} http-verbs §Scheme rules [1 ms]`]));
+      assert.ok(out.includes(`${id} is expected SKIP but came out PASS`), out.join("\n"));
+    });
+
+    test(`${id} failing is a problem, even for the listed cause`, () => {
+      const out = judgeSkips(swap([`  FAIL ${id} http-verbs §Scheme rules — ${KEY_CAUSE} [1 ms]`]));
+      assert.ok(out.includes(`${id} is expected SKIP but came out FAIL`), out.join("\n"));
+      assert.match(out.join("\n"), new RegExp(`${id} is FAIL and not on the expected list`));
+    });
+
+    test(`${id} being absent is a problem`, () => {
+      const out = judgeSkips(swap([]));
+      assert.ok(out.includes(`${id} is expected SKIP but is absent`), out.join("\n"));
+    });
+  }
 
   test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {
     assert.deepEqual(
@@ -524,7 +590,7 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       [],
     );
     assert.ok(
-      judge(parseOutput(pinnedHttp), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS)
+      judge(parseOutput(pinnedHttp), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS)
         .length > 0,
     );
   });

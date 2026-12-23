@@ -13,7 +13,7 @@ import { isAborted, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
 import { checkRun, checkValidate, MAX_MEMORY, MIN_MEMORY } from "../wasmFrame.ts";
 import { integrityDigestOf } from "../workerd/digest.ts";
-import { ANON, isId, parseTree, type Tree, tenantNamer } from "../workerd/slots.ts";
+import { ANON, isId, parseTree, readOptions, type Tree, tenantNamer } from "../workerd/slots.ts";
 import { createConnectBackoff } from "./backoff.ts";
 import {
   type CallSpec,
@@ -245,7 +245,7 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   const pinned = pinnedOf(hello);
   const emitter = createEmitter({
     now: clock.now,
-    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+    onEvent: opts.onEvent,
   });
   const emit = (e: Parameters<typeof emitter.emit>[0]): void => emitter.emit(e);
   const backoff: ConnectBackoff = createConnectBackoff({ now: clock.now, emit });
@@ -261,10 +261,11 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
     if (isAborted(signal as AbortSignal | undefined)) return Promise.resolve(aborted());
     return undefined;
   };
-  // The core's tenant is replaced by the keyed name, so the server never sees a name that is the core's own.
+  // The core's tenant is replaced by the keyed name, so the server never sees a name that is the core's own. The copy
+  // has no prototype, like parseTree's result, so an inherited field never reaches the job.
   const keyed = async (tree: Tree | undefined): Promise<Tree | undefined> => {
     if (tree === undefined || tree.tenant === undefined || tree.tenant === ANON) return tree;
-    return { ...tree, tenant: await nameOf(tree.tenant) };
+    return Object.assign(Object.create(null) as Tree, tree, { tenant: await nameOf(tree.tenant) });
   };
   async function run(f: () => Promise<Outcome<unknown>>): Promise<Outcome<never>> {
     try {
@@ -281,12 +282,31 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
     return run(async () => {
       if (closed) return closedOutcome();
       if (!isObj(o)) return bad("invoke needs an options object");
-      const { deadlineMs, onLog, signal, imports, heapBytes, correlationId, http } = o;
+      const {
+        deadlineMs,
+        onLog,
+        signal,
+        imports,
+        heapBytes,
+        correlationId,
+        http,
+        tree: treeIn,
+      } = readOptions(
+        o,
+        "deadlineMs",
+        "onLog",
+        "signal",
+        "imports",
+        "heapBytes",
+        "correlationId",
+        "http",
+        "tree",
+      );
       // The signal is named before checkCallOptions lumps it with the other arguments.
       if (notSignal(signal)) return bad("signal must be an AbortSignal");
       const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
       if (badOpts) return badOpts;
-      const tree = parseTree(o.tree);
+      const tree = parseTree(treeIn);
       if (tree === null) return bad(TREE_BAD);
       const early = common(signal, correlationId);
       if (early) return early;
@@ -318,7 +338,16 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   ) {
     return run(async () => {
       if (closed) return closedOutcome();
-      const { signal, correlationId, tree: treeIn } = isObj(o) ? o : ({} as Record<string, never>);
+      const {
+        signal,
+        correlationId,
+        tree: treeIn,
+      } = readOptions(
+        isObj(o) ? o : ({} as NonNullable<typeof o>),
+        "signal",
+        "correlationId",
+        "tree",
+      );
       if (notSignal(signal)) return bad("signal must be an AbortSignal");
       const tree = parseTree(treeIn);
       if (tree === null) return bad(TREE_BAD);
@@ -345,12 +374,34 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
       return run(async () => {
         if (closed) return closedOutcome();
         if (!isObj(o)) return bad("invoke needs an options object");
-        const { deadlineMs, onLog, signal, imports, correlationId, http } = o;
-        const { expectedSha256, fuel, memoryBytes } = o;
+        const {
+          deadlineMs,
+          onLog,
+          signal,
+          imports,
+          correlationId,
+          http,
+          expectedSha256,
+          fuel,
+          memoryBytes,
+          tree: treeIn,
+        } = readOptions(
+          o,
+          "deadlineMs",
+          "onLog",
+          "signal",
+          "imports",
+          "correlationId",
+          "http",
+          "expectedSha256",
+          "fuel",
+          "memoryBytes",
+          "tree",
+        );
         if (notSignal(signal)) return bad("signal must be an AbortSignal");
         const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
         if (badOpts) return badOpts;
-        const tree = parseTree(o.tree);
+        const tree = parseTree(treeIn);
         if (tree === null) return bad(TREE_BAD);
         const early = common(signal, correlationId);
         if (early) return early;
@@ -383,9 +434,14 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
       return run(async () => {
         if (closed) return closedOutcome();
         if (!isObj(o)) return bad("compile needs an options object");
-        const { signal, correlationId, recompile } = o;
+        const {
+          signal,
+          correlationId,
+          recompile,
+          tree: treeIn,
+        } = readOptions(o, "signal", "correlationId", "recompile", "tree");
         if (notSignal(signal)) return bad("signal must be an AbortSignal");
-        const tree = parseTree(o.tree);
+        const tree = parseTree(treeIn);
         if (tree === null) return bad(TREE_BAD);
         const early = common(signal, correlationId);
         if (early) return early;

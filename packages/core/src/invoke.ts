@@ -33,10 +33,26 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { ACCESSOR_KIND, bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
+import {
+  ACCESSOR_KIND,
+  bestHead,
+  checkedHeaders,
+  concreteRoute,
+  logSafe,
+  routeKey,
+} from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { SEAL } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
+import {
+  judge,
+  type Prepared,
+  preparable,
+  prepare,
+  preparedError,
+  resultRefused,
+} from "./siteChecks.ts";
 import {
   clientAnswer,
   LENT_CHILD_DELEGATED,
@@ -76,15 +92,6 @@ import { WRONG_ROUTE } from "./webhookDelivery.ts";
 import { ANONYMOUS, storedVerify } from "./webhookDeploy.ts";
 import { admitDelivery, type Hook } from "./webhookRun.ts";
 import { applyScope, WRITE_SCOPE_HEADER } from "./writeScope.ts";
-
-// The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
-// outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
-const logSafe = (s: string): string =>
-  Array.from(new TextEncoder().encode(s), (b) =>
-    b > 0x20 && b < 0x7f && b !== 0x25
-      ? String.fromCharCode(b)
-      : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
-  ).join("");
 
 // The runner's MAX_INPUT_BYTES, and restactd's default wall limit and ceiling (ADR 0009 section 4): the core
 // imports nothing from the runner, so it keeps the numbers.
@@ -166,6 +173,8 @@ export async function resolveHead(
   pattern: string,
   name: string,
 ): Promise<VerbHeader | undefined | Response> {
+  // Reserved by a secrets mount, so no stored or native verb of the name is run or read by any route to it.
+  if (ctx.secrets && name === SEAL) return undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
@@ -215,8 +224,9 @@ type Place = {
   // True when this frame's verb or any ancestor's switched to its owner. Set only by the host from the record's
   // opt-in, so no verb can set it; a composed child that does not switch itself is checked against it.
   lent: boolean;
-  // The request's subject, which no switch changes: the executor context names it at every frame (ADR 0038 section 10).
-  by: string | null;
+  // The request's principal, which no switch changes: the executor context names its subject at every frame
+  // (ADR 0038 section 10), and a site check is given a copy (ADR 0049 section 5).
+  by: Principal;
   // Store writes started in the tree, and native actions called (ADR 0040 section 6): the root sends a handler's
   // Retry-After only while it is 0.
   writes: { n: number };
@@ -263,6 +273,7 @@ function composeImport(
     errors?: { detail: string }[],
     retryAfter?: number,
     failure?: Failure,
+    own?: boolean,
   ) => {
     record.set(JSON.stringify([code, message]), {
       status,
@@ -271,6 +282,7 @@ function composeImport(
       ...(errors === undefined ? {} : { errors }),
       ...(retryAfter === undefined ? {} : { retryAfter }),
       ...(failure === undefined ? {} : { failure }),
+      ...(own ? { own } : {}),
     });
     return { code, message };
   };
@@ -400,6 +412,7 @@ function composeImport(
         dims,
         hints.get(d),
         failures.get(d),
+        verbCodes.has(d),
       );
     },
   };
@@ -416,6 +429,8 @@ const INCOMPLETE = "the verb could not complete";
 const hints = new WeakMap<Response, number>();
 // The failed verb behind an answer (ADR 0045 section 3), beside it as the hint is.
 const failures = new WeakMap<Response, Failure>();
+// An answer whose code a verb chose (ADR 0049 section 8): a composed parent cannot tell it from the host's refusal.
+const verbCodes = new WeakSet<Response>();
 
 // ADR 0045 section 4: the one place `restact_failure` is written, against the request's principal.
 async function disclose(ctx: VerbsCtx, p: Principal, d: Response, f: Failure): Promise<Response> {
@@ -574,6 +589,8 @@ type FrameOpts = {
   idem?: { held?: Held };
   // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
   hook?: Hook;
+  // Set when a bare object path dispatched to an accessor (ADR 0039): site checks then look up `:get` too.
+  accessor?: AccessorName;
   // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0043). No root
   // entry sets it, so nothing a client sends can name one.
   pinned?: string;
@@ -621,6 +638,8 @@ async function frameBody(
   const rec = await resolve(ctx, route.pattern, route.name, route.head);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
+  // By the called address, not the definition's, so an inherited verb is covered too (ADR 0049 section 3).
+  const covered = ctx.site?.covering(route.pattern, route.name, o.accessor);
   // Set only for a record the registry built (section 3); an uploaded verb takes none of the native branches.
   const nat = ctx.native?.entryOf(rec);
   let early: Response | undefined;
@@ -828,6 +847,18 @@ async function frameBody(
       : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
+  // The target of a `prepare`, after every refusal that runs nothing and before the body is read (ADR 0049 section 7).
+  const preparing = covered !== undefined && covered.prepares.length > 0;
+  if (
+    preparing &&
+    (nat ||
+      declaredKind !== "function" ||
+      isHttpVerb(rec) ||
+      optedIn ||
+      !preparable(outputHeaders(contentTypeOf(rec))["content-type"] as string))
+  ) {
+    return resultRefused();
+  }
   // After every refusal that runs nothing and before the body is read (ADR 0036 R8).
   if (o.declared !== undefined && o.declared > MAX_INPUT) return problem(413, "payload-too-large");
   if (!slot && cell) {
@@ -892,7 +923,7 @@ async function frameBody(
     ids: new Map(),
     own: true,
     lent: false,
-    by: caller.sub,
+    by: caller,
     writes: { n: 0 },
     ...(cell ? { cell } : {}),
   };
@@ -956,6 +987,30 @@ async function frameBody(
       }
     }
   }
+  // Preparation takes from the same wall limit as the guest and the checks (ADR 0049 section 6).
+  let prepared: Prepared | undefined;
+  let limit = own;
+  if (preparing) {
+    const began = performance.now();
+    const made = await prepare(ctx, covered, {
+      route: key,
+      caller: at.by,
+      ms: Math.min(own, until - began),
+      cap: MAX_INPUT,
+      late: () => treeTimeout(ctx),
+    });
+    if (made instanceof Response) return made;
+    prepared = made;
+    if (made.input) {
+      const r = slot?.need(made.input.length);
+      if (r) {
+        if (root) st.done = true;
+        return refusalResponse(r, root, slot?.cell);
+      }
+      input = made.input;
+    }
+    limit = own - (performance.now() - began);
+  }
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
   // A root's tenant, before the deadline is measured: its digest may await, and the deadline must be the last thing taken.
@@ -979,7 +1034,7 @@ async function frameBody(
     }
   }
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
-  const deadlineMs = Math.min(own, until - performance.now());
+  const deadlineMs = Math.min(limit, until - performance.now());
   if (deadlineMs <= 0) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
@@ -990,6 +1045,40 @@ async function frameBody(
     own: ownChain,
     lent: at.lent || asOwner,
     ...(tenant === undefined ? {} : { tenant }),
+  };
+  // A result is judged before any commit, on the frame's time (ADR 0049 sections 4 and 6).
+  const judging = (end: number) => ({
+    route: key,
+    caller: at.by,
+    signal: ctx.dl.signal,
+    cap: MAX_INPUT,
+    end: Math.min(end, until),
+    late: () => treeTimeout(ctx),
+  });
+  // An action's output is not judged, and an HTTP verb's answer is a response; no check covers either without naming
+  // it in `skip`.
+  const judged = (output: Uint8Array, end: number) =>
+    covered && declaredKind !== "action"
+      ? judge(
+          covered,
+          {
+            ...judging(end),
+            kind: "function",
+            mediaType: outputHeaders(contentTypeOf(rec))["content-type"] as string,
+            output,
+          },
+          prepared,
+        )
+      : undefined;
+  // What an error the verb raised or let out, or a refused setter, is answered as: a check's answer in its place, else
+  // the error itself, with fixed text on a `prepare` route (section 8). A refusal in its place keeps the failure, and
+  // `disclose` decides who reads it.
+  const judgedError = (s: Settled, end: number): Settled | Response => {
+    if (!covered) return s;
+    const r = judge(covered, { ...judging(end), kind: "error", code: s.code, message: s.detail });
+    if (!r) return preparing ? preparedError(s) : s;
+    if (r.status === 422 && s.failure) failures.set(r, s.failure);
+    return r;
   };
   if (nat) {
     // A failed digest ends like a driver-side fault, before the cap is taken or the handler called.
@@ -1033,6 +1122,7 @@ async function frameBody(
       record,
       identity: ctx.identity !== undefined,
       webhooks: ctx.webhooks !== undefined,
+      checked: ctx.site !== undefined,
       own,
       until,
       root,
@@ -1086,7 +1176,12 @@ async function frameBody(
             at.writes.n,
           );
     }
-    if (r.kind === "settled") return settledAnswer(ctx, o, p, st, r.s, undefined, at.writes.n);
+    if (r.kind === "settled") {
+      const s = r.raised ? judgedError(r.s, end) : r.s;
+      return s instanceof Response ? s : settledAnswer(ctx, o, p, st, s, undefined, at.writes.n);
+    }
+    const rejected = judged(r.value, end);
+    if (rejected) return rejected;
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
@@ -1135,7 +1230,7 @@ async function frameBody(
       route: frame.route,
       depth: at.depth,
       owner: rec.owner,
-      caller: at.by,
+      caller: at.by.sub,
       ...(asOwner ? { runsAs: "owner" as const } : {}),
     });
     // A frame with no uploaded frame above it opens a driver tree: its token is its own call id and its tenant the
@@ -1165,7 +1260,7 @@ async function frameBody(
       }
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
-      const left = Math.min(own, until - performance.now());
+      const left = Math.min(limit, until - performance.now());
       if (left <= 0) return treeTimeout(ctx);
       frameEnd = performance.now() + left;
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
@@ -1240,13 +1335,18 @@ async function frameBody(
   if (fr.st.trap !== undefined) {
     return problem(500, "trap", {}, { detail: fr.st.trap });
   }
-  if (fr.st.refused !== undefined && !hard) {
-    return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
-  }
+  // A setter or response the host refused is an error like a raised one.
+  const unsendable = (detail: string) => {
+    const x = judgedError({ status: 500, code: "invalid-verb-response", detail }, frameEnd);
+    return x instanceof Response
+      ? x
+      : problem(500, "invalid-verb-response", {}, { detail: x.detail });
+  };
+  if (fr.st.refused !== undefined && !hard) return unsendable(fr.st.refused);
   if (out.ok) {
     // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
     const h = fr.isHttp ? fr.outcome(out.value.length) : undefined;
-    if (h instanceof Response) return h;
+    if (h !== undefined && "refused" in h) return unsendable(h.refused);
     if (h !== undefined && h.status >= 400)
       return {
         rec,
@@ -1254,6 +1354,8 @@ async function frameBody(
         http: h,
         requestHeaders: eff.httpVerb?.requestHeaders ?? [],
       };
+    const rejected = fr.isHttp ? undefined : judged(out.value, frameEnd);
+    if (rejected) return rejected;
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240).
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
@@ -1283,16 +1385,27 @@ async function frameBody(
           { code: e.code as string, message: e.message as string, minted: e.minted === true },
           !wasm,
           ctx.webhooks !== undefined,
+          ctx.site !== undefined,
         )
       : settle({ code: "host-error", message: "", minted: true }, false));
   if (s.raised !== undefined) s.failure = failureOf(rec, s.raised, place.lent);
+  // A failure of the frame itself skips the checks, as does any other code the driver minted and no import recorded,
+  // but for the two that name what the verb did (ADR 0049 section 8).
+  const ofFrame =
+    !shaped ||
+    (e.minted === true &&
+      !recorded &&
+      e.code !== "invalid-verb-response" &&
+      e.code !== "unsupported-feature");
+  const answerAs = ofFrame ? s : judgedError(s, frameEnd);
+  if (answerAs instanceof Response) return answerAs;
   // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
   return settledAnswer(
     ctx,
     o,
     p,
     st,
-    s,
+    answerAs,
     shaped && e.minted === true && !recorded ? e : undefined,
     at.writes.n,
   );
@@ -1339,6 +1452,7 @@ function settledAnswer(
   );
   if (s.retryAfter !== undefined) hints.set(answer, s.retryAfter);
   if (s.failure) failures.set(answer, s.failure);
+  if (s.own) verbCodes.add(answer);
   return answer;
 }
 
@@ -1409,17 +1523,31 @@ export async function invokeRoute(
   };
 }
 
-// The MCP facet's entry: the inner invoke path with no HTTP request, so every frame sees the synthetic one, and no
-// method check. A refusal carries the verb as it does on `serveVerb`.
+// The MCP facet's entry: the inner invoke path with no HTTP request, so every frame sees the synthetic one. The kind
+// the tool calls stands where HTTP has the method. A refusal carries the verb as it does on `serveVerb`.
 export async function facetInvoke(
   ctx: VerbsCtx,
   route: Route,
+  kind: "function" | "action",
   input: Input,
   p: Principal,
   slot?: Slot,
 ): Promise<Response | Ran> {
   // The facet's call carries no request, so a verify-gated verb meets steps 1 to 4 and no more (ADR 0032 section 8).
-  const d = await runVerb(ctx, route, p, { input, hook: {}, ...(slot ? { slot } : {}) });
+  const d = await runVerb(ctx, route, p, {
+    input,
+    hook: {},
+    ...(slot ? { slot } : {}),
+    check(rec) {
+      // Read as HTTP's method check reads it, and decided at the same step: before authority.
+      const fn = rec.declarations?.kind === "function";
+      if (fn === (kind === "function")) return;
+      const detail = fn
+        ? "this verb is a function; call it with call_function"
+        : "this verb is an action; call it with call_action";
+      return problem(405, "method-not-allowed", {}, { detail });
+    },
+  });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
 
@@ -1484,7 +1612,8 @@ function queryInput(url: URL): Uint8Array | Response {
   return utf8(bytes) === undefined ? bad("parameter input is not UTF-8") : bytes;
 }
 
-// Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676).
+// Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676), and so is
+// every answer of an address a site check covers (ADR 0049 section 4).
 // `accessor` is set when a bare object path dispatched here (ADR 0039): the method rule is the accessor's, and the
 // request is no delivery and takes no idempotency key.
 export async function serveInvoke(
@@ -1495,11 +1624,15 @@ export async function serveInvoke(
   accessor?: AccessorName,
 ): Promise<Response> {
   const res = await answer(ctx, req, p, route, accessor);
-  if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
+  const read = req.method === "GET" || req.method === "HEAD";
+  if (
+    res.headers.has("cache-control") ||
+    (!read && !ctx.site?.covering(route.pattern, route.name, accessor))
+  )
     return res;
   const out = new Response(res.body, res);
   out.headers.set("cache-control", "private");
-  out.headers.set("vary", ctx.vary);
+  if (read) out.headers.set("vary", ctx.vary);
   return out;
 }
 
@@ -1558,6 +1691,7 @@ async function answerInner(
     ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
     ...(get || accessor ? {} : { idem, hook }),
+    ...(accessor ? { accessor } : {}),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";

@@ -14,6 +14,11 @@ Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload a
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
 
+Amended 2026-12-22, for #783: section 3 steps 4.2 and 5. On a host with `webhooks`, a `POST /act/modules` that sends
+neither `http` nor `verify` may keep a stored `http` declaration (ADR 0032 section 4), so its `400` for a `request` or
+`response` import is decided as a `PUT …:verb/code`'s is: against the record, after the authority decision. Every other
+`POST` is still refused before the store read.
+
 Amended 2026-11-30 by ADR 0028: section 3 steps 4.1 and 4.3, ruling I and the Alternatives treat `identity` and
 `set-subject` as implemented while the `identity` option is configured.
 
@@ -663,6 +668,17 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
   Then hosted Cloudflare serves untrusted wasm verbs under the two-part promise 2 of ADR 0023, a wasm run being ended by
   the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit
   on a fresh isolate (ADR 0026).
+
+## Amendment, 2026-12-22: the process pool
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)). The process pool is built and not
+exported.
+
+- Section 5: a verb's memory there is at most `wasmVerbs.maxMemoryBytes`, which is (`memoryLimitBytes` − 640 MiB) / 4 in
+  whole wasm pages and at most 512 MiB: 96 MiB at the default 1024 MiB. `wasmMaxMemoryBytes` lowers it.
+- H14's message: a first compile that runs out of the child's memory is `invalid-component`, "compiling the component
+  needs more memory than this host allows (memoryLimitBytes = 1024 MiB)", with the pool's own limit. The thread pool's
+  text, which names `RESTACT_COMPILE_MAX_MEMORY_MB`, is unchanged. A recompile that does so is `internal`.
 
 ## Revisit when
 

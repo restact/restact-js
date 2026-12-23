@@ -19,7 +19,7 @@ export const SCOPE_DETAIL = {
   route: "this request does not take Restact-Write-Scope",
   outside: "the write is outside this request's write scope",
   mcpTool: "this tool does not take Restact-Write-Scope",
-  mcpMessage: "only a tools/call of invoke_verb takes Restact-Write-Scope",
+  mcpMessage: "only a tools/call of call_function or call_action takes Restact-Write-Scope",
 } as const;
 
 export type ScopeRead = { scope: ParsedScope } | { detail: string };

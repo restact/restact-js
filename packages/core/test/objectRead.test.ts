@@ -253,7 +253,7 @@ describe("getAt paths (O l.544-545, l.589)", () => {
     assert.match(await (await r.call("GET", "/a%252Fb", { as: "alice" })).text(), /encoded/);
   });
 
-  it("a path that is empty, has an empty, . or .. segment, an @ prefix, a colon or a brace is none with no store call", async () => {
+  it("a path that is empty, has an empty, . or .. segment, an @ prefix or a colon is none with no store call", async () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { members: { v: "x" } });
     await seed(r.inner, "/", { members: { v: "root" } });
@@ -267,8 +267,6 @@ describe("getAt paths (O l.544-545, l.589)", () => {
       "@x",
       "a/@x",
       "a:b",
-      "a/{id}",
-      "a/}",
       "//a/b",
       "a/b/",
       "/a/b/",

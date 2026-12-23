@@ -16,6 +16,7 @@ import {
   checkInvokeCall,
   checkValidateCall,
   checkWasmInvokeCall,
+  VALIDATE_CEILING_MS,
   VALIDATE_MS,
 } from "../../poolCalls.ts";
 import { MAX_OUTPUT_BYTES } from "../../process/frames.ts";
@@ -261,6 +262,7 @@ function buildPool(
       correlationId?: string;
       tree?: Tree;
       forwarding?: Forwarding;
+      runMs?: number; // the job's own limit, see SchedulerJob
     } = {},
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(settle(gone()) as Outcome<T>);
@@ -277,10 +279,7 @@ function buildPool(
       sched.wouldWait(x.tree),
       x.tree,
     );
-    if (!reservation)
-      return Promise.resolve(
-        settle(unavailable("the pool is at capacity", "queue-full")) as Outcome<T>,
-      );
+    if (!reservation) return Promise.resolve(settle(sched.reserveRefusal()) as Outcome<T>);
     let copy: Uint8Array | undefined;
     let wasmCopy: Uint8Array | undefined;
     try {
@@ -301,6 +300,7 @@ function buildPool(
       correlationId: x.correlationId,
       tree: x.tree,
       deadlineMs: ms,
+      runMs: x.runMs,
       signal: x.signal,
       onLog: x.onLog as never,
       http: x.http,
@@ -338,14 +338,22 @@ function buildPool(
         const f = forward(opts);
         if (f.fail) return f.fail;
         // A compile is a validate job with its own limit: ending the child ends a runaway compile.
-        const pending = submit<Envelope>("validate", "", undefined, undefined, VALIDATE_MS, {
-          http: false,
-          wasm: { job: { op: "compile", cap: maxComponentBytes, recompile }, bytes: component },
-          signal,
-          correlationId,
-          tree,
-          forwarding: f.fw,
-        });
+        const pending = submit<Envelope>(
+          "validate",
+          "",
+          undefined,
+          undefined,
+          VALIDATE_CEILING_MS,
+          {
+            runMs: VALIDATE_MS,
+            http: false,
+            wasm: { job: { op: "compile", cap: maxComponentBytes, recompile }, bytes: component },
+            signal,
+            correlationId,
+            tree,
+            forwarding: f.fw,
+          },
+        );
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
         return await pending;
@@ -403,7 +411,8 @@ function buildPool(
     try {
       const f = forward(opts);
       if (f.fail) return f.fail;
-      const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, {
+      const r = await submit("validate", source, undefined, undefined, VALIDATE_CEILING_MS, {
+        runMs: VALIDATE_MS,
         signal,
         correlationId,
         tree,

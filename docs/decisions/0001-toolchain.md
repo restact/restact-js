@@ -58,7 +58,7 @@ Packages, build and tests:
   same way, and `useNodejsImportProtocol` rejects bare `fs`-style imports.
 - @types/node 22.19.0, a development dependency held at the Node 22 major to match `engines`; Dependabot ignores
   its major bumps.
-- @bytecodealliance/jco 1.41.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
+- @bytecodealliance/jco 1.44.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
   transpiles only when `gen/` is stale; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
   is pinned and checked.
 - workerd 1.20261029.1, a devDependency of `packages/runner`, pinned exactly and used by the runner's and the core's workerd smokes.
@@ -80,7 +80,8 @@ hosted minutes are not billed. The org has no self-hosted runner set for it. The
 need a runner with more than one shared CPU, which a hosted runner on a public repository gives (4 vCPUs).
 
 `.github/workflows/slow.yml` runs the runner's `RESTACT_SLOW` interrupt test on `ubuntu-26.04`, outside pull request CI:
-when the pinned runner or the test changes on main, weekly, and on demand.
+when the pinned runner or the test changes on main, weekly, and on demand. Its `conformance-pin` job, weekly and on
+demand only, fails when the conformance pin is stale (ADR 0008, amendment line of 2026-12-22).
 
 The label is pinned because the process executor's tests depend on the image: its AppArmor user-namespace setting
 and the busybox and bubblewrap it serves (ADR 0024). A move to the next image is one PR that changes the label and

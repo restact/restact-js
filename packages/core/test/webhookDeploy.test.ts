@@ -3,20 +3,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { prog } from "./compose.helpers.ts";
-import { deploy, putCode, putPolicy } from "./deploy.helpers.ts";
+import { deploy, entryFor, member, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
+import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { deployWasm, envelope, fakeWasm, IMPORTS, putWasm, wasmRig } from "./wasm.helpers.ts";
 import {
   dep,
+  durableLedger,
+  GATED,
   KEY,
   listing,
   metaOf,
   PATH,
   plain,
   putRef,
+  query,
   REF,
   ROUTE,
   refused,
   SCHEMES,
+  sealKey,
   snapshotOf,
   verbRecord,
   whRig,
@@ -213,8 +219,7 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
     it("secret-not-bound for " + name, async () => {
       const r = whRig();
       if (verifiers === undefined) {
-        const res = await r.call("PUT", REF, { as: "alice", body: { value: KEY } });
-        assert.ok(res.status < 300);
+        await sealKey(r, KEY);
       } else {
         await putRef(r, { verifiers });
       }
@@ -747,6 +752,294 @@ describe("a replacement that keeps the gate names what it kept", () => {
   });
 });
 
+// A redeploy that keeps the gate keeps the HTTP declaration, whose produces list must still lead with the verb's own
+// produces type (H§http-content-type).
+describe("a replacement that keeps the gate rebuilds the produces list", () => {
+  const redeploy = (r: ReturnType<typeof whRig>, q: Record<string, string> = {}, as = "alice") =>
+    deploy(r, ROUTE, { as, query: query({ exec: "public", ...q }), src: NEW });
+  const httpVerbOf = async (r: ReturnType<typeof whRig>) =>
+    (await metaOf(r)).httpVerb as Record<string, unknown>;
+  const storedHttp = async (r: ReturnType<typeof whRig>) =>
+    (await verbRecord(r))?.declarations.httpVerb as Record<string, unknown>;
+  // A record another host wrote, made by overwriting members of the stored httpVerb.
+  const foreign = async (r: ReturnType<typeof whRig>, change: Record<string, unknown>) => {
+    const rec = (await verbRecord(r)) as NonNullable<Awaited<ReturnType<typeof verbRecord>>>;
+    const { version: v, ...bare } = rec;
+    const decl = rec.declarations as Record<string, unknown>;
+    const hv = { ...(decl.httpVerb as object), ...change };
+    await r.innerVerbs.put?.({ ...bare, declarations: { ...decl, httpVerb: hv } }, v);
+    for (const [k, want] of Object.entries(change)) {
+      assert.deepEqual((await storedHttp(r))[k], want, "the foreign member was written");
+    }
+  };
+
+  // [name, first deployment's parameters, redeploy's parameters, kept list after]
+  const lists: [string, Record<string, string>, Record<string, string>, string[]][] = [
+    [
+      "a stated type replaces the old one",
+      { produces: "text/plain" },
+      { produces: "application/json" },
+      ["application/json"],
+    ],
+    [
+      "a script that states none leads with application/json",
+      { produces: "text/plain" },
+      {},
+      ["application/json"],
+    ],
+    [
+      "the http_produces types stay behind the new type",
+      { produces: "text/plain", http_produces: "text/html,application/xml" },
+      { produces: "application/json" },
+      ["application/json", "text/html", "application/xml"],
+    ],
+    [
+      "a new type already among them moves to the front once, compared by essence",
+      { produces: "text/plain", http_produces: "application/xml,TEXT/HTML;level=1" },
+      { produces: "Text/Html; charset=utf-8" },
+      ["Text/Html; charset=utf-8", "application/xml"],
+    ],
+  ];
+  for (const [name, first, second, want] of lists) {
+    it(name, async () => {
+      const r = await ready();
+      assert.equal((await dep(r, { over: first })).status, 201);
+      const res = await redeploy(r, second);
+      assert.equal(res.status, 200, await res.clone().text());
+      const meta = await metaOf(r);
+      assert.equal(meta.produces, second.produces ?? "application/json");
+      assert.deepEqual((meta.httpVerb as Record<string, unknown>).produces, want);
+    });
+  }
+
+  // [name, first deployment's parameters, [bare redeploy's produces (null: none), list after]...]
+  const series: [string, Record<string, string>, [string | null, string[]][]][] = [
+    [
+      "a type that one redeploy leads with is still declared after the next",
+      { produces: "text/plain", http_produces: "application/json" },
+      [
+        [null, ["application/json"]],
+        ["text/plain", ["text/plain", "application/json"]],
+      ],
+    ],
+    [
+      "a type named in both produces and http_produces outlasts another produces",
+      { produces: "text/plain", http_produces: "text/plain" },
+      [
+        ["application/json", ["application/json", "text/plain"]],
+        ["text/html", ["text/html", "text/plain"]],
+        [null, ["application/json", "text/plain"]],
+      ],
+    ],
+  ];
+  for (const [name, first, steps] of series) {
+    it(name, async () => {
+      const r = await ready();
+      assert.equal((await dep(r, { over: first })).status, 201);
+      for (const [i, [produces, want]] of steps.entries()) {
+        const res = await redeploy(r, produces === null ? {} : { produces });
+        assert.equal(res.status, 200, await res.clone().text());
+        const hv = await storedHttp(r);
+        assert.deepEqual(hv.produces, want, `redeploy ${i + 1}`);
+      }
+      // After the lists, so a lost type is what a failure reports.
+      assert.deepEqual((await storedHttp(r)).httpProduces, first.http_produces?.split(","));
+    });
+  }
+
+  it("httpProduces is stored as sent and no answer, discovery or meta shows it", async () => {
+    const r = await ready();
+    const sent = "TEXT/Plain;charset=utf-8,image/png,text/plain";
+    const made = await dep(r, { over: { produces: "text/plain", http_produces: sent } });
+    assert.equal(made.status, 201, await made.clone().text());
+    const hv = await storedHttp(r);
+    assert.deepEqual(hv.httpProduces, sent.split(","));
+    assert.deepEqual(hv.produces, ["text/plain", "image/png"]);
+
+    const answers: [string, string][] = [["the deploy answer", await made.text()]];
+    for (const [what, res] of [
+      ["the bare redeploy answer", await redeploy(r, { produces: "text/plain" })],
+      ["the PUT code answer", await putCode(r, PATH, { as: "alice", src: NEW })],
+    ] as [string, Response][]) {
+      assert.equal(res.status, 200, await res.clone().text());
+      answers.push([what, await res.text()]);
+    }
+    assert.deepEqual((await storedHttp(r)).httpProduces, sent.split(","), "still stored");
+    const shown = {
+      discovery: member(await entryFor(r, ROUTE, "alice"), "httpVerb"),
+      meta: await httpVerbOf(r),
+    };
+    for (const [what, v] of Object.entries(shown)) {
+      assert.deepEqual(
+        (v as { produces?: unknown } | undefined)?.produces,
+        ["text/plain", "image/png"],
+        `${what} shows the declaration`,
+      );
+      answers.push([what, JSON.stringify(v)]);
+    }
+    answers.push(["the whole meta document", JSON.stringify(await metaOf(r))]);
+    for (const [what, text] of answers) assert.ok(!text.includes("httpProduces"), what);
+  });
+
+  it("a deployment without http_produces stores no httpProduces, over one that had it", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", http_produces: "text/html" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    assert.equal((await redeploy(r, { http: "true", produces: "text/plain" })).status, 200);
+    assert.ok(!("httpProduces" in (await storedHttp(r))));
+    assert.equal((await redeploy(r, { produces: "application/json" })).status, 200);
+    const hv = await storedHttp(r);
+    assert.ok(!("httpProduces" in hv));
+    assert.deepEqual(hv.produces, ["application/json"]);
+  });
+
+  // The stored list names text/csv in every row, so reading extras out of it shows.
+  const merged = ["application/json", "text/csv"];
+  const records: [string, Record<string, unknown>, string[], string[] | undefined][] = [
+    [
+      "a non-string and a server-only type are left out",
+      { produces: merged, httpProduces: [7, "TEXT/Event-Stream; x=1", "text/html"] },
+      ["text/plain", "text/html"],
+      ["text/html"],
+    ],
+    [
+      "an httpProduces that is not an array counts as none",
+      { produces: merged, httpProduces: "text/html" },
+      ["text/plain"],
+      undefined,
+    ],
+    [
+      "a record without httpProduces has no extras",
+      { produces: merged },
+      ["text/plain"],
+      undefined,
+    ],
+  ];
+  for (const [name, change, list, carried] of records) {
+    it(`a foreign record: ${name}`, async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      await foreign(r, change);
+      const res = await redeploy(r, { produces: "text/plain" });
+      assert.equal(res.status, 200, await res.clone().text());
+      const hv = await storedHttp(r);
+      assert.deepEqual(hv.produces, list);
+      assert.deepEqual(hv.httpProduces, carried);
+    });
+  }
+
+  it("the rest of the declaration and the kept answer survive the rebuild", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", request_headers: "accept" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    const res = await redeploy(r, { produces: "application/json" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(((await res.json()) as { kept?: unknown }).kept, [
+      "http",
+      "verify",
+      "verify_secret",
+    ]);
+    assert.deepEqual((await verbRecord(r))?.declarations.httpVerb, {
+      requestHeaders: ["accept"],
+      produces: ["application/json"],
+      redirects: "none",
+      verify: { scheme: "github", secret: REF, acceptedBy: "alice" },
+    });
+  });
+
+  it("PUT code after a redeploy keeps the declaration, httpProduces included", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", http_produces: "text/html" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    assert.equal((await redeploy(r, { produces: "application/json" })).status, 200);
+    const before = (await verbRecord(r))?.declarations;
+    assert.equal((await putCode(r, PATH, { as: "alice", src: NEW })).status, 200);
+    assert.deepEqual((await verbRecord(r))?.declarations, before);
+    assert.deepEqual((await storedHttp(r)).httpProduces, ["text/html"]);
+  });
+
+  it("a redeploy with http=true takes the list from its own parameters alone", async () => {
+    const r = await ready();
+    const first = { produces: "text/plain", http_produces: "text/html" };
+    assert.equal((await dep(r, { over: first })).status, 201);
+    assert.equal((await redeploy(r, { http: "true", produces: "application/json" })).status, 200);
+    assert.deepEqual((await httpVerbOf(r)).produces, ["application/json"]);
+  });
+
+  it("a component that states none leads with application/octet-stream", async () => {
+    const r = wasmRig({
+      secrets: { mounts: MOUNTS, backend: backendOf() },
+      webhooks: { ledger: durableLedger() },
+    });
+    await putRef(r);
+    const first = { ...GATED, produces: "text/plain" };
+    const made = await deployWasm(r, ROUTE, { query: query(first) });
+    assert.equal(made.status, 201, await made.clone().text());
+    const res = await deployWasm(r, ROUTE, { query: "exec=public" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const hv = (await verbRecord(r))?.declarations.httpVerb as { produces?: unknown } | undefined;
+    assert.deepEqual(hv?.produces, ["application/octet-stream"]);
+  });
+
+  it("a delivery whose verb sets the new type is answered, not refused", async () => {
+    const r = pipeRig();
+    await putRef(r as unknown as Parameters<typeof putRef>[0]);
+    assert.equal((await dep(r, { over: { produces: "text/plain" } })).status, 201);
+    const bare = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "exec=public&produces=application/json",
+      src: NEW,
+    });
+    assert.equal(bare.status, 200, await bare.clone().text());
+    let set = 0;
+    r.run((_o, c) => {
+      const res = (c.opts.imports as { response: { setContentType(t: string): void } }).response;
+      set++;
+      res.setContentType("application/json");
+      return "ok";
+    });
+    const out = await send(r);
+    assert.equal(set, 1, "the verb set its content type");
+    assert.equal(out.status, 200, await out.clone().text());
+    assert.equal(out.headers.get("content-type"), "application/json");
+  });
+
+  // Only the server sends these types (H§http-content-type), and a bare redeploy's produces is the verb's own.
+  const serverOnly = [
+    "application/problem+json",
+    "application/problem+xml",
+    "text/event-stream",
+    "Application/Problem+JSON; charset=utf-8",
+    "TEXT/Event-Stream",
+  ];
+  for (const type of serverOnly) {
+    it("produces=" + type + " is 400 naming produces and keeps the record", async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      const before = await verbRecord(r);
+      const b = await assertProblem(await redeploy(r, { produces: type }), 400, "invalid-input");
+      assert.ok(errParam(b)?.includes("produces"), JSON.stringify(b));
+      assert.deepEqual(await verbRecord(r), before, "nothing was written");
+    });
+  }
+
+  // No exec here: only the owner may send it, and the refusal asked about is the one about authority.
+  it("a write-grantee is refused 403 for a server-only type and learns nothing of the record", async () => {
+    // Strict binding refuses a non-owner on its own, which would hide the order of the owner rule and this check.
+    const r = await ready({ objectBinding: "implicit" });
+    assert.equal((await dep(r)).status, 201);
+    await bobMayWrite(r);
+    const before = await verbRecord(r);
+    const res = await deploy(r, ROUTE, {
+      as: "bob",
+      query: query({ produces: "application/problem+json" }),
+      src: NEW,
+    });
+    await assertProblem(res, 403, "forbidden");
+    assert.deepEqual(await verbRecord(r), before);
+  });
+});
+
 // restactd writes object paths without a leading slash, and the draft names the reference only as a path under the
 // secrets mount, so both spellings name one reference; the stored declaration keeps the slash form.
 describe("a verify_secret without a leading slash names the same reference", () => {
@@ -841,5 +1134,115 @@ describe("a verify_secret without a leading slash names the same reference", () 
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(storedVerify(await verbRecord(r))?.secret, REF);
     assert.equal(storedVerify(await verbRecord(r))?.scheme, storedVerify(before)?.scheme);
+  });
+});
+
+// Such a redeploy is of an HTTP verb, whatever it states, so the HTTP verb's checks judge it (#783).
+describe("a replacement that keeps the gate is checked as an HTTP verb", () => {
+  const calls = (route: string) => `calls=${encodeURIComponent(route)}`;
+  const graphOf = async (r: ReturnType<typeof whRig>) =>
+    (await verbRecord(r))?.declarations.callGraph;
+  const target = async (r: ReturnType<typeof whRig>, kind: "action" | "function") => {
+    assert.equal((await deploy(r, "t:go", { as: "alice", kind, src: NEW })).status, 201);
+  };
+
+  it("calls naming a deployed action is 400 invalid-call-graph with and without http=true, and keeps the record", async () => {
+    const r = await ready();
+    await target(r, "action");
+    assert.equal((await dep(r)).status, 201);
+    const before = await verbRecord(r);
+    for (const q of ["exec=public", "http=true&exec=public"]) {
+      const res = await deploy(r, ROUTE, { as: "alice", query: `${q}&${calls("t:go")}`, src: NEW });
+      const b = await assertProblem(res, 400, "invalid-call-graph");
+      assert.deepEqual(errParam(b), ["calls"], q);
+      assert.deepEqual(await verbRecord(r), before, q);
+    }
+  });
+
+  it("calls naming a function, or nothing yet, records a function edge", async () => {
+    const r = await ready();
+    await target(r, "function");
+    assert.equal((await dep(r)).status, 201);
+    for (const route of ["t:go", "none:yet"]) {
+      const res = await deploy(r, ROUTE, {
+        as: "alice",
+        query: `exec=public&${calls(route)}`,
+        src: NEW,
+      });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.deepEqual(await graphOf(r), [{ verb: route, kind: "function" }]);
+    }
+  });
+
+  it("a plain action's redeploy, and one that clears the gate, still record an action edge", async () => {
+    const r = await ready();
+    await target(r, "action");
+    const q = calls("t:go");
+    for (const status of [201, 200]) {
+      const res = await deploy(r, ROUTE, { as: "alice", query: q, src: NEW });
+      assert.equal(res.status, status, await res.clone().text());
+      assert.deepEqual(await graphOf(r), [{ verb: "t:go", kind: "action" }]);
+    }
+    assert.equal((await dep(r)).status, 200);
+    const cleared = await deploy(r, ROUTE, { as: "alice", query: `verify=none&${q}`, src: NEW });
+    assert.equal(cleared.status, 200, await cleared.clone().text());
+    assert.deepEqual(await graphOf(r), [{ verb: "t:go", kind: "action" }]);
+  });
+
+  const HTTP = ["rest-act:plugin/request@0.1.0", "rest-act:plugin/response@0.1.0"];
+  const component = async () => {
+    const r = wasmRig({
+      secrets: { mounts: MOUNTS, backend: backendOf() },
+      webhooks: { ledger: durableLedger() },
+      wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, ...HTTP] })),
+    });
+    await putRef(r);
+    return r;
+  };
+  const undeclared = async (res: Response) => {
+    const b = await assertProblem(res, 400, "invalid-input");
+    assert.match(String(b.detail), /request@0\.1\.0 but is deployed without the http parameter/);
+    assert.deepEqual(errParam(b), ["http"]);
+  };
+
+  it("a component importing request and response is redeployed, by POST as by PUT code", async () => {
+    const r = await component();
+    const made = await deployWasm(r, ROUTE, { query: query(GATED) });
+    assert.equal(made.status, 201, await made.clone().text());
+    const res = await deployWasm(r, ROUTE, { query: "exec=public" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(((await res.json()) as { kept?: unknown }).kept, [
+      "http",
+      "verify",
+      "verify_secret",
+    ]);
+    const rec = await verbRecord(r);
+    assert.equal(storedVerify(rec)?.secret, REF);
+    for (const i of HTTP)
+      assert.ok(((rec?.declarations.imports ?? []) as string[]).includes(i.replace(/@.*/, "")), i);
+    assert.equal((await putWasm(r, PATH)).status, 200);
+  });
+
+  it("the component is 400 naming http where no HTTP declaration is kept, and nothing is written", async () => {
+    const r = await component();
+    await undeclared(await deployWasm(r, ROUTE));
+    assert.equal(await verbRecord(r), undefined, "a new route");
+    // An HTTP verb with no gate keeps nothing on a POST.
+    assert.equal((await plain(r)).status, 201);
+    let before = await verbRecord(r);
+    await undeclared(await deployWasm(r, ROUTE));
+    assert.deepEqual(await verbRecord(r), before, "over an ungated HTTP verb");
+    assert.equal((await dep(r)).status, 200);
+    before = await verbRecord(r);
+    await undeclared(await deployWasm(r, ROUTE, { query: "verify=none" }));
+    await undeclared(await deployWasm(r, ROUTE, { query: "http=false" }));
+    assert.deepEqual(await verbRecord(r), before, "over a gated verb");
+    assert.deepEqual(r.artifacts?.calls ?? [], [], "no artifact put");
+  });
+
+  it("a caller who may not write is 403 before the component's http answer", async () => {
+    const r = await component();
+    assert.equal((await deployWasm(r, ROUTE, { query: query(GATED) })).status, 201);
+    await assertProblem(await deployWasm(r, ROUTE, { as: "bob" }), 403, "forbidden");
   });
 });

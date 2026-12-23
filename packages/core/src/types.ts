@@ -235,6 +235,50 @@ export type Principal = Readonly<{
   scopes: readonly string[];
   claims: ReadonlyMap<string, string>;
 }>;
+// ADR 0049: the kinds a check may skip, what a hook is given and the two registrations.
+export type SiteCheckKind = "errors" | "objects" | "listings" | "responses" | "actions" | "events";
+export type SiteResult = {
+  readonly kind: "function" | "error";
+  // The called route, not the definition that answered it.
+  readonly route: string;
+  // A copy of the request's principal, whatever the verb or a parent ran as.
+  readonly caller: Principal;
+  readonly signal: AbortSignal;
+  // This hook's own copy.
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text.
+  readonly strings: readonly string[] | null;
+  // Frozen; present for a JSON type.
+  readonly value?: unknown;
+  readonly code?: string;
+  readonly message?: string;
+};
+export type SitePrepareCall = {
+  readonly route: string;
+  readonly caller: Principal;
+  readonly signal: AbortSignal;
+  read(ref: { path: string; member: string; owner: string }): Promise<unknown>;
+};
+export type SitePreparation = {
+  accept(value: unknown): boolean;
+  input?: unknown;
+  maxBytes?: number;
+} | null;
+type SiteScope = { route: string; under?: never } | { under: string; route?: never };
+export type SiteCheck =
+  | (SiteScope & {
+      check: (result: SiteResult) => boolean;
+      skip?: readonly SiteCheckKind[];
+      prepare?: never;
+    })
+  | {
+      route: string;
+      prepare: (call: SitePrepareCall) => SitePreparation | Promise<SitePreparation>;
+      under?: never;
+      check?: never;
+      skip?: never;
+    };
 export interface PrincipalProvider<H = unknown> {
   authenticate(
     request: Request,
@@ -393,7 +437,8 @@ export type VerbRunner = {
   readonly fuelClamp?: boolean;
   // Why a driver holds back `preempts`; the refusal appends it (ADR 0019).
   readonly preemptsReason?: string;
-  // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
+  // `false` withholds composition from a runner that has both. The shipped pool reports `true` on every runtime
+  // (ADR 0010, amendment of 2026-12-15).
   readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
@@ -480,6 +525,8 @@ export type CoreOptions<H = unknown> = {
   // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
   // runner that cannot preempt is accepted (ADR 0019). Default false.
   trustedVerbs?: boolean;
+  // The embedding site's rules on what a covered address returns (ADR 0049). Read once by createCore.
+  siteChecks?: readonly SiteCheck[];
   // Host-registered verbs (ADR 0040). They still need a `runner`: uploaded verbs run on it.
   nativeVerbs?: readonly NativeVerb[];
   artifacts?: ArtifactStore;

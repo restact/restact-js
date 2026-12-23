@@ -203,17 +203,16 @@ fi
 
 # ---- Step 3: the reach test ----
 # Calls <callback> with each newline-ended entry of <list>, in order.
+# The split is linear; cutting one entry at a time copies the rest each pass (#608). IFS is a newline for the split
+# only, and set -f, on at every call, keeps a name from globbing.
 walk() {
-  w_rest=$1
-  while [ -n "$w_rest" ]; do
-    case $w_rest in
-      *"$NL"*) ;;
-      *) break ;;
-    esac
-    w_p=${w_rest%%"$NL"*}
-    w_rest=${w_rest#*"$NL"}
+  IFS=$NL
+  # Unquoted on purpose: the list is split into its entries here.
+  for w_p in $1; do
+    IFS=" $TAB$NL"
     "$2" "$w_p"
   done
+  IFS=" $TAB$NL"
 }
 
 # status_of <Key:>: sets sa and sb to the first two fields of that line of /proc/self/status, or to nothing.
@@ -228,7 +227,8 @@ status_of() {
   done </proc/self/status; } 2>/dev/null
 }
 
-# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing.
+# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing. Where /dev/null cannot be
+# opened the group's 2>/dev/null fails before the read, so mnt is empty and the caller refuses.
 mount_id() {
   mnt=
   { while read -r mi_k mi_v; do
@@ -240,7 +240,9 @@ mount_id() {
 }
 
 # mount_scan <mount id>: sets m_found, m_ro (the mount is read-only) and m_rw (a writable mount of the same device is
-# listed, this one aside), from mountinfo.
+# listed), from two passes over mountinfo. m_found needs both to meet the mount's own line; a read cut short after that
+# line is not detected. atk_owned accepts a mount only when m_found and m_ro are set and m_rw is not; a read-only
+# mount's line never sets m_rw.
 mount_scan() {
   m_found=0
   m_ro=0
@@ -257,7 +259,9 @@ mount_scan() {
     fi
   done </proc/self/mountinfo; } 2>/dev/null
   [ "$m_found" = 1 ] || return 0
-  { while read -r _ _ ms_dev _ _ ms_opts _; do
+  m_found=0
+  { while read -r ms_id _ ms_dev _ _ ms_opts _; do
+    [ "$ms_id" = "$1" ] && m_found=1
     if [ "$ms_dev" = "$m_dev" ]; then
       case $ms_opts in
         rw | rw,*) m_rw=1 ;;
@@ -285,7 +289,8 @@ atk_writable() {
   [ -w "$1" ] && refusep path-writable "$1"
 }
 
-# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies.
+# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies. The last
+# scan answers again for the same mount id, so the table is not read once per path (#608). An empty id refuses.
 atk_owned() {
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067
@@ -293,7 +298,10 @@ atk_owned() {
   mount_id "$1"
   m_ok=0
   if [ -n "$mnt" ]; then
-    mount_scan "$mnt"
+    if [ "$mnt" != "$m_last" ]; then
+      mount_scan "$mnt"
+      m_last=$mnt
+    fi
     if [ "$m_found" = 1 ] && [ "$m_ro" = 1 ] && [ "$m_rw" = 0 ]; then
       m_ok=1
     fi
@@ -439,6 +447,8 @@ reach_test() {
   # attempt: path-writable
   walk "$dirlist" atk_writable
   # attempt: owned-mount
+  # Only a scan made by these walks may answer: not root-mount's, and not an inherited variable.
+  m_last=
   walk "$filelist" atk_owned
   walk "$dirlist" atk_owned
   # attempt: secret-readable

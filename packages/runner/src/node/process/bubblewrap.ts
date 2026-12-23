@@ -148,12 +148,15 @@ const VERSION_MAX = 64;
 export type SpawnFn = typeof spawn;
 
 const KILL_GRACE_MS = 1000;
+// 'exit' can come before the output is read when another child ends at the same moment; a grandchild that holds a pipe
+// cannot hold the run past this.
+const DRAIN_MS = 200;
 
 /**
  * The probe's io over a spawn function. One short run: no shell, stdin /dev/null, the given environment, output kept to
- * maxBytes a stream, killed at the timeout. The 'error' listener is attached before any stream is touched: under
- * descriptor exhaustion spawn returns a child with null streams and queues an 'error', which an unlistened event would
- * turn into the host's crash.
+ * maxBytes a stream, killed at the timeout, and settled on 'close' or a short drain after 'exit'. The 'error' listener
+ * is attached before any stream is touched: under descriptor exhaustion spawn returns a child with null streams and
+ * queues an 'error', which an unlistened event would turn into the host's crash.
  */
 export function makeProbeIo(
   spawnFn: SpawnFn,
@@ -180,10 +183,12 @@ export function makeProbeIo(
         let exit: { status: number | null; signal: string | null } | undefined;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
         const stop = (): void => {
           done = true;
           clearTimeout(timer);
           clearTimeout(graceTimer);
+          clearTimeout(drainTimer);
           child.stdout?.destroy();
           child.stderr?.destroy();
         };
@@ -228,11 +233,16 @@ export function makeProbeIo(
             finish();
           }, graceMs);
         }, limits.timeoutMs);
-        // The process is reaped at 'exit'; its pipes may stay open in a grandchild, so the result does not wait for
-        // them past it.
+        // The process is reaped at 'exit', so the deadline no longer applies; the pipes get until 'close' or the drain.
+        // The kill grace keeps running, as the outer bound.
         child.on("exit", (status, signal) => {
           exit = { status, signal };
-          setImmediate(finish);
+          clearTimeout(timer);
+          if (done) return;
+          // The immediate runs after the loop's next read of the pipes, so output that is ready when a held loop wakes
+          // is kept.
+          drainTimer = setTimeout(() => setImmediate(finish), DRAIN_MS);
+          child.once("close", finish);
         });
       });
     },
@@ -308,10 +318,12 @@ export async function probeRun(
 
 type Found = Readonly<{ pid: number; startTime: bigint }>;
 
-// readStat reads /proc/<pid>/stat and kill signals the init; each defaults to the host's own.
+// readStat reads /proc/<pid>/stat and kill signals the init; each defaults to the host's own. now is the clock fallbackAtMs
+// is given on (default: the wall clock); the waits run on real timers and never read it.
 export type EndIo = Readonly<{
   readStat?: (pid: number) => string;
   kill?: (pid: number, signal: "SIGKILL") => void;
+  now?: () => number;
 }>;
 
 /**
@@ -362,7 +374,7 @@ export async function endBubblewrap(
   // Anything not seen by END_WAIT_MS gets the group kill now; the grace below only waits longer for the exit's report.
   const late =
     exitedByDeadline === undefined || goneAtMs === undefined || initGoneAtMs === undefined;
-  const fallbackAtMs = Date.now();
+  const fallbackAtMs = (io.now ?? Date.now)();
   const fallback = late ? c.spawned.killGroup() : false;
   const exitedAtMs = exitedByDeadline ?? (await withinOrUndefined(exitSeen, END_EXIT_GRACE_MS));
   const refusal = judgeEnd({

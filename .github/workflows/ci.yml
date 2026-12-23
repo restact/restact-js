@@ -102,6 +102,7 @@ jobs:
       - name: Check docs/mounting.md against the cookie-session example
         timeout-minutes: 2
         run: node --test examples/session-provider-node/test/docs.test.ts
+      - run: node --test scripts/conformance-pin.test.mts
 
   # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
@@ -112,9 +113,9 @@ jobs:
     # Pinned: the bubblewrap and limit-shell tests depend on the image's AppArmor user-namespace setting and its busybox
     # (ADR 0001, CI runners).
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs; a queued job is not covered. The coverage run on Node 22 takes about 16 minutes on a
-    # hosted runner and the job about 18 (#499); the plain run on Node 24 is the test-node24 job.
-    timeout-minutes: 30
+    # Stops a hang once the job runs; a queued job is not covered. The job took 17.6 to 28.1 minutes in 16 green runs on
+    # 2026-12-22, and its limit is ruled (R29, #247); the plain run on Node 24 is the test-node24 job.
+    timeout-minutes: 60
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.
     services:

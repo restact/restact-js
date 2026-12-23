@@ -660,6 +660,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     assert.deepEqual(verbOf(await res.json()).capabilities.interfaces, [HOST, OBJECT]);
     const allowed = await dep(r, "s:v", "compose=allow");
     assert.deepEqual(verbOf(await allowed.json()).capabilities.interfaces, [COMPOSE, HOST, OBJECT]);
+    await putRaw(r, ":v");
     const created = await putCode(r, "/n:v", { as: "alice", src: prog(["out", "x"]) });
     assert.equal(created.status, 201);
     assert.deepEqual(verbOf(await created.json()).capabilities.interfaces, [COMPOSE, HOST, OBJECT]);

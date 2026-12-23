@@ -1,5 +1,6 @@
 // The BUDGET Durable Object: a durable count of the child time granted today. It runs no child code, reads no env and
 // sets no alarm; only the front's script holds its binding. No node: or cloudflare: import: the base class is injected.
+import { isObj, own } from "../own.ts";
 
 /** The name the front passes to idFromName: one object per deployment. */
 export const BUDGET_OBJECT_NAME = "restact-budget";
@@ -24,12 +25,9 @@ export type DefineBudgetOptions = {
   ) => object;
 };
 
-// Callers are other scripts' code: read own data properties only, so an inherited value or a getter never runs.
-function own(o: unknown, k: string): unknown {
-  if (typeof o !== "object" || o === null) return undefined;
-  const d = Object.getOwnPropertyDescriptor(o, k);
-  return d !== undefined && "value" in d ? d.value : undefined;
-}
+// Callers are other scripts' code: only own data properties are read, so an inherited value or a getter never runs. What
+// is not an object has no fields.
+const record = (v: unknown): object => (isObj(v) ? v : {});
 
 const int = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x);
 
@@ -57,8 +55,9 @@ export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknow
       super(ctx, env);
       this.#storage = ctx.storage;
       void ctx.blockConcurrencyWhile(async () => {
-        const saved = await this.#storage.get(KEY);
-        if (saved === undefined) return;
+        const stored = await this.#storage.get(KEY);
+        if (stored === undefined) return;
+        const saved = record(stored);
         const day = own(saved, "day");
         const granted = own(saved, "grantedMs");
         if (own(saved, "v") === 1 && isDay(day) && int(granted) && granted >= 0) {
@@ -72,7 +71,8 @@ export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknow
       return this.#storage.put(KEY, { v: 1, day: this.#day, grantedMs: this.#grantedMs });
     }
 
-    async lease(req: unknown) {
+    async lease(request: unknown) {
+      const req = record(request);
       if (own(req, "v") !== 1) return { status: "unavailable", reason: "wire-mismatch" };
       const needMs = own(req, "needMs");
       const wantMs = own(req, "wantMs");
@@ -105,7 +105,8 @@ export function defineBudget(o: DefineBudgetOptions): new (ctx: Ctx, env: unknow
       return { status: "granted", grantedMs, day, endsAt };
     }
 
-    async give(req: unknown) {
+    async give(request: unknown) {
+      const req = record(request);
       const ms = own(req, "ms");
       if (this.#unreadable) return {};
       if (own(req, "v") !== 1 || own(req, "day") !== this.#day || !int(ms) || ms < 1) return {};

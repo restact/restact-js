@@ -14,28 +14,23 @@ afterEach(() => mock.restoreAll());
 const P = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map<string, string>() };
 
 describe("PUT .../code never creates an accessor of the wrong kind (O l.1015-1018)", () => {
-  // A bare code write carries no kind, so creating get or list would store an action: the objects draft's MUST-reject
-  // (O l.1015-1018). P l.900-904 names 404 for a code PUT that would create, so the 400 here rests on O and on ADR 0039
-  // section 2, not on P: the refusal is 400 invalid-input naming the kind.
-  for (const name of ["get", "list"]) {
-    it(`creating ${name} by code PUT is 400 naming kind and stores nothing`, async () => {
+  // A code write carries no kind, so it creates an accessor only by overriding an inherited one, whose kind it keeps.
+  for (const [name, kind] of [
+    ["get", "function"],
+    ["list", "function"],
+    ["create", "action"],
+  ] as const) {
+    it(`${name}: 404 where none is inherited, and an override stays ${kind === "action" ? "an" : "a"} ${kind}`, async () => {
       const r = rig({ accessors: true });
-      const res = await putCode(r, `/obj:${name}`, { as: "alice" });
-      const b = await assertProblem(res, 400, "invalid-input");
-      const errs = b.errors as { source?: { parameter?: string } }[] | undefined;
-      assert.equal(errs?.[0]?.source?.parameter, "kind", "the problem names the kind");
+      await assertProblem(await putCode(r, `/obj:${name}`, { as: "alice" }), 404, "not-found");
       assert.deepEqual(await stored(r), [], "no record was written");
+      await putRaw(r, `:${name}`, { declarations: { kind } });
+      const res = await putCode(r, `/obj:${name}`, { as: "alice" });
+      assert.equal(res.status, 201, await res.clone().text());
+      const rec = (await stored(r)).find((x) => x?.pattern === "obj");
+      assert.equal(rec?.declarations?.kind, kind);
     });
   }
-
-  it("creating create by code PUT (an action) still answers 201 and stores an action", async () => {
-    const r = rig({ accessors: true });
-    const res = await putCode(r, "/obj:create", { as: "alice" });
-    assert.equal(res.status, 201, await res.clone().text());
-    const recs = await stored(r);
-    assert.equal(recs.length, 1);
-    assert.equal(recs[0]?.declarations?.kind, "action");
-  });
 });
 
 describe("a stored accessor record answers no 3xx, with the option on or off (H l.450-452)", () => {

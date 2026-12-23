@@ -276,7 +276,7 @@ const cmdline = (pid: number): string[] =>
 // ---- 6a.C04 to 6a.C08: the canary itself -------------------------------------------------------------------------
 
 test(
-  "6a.C04 B2, 1 canary: skip mode with the extra descriptor reaches ready, and the report shows descriptor 3 closed and the limits set",
+  "6a.C04 B2, 1 canary: skip mode with the extra descriptor reaches ready, and the report shows descriptor 100 closed and the limits set",
   OPTS,
   async () => {
     let c: Canary | undefined;
@@ -285,7 +285,7 @@ test(
       await ready(c);
       // The descriptor was passed down, so "closed" in the report means the child closed it.
       const args = cmdline(c.spawned.pid);
-      assert.equal(args.at(-1), "--restact-fds=" + fdList([...c.inherited, 3]));
+      assert.equal(args.at(-1), "--restact-fds=" + fdList([...c.inherited, 100]));
       // The hello is exactly the frame the host expects: version, the spawned pid, the pin and the digest.
       assert.deepEqual(
         Buffer.concat(c.stdout),
@@ -298,11 +298,11 @@ test(
           }),
         ),
       );
-      const r = await ask(c, { k: "report", fds: [3] });
+      const r = await ask(c, { k: "report", fds: [100] });
       assert.equal(r.k, "state");
       if (r.k !== "state") return;
       assert.deepEqual(r.env, [], "env -i leaves the child no variable");
-      assert.deepEqual(plain(r.fds), [{ fd: 3, open: false }]);
+      assert.deepEqual(plain(r.fds), [{ fd: 100, open: false }]);
       const limits = parseLimits(r.limits);
       assert.ok(limits, "the report's limits text parses: " + r.limits);
       assert.deepEqual(limits?.cpu, { soft: 300n, hard: 300n });
@@ -813,7 +813,7 @@ test("6a.C22 B2, 1 process: killGroup after the exit sends no signal", OPTS, asy
 });
 
 test(
-  "6a.C23 B2, 1 process: the host holds the same number of descriptors after a spawn has exited, descriptor 3 included",
+  "6a.C23 B2, 1 process: the host holds the same number of descriptors after a spawn has exited, the proof's /dev/null included",
   OPTS,
   async () => {
     const count = (): number => readdirSync("/proc/self/fd").length;

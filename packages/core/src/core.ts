@@ -476,6 +476,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbs: opts.verbs,
     verbsWritable,
   });
+  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
+  let http: VerbsCtx["http"];
+  if (opts.httpVerbs !== undefined) {
+    if (opts.runner.httpFrames !== true) {
+      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
+    }
+    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
+  }
+  // After `http`: a check's `skip` must name `responses` only where HTTP verbs are served (ADR 0049 section 2).
+  const site = checkSiteChecks(opts.siteChecks, maxPathBytes, http !== undefined);
+
   const objectsCtx: Omit<ObjectsCtx, "dl" | "writeScope"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
@@ -486,6 +497,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxPathBytes,
     ...(secrets ? { secrets } : {}),
     ...(native ? { native } : {}),
+    ...(site ? { site } : {}),
+    siteCheckTimeMs,
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
@@ -507,17 +520,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         "and instances sharing one store must share a key",
     );
   }
-
-  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
-  let http: VerbsCtx["http"];
-  if (opts.httpVerbs !== undefined) {
-    if (opts.runner.httpFrames !== true) {
-      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
-    }
-    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
-  }
-  // After `http`: a check's `skip` must name `responses` only where HTTP verbs are served (ADR 0049 section 2).
-  const site = checkSiteChecks(opts.siteChecks, maxPathBytes, http !== undefined);
 
   const webhookConfig =
     opts.webhooks === undefined
@@ -645,8 +647,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       : {}),
     ...(http ? { http } : {}),
-    ...(site ? { site } : {}),
-    siteCheckTimeMs,
     ...(webhooks ? { webhooks } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
@@ -873,11 +873,18 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       }
       if (route?.kind === "object") {
         // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
+        let res: Response | undefined;
         if (accessors && !octx.secrets?.isMount(route.path)) {
-          const res = await serveAccessor(octx, vctx, request, auth, route.path);
-          if (res) return res;
+          res = await serveAccessor(octx, vctx, request, auth, route.path);
         }
-        return serveObject(octx, request, auth, route.path);
+        res ??= await serveObject(octx, request, auth, route.path);
+        // Every answer on a covered path is private to the caller, a skipped kind included (ADR 0049 section 4).
+        if (!site || res.headers.has("cache-control")) return res;
+        if (!site.covering(route.path.slice(1), "get")) return res;
+        const out = new Response(res.body, res);
+        out.headers.set("cache-control", "private");
+        out.headers.set("vary", objectsCtx.vary);
+        return out;
       }
       return problem(404, "not-found");
     }

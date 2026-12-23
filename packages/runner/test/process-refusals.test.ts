@@ -718,6 +718,18 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     // The arithmetic's operands (ADR 0024 section 6): maxProcesses and memoryLimitBytes as given.
     assert.ok(cause.includes("1073741824"), cause);
   });
+  test("proof-descriptors says which read found the descriptor open: the child's report or the host's", () => {
+    const cause = (read: "child" | "host"): string =>
+      refusalText({ code: "proof-descriptors", values: { descriptor: 100, read } }).split(
+        "\n",
+      )[1] as string;
+    const only = " open, where only descriptors 0 to 2 may be open.";
+    assert.equal(cause("child"), "Cause: the child reports descriptor 100" + only);
+    assert.equal(
+      cause("host"),
+      "Cause: the host's own read of /proc finds the child's descriptor 100" + only,
+    );
+  });
   test("plain statements replace the quoted yes and no and the odd phrases", () => {
     assert.ok(!textOf("proof-control").includes("(died:"));
     assert.ok(!textOf("proof-descriptors").includes("the one given too many"));

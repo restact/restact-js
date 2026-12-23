@@ -5,7 +5,6 @@ import type { ProcEntry } from "./proof.ts";
 import type { Refusal } from "./refusals.ts";
 
 export const BWRAP = "/usr/bin/bwrap";
-// Descriptor 3 stays the proof's extra one.
 export const STATUS_FD = 4;
 export const INSIDE = { node: "/opt/restact/node", root: "/opt/restact/runner" } as const;
 

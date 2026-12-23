@@ -30,6 +30,7 @@ import {
   type CanaryPlan,
   type ContainmentProof,
   END_WAIT_MS,
+  EXTRA_FD,
   findChild,
   findStrays,
   GROW_MS,
@@ -268,22 +269,22 @@ function stillRuns(
   }
 }
 
-// The host's own reads of a found process: limits, descriptor 3 and the environment. Only ENOENT on descriptor 3 with
+// The host's own reads of a found process: limits, the extra descriptor and the environment. Only ENOENT on it with
 // the process still present means closed; every other error is a denial and refuses. An environ that cannot be read
 // refuses too, ENOENT included: while the process is present, a file that cannot be read is no evidence of an empty
 // environment. The reads hold for the process that was found only while its start time is unchanged and its main thread
 // has not exited, so both are read last. A process whose main thread exited keeps its pid and start time while other
-// threads live on with its descriptors and environment, while its own fd/3 reads ENOENT and its environ reads empty or
+// threads live on with its descriptors and environment, while its own fd/100 reads ENOENT and its environ reads empty or
 // fails, by kernel.
 export function readHostState(f: { pid: number; startTime: bigint }): HostState {
   const p = "/proc/" + String(f.pid);
   const limits = readHostLimits(f.pid);
-  let fd3: "open" | "closed" | { denied: string };
+  let extraFd: "open" | "closed" | { denied: string };
   try {
-    readlinkSync(p + "/fd/3");
-    fd3 = "open";
+    readlinkSync(p + "/fd/" + String(EXTRA_FD));
+    extraFd = "open";
   } catch (e) {
-    fd3 = errnoOf(e) === "ENOENT" ? "closed" : { denied: errnoOf(e) ?? "EIO" };
+    extraFd = errnoOf(e) === "ENOENT" ? "closed" : { denied: errnoOf(e) ?? "EIO" };
   }
   let environ: string | { denied: string };
   try {
@@ -297,7 +298,7 @@ export function readHostState(f: { pid: number; startTime: bigint }): HostState 
     environ = { denied: errnoOf(e) ?? "EIO" };
   }
   const present = stillRuns(f);
-  return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
+  return { pid: f.pid, limits, extraFd: present ? extraFd : "gone", environ };
 }
 
 // VmData in bytes from the host's read of the status file; counts every byte a canary wrote.
@@ -499,10 +500,10 @@ export async function reapCanary(
 // by dd, so a read that fails after the open leaves out the end line and reads as denied. Output is at most 60 bytes.
 const READER_TEXT = [
   "p=/proc/$1",
-  'if true <"$p/fd"; then if [ -L "$p/fd/3" ]; then echo fd3=open; else echo fd3=closed; fi; else echo fd3=denied; fi',
+  `if true <"$p/fd"; then if [ -L "$p/fd/${EXTRA_FD}" ]; then echo extra=open; else echo extra=closed; fi; else echo extra=denied; fi`,
   "if true <\"$p/environ\"; then printf 'env='; /bin/dd bs=1 count=1 <\"$p/environ\" 2>/dev/null && printf '\\nend\\n'; else echo env=denied; fi",
 ].join("\n");
-const READER_OUT = /^fd3=(open|closed|denied)\n(env=denied\n|env=([\s\S]?)\nend\n)$/;
+const READER_OUT = /^extra=(open|closed|denied)\n(env=denied\n|env=([\s\S]?)\nend\n)$/;
 const READER_BYTES = 256;
 const READER_MS = 5000;
 // How long a killed short process is waited for.
@@ -620,7 +621,7 @@ export async function readHostStateAsSlot(
   const denied = (errno: string): HostState => ({
     pid: f.pid,
     limits,
-    fd3: { denied: errno },
+    extraFd: { denied: errno },
     environ: { denied: errno },
   });
   const run = spawnShort(argv, READER_BYTES);
@@ -646,9 +647,9 @@ export async function readHostStateAsSlot(
   // As in readHostState: the start time and the state are read last.
   const entry = o.io === undefined ? readEntry(f.pid) : readEntryVia(o.io, f.pid);
   const present = entry?.startTime === f.startTime && stillRuns(f, o.io?.readStat);
-  const fd3 = m[1] === "denied" ? { denied: "EACCES" } : m[1] === "open" ? "open" : "closed";
+  const extraFd = m[1] === "denied" ? { denied: "EACCES" } : m[1] === "open" ? "open" : "closed";
   const environ = m[2] === "env=denied\n" ? { denied: "EACCES" } : (m[3] ?? "");
-  return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
+  return { pid: f.pid, limits, extraFd: present ? extraFd : "gone", environ };
 }
 
 /**
@@ -1338,41 +1339,26 @@ async function steps(
     const f = l.found;
     if (f === undefined)
       throw new Error("restact: internal error: a state check before the identity");
-    const r = await ask(l, { k: "report", fds: [3] }, ANSWER_MS);
+    const r = await ask(l, { k: "report", fds: [EXTRA_FD] }, ANSWER_MS);
     if ("died" in r) return lost(l, r.died);
     if (r.k !== "state") return mismatch("report");
+    const want = {
+      fds: [EXTRA_FD],
+      dataLimit: l.plan.dataBytes,
+      ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
+    };
     if (uid !== undefined) {
       if (l.slot === undefined) {
         throw new Error(
           "restact: internal error: a uid canary reached its state check without its slot",
         );
       }
-      // The host's reads of descriptor 3 and the environment are made by a short process run as the slot's uid.
+      // The host's reads of the extra descriptor and the environment are made by a short process run as the slot's uid.
       const host = await readHostStateAsSlot(f, { launcher: i.launcher, slot: l.slot, io });
-      check(
-        judgeCanaryState(
-          r,
-          {
-            fds: [3],
-            dataLimit: l.plan.dataBytes,
-            ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
-          },
-          host,
-        ),
-      );
+      check(judgeCanaryState(r, want, host));
       return;
     }
-    check(
-      judgeCanaryState(
-        r,
-        {
-          fds: [3],
-          dataLimit: l.plan.dataBytes,
-          ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
-        },
-        readHostState(f),
-      ),
-    );
+    check(judgeCanaryState(r, want, readHostState(f)));
     if (preset) {
       if (l.init === undefined) {
         throw new Error(

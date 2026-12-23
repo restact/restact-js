@@ -66,6 +66,51 @@ export type ChildEnd = {
  */
 export type ChildTiming = { readonly wallMs: number; readonly cold: boolean };
 
+// In match order: a message that names two is the earlier one.
+const REJECTION_CATEGORIES = [
+  "memory-limit",
+  "cpu-limit",
+  "code-updated",
+  "overloaded",
+  "connection-lost",
+  "reset",
+  "exception",
+  "other",
+] as const;
+type RejectionCategory = (typeof REJECTION_CATEGORIES)[number];
+
+const REJECTION_FLAGS = ["remote", "retryable", "overloaded", "durableObjectReset"] as const;
+
+const REJECTION_DETAIL: Record<RejectionCategory, string> = {
+  "memory-limit": "the run call rejected with an error that names memory",
+  "cpu-limit": "the run call rejected with an error that names CPU",
+  "code-updated": "the run call rejected because the executor's code was updated",
+  overloaded: "the run call rejected because the executor was overloaded",
+  "connection-lost": "the run call rejected because the connection to the executor was lost",
+  reset: "the run call rejected because the executor was reset or broken",
+  exception: "the run call rejected with an error the front does not recognise",
+  other: "the run call rejected with something that is not an error",
+};
+
+/**
+ * Why the front's run call to the executor rejected, with nothing of the error's own text.
+ *
+ * @experimental Part of the `diagnostics` record, whose shape may change in any release.
+ */
+export type RunRejection = {
+  readonly category: RejectionCategory;
+  readonly detail: string;
+  /** The error's name when it is one of the language's own, else absent. */
+  readonly errorName?: string;
+  /** The platform's flags on an RPC error, when it set them. */
+  readonly remote?: boolean;
+  readonly retryable?: boolean;
+  readonly overloaded?: boolean;
+  readonly durableObjectReset?: boolean;
+  /** The length of the error's message. */
+  readonly textChars: number;
+};
+
 export const RUN_REFUSALS = [
   "released",
   "quarantine-cap",
@@ -140,6 +185,8 @@ export type CallDiagnostic = {
   readonly totalMs: number;
   readonly child: ChildTiming | null;
   readonly end: ChildEnd | null;
+  /** Set only for the cause "run-rejected". */
+  readonly rejection: RunRejection | null;
   readonly refusal: RunRefusal | null;
 };
 
@@ -188,6 +235,45 @@ export function classifyEnd(e: unknown): ChildEnd {
     ...(retryable === undefined ? {} : { retryable }),
     textChars: Math.min(text.length, MAX_TEXT_CHARS),
   };
+}
+
+/** Classifies the run call's own rejection. It never throws, whatever was thrown, and copies none of its text. */
+export function classifyRejection(e: unknown): RunRejection {
+  const message = textOf(e);
+  const text = message.toLowerCase();
+  let name: string | undefined;
+  try {
+    const n = (e as { name?: unknown } | null)?.name;
+    if (typeof n === "string" && ERROR_NAMES.has(n)) name = n;
+  } catch {
+    // an error whose name throws has none
+  }
+  let isError = false;
+  try {
+    isError = e instanceof Error;
+  } catch {
+    // a revoked Proxy throws here
+  }
+  const flags: Partial<Record<(typeof REJECTION_FLAGS)[number], boolean>> = {};
+  for (const k of REJECTION_FLAGS) {
+    const v = flag(e, k);
+    if (v !== undefined) flags[k] = v;
+  }
+  let category: RejectionCategory;
+  if (/\bmemory\b/.test(text)) category = "memory-limit";
+  else if (/\bcpu\b/.test(text)) category = "cpu-limit";
+  else if (text.includes("code was updated")) category = "code-updated";
+  else if (flags.overloaded === true || text.includes("overloaded")) category = "overloaded";
+  else if (/connection|disconnected/.test(text)) category = "connection-lost";
+  else if (/reset|broken/.test(text)) category = "reset";
+  else category = isError ? "exception" : "other";
+  return Object.freeze({
+    category,
+    detail: REJECTION_DETAIL[category],
+    ...(name === undefined ? {} : { errorName: name }),
+    ...flags,
+    textChars: Math.min(message.length, MAX_TEXT_CHARS),
+  });
 }
 
 const isObj = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);

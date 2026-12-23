@@ -1024,6 +1024,10 @@ What refuses a wrong setup:
   98 MiB. A composition tree holds at
   most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
   spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
+- Under steady load a worker also holds garbage that V8 has not collected yet. On Node, with more than 1 GiB of memory, the
+  pool caps each worker's young generation (`maxYoungGenerationSizeMb: 16`); at 1 GiB or less V8's own default stays, which
+  can be lower. With the cap, 8 workers held about 600 to 760 MB in total after 10,000 small calls on Node 22
+  and 24, measured on one x86-64 Linux machine ([ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md)).
 - On the pool, a `deadlineMs` over about 24.8 days ends at the timer clamp.
 
 ## Provenance
